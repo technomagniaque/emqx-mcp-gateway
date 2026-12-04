@@ -1,0 +1,14 @@
+{
+  "servers": [
+    {
+      "name": "exemple-fichiers",
+      "enabled": false,
+      "server_name": "tools/<AGENT_HOST>/fichiers",
+      "description": "Serveur MCP stdio local publié sur le bus (exemple, désactivé)",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/UTILISATEUR/Partage"],
+      "env": {},
+      "max_sessions": 4
+    }
+  ]
+}
