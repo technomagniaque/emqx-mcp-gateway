@@ -255,6 +255,56 @@ def ensure_flapping_detect(api: Api) -> None:
     print("✓ détection de flapping (bannissement des clients qui se reconnectent en boucle) activée")
 
 
+_READ_ONLY_LISTENER_FIELDS = ("current_connections", "running", "resolved_address",
+                              "resolved_address_from", "node_status", "status", "name")
+LOCAL_LISTENERS = ("tcp:default", "ws:default", "wss:default")
+
+
+def read_secret_file(path: str) -> str:
+    """Lit un fichier PEM, en le déchiffrant (gpg-agent/pinentry) s'il se termine par .gpg."""
+    if path.endswith(".gpg"):
+        result = subprocess.run(["gpg", "--quiet", "--decrypt", path], check=True, capture_output=True)
+        return result.stdout.decode()
+    return Path(path).expanduser().read_text()
+
+
+def _put_listener(api: Api, listener_id: str, listener: dict) -> None:
+    body = {k: v for k, v in listener.items() if k not in _READ_ONLY_LISTENER_FIELDS}
+    api.call("PUT", f"/listeners/{listener_id}", body)
+
+
+def ensure_listeners(api: Api, cert_pem: str, key_pem: str, ca_pem: str, lan_port: int) -> None:
+    """Listeners selon la provenance (le routeur choisit) :
+    - ssl:default 8883 (Internet) : certificat homelab-ca, mTLS obligatoire, authentification ;
+    - ssl:lan <lan_port> (LAN, WireGuard) : même certificat, sans certificat client ni authentification ;
+    - tcp/ws/wss par défaut (locaux) : authentification désactivée, comportement actuel conservé.
+    Appelé AVANT la création de l'authentification : aucun client local n'est jamais refusé."""
+    for listener_id in LOCAL_LISTENERS:
+        current = api.call("GET", f"/listeners/{listener_id}", ok_missing=True)
+        if current is None:
+            continue
+        if current.get("enable_authn") is not False:
+            _put_listener(api, listener_id, {**current, "enable_authn": False})
+        print(f"✓ {listener_id} : sans authentification (local)")
+
+    tls = {"certfile": cert_pem, "keyfile": key_pem, "cacertfile": ca_pem}
+    default = api.call("GET", "/listeners/ssl:default")
+    ssl_default = {**default.get("ssl_options", {}), **tls, "verify": "verify_peer",
+                   "fail_if_no_peer_cert": True}
+    _put_listener(api, "ssl:default", {**default, "enable_authn": True, "ssl_options": ssl_default})
+    print("✓ ssl:default (8883, Internet) : certificat homelab-ca, mTLS + authentification")
+
+    lan = api.call("GET", "/listeners/ssl:lan", ok_missing=True)
+    lan_ssl = {**default.get("ssl_options", {}), **tls, "verify": "verify_none", "fail_if_no_peer_cert": False}
+    lan_body = {"type": "ssl", "name": "lan", "enable": True, "bind": f"0.0.0.0:{lan_port}",
+                "enable_authn": False, "ssl_options": lan_ssl}
+    if lan is None:
+        api.call("POST", "/listeners", lan_body)
+    else:
+        _put_listener(api, "ssl:lan", {**lan, **lan_body, "id": "ssl:lan"})
+    print(f"✓ ssl:lan ({lan_port}, LAN/WireGuard) : même certificat, sans authentification")
+
+
 def write_env(
     out: Path, machine: str, username: str, password: str, host: str, port: int, gpg_recipient: str | None
 ) -> Path:
@@ -297,6 +347,10 @@ def main() -> int:
     parser.add_argument("--rotate", action="store_true", help="renouvelle les mots de passe existants")
     parser.add_argument("--create-authentication", action="store_true",
                         help="autorise la création de l'authentification par mot de passe si absente")
+    parser.add_argument("--server-cert", help="fullchain PEM du listener TLS (homelab-ca : emqx-haos.fullchain.pem)")
+    parser.add_argument("--server-key", help="clé du certificat serveur (.gpg accepté, déchiffré par pinentry)")
+    parser.add_argument("--ca", help="certificat de la CA homelab (vérifie les certificats clients)")
+    parser.add_argument("--lan-port", type=int, default=8885, help="port du listener LAN sans authentification")
     parser.add_argument("--gpg-recipient",
                         help="chiffre les identifiants pour cette clé GPG (ex. <ID_CLE_GPG>)")
     parser.add_argument("--device-access", choices=["readwrite", "readonly", "none"], default="readwrite",
@@ -320,6 +374,17 @@ def main() -> int:
     else:
         raise SystemExit("fournir --login ou EMQX_API_KEY/EMQX_API_SECRET")
 
+    tls_args = (args.server_cert, args.server_key, args.ca)
+    if any(tls_args) and not all(tls_args):
+        raise SystemExit("--server-cert, --server-key et --ca vont ensemble")
+    if all(tls_args):
+        ensure_listeners(
+            api,
+            Path(args.server_cert).expanduser().read_text(),
+            read_secret_file(args.server_key),
+            Path(args.ca).expanduser().read_text(),
+            args.lan_port,
+        )
     ensure_authentication(api, args.create_authentication)
     out = Path(args.out).expanduser()
     for machine in machines:

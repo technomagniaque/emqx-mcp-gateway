@@ -11,7 +11,7 @@
 :local wanIf "pppoe-out1"
 
 # 1) DDNS IP Cloud (nom en <serial>.sn.mynetname.net)
-/ip cloud set ddns-enabled=yes ddns-update-interval=10m update-time=no
+/ip cloud set ddns-enabled=yes
 
 # 2) Redirection selon la provenance ; les clients utilisent partout <DDNS>:8883.
 #    - Internet (pppoe-out1)            -> EMQX 8883 : mTLS + mot de passe
