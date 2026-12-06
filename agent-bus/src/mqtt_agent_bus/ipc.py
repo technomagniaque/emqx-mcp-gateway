@@ -240,8 +240,17 @@ class HubIpcServer:
                 if response is not None:
                     send_frame({"op": "mcp_response", "response": response})
 
-            for raw in rfile:
+            while True:
+                raw = rfile.readline(MAX_IPC_LINE + 1)
+                if not raw:
+                    break
                 if len(raw) > MAX_IPC_LINE:
+                    # Consommer le reste de la ligne surdimensionnée sans accumuler en mémoire (L1)
+                    while len(raw) > MAX_IPC_LINE and not raw.endswith("\n"):
+                        raw = rfile.readline(MAX_IPC_LINE + 1)
+                        if not raw:
+                            break
+                    log.warning("trame IPC > %d octets ignorée", MAX_IPC_LINE)
                     continue
                 line = raw.strip()
                 if not line:
@@ -378,7 +387,16 @@ def serve_via_hub(
 
         def pump_from_hub() -> None:
             try:
-                for raw in rfile:
+                while True:
+                    raw = rfile.readline(MAX_IPC_LINE + 1)
+                    if not raw:
+                        break
+                    if len(raw) > MAX_IPC_LINE:
+                        while len(raw) > MAX_IPC_LINE and not raw.endswith("\n"):
+                            raw = rfile.readline(MAX_IPC_LINE + 1)
+                            if not raw:
+                                break
+                        continue
                     line = raw.strip()
                     if not line:
                         continue

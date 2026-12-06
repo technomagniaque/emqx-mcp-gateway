@@ -58,7 +58,7 @@ from .bus import (
     _Collector,
     decode_payload,
 )
-from .config import BusConfig
+from .config import BusConfig, ConfigError
 from .directory import Directory
 from .gateway import ExportedServer, SubprocessHandler
 from .mcp_core import (
@@ -270,7 +270,7 @@ class AuditFilteredHandler:
         self._catalog_loaded = threading.Event()
         self._pending_list_ids: set[Any] = set()
         self._pending_call_info: dict[Any, str] = {}
-        self._probe_id = "__hub_audit_probe_tools__"
+        self._probe_id = f"__hub_audit_probe_{secrets.token_hex(8)}__"
         self._inner = inner_factory(self._on_inner_response)
 
     def _ensure_catalog(self) -> None:
@@ -445,6 +445,7 @@ class SharedMcpClientPool:
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self._sessions: dict[tuple[str, str], _SharedRemoteSession] = {}
+        self._init_locks: dict[tuple[str, str], threading.Lock] = {}
         self._by_rpc: dict[str, _SharedRemoteSession] = {}
         self._by_presence: dict[str, list[_SharedRemoteSession]] = {}
 
@@ -475,14 +476,13 @@ class SharedMcpClientPool:
             return sess
 
     def ensure_initialized(self, server_id: str, server_name: str, timeout: float | None = None) -> _SharedRemoteSession:
-        sess = self._get_or_create(server_id, server_name)
-        if sess.initialized and not sess.closed:
-            return sess
-        with sess.init_lock:
+        key = (server_id, server_name)
+        with self._lock:
+            init_lock = self._init_locks.setdefault(key, threading.Lock())
+        with init_lock:
+            sess = self._get_or_create(server_id, server_name)
             if sess.initialized and not sess.closed:
                 return sess
-            if sess.closed:
-                sess = self._get_or_create(server_id, server_name)
             ptopic = mcp_presence_topic(server_id, server_name)
             ctopic = server_capability_topic(server_id, server_name)
             self._subscribe_fn([(ctopic, False), (ptopic, False), (sess.rpc, True)])
@@ -1116,7 +1116,14 @@ class MachineHub:
         config: BusConfig,
         exported_servers: list[ExportedServer] | None = None,
         audit_logger: AuditLogger | None = None,
+        *,
+        allow_experimental_export: bool = False,
     ) -> None:
+        if exported_servers and not allow_experimental_export:
+            raise ConfigError(
+                "export de serveurs MCP prévu dans une phase ultérieure "
+                "(désactivé par défaut ; voir docs/architecture-export-mcp.md)"
+            )
         self.config = config
         self.host = config.me.host
         self.hub_id = config.hub_id

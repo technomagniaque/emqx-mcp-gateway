@@ -204,7 +204,7 @@ def test_e1_ten_sessions_one_broker_connection_and_e8d_direct_export_on_mosquitt
     ]
 
     hub_alpha = MachineHub(cfg_alpha)
-    hub_beta = MachineHub(cfg_beta, exported_servers=exported)
+    hub_beta = MachineHub(cfg_beta, exported_servers=exported, allow_experimental_export=True)
     sock_alpha = tmp_path / "alpha" / "hub.sock"
     ipc_alpha = HubIpcServer(hub_alpha, socket_path=sock_alpha)
 

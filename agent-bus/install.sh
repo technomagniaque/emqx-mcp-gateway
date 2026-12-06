@@ -42,9 +42,29 @@ if [[ $ROLLBACK -eq 1 ]]; then
   [[ -f "$LATEST" ]] || die "aucune sauvegarde trouvée dans $BACKUP_DIR"
   BDIR="$(cat "$LATEST")"
   [[ -d "$BDIR" ]] || die "dossier de sauvegarde introuvable : $BDIR"
-  info "Restauration depuis $BDIR (aucune suppression)"
+  info "Restauration depuis $BDIR (code + configuration + unité, aucune suppression)"
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now mqtt-agent-bus-hub.service >/dev/null 2>&1 || true
+  fi
+  if [[ -f "$BDIR/prev_pkg.tar.gz" && -x "$INSTALL_HOME/venv/bin/python" ]]; then
+    "$INSTALL_HOME/venv/bin/python" - "$BDIR" "$INSTALL_HOME/venv" <<'PY'
+import pathlib, shutil, sys, sysconfig, tarfile
+bdir, venv = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+sp = pathlib.Path(sysconfig.get_paths()["purelib"])
+archive_dir = bdir / "rolled-back-current"
+archive_dir.mkdir(exist_ok=True)
+for p in list(sp.glob("mqtt_agent_bus")) + list(sp.glob("mqtt_agent_bus-*.dist-info")):
+    dest = archive_dir / p.name
+    if dest.exists():
+        if dest.is_dir():
+            shutil.rmtree(dest)
+        else:
+            dest.unlink()
+    shutil.move(str(p), str(dest))
+with tarfile.open(bdir / "prev_pkg.tar.gz", "r:gz") as tf:
+    tf.extractall(sp, filter="data")
+print(f"    Paquet mqtt_agent_bus restauré dans {sp}")
+PY
   fi
   [[ -d "$BDIR/config" ]] && cp -a "$BDIR/config/." "$CONF_DIR/"
   if [[ -f "$BDIR/mqtt-agent-bus-hub.service" ]]; then
@@ -52,17 +72,9 @@ if [[ $ROLLBACK -eq 1 ]]; then
     cp -a "$BDIR/mqtt-agent-bus-hub.service" "$UNIT_DIR/mqtt-agent-bus-hub.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
-  info "Retour arrière terminé."
+  info "Retour arrière terminé (version précédente du code et configuration restaurées)."
   exit 0
 fi
-
-# Sauvegarde préalable idempotente avant modification (E10)
-STAMP="$(date +%Y%m%d-%H%M%S)"
-BDIR="$BACKUP_DIR/install-$STAMP"
-mkdir -p "$BDIR" && chmod 700 "$BDIR"
-[[ -d "$CONF_DIR" ]] && cp -a "$CONF_DIR" "$BDIR/config"
-[[ -f "$UNIT_DIR/mqtt-agent-bus-hub.service" ]] && cp -a "$UNIT_DIR/mqtt-agent-bus-hub.service" "$BDIR/"
-echo "$BDIR" > "$BACKUP_DIR/latest"
 
 [[ -f "$ENV_FILE" ]] || die "--env obligatoire (fichier d'identifiants de la machine)"
 [[ -f "$CA_FILE" ]] || die "--ca obligatoire (certificat de la CA du broker)"
@@ -72,6 +84,27 @@ fi
 PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || die "python3 introuvable"
 "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die "Python >= 3.10 requis"
+
+# Sauvegarde préalable idempotente (config + unité + code installé dans le venv) (E10 / M2)
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BDIR="$BACKUP_DIR/install-$STAMP"
+mkdir -p "$BDIR" && chmod 700 "$BDIR"
+[[ -d "$CONF_DIR" ]] && cp -a "$CONF_DIR" "$BDIR/config"
+[[ -f "$UNIT_DIR/mqtt-agent-bus-hub.service" ]] && cp -a "$UNIT_DIR/mqtt-agent-bus-hub.service" "$BDIR/"
+if [[ -x "$INSTALL_HOME/venv/bin/python" ]]; then
+  "$INSTALL_HOME/venv/bin/python" - "$BDIR/prev_pkg.tar.gz" <<'PY' || true
+import pathlib, sys, sysconfig, tarfile
+out = pathlib.Path(sys.argv[1])
+sp = pathlib.Path(sysconfig.get_paths()["purelib"])
+items = list(sp.glob("mqtt_agent_bus")) + list(sp.glob("mqtt_agent_bus-*.dist-info"))
+if items:
+    with tarfile.open(out, "w:gz") as tf:
+        for p in items:
+            tf.add(p, arcname=p.name)
+    print(f"    Sauvegarde du code précédent : {out}")
+PY
+fi
+echo "$BDIR" > "$BACKUP_DIR/latest"
 
 info "Environnement Python : $INSTALL_HOME/venv"
 mkdir -p "$INSTALL_HOME"

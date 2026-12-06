@@ -401,3 +401,49 @@ def test_serve_via_hub_fails_cleanly_without_hub_never_opens_broker(tmp_path: Pa
     missing = tmp_path / "absent" / "hub.sock"
     with pytest.raises(HubUnavailableError):
         serve_via_hub(io.StringIO(""), io.StringIO(), socket_path=missing, autostart=False)
+
+
+def test_export_disabled_by_default_raises_clear_message(tmp_path: Path):
+    from mqtt_agent_bus.config import ConfigError
+
+    cfg = load_config({"MQTT_HOST": "broker.test", "AGENT_HOST": "etituxedo"})
+    spec = ExportedServer(name="git-ro", server_name="agy-cli/git-ro", command="true")
+    with pytest.raises(ConfigError, match="phase ultérieure"):
+        MachineHub(cfg, exported_servers=[spec])
+
+
+def test_ipc_bounded_readline_drains_oversized_frame_without_oom(tmp_path: Path, monkeypatch):
+    import mqtt_agent_bus.ipc as ipc_mod
+
+    monkeypatch.setattr(ipc_mod, "MAX_IPC_LINE", 256)
+    hub = _make_offline_hub(tmp_path)
+    sock_path = tmp_path / "run" / "hub.sock"
+    ipc = HubIpcServer(hub, socket_path=sock_path)
+    ipc.start()
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(3.0)
+        s.connect(str(sock_path))
+        try:
+            rfile = s.makefile("r", encoding="utf-8")
+            # 1. Handshake hello (dans la limite)
+            s.sendall((json.dumps({"op": "hello", "kind": "test"}) + "\n").encode("utf-8"))
+            hello_resp = json.loads(rfile.readline())
+            assert hello_resp["ok"] is True
+
+            # 2. Trame surdimensionnée (> 3x MAX_IPC_LINE) suivie d'une requête MCP valide
+            oversized = json.dumps({"op": "mcp", "pad": "A" * 900}) + "\n"
+            valid = json.dumps({
+                "op": "mcp",
+                "message": {"jsonrpc": "2.0", "id": 42, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            }) + "\n"
+            s.sendall((oversized + valid).encode("utf-8"))
+
+            resp = json.loads(rfile.readline())
+            assert resp["op"] == "mcp_response"
+            assert resp["response"]["id"] == 42
+            assert "serverInfo" in resp["response"]["result"]
+        finally:
+            s.close()
+    finally:
+        ipc.stop()
