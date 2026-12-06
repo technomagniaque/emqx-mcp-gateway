@@ -43,10 +43,18 @@ class BusConfig:
     description: str
     expose_mcp_endpoint: bool = True
     clients_topic: str = "emqx/clients"
+    socket_path: str | None = None
+    audit_log: str | None = None
+    gateway_config: str | None = None
+    mqtt_protocol: str = "auto"  # "auto" (5 -> repli 3.1.1), "5", "3.1.1"
 
     @property
     def client_id(self) -> str:
         return f"agent-{self.me.kind}-{self.me.host}-{self.me.instance}"[:128]
+
+    @property
+    def hub_id(self) -> str:
+        return f"hub-{self.me.host}"[:128]
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -174,4 +182,15 @@ def load_config(env: Mapping[str, str] | None = None) -> BusConfig:
         description=settings.get("AGENT_DESCRIPTION", ""),
         expose_mcp_endpoint=_bool(settings.get("AGENT_MCP_ENDPOINT"), True),
         clients_topic=_clients_topic(settings.get("DISCOVERY_CLIENTS_TOPIC", "emqx/clients")),
+        socket_path=settings.get("MQTT_AGENT_BUS_SOCKET") or None,
+        audit_log=settings.get("MQTT_AGENT_BUS_AUDIT_LOG") or None,
+        gateway_config=settings.get("MQTT_AGENT_BUS_GATEWAY_CONFIG") or None,
+        mqtt_protocol=_protocol(settings.get("MQTT_PROTOCOL", "auto")),
     )
+
+
+def _protocol(value: str) -> str:
+    cleaned = value.strip().lower()
+    if cleaned not in {"auto", "5", "3.1.1"}:
+        raise ConfigError(f"MQTT_PROTOCOL invalide : {value!r} (attendu : auto, 5, 3.1.1)")
+    return cleaned

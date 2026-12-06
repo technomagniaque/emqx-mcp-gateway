@@ -15,8 +15,10 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # (pas "PREFIX" : sous Termux cette variable désigne la racine du système)
 INSTALL_HOME="${MQTT_AGENT_BUS_HOME:-$HOME/.local/share/mqtt-agent-bus}"
 CONF_DIR="$HOME/.config/mqtt-agent-bus"
+UNIT_DIR="$HOME/.config/systemd/user"
+BACKUP_DIR="$HOME/.local/state/mqtt-agent-bus/backups"
 SERVER_NAME="mqtt-bus"
-ENV_FILE="" CA_FILE="" CERT_FILE="" KEY_FILE="" CLIENTS="claude,gemini,antigravity" SKIP_CHECK=0
+ENV_FILE="" CA_FILE="" CERT_FILE="" KEY_FILE="" CLIENTS="claude,gemini,antigravity" SKIP_CHECK=0 ROLLBACK=0
 
 die() { echo "ERREUR : $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -29,10 +31,38 @@ while [[ $# -gt 0 ]]; do
     --key) KEY_FILE="$2"; shift 2 ;;
     --clients) CLIENTS="$2"; shift 2 ;;
     --skip-check) SKIP_CHECK=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --retour) ROLLBACK=1; shift ;;
+    -h|--help) sed -n '2,12p' "$0"; echo "#   ./install.sh --retour   # restaure la sauvegarde précédente sans rien supprimer"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
 done
+
+if [[ $ROLLBACK -eq 1 ]]; then
+  LATEST="$BACKUP_DIR/latest"
+  [[ -f "$LATEST" ]] || die "aucune sauvegarde trouvée dans $BACKUP_DIR"
+  BDIR="$(cat "$LATEST")"
+  [[ -d "$BDIR" ]] || die "dossier de sauvegarde introuvable : $BDIR"
+  info "Restauration depuis $BDIR (aucune suppression)"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now mqtt-agent-bus-hub.service >/dev/null 2>&1 || true
+  fi
+  [[ -d "$BDIR/config" ]] && cp -a "$BDIR/config/." "$CONF_DIR/"
+  if [[ -f "$BDIR/mqtt-agent-bus-hub.service" ]]; then
+    mkdir -p "$UNIT_DIR"
+    cp -a "$BDIR/mqtt-agent-bus-hub.service" "$UNIT_DIR/mqtt-agent-bus-hub.service"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+  info "Retour arrière terminé."
+  exit 0
+fi
+
+# Sauvegarde préalable idempotente avant modification (E10)
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BDIR="$BACKUP_DIR/install-$STAMP"
+mkdir -p "$BDIR" && chmod 700 "$BDIR"
+[[ -d "$CONF_DIR" ]] && cp -a "$CONF_DIR" "$BDIR/config"
+[[ -f "$UNIT_DIR/mqtt-agent-bus-hub.service" ]] && cp -a "$UNIT_DIR/mqtt-agent-bus-hub.service" "$BDIR/"
+echo "$BDIR" > "$BACKUP_DIR/latest"
 
 [[ -f "$ENV_FILE" ]] || die "--env obligatoire (fichier d'identifiants de la machine)"
 [[ -f "$CA_FILE" ]] || die "--ca obligatoire (certificat de la CA du broker)"
@@ -84,6 +114,18 @@ fi
 unset ENV_CONTENT
 chmod 600 "$CONF_DIR/config.env"
 umask 022
+
+# Service systemd utilisateur du hub unique par machine (E1 / E10)
+if [[ -f "$SRC_DIR/deploy/systemd/mqtt-agent-bus-hub.service" ]] && command -v systemctl >/dev/null 2>&1; then
+  info "Service systemd utilisateur : $UNIT_DIR/mqtt-agent-bus-hub.service"
+  mkdir -p "$UNIT_DIR"
+  sed "s|%h/.local/share/mqtt-agent-bus/venv/bin/mqtt-agent-bus|$BIN|g" \
+    "$SRC_DIR/deploy/systemd/mqtt-agent-bus-hub.service" > "$UNIT_DIR/mqtt-agent-bus-hub.service"
+  if systemctl --user daemon-reload >/dev/null 2>&1; then
+    systemctl --user enable --now mqtt-agent-bus-hub.service >/dev/null 2>&1 || \
+      echo "    ATTENTION : impossible de démarrer mqtt-agent-bus-hub.service via systemctl --user (activer loginctl enable-linger si headless)." >&2
+  fi
+fi
 
 if [[ $SKIP_CHECK -eq 0 ]]; then
   info "Test de connexion MQTTS"

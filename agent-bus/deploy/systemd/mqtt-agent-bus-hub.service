@@ -1,0 +1,17 @@
+[Unit]
+Description=mqtt-agent-bus hub (connexion MQTTS unique par machine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/mqtt-agent-bus/venv/bin/mqtt-agent-bus hub
+Restart=always
+RestartSec=3
+StartLimitIntervalSec=0
+UMask=0077
+RuntimeDirectory=mqtt-agent-bus
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=default.target

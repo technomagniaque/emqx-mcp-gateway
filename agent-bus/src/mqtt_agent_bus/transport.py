@@ -13,13 +13,18 @@ from paho.mqtt.properties import Properties
 from .config import BusConfig
 
 
-def build_tls_client(config: BusConfig, client_id: str) -> mqtt.Client:
-    """Client MQTT v5 avec TLS (CA, vérification du nom, mTLS optionnel) et identifiants."""
-    client = mqtt.Client(
-        callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
-        client_id=client_id,
-        protocol=mqtt.MQTTv5,
-    )
+def build_tls_client(
+    config: BusConfig, client_id: str, protocol: int = mqtt.MQTTv5
+) -> mqtt.Client:
+    """Client MQTT (v5 par défaut, ou 3.1.1 en repli) avec TLS et identifiants."""
+    kwargs: dict[str, Any] = {
+        "callback_api_version": mqtt.CallbackAPIVersion.VERSION2,
+        "client_id": client_id,
+        "protocol": protocol,
+    }
+    if protocol != mqtt.MQTTv5:
+        kwargs["clean_session"] = not config.persistent
+    client = mqtt.Client(**kwargs)
     context = ssl.create_default_context(cafile=config.ca_file)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = config.check_hostname

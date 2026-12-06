@@ -100,21 +100,35 @@ class Directory:
         server_id, _, server_name = rest.partition("/")
         if not server_id or not server_name:
             return
+        entry_key = f"{server_id}/{server_name}"
+        hub_offline_host: str | None = None
         with self._lock:
             if not msg.payload:
-                self.mcp_servers.pop(server_id, None)
-                return
-            data = decode_payload(msg.payload)
-            params = data.get("params", {}) if isinstance(data, dict) else {}
-            if not isinstance(params, dict) or not _room(self.mcp_servers, server_id):
-                return
-            self.mcp_servers[server_id] = {
-                "server_id": server_id,
-                "server_name": server_name,
-                "description": params.get("description", ""),
-                "meta": params.get("meta", {}),
-                "seen_at": _now_iso(),
-            }
+                self.mcp_servers.pop(entry_key, None)
+                self.mcp_servers.pop(server_id, None)  # rétrocompatibilité
+                # Règle Q1/§6.1 : présence du hub/<host> vide => tous ses serveurs
+                # exportés (même server_id) et tous les agents de cette machine hors ligne.
+                if server_name.startswith("hub/"):
+                    hub_offline_host = server_name.split("/", 1)[1]
+                    stale = [
+                        k for k, v in self.mcp_servers.items() if v.get("server_id") == server_id
+                    ]
+                    for k in stale:
+                        self.mcp_servers.pop(k, None)
+            else:
+                data = decode_payload(msg.payload)
+                params = data.get("params", {}) if isinstance(data, dict) else {}
+                if not isinstance(params, dict) or not _room(self.mcp_servers, entry_key):
+                    return
+                self.mcp_servers[entry_key] = {
+                    "server_id": server_id,
+                    "server_name": server_name,
+                    "description": params.get("description", ""),
+                    "meta": params.get("meta", {}),
+                    "seen_at": _now_iso(),
+                }
+        if hub_offline_host and hasattr(self._bus, "mark_host_offline"):
+            self._bus.mark_host_offline(hub_offline_host)
 
     def list_mcp_servers(self, name_filter: str = "#") -> list[dict[str, Any]]:
         with self._lock:
@@ -125,10 +139,7 @@ class Directory:
         )
 
     def resolve_mcp_server(self, server: str) -> dict[str, Any] | None:
-        """Accepte un server_id ou un server_name (première instance en ligne).
-
-        Les noms 'agents/<machine>/…' et 'tools/<machine>/…' ne peuvent être annoncés
-        que par le compte de cette machine (ACL posées par emqx_setup.py)."""
+        """Accepte un server_name, un server_id ou 'server_id/server_name'."""
         with self._lock:
             if server in self.mcp_servers:
                 return dict(self.mcp_servers[server])
@@ -136,7 +147,13 @@ class Directory:
                 (s for s in self.mcp_servers.values() if s["server_name"] == server),
                 key=lambda s: s["server_id"],
             )
-            return dict(matches[0]) if matches else None
+            if matches:
+                return dict(matches[0])
+            by_id = sorted(
+                (s for s in self.mcp_servers.values() if s["server_id"] == server),
+                key=lambda s: s["server_name"],
+            )
+            return dict(by_id[0]) if by_id else None
 
     # ----------------------------------------------------------- MQTT clients
     def _on_client_record(self, msg: mqtt.MQTTMessage) -> None:

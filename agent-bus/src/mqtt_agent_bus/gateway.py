@@ -58,6 +58,8 @@ class ExportedServer:
     env: dict[str, str] = field(default_factory=dict)
     cwd: str | None = None
     max_sessions: int = 4
+    allowed_tools: tuple[str, ...] | None = None
+    allow_write: bool = False
 
 
 def load_gateway_config(path: Path) -> list[ExportedServer]:
@@ -75,6 +77,10 @@ def load_gateway_config(path: Path) -> list[ExportedServer]:
         if not isinstance(item, dict) or not item.get("enabled", True):
             continue
         try:
+            raw_allowed = item.get("allowed_tools")
+            allowed_tools = (
+                tuple(str(t) for t in raw_allowed) if raw_allowed is not None else None
+            )
             result.append(
                 ExportedServer(
                     name=str(item["name"]),
@@ -85,6 +91,8 @@ def load_gateway_config(path: Path) -> list[ExportedServer]:
                     env={str(k): str(v) for k, v in item.get("env", {}).items()},
                     cwd=item.get("cwd"),
                     max_sessions=int(item.get("max_sessions", 4)),
+                    allowed_tools=allowed_tools,
+                    allow_write=bool(item.get("allow_write", False)),
                 )
             )
         except (KeyError, TypeError, ValueError) as exc:
