@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Installe mqtt-agent-bus sur une machine (Linux, macOS, Termux/Android) et l'enregistre
+# comme serveur MCP dans Claude Code, Gemini CLI et Antigravity.
+#
+#   ./install.sh --env <dossier>/etituxedo.env.gpg --ca ~/homelab-ca.crt [--clients claude,gemini,antigravity]
+#
+# --env : fichier produit par deploy/emqx/emqx_setup.py (MQTT_HOST, identifiants, AGENT_HOST),
+#         en clair (.env) ou chiffré GPG (.env.gpg, déchiffré ici sans fichier intermédiaire)
+# --ca  : certificat de l'autorité qui a signé le certificat TLS d'EMQX
+# --cert / --key : certificat client mTLS de la machine (homelab-ca sign agent-<machine>
+#         --usage client) ; la clé peut être chiffrée GPG (.key.gpg)
+set -euo pipefail
+
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# (pas "PREFIX" : sous Termux cette variable désigne la racine du système)
+INSTALL_HOME="${MQTT_AGENT_BUS_HOME:-$HOME/.local/share/mqtt-agent-bus}"
+CONF_DIR="$HOME/.config/mqtt-agent-bus"
+SERVER_NAME="mqtt-bus"
+ENV_FILE="" CA_FILE="" CERT_FILE="" KEY_FILE="" CLIENTS="claude,gemini,antigravity" SKIP_CHECK=0
+
+die() { echo "ERREUR : $*" >&2; exit 1; }
+info() { echo "==> $*"; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --env) ENV_FILE="$2"; shift 2 ;;
+    --ca) CA_FILE="$2"; shift 2 ;;
+    --cert) CERT_FILE="$2"; shift 2 ;;
+    --key) KEY_FILE="$2"; shift 2 ;;
+    --clients) CLIENTS="$2"; shift 2 ;;
+    --skip-check) SKIP_CHECK=1; shift ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) die "option inconnue : $1" ;;
+  esac
+done
+
+[[ -f "$ENV_FILE" ]] || die "--env obligatoire (fichier d'identifiants de la machine)"
+[[ -f "$CA_FILE" ]] || die "--ca obligatoire (certificat de la CA du broker)"
+if [[ -n "$CERT_FILE$KEY_FILE" ]]; then
+  [[ -f "$CERT_FILE" && -f "$KEY_FILE" ]] || die "--cert et --key vont ensemble (fichiers existants)"
+fi
+PYTHON="$(command -v python3 || command -v python || true)"
+[[ -n "$PYTHON" ]] || die "python3 introuvable"
+"$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die "Python >= 3.10 requis"
+
+info "Environnement Python : $INSTALL_HOME/venv"
+mkdir -p "$INSTALL_HOME"
+[[ -x "$INSTALL_HOME/venv/bin/python" ]] || "$PYTHON" -m venv "$INSTALL_HOME/venv"
+"$INSTALL_HOME/venv/bin/python" -m pip install --quiet --upgrade pip
+"$INSTALL_HOME/venv/bin/python" -m pip install --quiet --upgrade "$SRC_DIR"
+BIN="$INSTALL_HOME/venv/bin/mqtt-agent-bus"
+
+info "Configuration : $CONF_DIR"
+mkdir -p "$CONF_DIR" && chmod 700 "$CONF_DIR"
+install -m 644 "$CA_FILE" "$CONF_DIR/ca.crt"
+umask 077
+# Lit un fichier, en le déchiffrant s'il se termine par .gpg.
+read_secret() {
+  local file="$1"
+  if [[ "$file" == *.gpg ]]; then
+    # Trousseau habituel (~/.gnupg, géré par KGpg) : le mot de passe passe par gpg-agent et
+    # pinentry (fenêtre Qt sur le bureau, ou invite dans le terminal grâce à GPG_TTY).
+    if [[ -t 0 ]]; then GPG_TTY="$(tty)"; export GPG_TTY; fi
+    gpg --quiet --decrypt "$file"
+  else
+    cat "$file"
+  fi
+}
+ENV_CONTENT="$(read_secret "$ENV_FILE")" || die "lecture de $ENV_FILE impossible (clé GPG absente ?)"
+{
+  echo "# Généré par install.sh le $(date "+%Y-%m-%dT%H:%M:%S")"
+  grep -E '^[A-Z_]+=' <<< "$ENV_CONTENT"
+  echo "MQTT_CA_FILE=$CONF_DIR/ca.crt"
+  if [[ -n "$CERT_FILE" ]]; then
+    echo "MQTT_CERT_FILE=$CONF_DIR/client.crt"
+    echo "MQTT_KEY_FILE=$CONF_DIR/client.key"
+  fi
+} > "$CONF_DIR/config.env"
+if [[ -n "$CERT_FILE" ]]; then
+  install -m 644 "$CERT_FILE" "$CONF_DIR/client.crt"
+  read_secret "$KEY_FILE" > "$CONF_DIR/client.key" || die "lecture de $KEY_FILE impossible"
+  chmod 600 "$CONF_DIR/client.key"
+fi
+unset ENV_CONTENT
+chmod 600 "$CONF_DIR/config.env"
+umask 022
+
+if [[ $SKIP_CHECK -eq 0 ]]; then
+  info "Test de connexion MQTTS"
+  if ! AGENT_KIND=installer "$BIN" check --timeout 10; then
+    echo "ATTENTION : connexion impossible pour l'instant (VPN, DNS, pare-feu ?). L'installation continue." >&2
+  fi
+fi
+
+# Fusionne une entrée mcpServers dans un fichier JSON (sauvegarde + écriture atomique).
+# Un fichier illisible (JSON avec commentaires, etc.) n'est pas modifié : l'entrée à
+# ajouter à la main est affichée et l'installation continue.
+merge_json() {
+  local file="$1" kind="$2" style="$3"
+  mkdir -p "$(dirname "$file")"
+  "$PYTHON" - "$file" "$kind" "$style" "$BIN" "$SERVER_NAME" <<'PY' || true
+import json, os, shutil, sys, pathlib, time
+path, kind, style, binary, name = sys.argv[1:]
+p = pathlib.Path(path)
+entry = {"command": binary, "args": ["serve"], "env": {"AGENT_KIND": kind}}
+if style == "antigravity":
+    entry["disabled"] = False
+try:
+    data = json.loads(p.read_text() or "{}") if p.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError("objet JSON attendu")
+except ValueError as exc:
+    print(f"    ATTENTION : {p} illisible ({exc}) ; ajouter à la main dans mcpServers :", file=sys.stderr)
+    print(json.dumps({name: entry}, indent=2), file=sys.stderr)
+    sys.exit(1)
+if p.exists():
+    shutil.copy2(p, f"{p}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+data.setdefault("mcpServers", {})[name] = entry
+tmp = p.with_name(p.name + ".tmp")
+tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+os.replace(tmp, p)
+print(f"    {p} mis à jour")
+PY
+}
+
+IFS=',' read -r -a WANTED <<< "$CLIENTS"
+for client in "${WANTED[@]}"; do
+  case "$client" in
+    claude)
+      if command -v claude >/dev/null; then
+        info "Claude Code (portée utilisateur)"
+        claude mcp remove -s user "$SERVER_NAME" >/dev/null 2>&1 || true
+        claude mcp add -s user "$SERVER_NAME" -e AGENT_KIND=claude -- "$BIN" serve
+      else
+        echo "    Claude Code absent : ignoré"
+      fi ;;
+    gemini)
+      info "Gemini CLI (~/.gemini/settings.json)"
+      merge_json "$HOME/.gemini/settings.json" gemini gemini ;;
+    antigravity)
+      if command -v agy >/dev/null; then
+        info "Antigravity (agy mcp add)"
+        agy mcp remove mqtt-bus >/dev/null 2>&1 || true
+        agy mcp add -e AGENT_KIND=antigravity "$SERVER_NAME" "$BIN" serve
+        continue
+      fi
+      target=""
+      for candidate in "$HOME/.gemini/config/mcp_config.json" "$HOME/.gemini/antigravity/mcp_config.json"; do
+        [[ -f "$candidate" ]] && { target="$candidate"; break; }
+      done
+      if [[ -z "$target" && -d "$HOME/.gemini/antigravity" ]]; then
+        target="$HOME/.gemini/config/mcp_config.json"
+      fi
+      if [[ -n "$target" ]]; then
+        info "Antigravity ($target)"
+        merge_json "$target" antigravity antigravity
+      else
+        echo "    Antigravity absent : ignoré"
+      fi ;;
+    *) die "client inconnu : $client (claude, gemini, antigravity)" ;;
+  esac
+done
+
+info "Terminé. Redémarrer les agents pour charger le serveur MCP « $SERVER_NAME »."
+echo "    Passerelle optionnelle (serveurs MCP stdio locaux -> MCP over MQTT) : voir README, section Passerelle."

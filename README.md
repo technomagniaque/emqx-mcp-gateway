@@ -1,5 +1,11 @@
 # EMQX MCP Gateway
 
+> **Fork technomagniaque — [`agent-bus/`](agent-bus/README.md)** : adaptation pour faire dialoguer
+> toutes les instances Claude Code / Gemini CLI / Antigravity (Pixel compris) entre elles et avec
+> tous les périphériques MQTT, via EMQX 6 sur Home Assistant OS, **uniquement en MQTT over TLS**
+> (MCP over MQTT + MQTT classique + découverte automatique). Le plugin Erlang ci-dessous reste
+> inchangé (EMQX 5.9).
+
 The MCP Gateway is an EMQX plugin that:
 
 1. Enables MCP clients using the MCP over MQTT protocol to interact with MCP servers using other protocols.
