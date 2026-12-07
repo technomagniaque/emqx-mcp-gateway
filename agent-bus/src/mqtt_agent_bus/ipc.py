@@ -45,6 +45,15 @@ def default_socket_path(override: str | Path | None = None) -> Path:
     xdg = os.environ.get("XDG_RUNTIME_DIR")
     if xdg:
         return Path(xdg) / "mqtt-agent-bus" / "hub.sock"
+    # Sous Linux (ex. service système User=<uid> sans XDG_RUNTIME_DIR alors que linger
+    # maintient /run/user/<uid>), réutiliser /run/user/<uid> s'il appartient à l'UID courant.
+    run_user = Path(f"/run/user/{os.getuid()}")
+    try:
+        st = run_user.lstat()
+        if not stat.S_ISLNK(st.st_mode) and stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid():
+            return run_user / "mqtt-agent-bus" / "hub.sock"
+    except OSError:
+        pass
     return Path(f"/tmp/mqtt-agent-bus-{os.getuid()}") / "hub.sock"
 
 

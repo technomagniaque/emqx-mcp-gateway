@@ -2,10 +2,10 @@
 
 Une seule connexion MQTT par machine (``client_id = hub-<host>``) multiplexe :
 - tous les agents locaux connectés via le socket Unix (Claude, Antigravity, Gemini) ;
-- le serveur MCP du hub (``hub/<host>``, couvert par l'unique LWT) ;
+- le serveur MCP du hub (``agents/<host>/hub``, couvert par l'unique LWT) ;
 - les serveurs MCP locaux exportés en liste blanche (E8d, présence retenue avec
   ``MessageExpiryInterval = 120 s`` rafraîchie toutes les 60 s en MQTT 5, ou outils
-  préfixés de ``hub/<host>`` en repli MQTT 3.1.1) ;
+  préfixés de ``agents/<host>/hub`` en repli MQTT 3.1.1) ;
 - un pool partagé de sessions client MCP over MQTT (``SharedMcpClientPool``) qui
   remappe les ``id`` JSON-RPC entre sessions locales et propage ``notifications/cancelled``.
 """
@@ -699,11 +699,11 @@ class _RegisteredServer:
     meta: dict[str, Any]
     factory: HandlerFactory
     max_sessions: int = DEFAULT_MAX_SESSIONS
-    is_primary: bool = False  # True uniquement pour hub/<host> (couvert par LWT)
+    is_primary: bool = False  # True uniquement pour agents/<host>/hub (couvert par LWT)
 
 
 class HubMcpServerMux:
-    """Héberge hub/<host> et les serveurs exportés E8d sur l'unique connexion du hub."""
+    """Héberge agents/<host>/hub et les serveurs exportés E8d sur l'unique connexion du hub."""
 
     def __init__(
         self,
@@ -1127,7 +1127,7 @@ class MachineHub:
         self.config = config
         self.host = config.me.host
         self.hub_id = config.hub_id
-        self.hub_server_name = f"hub/{self.host}"
+        self.hub_server_name = f"agents/{self.host}/hub"
         self.audit = audit_logger or AuditLogger(config.audit_log)
         self._exported_specs = list(exported_servers or [])
         self._protocol = mqtt.MQTTv311 if config.mqtt_protocol == "3.1.1" else mqtt.MQTTv5
@@ -1171,7 +1171,7 @@ class MachineHub:
     # ------------------------------------------------------------ setup MQTT
     def _build_client(self, protocol: int) -> mqtt.Client:
         client = build_tls_client(self.config, self.hub_id, protocol=protocol)
-        # LWT unique = présence du serveur hub/<host> (vide et retenu, Q1)
+        # LWT unique = présence du serveur agents/<host>/hub (vide et retenu, Q1 / D1)
         client.will_set(mcp_presence_topic(self.hub_id, self.hub_server_name), b"", qos=1, retain=True)
         client.on_connect = self._on_connect
         client.on_disconnect = self._on_disconnect

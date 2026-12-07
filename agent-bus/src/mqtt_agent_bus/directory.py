@@ -106,10 +106,15 @@ class Directory:
             if not msg.payload:
                 self.mcp_servers.pop(entry_key, None)
                 self.mcp_servers.pop(server_id, None)  # rétrocompatibilité
-                # Règle Q1/§6.1 : présence du hub/<host> vide => tous ses serveurs
-                # exportés (même server_id) et tous les agents de cette machine hors ligne.
-                if server_name.startswith("hub/"):
+                # Règle Q1/§6.1/D1 : présence du hub (agents/<host>/hub ou hub/<host>)
+                # vide => tous ses serveurs exportés (même server_id) et tous les agents
+                # de cette machine hors ligne.
+                parts = server_name.split("/")
+                if len(parts) == 3 and parts[0] == "agents" and parts[2] == "hub":
+                    hub_offline_host = parts[1]
+                elif server_name.startswith("hub/"):
                     hub_offline_host = server_name.split("/", 1)[1]
+                if hub_offline_host:
                     stale = [
                         k for k, v in self.mcp_servers.items() if v.get("server_id") == server_id
                     ]

@@ -261,7 +261,7 @@ def test_audit_filtered_handler_allowlist_readonly_and_audit_log(tmp_path: Path)
 
 
 # ---------------------------------------------------------------------------
-# 4. Q1 / §6.1 : Présence hub/<host> vide => serveurs exportés + agents hors ligne
+# 4. Q1 / §6.1 / D1 : Présence agents/<host>/hub vide => serveurs exportés + agents hors ligne
 # ---------------------------------------------------------------------------
 def test_directory_hub_offline_clears_exported_servers_and_agents():
     offline_hosts: list[str] = []
@@ -276,13 +276,13 @@ def test_directory_hub_offline_clears_exported_servers_and_agents():
     d = Directory(FakeBus())  # type: ignore[arg-type]
     online_hub = json.dumps({"params": {"description": "Hub CT 100"}}).encode()
     online_git = json.dumps({"params": {"description": "Git RO"}}).encode()
-    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/hub/agy-cli", payload=online_hub))  # type: ignore[arg-type]
-    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/agy-cli/git-ro", payload=online_git))  # type: ignore[arg-type]
+    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/agents/agy-cli/hub", payload=online_hub))  # type: ignore[arg-type]
+    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/tools/agy-cli/git-ro", payload=online_git))  # type: ignore[arg-type]
     assert len(d.list_mcp_servers()) == 2
-    assert d.resolve_mcp_server("agy-cli/git-ro")["server_id"] == "hub-agy-cli"
+    assert d.resolve_mcp_server("tools/agy-cli/git-ro")["server_id"] == "hub-agy-cli"
 
-    # LWT du hub : payload vide sur hub/agy-cli
-    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/hub/agy-cli", payload=b""))  # type: ignore[arg-type]
+    # LWT du hub : payload vide sur agents/agy-cli/hub
+    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/agents/agy-cli/hub", payload=b""))  # type: ignore[arg-type]
     assert d.list_mcp_servers() == []
     assert offline_hosts == ["agy-cli"]
 

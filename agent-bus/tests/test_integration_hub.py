@@ -219,7 +219,7 @@ def test_e1_ten_sessions_one_broker_connection_and_e8d_direct_export_on_mosquitt
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             names = [s["server_name"] for s in hub_alpha.directory.list_mcp_servers()]
-            if "beta/echo-ro" in names and "hub/beta" in names:
+            if "beta/echo-ro" in names and "agents/beta/hub" in names:
                 break
             time.sleep(0.1)
         assert "beta/echo-ro" in [s["server_name"] for s in hub_alpha.directory.list_mcp_servers()]
@@ -305,7 +305,7 @@ def test_e1_ten_sessions_one_broker_connection_and_e8d_direct_export_on_mosquitt
         assert any(e["tool"] == "echo" and e["allowed"] is True for e in audit_entries)
         assert any(e["tool"] == "wipe" and e["allowed"] is False for e in audit_entries)
 
-        # Arrêt de hub_beta : ses 2 serveurs (hub/beta + beta/echo-ro) disparaissent
+        # Arrêt de hub_beta : ses 2 serveurs (agents/beta/hub + beta/echo-ro) disparaissent
         hub_beta.stop()
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
