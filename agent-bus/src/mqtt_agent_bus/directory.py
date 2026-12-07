@@ -20,6 +20,7 @@ from typing import Any
 import paho.mqtt.client as mqtt
 
 from .bus import AgentBus, decode_payload
+from .devices import DeviceRegistry
 
 MCP_PRESENCE_FILTER = "$mcp-server/presence/+/#"
 SYS_CLIENT_EVENTS_FILTER = "$SYS/brokers/+/clients/+/+"
@@ -93,6 +94,7 @@ class Directory:
         bus.add_watch(SYS_CLIENT_EVENTS_FILTER, self._on_sys_client_event)
         for topic_filter in HA_CONFIG_FILTERS:
             bus.add_watch(topic_filter, self._on_ha_config)
+        self.devices = DeviceRegistry(bus, directory=self)
 
     # ------------------------------------------------------------ MCP servers
     def _on_mcp_presence(self, msg: mqtt.MQTTMessage) -> None:
@@ -248,6 +250,7 @@ class Directory:
                 "mqtt_clients_known": len(self.clients),
                 "ha_entities": len(self.ha_entities),
                 "ha_components": components,
+                **self.devices.summary(),
             }
 
 

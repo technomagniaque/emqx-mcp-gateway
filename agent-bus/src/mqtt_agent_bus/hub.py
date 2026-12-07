@@ -1107,6 +1107,25 @@ class LocalAgentView:
     def publish(self, topic: str, payload: str, qos: int = 0, retain: bool = False) -> dict[str, Any]:
         return self._hub.publish_user(topic, payload, qos=qos, retain=retain)
 
+    def audit_device_command(
+        self,
+        *,
+        device_id: str,
+        protocol: str,
+        action: str,
+        allowed: bool,
+        status: str,
+        detail: str = "",
+    ) -> None:
+        self._hub.audit.record(
+            caller=str(self.me),
+            server_name=f"device:{protocol}:{device_id}",
+            tool=action or "set",
+            allowed=allowed,
+            status=status,
+            detail=detail,
+        )
+
     def deliver_local(self, data: dict[str, Any]) -> str:
         return self._hub.deliver_to_agent(self._state, data)
 
@@ -1413,6 +1432,7 @@ class MachineHub:
 
     # ------------------------------------------------------------ callbacks paho
     def _should_fallback_to_311(self, reason_code: Any) -> bool:
+        """Bascule 5 -> 3.1.1 uniquement sur vrai refus de version protocole (S1 : 132 ou 1)."""
         if (
             self.config.mqtt_protocol != "auto"
             or self._protocol != mqtt.MQTTv5
@@ -1421,14 +1441,10 @@ class MachineHub:
             or self._stopping.is_set()
         ):
             return False
-        text = str(reason_code).lower()
         val = getattr(reason_code, "value", None)
-        return (
-            val in (1, 129, 130, 132)
-            or "protocol" in text
-            or "unsupported" in text
-            or "malformed" in text
-        )
+        if val is None and isinstance(reason_code, int):
+            val = reason_code
+        return val in (1, 132)
 
     def _trigger_fallback_to_311(self, reason: Any) -> None:
         with self._lock:
@@ -1446,8 +1462,8 @@ class MachineHub:
             try:
                 old_client.disconnect()
                 old_client.loop_stop()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.debug("hub %s : arrêt client MQTT 5 lors de la bascule 3.1.1 : %s", self.hub_id, exc)
             if self._stopping.is_set():
                 return
             self._protocol = mqtt.MQTTv311
@@ -1495,8 +1511,6 @@ class MachineHub:
         if not self._stopping.is_set():
             self._last_error = f"déconnecté : {reason_code}"
             log.warning("hub %s déconnecté : %s", self.hub_id, reason_code)
-            if self._should_fallback_to_311(reason_code):
-                self._trigger_fallback_to_311(reason_code)
 
     def _on_message(self, _client, _userdata, msg: mqtt.MQTTMessage) -> None:
         try:
@@ -1723,6 +1737,7 @@ class MachineHub:
             "host": self.host,
             "broker": f"mqtts://{self.config.host}:{self.config.port}",
             "mqtt_protocol": "5.0" if self.is_mqtt5() else "3.1.1",
+            "fell_back_311": self._fell_back_311,
             "mqtt_connections": 1 if self._connected.is_set() else 0,
             "connected": self._connected.is_set(),
             "last_error": self._last_error,

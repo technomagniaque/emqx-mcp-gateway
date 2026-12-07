@@ -29,7 +29,7 @@ from mqtt_agent_bus.ipc import HubIpcServer, serve_via_hub
 
 pytestmark = pytest.mark.integration
 
-MOSQUITTO_IMAGE = "eclipse-mosquitto:2.0"
+MOSQUITTO_IMAGE = "eclipse-mosquitto@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9"
 
 
 def _openssl(*args: str, cwd: Path) -> None:
@@ -83,9 +83,13 @@ def _wait_tls(port: int, ca: Path, timeout: float = 30.0) -> None:
 @pytest.fixture(scope="module")
 def mosquitto_broker(tmp_path_factory):
     if not shutil.which("docker"):
+        if os.environ.get("MQTT_HUB_REQUIRE_INTEGRATION", "").strip().lower() in {"1", "true", "yes"}:
+            pytest.fail("MQTT_HUB_REQUIRE_INTEGRATION=1 : Docker absent")
         pytest.skip("Docker absent")
     r = subprocess.run(["docker", "info"], capture_output=True)
     if r.returncode != 0:
+        if os.environ.get("MQTT_HUB_REQUIRE_INTEGRATION", "").strip().lower() in {"1", "true", "yes"}:
+            pytest.fail("MQTT_HUB_REQUIRE_INTEGRATION=1 : Daemon Docker inaccessible")
         pytest.skip("Daemon Docker inaccessible")
 
     work = tmp_path_factory.mktemp("mosquitto-hub")

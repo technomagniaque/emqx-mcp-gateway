@@ -39,13 +39,19 @@ from mqtt_agent_bus.ipc import HubIpcServer, serve_via_hub
 
 pytestmark = pytest.mark.integration
 
-MOSQUITTO_IMAGE = "eclipse-mosquitto:2.0"
-EMQX_IMAGE = "emqx/emqx-enterprise:6.3.2"
+MOSQUITTO_IMAGE = "eclipse-mosquitto@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9"
+EMQX_IMAGE = "emqx/emqx-enterprise@sha256:135116400e11b25224350b2e55c874f4e224d357b593fb554ca1b1f398c631ac"
 
 
 # ---------------------------------------------------------------------------
 # Utilitaires certificats TLS, ports libres et conteneurs Docker jetables
 # ---------------------------------------------------------------------------
+def _require_or_skip(reason: str) -> None:
+    if os.environ.get("MQTT_HUB_REQUIRE_INTEGRATION", "").strip().lower() in {"1", "true", "yes"}:
+        pytest.fail(f"MQTT_HUB_REQUIRE_INTEGRATION=1 : {reason}")
+    pytest.skip(reason)
+
+
 def _docker_has_image(image: str) -> bool:
     if not shutil.which("docker"):
         return False
@@ -123,7 +129,7 @@ def _generate_tls_certs(cert_dir: Path) -> tuple[Path, Path, Path]:
 @contextlib.contextmanager
 def _mosquitto_tls_broker(tmp_path: Path):
     if not _docker_has_image(MOSQUITTO_IMAGE):
-        pytest.skip(f"image Docker {MOSQUITTO_IMAGE} absente")
+        _require_or_skip(f"image Docker {MOSQUITTO_IMAGE} absente")
     ca_crt, srv_crt, srv_key = _generate_tls_certs(tmp_path / "mosq-certs")
     conf = tmp_path / "mosquitto.conf"
     conf.write_text(
@@ -160,7 +166,7 @@ def _mosquitto_tls_broker(tmp_path: Path):
 @contextlib.contextmanager
 def _emqx_632_tls_broker(tmp_path: Path):
     if not _docker_has_image(EMQX_IMAGE):
-        pytest.skip(f"image Docker {EMQX_IMAGE} absente")
+        _require_or_skip(f"image Docker {EMQX_IMAGE} absente")
     ca_crt, srv_crt, srv_key = _generate_tls_certs(tmp_path / "emqx-certs")
     port = _free_port()
     cname = f"step3-emqx-{uuid.uuid4().hex[:8]}"
