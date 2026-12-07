@@ -447,3 +447,22 @@ def test_ipc_bounded_readline_drains_oversized_frame_without_oom(tmp_path: Path,
             s.close()
     finally:
         ipc.stop()
+
+
+def test_client_online_presence_does_not_close_incoming_mcp_session(tmp_path: Path):
+    hub = _make_offline_hub(tmp_path)
+    hub.server_mux.handle_mqtt_message(
+        f"$mcp-server/{hub.hub_id}/{hub.hub_server_name}",
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "_meta": {"mqtt_client_id": "sdk-cli"}}}).encode(),
+        None,
+    )
+    assert (hub.hub_server_name, "sdk-cli") in hub.server_mux._sessions
+    hub.server_mux.handle_mqtt_message(
+        "$mcp-client/presence/sdk-cli",
+        json.dumps({"jsonrpc": "2.0", "method": "notifications/client/online"}).encode(),
+        None,
+    )
+    assert (hub.hub_server_name, "sdk-cli") in hub.server_mux._sessions
+    hub.server_mux.handle_mqtt_message("$mcp-client/presence/sdk-cli", b"", None)
+    assert (hub.hub_server_name, "sdk-cli") not in hub.server_mux._sessions
+    hub.server_mux.close_all(clear_presences=False)

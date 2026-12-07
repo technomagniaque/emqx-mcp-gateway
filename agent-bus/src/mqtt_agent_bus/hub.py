@@ -849,6 +849,12 @@ class HubMcpServerMux:
                 return True
 
         if topic.startswith("$mcp-client/presence/"):
+            # Ne fermer la session que sur payload vide (LWT) ou notifications/disconnected
+            # (un client emqx/mcp-python-sdk peut aussi publier notifications/client/online).
+            if payload:
+                msg_obj = decode_payload(payload)
+                if not (isinstance(msg_obj, dict) and msg_obj.get("method") == "notifications/disconnected"):
+                    return True
             client_id = topic.rsplit("/", 1)[1]
             with self._lock:
                 keys = [k for k in self._sessions if k[1] == client_id]
@@ -1131,6 +1137,8 @@ class MachineHub:
         self.audit = audit_logger or AuditLogger(config.audit_log)
         self._exported_specs = list(exported_servers or [])
         self._protocol = mqtt.MQTTv311 if config.mqtt_protocol == "3.1.1" else mqtt.MQTTv5
+        self._ever_connected = False
+        self._fell_back_311 = False
         self._lock = threading.RLock()
         self._connected = threading.Event()
         self._stopping = threading.Event()
@@ -1404,11 +1412,64 @@ class MachineHub:
             self._client.subscribe([(t, 1) for t, _ in items])
 
     # ------------------------------------------------------------ callbacks paho
+    def _should_fallback_to_311(self, reason_code: Any) -> bool:
+        if (
+            self.config.mqtt_protocol != "auto"
+            or self._protocol != mqtt.MQTTv5
+            or self._ever_connected
+            or self._fell_back_311
+            or self._stopping.is_set()
+        ):
+            return False
+        text = str(reason_code).lower()
+        val = getattr(reason_code, "value", None)
+        return (
+            val in (1, 129, 130, 132)
+            or "protocol" in text
+            or "unsupported" in text
+            or "malformed" in text
+        )
+
+    def _trigger_fallback_to_311(self, reason: Any) -> None:
+        with self._lock:
+            if self._fell_back_311 or self._stopping.is_set():
+                return
+            self._fell_back_311 = True
+        log.warning(
+            "hub %s : MQTT 5 refusé par le broker (%s), bascule automatique vers MQTT 3.1.1",
+            self.hub_id,
+            reason,
+        )
+
+        def _switch() -> None:
+            old_client = self._client
+            try:
+                old_client.disconnect()
+                old_client.loop_stop()
+            except Exception:  # noqa: BLE001
+                pass
+            if self._stopping.is_set():
+                return
+            self._protocol = mqtt.MQTTv311
+            new_client = self._build_client(mqtt.MQTTv311)
+            self._client = new_client
+            new_client.connect_async(
+                self.config.host,
+                self.config.port,
+                keepalive=self.config.keepalive,
+            )
+            new_client.loop_start()
+
+        threading.Thread(target=_switch, daemon=True, name="hub-mqtt311-fallback").start()
+
     def _on_connect(self, _client, _userdata, _flags, reason_code, _props) -> None:
         if hasattr(reason_code, "is_failure") and reason_code.is_failure:
             self._last_error = f"connexion refusée par le broker : {reason_code}"
             log.error("hub %s : %s", self.hub_id, self._last_error)
+            if self._should_fallback_to_311(reason_code):
+                self._trigger_fallback_to_311(reason_code)
             return
+        self._ever_connected = True
         self._last_error = None
         self._connected.set()
         with self._lock:
@@ -1434,6 +1495,8 @@ class MachineHub:
         if not self._stopping.is_set():
             self._last_error = f"déconnecté : {reason_code}"
             log.warning("hub %s déconnecté : %s", self.hub_id, reason_code)
+            if self._should_fallback_to_311(reason_code):
+                self._trigger_fallback_to_311(reason_code)
 
     def _on_message(self, _client, _userdata, msg: mqtt.MQTTMessage) -> None:
         try:
