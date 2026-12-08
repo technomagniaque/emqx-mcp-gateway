@@ -227,6 +227,10 @@ class HubIpcServer:
                 instance=hello.get("instance") or None,
                 description=str(hello.get("description") or ""),
             )
+            self._hub.mcp_pool.register_notification_sink(
+                session_id,
+                lambda notif: send_frame({"op": "mcp_response", "response": notif}),
+            )
             dispatcher = McpDispatcher(
                 "mqtt-agent-bus",
                 __version__,
@@ -275,6 +279,7 @@ class HubIpcServer:
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
             if session_id is not None:
+                self._hub.mcp_pool.unregister_notification_sink(session_id)
                 self._hub.unregister_local_agent(session_id)
             with self._lock:
                 self._active_conns.discard(conn)

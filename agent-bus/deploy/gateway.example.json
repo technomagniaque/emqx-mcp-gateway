@@ -1,4 +1,9 @@
 {
+  "audit": {
+    "path": "~/.local/state/mqtt-agent-bus/audit.jsonl",
+    "max_bytes": 10485760,
+    "backup_count": 5
+  },
   "servers": [
     {
       "name": "exemple-fichiers",
@@ -8,7 +13,19 @@
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/UTILISATEUR/Partage"],
       "env": {},
-      "max_sessions": 4
+      "max_sessions": 4,
+      "allow_write": false,
+      "allowed_tools": ["read_file", "list_directory"],
+      "sensitive": true,
+      "auth": {
+        "mode": "cert-challenge",
+        "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
+        "allowed_clients": ["hub-z640", "hub-etituxedo"],
+        "lease_ttl_s": 900,
+        "challenge_ttl_s": 30,
+        "max_pending_per_client": 5,
+        "per_request_proof": "ecdh-hmac"
+      }
     }
   ]
 }

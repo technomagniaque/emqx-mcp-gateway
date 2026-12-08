@@ -7,7 +7,7 @@ name = "mqtt-agent-bus"
 version = "0.1.0"
 description = "Pont MCP (stdio) <-> MQTT over TLS : messagerie entre agents IA (Claude, Gemini, Antigravity) et accès aux périphériques MQTT via EMQX."
 requires-python = ">=3.10"
-dependencies = ["paho-mqtt>=2.1,<3"]
+dependencies = ["paho-mqtt>=2.1,<3", "cryptography>=42"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

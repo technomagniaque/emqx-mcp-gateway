@@ -15,7 +15,8 @@ from . import __version__
 from .bus import AgentBus
 from .config import ConfigError, load_config
 from .directory import Directory
-from .gateway import DEFAULT_GATEWAY_CONFIG, build_gateway_hosts, load_gateway_config
+from .export_security import AuditSink
+from .gateway import DEFAULT_GATEWAY_CONFIG, build_gateway_hosts, load_gateway_file
 from .hub import MachineHub
 from .ipc import HubIpcServer, HubUnavailableError, default_socket_path, query_hub_check, serve_via_hub
 
@@ -25,14 +26,27 @@ log = logging.getLogger("mqtt_agent_bus")
 def cmd_hub(args) -> int:
     config = load_config()
     exported = []
+    audit_sink: AuditSink | None = None
     gw_path_raw = getattr(args, "gateway_config", None) or config.gateway_config
     if gw_path_raw:
         gw_path = Path(gw_path_raw).expanduser()
-        exported = load_gateway_config(gw_path)
+        gw_cfg = load_gateway_file(gw_path)
+        exported = gw_cfg.servers
+        audit_sink = AuditSink(
+            config.audit_log or gw_cfg.audit.path,
+            max_bytes=gw_cfg.audit.max_bytes,
+            backup_count=gw_cfg.audit.backup_count,
+        )
     elif DEFAULT_GATEWAY_CONFIG.is_file():
-        exported = load_gateway_config(DEFAULT_GATEWAY_CONFIG)
+        gw_cfg = load_gateway_file(DEFAULT_GATEWAY_CONFIG)
+        exported = gw_cfg.servers
+        audit_sink = AuditSink(
+            config.audit_log or gw_cfg.audit.path,
+            max_bytes=gw_cfg.audit.max_bytes,
+            backup_count=gw_cfg.audit.backup_count,
+        )
 
-    hub = MachineHub(config, exported_servers=exported)
+    hub = MachineHub(config, exported_servers=exported, audit_logger=audit_sink)
     ipc = HubIpcServer(hub, socket_path=getattr(args, "socket", None) or config.socket_path)
     hub.start()
     ipc.start()
@@ -72,11 +86,16 @@ def cmd_serve(args) -> int:
 
 def cmd_gateway(args) -> int:
     config = load_config({**os.environ, "AGENT_KIND": "gateway", "AGENT_INSTANCE": "gw"})
-    servers = load_gateway_config(Path(args.config).expanduser())
-    if not servers:
+    gw_cfg = load_gateway_file(Path(args.config).expanduser())
+    if not gw_cfg.servers:
         log.error("aucun serveur activé dans %s", args.config)
         return 1
-    hosts = build_gateway_hosts(config, servers)
+    audit_sink = AuditSink(
+        config.audit_log or gw_cfg.audit.path,
+        max_bytes=gw_cfg.audit.max_bytes,
+        backup_count=gw_cfg.audit.backup_count,
+    )
+    hosts = build_gateway_hosts(config, gw_cfg.servers, audit=audit_sink)
     for host in hosts:
         host.start()
     stop = threading.Event()

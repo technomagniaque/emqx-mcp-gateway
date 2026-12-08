@@ -53,7 +53,10 @@ _STOP = object()
 
 
 class McpMqttError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: int | None = None, data: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.data = data
 
 
 def valid_component_id(value: str) -> bool:
@@ -415,6 +418,11 @@ class McpMqttClientSession:
         self._subscribed = threading.Event()
         self.closed = False
         self.server_info: dict[str, Any] = {}
+        from .auth import E8eClientAuth, E8eClientLease
+
+        self._client_auth = E8eClientAuth(cert_file=config.cert_file, key_file=config.key_file)
+        self._e8e_lease: E8eClientLease | None = None
+        self._auth_lock = threading.Lock()
         self._client = build_tls_client(config, self.client_id)
         self._client.reconnect_delay_set(1, 2)
         self._client.will_set(client_presence_topic(self.client_id), dumps(DISCONNECTED), 1, False)
@@ -477,14 +485,50 @@ class McpMqttClientSession:
     def request(self, method: str, params: dict | None = None, timeout: float | None = None) -> Any:
         if self.closed:
             raise McpMqttError("session fermée")
-        return self._request(method, params or {}, timeout or self._timeout, topic=self._rpc)
+        eff_timeout = timeout or self._timeout
+        try:
+            return self._request(method, params or {}, eff_timeout, topic=self._rpc, attach_proof=True)
+        except McpMqttError as exc:
+            from .auth import ACCESS_DENIED
 
-    def _request(self, method: str, params: dict, timeout: float, topic: str) -> Any:
+            if (
+                exc.code == ACCESS_DENIED
+                and isinstance(exc.data, dict)
+                and exc.data.get("auth_required")
+                and self._client_auth.can_cert_challenge
+                and exc.data.get("auth_mode") in ("cert-challenge", "human-approval")
+            ):
+                hub_id = str(exc.data.get("hub_id") or self.server_id)
+                with self._auth_lock:
+                    self._e8e_lease = self._client_auth.negotiate_cert_challenge(
+                        hub_id=hub_id,
+                        server_name=self.server_name,
+                        rpc_call=lambda m, p: self._request(m, p, eff_timeout, topic=self._rpc, attach_proof=False),
+                    )
+                return self._request(method, params or {}, eff_timeout, topic=self._rpc, attach_proof=True)
+            raise
+
+    def _request(
+        self,
+        method: str,
+        params: dict,
+        timeout: float,
+        topic: str,
+        *,
+        attach_proof: bool = False,
+    ) -> Any:
         request_id = next(self._ids)
+        out_params = params
+        if attach_proof and self._e8e_lease is not None:
+            from .auth import E8eClientAuth
+
+            out_params = E8eClientAuth.attach_request_proof(
+                self._e8e_lease, req_id=request_id, method=method, params=out_params
+            )
         event, box = threading.Event(), []
         with self._lock:
             self._pending[request_id] = (event, box)
-        self._publish(topic, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        self._publish(topic, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": out_params})
         try:
             if not event.wait(timeout):
                 raise McpMqttError(f"pas de réponse à {method} après {timeout:.0f}s")
@@ -494,7 +538,11 @@ class McpMqttClientSession:
         response = box[0]
         if "error" in response:
             err = response["error"]
-            raise McpMqttError(f"erreur {err.get('code')} : {err.get('message')}")
+            raise McpMqttError(
+                f"erreur {err.get('code')} : {err.get('message')}",
+                code=err.get("code"),
+                data=err.get("data"),
+            )
         return response.get("result")
 
     def _on_subscribe(self, _c, _u, _mid, reason_codes, _p) -> None:

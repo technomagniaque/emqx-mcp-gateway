@@ -58,9 +58,18 @@ from .bus import (
     _Collector,
     decode_payload,
 )
+from .auth import AuthProvider, E8eClientAuth, E8eClientLease
 from .config import BusConfig, ConfigError
 from .directory import Directory
-from .gateway import ExportedServer, SubprocessHandler
+from .export_security import (
+    ACCESS_DENIED,
+    DEFAULT_AUDIT_LOG,
+    AuditFilteredHandler,
+    AuditLogger,
+    AuditSink,
+    ExportFilter,
+)
+from .gateway import ExportedServer, SubprocessHandler, validate_exported_server
 from .mcp_core import (
     DEFAULT_PROTOCOL_VERSION,
     INTERNAL_ERROR,
@@ -99,8 +108,6 @@ PRESENCE_EXPIRY_SEC = 120
 PRESENCE_REFRESH_SEC = 60
 ECHO_RING_MAX = 2048
 ECHO_TTL_SEC = 10.0
-ACCESS_DENIED = -32003
-DEFAULT_AUDIT_LOG = Path("~/.local/state/mqtt-agent-bus/audit.jsonl").expanduser()
 _STOP = object()
 
 _CLIENT_ONLY_METHODS = frozenset({
@@ -118,53 +125,6 @@ _CLIENT_ONLY_METHODS = frozenset({
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-# =========================================================================
-# Journal d'audit JSONL (E8d / E9)
-# =========================================================================
-class AuditLogger:
-    """Journal horodaté en ajout seul (mode 0600) pour les appels d'outils exportés."""
-
-    def __init__(self, path: Path | str | None = None) -> None:
-        self.path = Path(path).expanduser() if path else DEFAULT_AUDIT_LOG
-        self._lock = threading.Lock()
-
-    def record(
-        self,
-        *,
-        caller: str,
-        server_name: str,
-        tool: str,
-        allowed: bool,
-        status: str,
-        detail: str = "",
-    ) -> None:
-        entry = {
-            "ts": _now_iso(),
-            "caller": caller,
-            "server_name": server_name,
-            "tool": tool,
-            "allowed": allowed,
-            "status": status,
-        }
-        if detail:
-            entry["detail"] = detail[:300]
-        line = json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
-        with self._lock:
-            try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.chmod(self.path.parent, 0o700)
-                except OSError:
-                    pass
-                fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-                try:
-                    os.write(fd, line.encode("utf-8"))
-                finally:
-                    os.close(fd)
-            except OSError as exc:
-                log.warning("impossible d'écrire le journal d'audit %s : %s", self.path, exc)
 
 
 # =========================================================================
@@ -243,158 +203,7 @@ class EchoFilter:
 
 
 # =========================================================================
-# Filtrage et audit des serveurs MCP exportés (E8d + E9)
-# =========================================================================
-class AuditFilteredHandler:
-    """Enveloppe un handler de serveur MCP exporté : liste blanche, lecture seule, audit."""
-
-    def __init__(
-        self,
-        spec: ExportedServer,
-        caller: str,
-        inner_factory: Callable[[Callable[[dict], None]], SessionHandler],
-        send: Callable[[dict], None],
-        audit: AuditLogger,
-    ) -> None:
-        self._spec = spec
-        self._caller = caller
-        self._send = send
-        self._audit = audit
-        self._lock = threading.Lock()
-        self._allowed_set: set[str] | None = (
-            set(spec.allowed_tools) if spec.allowed_tools is not None else None
-        )
-        # Outils identifiés comme read-only lors de tools/list
-        self._readonly_tools: set[str] = set()
-        self._known_tools: set[str] = set()
-        self._catalog_loaded = threading.Event()
-        self._pending_list_ids: set[Any] = set()
-        self._pending_call_info: dict[Any, str] = {}
-        self._probe_id = f"__hub_audit_probe_{secrets.token_hex(8)}__"
-        self._inner = inner_factory(self._on_inner_response)
-
-    def _ensure_catalog(self) -> None:
-        if self._spec.allow_write or self._catalog_loaded.is_set():
-            return
-        self._inner.on_message({"jsonrpc": "2.0", "id": self._probe_id, "method": "tools/list", "params": {}})
-        self._catalog_loaded.wait(timeout=5.0)
-
-    def _is_tool_permitted(self, name: str, tool_desc: dict[str, Any] | None = None) -> bool:
-        if self._allowed_set is not None and name not in self._allowed_set:
-            return False
-        if self._spec.allow_write:
-            return True
-        if tool_desc is not None:
-            ann = tool_desc.get("annotations") or {}
-            return bool(ann.get("readOnlyHint"))
-        # Fail-closed : sans allow_write, seul un outil explicitement readOnlyHint=True est autorisé.
-        return name in self._readonly_tools
-
-    def on_message(self, message: dict) -> None:
-        method = message.get("method")
-        req_id = message.get("id")
-        if method == "tools/list" and req_id is not None:
-            with self._lock:
-                self._pending_list_ids.add(req_id)
-            self._inner.on_message(message)
-            return
-
-        if method == "tools/call":
-            params = message.get("params") or {}
-            tool_name = str(params.get("name", ""))
-            self._ensure_catalog()
-            if not self._is_tool_permitted(tool_name):
-                self._audit.record(
-                    caller=self._caller,
-                    server_name=self._spec.server_name,
-                    tool=tool_name,
-                    allowed=False,
-                    status="denied",
-                    detail="outil hors liste blanche ou écriture désactivée",
-                )
-                if req_id is not None:
-                    self._send(
-                        error_response(
-                            req_id,
-                            ACCESS_DENIED,
-                            f"outil non autorisé sur {self._spec.server_name} : {tool_name!r}",
-                        )
-                    )
-                return
-            if req_id is not None:
-                with self._lock:
-                    self._pending_call_info[req_id] = tool_name
-            self._inner.on_message(message)
-            return
-
-        self._inner.on_message(message)
-
-    def _index_tools(self, tools: list[Any]) -> list[dict[str, Any]]:
-        filtered = []
-        for t in tools:
-            if not isinstance(t, dict) or not isinstance(t.get("name"), str):
-                continue
-            tname = t["name"]
-            self._known_tools.add(tname)
-            if (t.get("annotations") or {}).get("readOnlyHint"):
-                self._readonly_tools.add(tname)
-            if self._is_tool_permitted(tname, t):
-                filtered.append(t)
-        self._catalog_loaded.set()
-        return filtered
-
-    def _on_inner_response(self, message: dict) -> None:
-        req_id = message.get("id")
-        if req_id == self._probe_id:
-            if isinstance(message.get("result"), dict) and isinstance(message["result"].get("tools"), list):
-                self._index_tools(message["result"]["tools"])
-            else:
-                self._catalog_loaded.set()
-            return
-        is_list = False
-        called_tool: str | None = None
-        with self._lock:
-            if req_id in self._pending_list_ids:
-                self._pending_list_ids.discard(req_id)
-                is_list = True
-            elif req_id in self._pending_call_info:
-                called_tool = self._pending_call_info.pop(req_id)
-
-        if is_list and isinstance(message.get("result"), dict):
-            tools = message["result"].get("tools")
-            if isinstance(tools, list):
-                filtered = self._index_tools(tools)
-                message = {
-                    **message,
-                    "result": {**message["result"], "tools": filtered},
-                }
-        elif called_tool is not None:
-            if "error" in message:
-                status = "rpc_error"
-                detail = str((message.get("error") or {}).get("message", ""))
-            elif isinstance(message.get("result"), dict) and message["result"].get("isError"):
-                status = "tool_error"
-                detail = ""
-            else:
-                status = "ok"
-                detail = ""
-            self._audit.record(
-                caller=self._caller,
-                server_name=self._spec.server_name,
-                tool=called_tool,
-                allowed=True,
-                status=status,
-                detail=detail,
-            )
-
-        self._send(message)
-
-    def close(self) -> None:
-        self._inner.close()
-
-
-# =========================================================================
-# Pool partagé de sessions client MCP over MQTT (Complément 1)
+# Pool partagé de sessions client MCP over MQTT (Complément 1 + M3 + E8e)
 # =========================================================================
 @dataclass
 class _InflightCall:
@@ -413,7 +222,11 @@ class _SharedRemoteSession:
         self.closed = False
         self.server_info: dict[str, Any] = {}
         self.init_lock = threading.Lock()
+        self.auth_lock = threading.Lock()
+        self.e8e_lease: E8eClientLease | None = None
         self.inflight: dict[int, _InflightCall] = {}
+        # net_progress_token -> (session_id, local_progress_token)
+        self.progress_routes: dict[str, tuple[str, Any]] = {}
 
 
 class SharedMcpClientPool:
@@ -421,19 +234,21 @@ class SharedMcpClientPool:
     sur la connexion MQTT unique du hub :
     - initialize envoyé une seule fois par serveur distant ;
     - remappage des id JSON-RPC (session_id, local_req_id) <-> net_id unique ;
-    - routage des réponses vers la bonne session locale ;
+    - routage des réponses et des notifications MCP (M3 : progressToken + */list_changed) ;
+    - négociation E8e cert-challenge + preuve _meta.auth par requête côté client ;
     - propagation de notifications/cancelled et nettoyage à la fermeture de session.
     """
 
     def __init__(
         self,
         hub_client_id: str,
-        publish_fn: Callable[[str, bytes, int, bool, list[tuple[str, str]]], None],
+        publish_fn: Callable[[str, bytes, int, bool, list[tuple[str, str]]], Any],
         subscribe_fn: Callable[[list[tuple[str, bool]]], None],
         unsubscribe_fn: Callable[[list[str]], None],
         is_mqtt5_fn: Callable[[], bool],
         echo_filter: EchoFilter,
         timeout: float = 30.0,
+        client_auth: E8eClientAuth | None = None,
     ) -> None:
         self.hub_client_id = hub_client_id
         self._publish_fn = publish_fn
@@ -442,12 +257,25 @@ class SharedMcpClientPool:
         self._is_mqtt5 = is_mqtt5_fn
         self._echo = echo_filter
         self._timeout = timeout
+        self._client_auth = client_auth
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self._sessions: dict[tuple[str, str], _SharedRemoteSession] = {}
         self._init_locks: dict[tuple[str, str], threading.Lock] = {}
         self._by_rpc: dict[str, _SharedRemoteSession] = {}
+        self._by_capability: dict[str, _SharedRemoteSession] = {}
         self._by_presence: dict[str, list[_SharedRemoteSession]] = {}
+        self._notif_sinks: dict[str, Callable[[dict[str, Any]], None]] = {}
+
+    def register_notification_sink(
+        self, session_id: str, callback: Callable[[dict[str, Any]], None]
+    ) -> None:
+        with self._lock:
+            self._notif_sinks[session_id] = callback
+
+    def unregister_notification_sink(self, session_id: str) -> None:
+        with self._lock:
+            self._notif_sinks.pop(session_id, None)
 
     def _pub_props(self) -> list[tuple[str, str]]:
         return [
@@ -471,6 +299,8 @@ class SharedMcpClientPool:
             sess = _SharedRemoteSession(server_id, server_name, rpc)
             self._sessions[key] = sess
             self._by_rpc[rpc] = sess
+            ctopic = server_capability_topic(server_id, server_name)
+            self._by_capability[ctopic] = sess
             ptopic = mcp_presence_topic(server_id, server_name)
             self._by_presence.setdefault(ptopic, []).append(sess)
             return sess
@@ -501,11 +331,50 @@ class SharedMcpClientPool:
                 params=init_params,
                 timeout=timeout or self._timeout,
                 topic=control_topic(server_id, server_name),
+                attach_proof=False,
             )
             sess.server_info = result or {}
             sess.initialized = True
             self._send_json(sess.rpc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
             return sess
+
+    def _negotiate_e8e(
+        self,
+        sess: _SharedRemoteSession,
+        *,
+        auth_mode: str,
+        hub_id: str,
+        timeout: float,
+    ) -> bool:
+        if self._client_auth is None:
+            return False
+        with sess.auth_lock:
+            if sess.e8e_lease is not None and not sess.e8e_lease.is_expired():
+                return True
+            if auth_mode in ("cert-challenge", "human-approval") and self._client_auth.can_cert_challenge:
+                sess.e8e_lease = self._client_auth.negotiate_cert_challenge(
+                    hub_id=hub_id,
+                    server_name=sess.server_name,
+                    rpc_call=lambda m, p: self._do_request(
+                        sess,
+                        session_id="__hub_auth__",
+                        local_req_id=m,
+                        method=m,
+                        params=p,
+                        timeout=timeout,
+                        topic=sess.rpc,
+                        attach_proof=False,
+                    ),
+                )
+                return True
+            if auth_mode == "token" and self._client_auth.can_token:
+                sess.e8e_lease = self._client_auth.make_token_lease(
+                    hub_id=hub_id,
+                    server_name=sess.server_name,
+                    client_id=self.hub_client_id,
+                )
+                return True
+            return False
 
     def request(
         self,
@@ -518,16 +387,43 @@ class SharedMcpClientPool:
         params: dict[str, Any] | None = None,
         timeout: float | None = None,
     ) -> Any:
-        sess = self.ensure_initialized(server_id, server_name, timeout=timeout)
-        return self._do_request(
-            sess,
-            session_id=session_id,
-            local_req_id=local_req_id,
-            method=method,
-            params=params or {},
-            timeout=timeout or self._timeout,
-            topic=sess.rpc,
-        )
+        eff_timeout = timeout or self._timeout
+        sess = self.ensure_initialized(server_id, server_name, timeout=eff_timeout)
+        try:
+            return self._do_request(
+                sess,
+                session_id=session_id,
+                local_req_id=local_req_id,
+                method=method,
+                params=params or {},
+                timeout=eff_timeout,
+                topic=sess.rpc,
+                attach_proof=True,
+            )
+        except McpMqttError as exc:
+            if (
+                exc.code == ACCESS_DENIED
+                and isinstance(exc.data, dict)
+                and exc.data.get("auth_required")
+            ):
+                # Invalider un éventuel bail expiré avant renégociation
+                with sess.auth_lock:
+                    if exc.data.get("reason") == "lease_expired":
+                        sess.e8e_lease = None
+                auth_mode = str(exc.data.get("auth_mode") or "")
+                hub_id = str(exc.data.get("hub_id") or server_id)
+                if self._negotiate_e8e(sess, auth_mode=auth_mode, hub_id=hub_id, timeout=eff_timeout):
+                    return self._do_request(
+                        sess,
+                        session_id=session_id,
+                        local_req_id=local_req_id,
+                        method=method,
+                        params=params or {},
+                        timeout=eff_timeout,
+                        topic=sess.rpc,
+                        attach_proof=True,
+                    )
+            raise
 
     def _do_request(
         self,
@@ -539,16 +435,39 @@ class SharedMcpClientPool:
         params: dict[str, Any],
         timeout: float,
         topic: str,
+        attach_proof: bool = True,
     ) -> Any:
         if sess.closed:
             raise McpMqttError("session MCP fermée")
         net_id = next(self._ids)
         call = _InflightCall(session_id=session_id, local_req_id=local_req_id, event=threading.Event())
+
+        # M3 : remappage du progressToken vers un jeton réseau unique
+        out_params = dict(params)
+        net_progress_token: str | None = None
+        raw_meta = out_params.get("_meta")
+        if isinstance(raw_meta, dict) and "progressToken" in raw_meta:
+            local_token = raw_meta["progressToken"]
+            net_progress_token = f"pt_{net_id}_{secrets.token_hex(4)}"
+            out_params["_meta"] = {**raw_meta, "progressToken": net_progress_token}
+
+        # E8e : ajout de la preuve cryptographique par requête avec net_id exact
+        if attach_proof and sess.e8e_lease is not None:
+            out_params = E8eClientAuth.attach_request_proof(
+                sess.e8e_lease,
+                req_id=net_id,
+                method=method,
+                params=out_params,
+            )
+
         with self._lock:
             if sess.closed:
                 raise McpMqttError("session MCP fermée")
             sess.inflight[net_id] = call
-        self._send_json(topic, {"jsonrpc": "2.0", "id": net_id, "method": method, "params": params})
+            if net_progress_token is not None:
+                sess.progress_routes[net_progress_token] = (session_id, raw_meta["progressToken"])  # type: ignore[index]
+
+        self._send_json(topic, {"jsonrpc": "2.0", "id": net_id, "method": method, "params": out_params})
         try:
             if not call.event.wait(timeout):
                 self._send_json(
@@ -559,10 +478,16 @@ class SharedMcpClientPool:
         finally:
             with self._lock:
                 sess.inflight.pop(net_id, None)
+                if net_progress_token is not None:
+                    sess.progress_routes.pop(net_progress_token, None)
         response = call.box[0]
         if "error" in response:
             err = response["error"]
-            raise McpMqttError(f"erreur {err.get('code')} : {err.get('message')}")
+            raise McpMqttError(
+                f"erreur {err.get('code')} : {err.get('message')}",
+                code=err.get("code"),
+                data=err.get("data"),
+            )
         return response.get("result")
 
     def cancel_request(self, session_id: str, local_req_id: Any) -> int:
@@ -589,6 +514,9 @@ class SharedMcpClientPool:
         to_cancel: list[tuple[_SharedRemoteSession, int, _InflightCall]] = []
         with self._lock:
             for sess in self._sessions.values():
+                for tok, (sid, _) in list(sess.progress_routes.items()):
+                    if sid == session_id:
+                        sess.progress_routes.pop(tok, None)
                 for net_id, call in list(sess.inflight.items()):
                     if call.session_id == session_id:
                         sess.inflight.pop(net_id, None)
@@ -603,16 +531,56 @@ class SharedMcpClientPool:
             call.event.set()
         return len(to_cancel)
 
+    def _route_notification(self, sess: _SharedRemoteSession, message: dict[str, Any]) -> None:
+        """M3 : route notifications/progress (remappage progressToken) et diffuse */list_changed."""
+        method = str(message.get("method") or "")
+        params = message.get("params")
+        if method == "notifications/progress" and isinstance(params, dict):
+            net_token = params.get("progressToken")
+            if not isinstance(net_token, str):
+                return
+            with self._lock:
+                route = sess.progress_routes.get(net_token)
+                sink = self._notif_sinks.get(route[0]) if route is not None else None
+            if route is not None and sink is not None:
+                _sid, local_token = route
+                rewritten = {
+                    **message,
+                    "params": {**params, "progressToken": local_token},
+                }
+                try:
+                    sink(rewritten)
+                except Exception:  # noqa: BLE001
+                    log.debug("échec d'envoi notifications/progress vers %s", _sid)
+            return
+
+        if method.endswith("/list_changed") or method == "notifications/message":
+            with self._lock:
+                sinks = list(self._notif_sinks.values())
+            for sink in sinks:
+                try:
+                    sink(dict(message))
+                except Exception:  # noqa: BLE001
+                    log.debug("échec diffusion notification %s", method)
+
     def handle_mqtt_message(self, topic: str, payload: bytes) -> bool:
         """Traite un message entrant destiné au pool client. Retourne True s'il a été consommé."""
         with self._lock:
             pres_sessions = list(self._by_presence.get(topic, ()))
+            cap_sess = self._by_capability.get(topic)
             rpc_sess = self._by_rpc.get(topic)
 
         if pres_sessions and not payload:
             for s in pres_sessions:
                 self._close_session(s, "serveur déconnecté")
             return False  # laisser aussi Directory mettre à jour sa table
+
+        if cap_sess is not None:
+            if payload and len(payload) <= MAX_MESSAGE_BYTES:
+                msg_cap = decode_payload(payload)
+                if isinstance(msg_cap, dict) and "method" in msg_cap and "id" not in msg_cap:
+                    self._route_notification(cap_sess, msg_cap)
+            return True
 
         if rpc_sess is None:
             return False
@@ -625,6 +593,9 @@ class SharedMcpClientPool:
             return True
         if message.get("method") == "notifications/disconnected":
             self._close_session(rpc_sess, "serveur déconnecté")
+            return True
+        if "method" in message and "id" not in message:
+            self._route_notification(rpc_sess, message)
             return True
         if "method" in message and "id" in message:
             if message["method"] == "ping":
@@ -652,11 +623,15 @@ class SharedMcpClientPool:
             sess.closed = True
             self._sessions.pop((sess.server_id, sess.server_name), None)
             self._by_rpc.pop(sess.rpc, None)
+            ctopic = server_capability_topic(sess.server_id, sess.server_name)
+            if self._by_capability.get(ctopic) is sess:
+                self._by_capability.pop(ctopic, None)
             ptopic = mcp_presence_topic(sess.server_id, sess.server_name)
             if ptopic in self._by_presence:
                 self._by_presence[ptopic] = [s for s in self._by_presence[ptopic] if s is not sess]
                 if not self._by_presence[ptopic]:
                     self._by_presence.pop(ptopic, None)
+            sess.progress_routes.clear()
             pending = list(sess.inflight.values())
             sess.inflight.clear()
         for call in pending:
@@ -761,13 +736,13 @@ class HubMcpServerMux:
         *,
         retain: bool = False,
         expiry: int | None = None,
-    ) -> None:
+    ) -> Any:
         raw = payload if isinstance(payload, bytes) else dumps(payload)
         if len(raw) > MAX_MESSAGE_BYTES and isinstance(payload, dict) and "id" in payload:
             raw = dumps(error_response(payload["id"], INTERNAL_ERROR, "réponse trop volumineuse"))
         if not self._is_mqtt5() and not retain:
             self._echo.note_sent(topic, raw)
-        self._publish_fn(topic, raw, 1, retain, self._pub_props(), expiry)
+        return self._publish_fn(topic, raw, 1, retain, self._pub_props(), expiry)
 
     def publish_all_presences(self, subscribe_controls: bool = True) -> None:
         with self._lock:
@@ -967,7 +942,8 @@ class HubMcpServerMux:
             self._send_json(rpc_topic(cid, self.hub_id, sname), DISCONNECTED)
             self._close_session(sname, cid)
 
-    def close_all(self, clear_presences: bool = True) -> None:
+    def close_all(self, clear_presences: bool = True) -> list[Any]:
+        infos: list[Any] = []
         with self._lock:
             keys = list(self._sessions.keys())
             servers = list(self._servers.values())
@@ -978,7 +954,12 @@ class HubMcpServerMux:
         if clear_presences:
             for srv in servers:
                 if srv.is_primary or self._is_mqtt5():
-                    self._send_json(mcp_presence_topic(self.hub_id, srv.server_name), b"", retain=True)
+                    info = self._send_json(
+                        mcp_presence_topic(self.hub_id, srv.server_name), b"", retain=True
+                    )
+                    if info is not None:
+                        infos.append(info)
+        return infos
 
 
 # =========================================================================
@@ -1140,21 +1121,17 @@ class MachineHub:
         self,
         config: BusConfig,
         exported_servers: list[ExportedServer] | None = None,
-        audit_logger: AuditLogger | None = None,
-        *,
-        allow_experimental_export: bool = False,
+        audit_logger: AuditSink | None = None,
     ) -> None:
-        if exported_servers and not allow_experimental_export:
-            raise ConfigError(
-                "export de serveurs MCP prévu dans une phase ultérieure "
-                "(désactivé par défaut ; voir docs/architecture-export-mcp.md)"
-            )
+        validated_exported = list(exported_servers or [])
+        for spec in validated_exported:
+            validate_exported_server(spec)
         self.config = config
         self.host = config.me.host
         self.hub_id = config.hub_id
         self.hub_server_name = f"agents/{self.host}/hub"
-        self.audit = audit_logger or AuditLogger(config.audit_log)
-        self._exported_specs = list(exported_servers or [])
+        self.audit = audit_logger or AuditSink(config.audit_log)
+        self._exported_specs = validated_exported
         self._protocol = mqtt.MQTTv311 if config.mqtt_protocol == "3.1.1" else mqtt.MQTTv5
         self._ever_connected = False
         self._fell_back_311 = False
@@ -1174,6 +1151,10 @@ class MachineHub:
         self._client = self._build_client(self._protocol)
         self.directory = Directory(self, config.clients_topic)
 
+        self._client_auth = E8eClientAuth(
+            cert_file=config.cert_file,
+            key_file=config.key_file,
+        )
         self.mcp_pool = SharedMcpClientPool(
             hub_client_id=self.hub_id,
             publish_fn=self._raw_publish,
@@ -1181,6 +1162,7 @@ class MachineHub:
             unsubscribe_fn=self._unsubscribe_many,
             is_mqtt5_fn=self.is_mqtt5,
             echo_filter=self._echo,
+            client_auth=self._client_auth,
         )
         self.server_mux = HubMcpServerMux(
             hub_id=self.hub_id,
@@ -1190,6 +1172,7 @@ class MachineHub:
             is_mqtt5_fn=self.is_mqtt5,
             echo_filter=self._echo,
         )
+        self._exported_auth_providers: dict[str, AuthProvider] = {}
         self._register_hub_servers()
 
     def is_mqtt5(self) -> bool:
@@ -1219,11 +1202,26 @@ class MachineHub:
             is_primary=True,
         )
         for spec in self._exported_specs:
+            # A5 : un AuthProvider dédié et isolé par serveur exporté
+            auth_provider = AuthProvider(
+                hub_id=self.hub_id,
+                server_name=spec.server_name,
+                config=spec.auth,
+                sensitive=spec.sensitive,
+                audit_cb=self.audit.record,
+            )
+            self._exported_auth_providers[spec.server_name] = auth_provider
             self.server_mux.register_server(
                 spec.server_name,
                 spec.description or f"Serveur MCP exporté {spec.name} ({self.host})",
-                self._make_exported_factory(spec),
-                meta={"hub": self.host, "exported": spec.name, "allow_write": spec.allow_write},
+                self._make_exported_factory(spec, auth_provider),
+                meta={
+                    "hub": self.host,
+                    "exported": spec.name,
+                    "allow_write": spec.allow_write,
+                    "sensitive": spec.sensitive,
+                    "auth_mode": spec.auth.mode,
+                },
                 max_sessions=spec.max_sessions,
                 is_primary=False,
             )
@@ -1287,14 +1285,18 @@ class MachineHub:
         )
         return DispatcherHandler(dispatcher, send)
 
-    def _make_exported_factory(self, spec: ExportedServer) -> HandlerFactory:
+    def _make_exported_factory(
+        self, spec: ExportedServer, auth_provider: AuthProvider | None = None
+    ) -> HandlerFactory:
         def factory(caller: str, send: Callable[[dict], None]) -> SessionHandler:
-            return AuditFilteredHandler(
+            return ExportFilter(
                 spec=spec,
                 caller=caller,
                 inner_factory=lambda inner_send: SubprocessHandler(spec, caller, inner_send),
                 send=send,
                 audit=self.audit,
+                hub_id=self.hub_id,
+                auth_provider=auth_provider,
             )
 
         return factory
@@ -1346,10 +1348,20 @@ class MachineHub:
             self.mcp_pool.close_all(notify_broker=True)
             with self._lock:
                 locals_copy = list(self._local_agents.values())
+            purge_infos: list[Any] = []
             for st in locals_copy:
-                self._raw_publish(presence_topic(self.config.prefix, st.me), b"", 1, True, [])
-            self.server_mux.close_all(clear_presences=True)
-            time.sleep(0.2)
+                info = self._raw_publish(presence_topic(self.config.prefix, st.me), b"", 1, True, [])
+                if info is not None:
+                    purge_infos.append(info)
+            purge_infos.extend(self.server_mux.close_all(clear_presences=True))
+            # A1 : attendre la confirmation de publication des purges retenues avant disconnect
+            for info in purge_infos:
+                wait_fn = getattr(info, "wait_for_publish", None)
+                if callable(wait_fn):
+                    try:
+                        wait_fn(timeout=2.0)
+                    except Exception:  # noqa: BLE001
+                        pass
         else:
             self.mcp_pool.close_all(notify_broker=False)
             self.server_mux.close_all(clear_presences=False)
@@ -1376,8 +1388,8 @@ class MachineHub:
         qos: int,
         retain: bool,
         user_props: list[tuple[str, str]],
-    ) -> None:
-        self._raw_publish_with_expiry(topic, payload, qos, retain, user_props, None)
+    ) -> Any:
+        return self._raw_publish_with_expiry(topic, payload, qos, retain, user_props, None)
 
     def _raw_publish_with_expiry(
         self,
@@ -1387,15 +1399,14 @@ class MachineHub:
         retain: bool,
         user_props: list[tuple[str, str]],
         expiry: int | None,
-    ) -> None:
+    ) -> Any:
         if self.is_mqtt5():
             fields: dict[str, Any] = {}
             if expiry is not None:
                 fields["MessageExpiryInterval"] = expiry
             props = make_properties(PacketTypes.PUBLISH, user_props, **fields) if (user_props or fields) else None
-            self._client.publish(topic, payload, qos=qos, retain=retain, properties=props)
-        else:
-            self._client.publish(topic, payload, qos=qos, retain=retain)
+            return self._client.publish(topic, payload, qos=qos, retain=retain, properties=props)
+        return self._client.publish(topic, payload, qos=qos, retain=retain)
 
     def _subscribe_many(self, items: list[tuple[str, bool]]) -> None:
         to_sub: list[tuple[str, bool]] = []

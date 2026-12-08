@@ -403,13 +403,37 @@ def test_serve_via_hub_fails_cleanly_without_hub_never_opens_broker(tmp_path: Pa
         serve_via_hub(io.StringIO(""), io.StringIO(), socket_path=missing, autostart=False)
 
 
-def test_export_disabled_by_default_raises_clear_message(tmp_path: Path):
+def test_export_strict_validation_rejects_incomplete_spec(tmp_path: Path):
     from mqtt_agent_bus.config import ConfigError
 
     cfg = load_config({"MQTT_HOST": "broker.test", "AGENT_HOST": "etituxedo"})
-    spec = ExportedServer(name="git-ro", server_name="agy-cli/git-ro", command="true")
-    with pytest.raises(ConfigError, match="phase ultérieure"):
-        MachineHub(cfg, exported_servers=[spec])
+    # M1 : allowed_tools vide refusé au démarrage du hub
+    spec_empty = ExportedServer(name="git-ro", server_name="tools/etituxedo/git-ro", command="true")
+    with pytest.raises(ConfigError, match="allowed_tools"):
+        MachineHub(cfg, exported_servers=[spec_empty])
+
+    # sensitive=True avec auth.mode='none' refusé
+    spec_sensitive = ExportedServer(
+        name="docker",
+        server_name="tools/etituxedo/docker",
+        command="true",
+        allowed_tools=("docker_info",),
+        allow_write=False,
+        sensitive=True,
+    )
+    with pytest.raises(ConfigError, match="sensitive"):
+        MachineHub(cfg, exported_servers=[spec_sensitive])
+
+    # Spécification non sensible valide acceptée sans verrou expérimental
+    spec_ok = ExportedServer(
+        name="git-ro",
+        server_name="tools/etituxedo/git-ro",
+        command="true",
+        allowed_tools=("git_log",),
+        allow_write=False,
+    )
+    hub = MachineHub(cfg, exported_servers=[spec_ok])
+    assert hub.status()["exported_servers"] == ["tools/etituxedo/git-ro"]
 
 
 def test_ipc_bounded_readline_drains_oversized_frame_without_oom(tmp_path: Path, monkeypatch):

@@ -1,22 +1,27 @@
-"""Passerelle MCP over MQTT : publie des serveurs MCP stdio locaux sur le broker.
+"""Passerelle MCP over MQTT : publie des serveurs MCP locaux sur le broker.
 
 C'est le rôle du plugin Erlang emqx-mcp-gateway (« stdio_servers »), déplacé sur
 chaque machine : il fonctionne avec n'importe quel EMQX (dont 6.x sur HAOS) et
 les serveurs tournent là où se trouvent leurs dépendances.
 
-Fichier de configuration (JSON, par défaut ~/.config/mqtt-agent-bus/gateway.json) :
+Fichier de configuration (JSON 0600, par défaut ~/.config/mqtt-agent-bus/gateway.json) :
 
-    {"servers": [
-      {"name": "desktop-lan",
-       "server_name": "tools/etituxedo/desktop-lan",
-       "description": "Diagnostic LAN",
-       "command": "python3", "args": ["/chemin/server.py"],
-       "env": {"CLE": "valeur"}, "cwd": "/chemin", "max_sessions": 4,
-       "enabled": true}
-    ]}
-
-Chaque client MCP over MQTT obtient son propre sous-processus (un serveur stdio
-ne sert qu'une session), arrêté quand le client se déconnecte.
+    {
+      "audit": {"path": "~/.local/state/mqtt-agent-bus/audit.jsonl", "max_bytes": 10485760, "backup_count": 5},
+      "servers": [
+        {
+          "name": "git-ro",
+          "server_name": "tools/agy-cli/git-ro",
+          "description": "Lecture seule",
+          "command": "python3", "args": ["/chemin/server.py"],
+          "allow_write": false,
+          "allowed_tools": ["git_log", "git_read_file"],
+          "sensitive": true,
+          "auth": {"mode": "cert-challenge", "ca_file": "~/.config/mqtt-agent-bus/ca.crt", "allowed_clients": ["hub-z640"]},
+          "enabled": true
+        }
+      ]
+    }
 """
 
 from __future__ import annotations
@@ -29,9 +34,18 @@ import subprocess
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
+from .auth import AuthConfig, AuthProvider, validate_auth_config, validate_secret_file_0600
 from .config import BusConfig, ConfigError
+from .export_security import (
+    DEFAULT_ALLOWED_METHODS,
+    DEFAULT_AUDIT_BACKUP_COUNT,
+    DEFAULT_AUDIT_LOG,
+    DEFAULT_AUDIT_MAX_BYTES,
+    AuditSink,
+    ExportFilter,
+)
 from .mcp_mqtt import McpMqttServerHost
 
 log = logging.getLogger(__name__)
@@ -49,6 +63,13 @@ def child_environment(extra: dict[str, str]) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
+class AuditConfig:
+    path: str = str(DEFAULT_AUDIT_LOG)
+    max_bytes: int = DEFAULT_AUDIT_MAX_BYTES
+    backup_count: int = DEFAULT_AUDIT_BACKUP_COUNT
+
+
+@dataclass(frozen=True)
 class ExportedServer:
     name: str
     server_name: str
@@ -58,46 +79,147 @@ class ExportedServer:
     env: dict[str, str] = field(default_factory=dict)
     cwd: str | None = None
     max_sessions: int = 4
-    allowed_tools: tuple[str, ...] | None = None
+    allowed_tools: tuple[str, ...] = ()
     allow_write: bool = False
+    allowed_methods: tuple[str, ...] = DEFAULT_ALLOWED_METHODS
+    sensitive: bool = False
+    auth: AuthConfig = field(default_factory=AuthConfig)
 
 
-def load_gateway_config(path: Path) -> list[ExportedServer]:
+@dataclass(frozen=True)
+class GatewayConfig:
+    servers: list[ExportedServer]
+    audit: AuditConfig = field(default_factory=AuditConfig)
+
+
+def validate_exported_server(spec: ExportedServer) -> None:
+    """Valide strictement un serveur exporté (M1, H1, E8e, sensitive)."""
+    if not spec.name or not isinstance(spec.name, str):
+        raise ConfigError("serveur exporté : 'name' non vide requis")
+    if not spec.server_name or set(spec.server_name) & {"+", "#"}:
+        raise ConfigError(f"{spec.name} : server_name invalide ({spec.server_name!r})")
+    if not isinstance(spec.allow_write, bool):
+        raise ConfigError(f"{spec.name} : allow_write doit être un booléen")
+    if not spec.allowed_tools or not all(isinstance(t, str) and t.strip() for t in spec.allowed_tools):
+        raise ConfigError(
+            f"{spec.name} : allowed_tools obligatoire et non vide (règle M1, refus par défaut)"
+        )
+    if not spec.allowed_methods or not all(isinstance(m, str) and m.strip() for m in spec.allowed_methods):
+        raise ConfigError(f"{spec.name} : allowed_methods doit être une liste non vide")
+    if spec.max_sessions < 1 or spec.max_sessions > 128:
+        raise ConfigError(f"{spec.name} : max_sessions hors bornes [1, 128]")
+    validate_auth_config(spec.auth, sensitive=spec.sensitive, server_label=spec.name)
+
+
+def _parse_auth_config(raw_auth: Any, *, server_label: str) -> AuthConfig:
+    if raw_auth is None:
+        return AuthConfig()
+    if not isinstance(raw_auth, dict):
+        raise ConfigError(f"{server_label} : champ 'auth' doit être un objet JSON")
+    raw_clients = raw_auth.get("allowed_clients", [])
+    if not isinstance(raw_clients, list):
+        raise ConfigError(f"{server_label} : auth.allowed_clients doit être une liste")
+    try:
+        return AuthConfig(
+            mode=str(raw_auth.get("mode", "none")),
+            ca_file=str(raw_auth["ca_file"]) if raw_auth.get("ca_file") else None,
+            allowed_clients=tuple(str(c) for c in raw_clients if str(c).strip()),
+            lease_ttl_s=int(raw_auth.get("lease_ttl_s", 900)),
+            challenge_ttl_s=int(raw_auth.get("challenge_ttl_s", 30)),
+            max_pending_per_client=int(raw_auth.get("max_pending_per_client", 5)),
+            per_request_proof=str(raw_auth.get("per_request_proof", "ecdh-hmac")),
+            approval_timeout_s=int(raw_auth.get("approval_timeout_s", 60)),
+            token_file=str(raw_auth["token_file"]) if raw_auth.get("token_file") else None,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{server_label} : bloc auth invalide ({exc})") from exc
+
+
+def _parse_audit_config(raw_audit: Any) -> AuditConfig:
+    if raw_audit is None:
+        return AuditConfig()
+    if not isinstance(raw_audit, dict):
+        raise ConfigError("gateway.json : champ 'audit' doit être un objet JSON")
+    try:
+        return AuditConfig(
+            path=str(raw_audit.get("path", DEFAULT_AUDIT_LOG)),
+            max_bytes=int(raw_audit.get("max_bytes", DEFAULT_AUDIT_MAX_BYTES)),
+            backup_count=int(raw_audit.get("backup_count", DEFAULT_AUDIT_BACKUP_COUNT)),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"gateway.json : bloc audit invalide ({exc})") from exc
+
+
+def load_gateway_file(path: Path, *, check_permissions: bool = True) -> GatewayConfig:
+    """Charge et valide strictement gateway.json (mode 0600, M1, allow_write explicite, E8e)."""
+    if check_permissions:
+        validate_secret_file_0600(path, "configuration de passerelle")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ConfigError(f"configuration de passerelle introuvable : {path}") from exc
     except ValueError as exc:
         raise ConfigError(f"{path} : JSON invalide ({exc})") from exc
-    servers = raw.get("servers") if isinstance(raw, dict) else None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path} : objet JSON attendu")
+    servers = raw.get("servers")
     if not isinstance(servers, list):
         raise ConfigError(f"{path} : clé 'servers' (liste) attendue")
-    result = []
+
+    audit_cfg = _parse_audit_config(raw.get("audit"))
+    result: list[ExportedServer] = []
     for index, item in enumerate(servers):
-        if not isinstance(item, dict) or not item.get("enabled", True):
+        if not isinstance(item, dict):
+            raise ConfigError(f"{path} : serveur n°{index} doit être un objet JSON")
+        if not item.get("enabled", True):
             continue
-        try:
-            raw_allowed = item.get("allowed_tools")
-            allowed_tools = (
-                tuple(str(t) for t in raw_allowed) if raw_allowed is not None else None
+        label = str(item.get("name") or f"serveur n°{index}")
+        if "allow_write" not in item or not isinstance(item.get("allow_write"), bool):
+            raise ConfigError(
+                f"{path} : {label} : champ booléen 'allow_write' explicite obligatoire"
             )
-            result.append(
-                ExportedServer(
-                    name=str(item["name"]),
-                    server_name=str(item["server_name"]),
-                    command=str(item["command"]),
-                    args=tuple(str(a) for a in item.get("args", [])),
-                    description=str(item.get("description", "")),
-                    env={str(k): str(v) for k, v in item.get("env", {}).items()},
-                    cwd=item.get("cwd"),
-                    max_sessions=int(item.get("max_sessions", 4)),
-                    allowed_tools=allowed_tools,
-                    allow_write=bool(item.get("allow_write", False)),
-                )
+        raw_allowed = item.get("allowed_tools")
+        if not isinstance(raw_allowed, list) or not raw_allowed:
+            raise ConfigError(
+                f"{path} : {label} : 'allowed_tools' (liste non vide) obligatoire (M1)"
+            )
+        raw_methods = item.get("allowed_methods")
+        if raw_methods is not None and not isinstance(raw_methods, list):
+            raise ConfigError(f"{path} : {label} : 'allowed_methods' doit être une liste")
+        sensitive = item.get("sensitive", False)
+        if not isinstance(sensitive, bool):
+            raise ConfigError(f"{path} : {label} : 'sensitive' doit être un booléen")
+
+        try:
+            auth_cfg = _parse_auth_config(item.get("auth"), server_label=label)
+            spec = ExportedServer(
+                name=str(item["name"]),
+                server_name=str(item["server_name"]),
+                command=str(item["command"]),
+                args=tuple(str(a) for a in item.get("args", [])),
+                description=str(item.get("description", "")),
+                env={str(k): str(v) for k, v in item.get("env", {}).items()},
+                cwd=item.get("cwd"),
+                max_sessions=int(item.get("max_sessions", 4)),
+                allowed_tools=tuple(str(t) for t in raw_allowed),
+                allow_write=bool(item["allow_write"]),
+                allowed_methods=(
+                    tuple(str(m) for m in raw_methods)
+                    if raw_methods is not None
+                    else DEFAULT_ALLOWED_METHODS
+                ),
+                sensitive=sensitive,
+                auth=auth_cfg,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"{path} : serveur n°{index} invalide ({exc})") from exc
-    return result
+        validate_exported_server(spec)
+        result.append(spec)
+    return GatewayConfig(servers=result, audit=audit_cfg)
+
+
+def load_gateway_config(path: Path, *, check_permissions: bool = True) -> list[ExportedServer]:
+    return load_gateway_file(path, check_permissions=check_permissions).servers
 
 
 class SubprocessHandler:
@@ -191,24 +313,62 @@ class SubprocessHandler:
         log.info("[%s] session %s : processus arrêté", self._spec.name, self._client_id)
 
 
-def build_gateway_hosts(config: BusConfig, servers: list[ExportedServer]) -> list[McpMqttServerHost]:
-    hosts = []
+def build_gateway_hosts(
+    config: BusConfig,
+    servers: list[ExportedServer],
+    *,
+    audit: AuditSink | None = None,
+) -> list[McpMqttServerHost]:
+    """Construit des hôtes passerelle autonomes alignés sur ExportFilter + AuditSink + AuthProvider (A1)."""
+    sink = audit or AuditSink(config.audit_log)
+    hosts: list[McpMqttServerHost] = []
     required = f"tools/{config.me.host}/"
     for spec in servers:
+        validate_exported_server(spec)
         if not spec.server_name.startswith(required):
             raise ConfigError(
                 f"{spec.name} : server_name doit commencer par '{required}' "
                 "(seul nom autorisé par l'ACL du compte de cette machine)"
             )
-        meta = {"gateway": f"{config.me.host}", "implementation": "mqtt-agent-bus/gateway"}
+        server_id = f"mcps-{config.me.host}-{spec.name}"[:128]
+        auth_provider = AuthProvider(
+            hub_id=server_id,
+            server_name=spec.server_name,
+            config=spec.auth,
+            sensitive=spec.sensitive,
+            audit_cb=sink.record,
+        )
+        meta = {
+            "gateway": f"{config.me.host}",
+            "implementation": "mqtt-agent-bus/gateway",
+            "allow_write": spec.allow_write,
+            "sensitive": spec.sensitive,
+            "auth_mode": spec.auth.mode,
+        }
+
+        def _make_factory(s: ExportedServer, ap: AuthProvider, sid: str):
+            def _factory(cid: str, send: Callable[[dict], None]):
+                return ExportFilter(
+                    spec=s,
+                    caller=cid,
+                    inner_factory=lambda inner_send: SubprocessHandler(s, cid, inner_send),
+                    send=send,
+                    audit=sink,
+                    hub_id=sid,
+                    auth_provider=ap,
+                )
+
+            return _factory
+
         hosts.append(
             McpMqttServerHost(
                 config,
                 server_name=spec.server_name,
                 description=spec.description,
-                handler_factory=lambda cid, send, s=spec: SubprocessHandler(s, cid, send),
+                handler_factory=_make_factory(spec, auth_provider, server_id),
                 meta=meta,
                 max_sessions=spec.max_sessions,
+                server_id=server_id,
             )
         )
     return hosts
