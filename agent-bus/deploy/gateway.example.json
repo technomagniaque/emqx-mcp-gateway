@@ -65,6 +65,41 @@
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
         "allowed_clients": ["hub-z640", "hub-etituxedo", "hub-agy-cli"]
       }
+    },
+    {
+      "name": "docker",
+      "enabled": false,
+      "transport": "docker",
+      "server_name": "tools/<AGENT_HOST>/docker",
+      "description": "Module Docker natif sur socket Unix (exemple, désactivé — sensitive forcé + E8e obligatoire)",
+      "max_sessions": 4,
+      "allow_write": false,
+      "allowed_tools": [
+        "docker_info",
+        "docker_version",
+        "containers_list",
+        "container_inspect",
+        "container_logs",
+        "container_stats",
+        "images_list",
+        "image_inspect",
+        "networks_list",
+        "volumes_list"
+      ],
+      "sensitive": true,
+      "docker": {
+        "socket_path": "/var/run/docker.sock",
+        "allowed_mount_roots": ["~/Projets/icue-re"],
+        "allowed_devices": [],
+        "allowed_images": ["debian:trixie", "ckb-next-*"],
+        "max_log_lines": 500,
+        "max_output_bytes": 131072
+      },
+      "auth": {
+        "mode": "cert-challenge",
+        "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
+        "allowed_clients": ["hub-agy-cli", "hub-etituxedo"]
+      }
     }
   ]
 }

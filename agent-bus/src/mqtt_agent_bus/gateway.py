@@ -46,6 +46,16 @@ from .export_security import (
     AuditSink,
     ExportFilter,
 )
+from .mcp_docker import (
+    DEFAULT_ALLOWED_MOUNT_ROOTS,
+    DEFAULT_DOCKER_TIMEOUT_S,
+    DEFAULT_MAX_LOG_LINES,
+    DEFAULT_MAX_OUTPUT_BYTES,
+    DOCKER_ALL_TOOLS,
+    DockerConfig,
+    DockerMcpHandler,
+    validate_docker_config,
+)
 from .mcp_http import (
     DEFAULT_HTTP_MAX_BYTES,
     DEFAULT_HTTP_TIMEOUT_S,
@@ -81,7 +91,7 @@ class AuditConfig:
     backup_count: int = DEFAULT_AUDIT_BACKUP_COUNT
 
 
-ALL_TRANSPORTS = frozenset({"stdio"}) | HTTP_TRANSPORTS
+ALL_TRANSPORTS = frozenset({"stdio", "docker"}) | HTTP_TRANSPORTS
 
 
 @dataclass(frozen=True)
@@ -108,6 +118,7 @@ class ExportedServer:
     reconnect_base_s: float = DEFAULT_RECONNECT_BASE_S
     reconnect_max_s: float = DEFAULT_RECONNECT_MAX_S
     plain_http_allowed_networks: tuple[str, ...] = DEFAULT_PLAIN_HTTP_NETWORKS
+    docker: DockerConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +155,19 @@ def validate_exported_server(spec: ExportedServer) -> None:
             raise ConfigError(f"{spec.name} : max_message_bytes hors bornes [1024, 16777216]")
         if not (0.05 <= float(spec.reconnect_base_s) <= float(spec.reconnect_max_s) <= 300.0):
             raise ConfigError(f"{spec.name} : délais de reconnexion invalides")
+    elif spec.transport == "docker":
+        if not spec.sensitive:
+            raise ConfigError(
+                f"{spec.name} : serveur Docker : sensitive=true obligatoire "
+                "(l'API Docker équivaut à root sur l'hôte -> E8e obligatoire)"
+            )
+        validate_docker_config(spec.docker or DockerConfig(), server_label=spec.name)
+        unknown_docker_tools = [t for t in spec.allowed_tools if t not in DOCKER_ALL_TOOLS]
+        if unknown_docker_tools:
+            raise ConfigError(
+                f"{spec.name} : outils Docker non reconnus ou interdits (aucune suppression autorisée) : "
+                f"{unknown_docker_tools}"
+            )
     if not isinstance(spec.allow_write, bool):
         raise ConfigError(f"{spec.name} : allow_write doit être un booléen")
     if not spec.allowed_tools or not all(isinstance(t, str) and t.strip() for t in spec.allowed_tools):
@@ -179,6 +203,36 @@ def _parse_auth_config(raw_auth: Any, *, server_label: str) -> AuthConfig:
         )
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{server_label} : bloc auth invalide ({exc})") from exc
+
+
+def _parse_docker_config(raw_docker: Any, *, server_label: str) -> DockerConfig:
+    if raw_docker is None:
+        return DockerConfig()
+    if not isinstance(raw_docker, dict):
+        raise ConfigError(f"{server_label} : champ 'docker' doit être un objet JSON")
+    roots = raw_docker.get("allowed_mount_roots")
+    if roots is not None and not isinstance(roots, list):
+        raise ConfigError(f"{server_label} : docker.allowed_mount_roots doit être une liste")
+    devs = raw_docker.get("allowed_devices")
+    if devs is not None and not isinstance(devs, list):
+        raise ConfigError(f"{server_label} : docker.allowed_devices doit être une liste")
+    imgs = raw_docker.get("allowed_images")
+    if imgs is not None and not isinstance(imgs, list):
+        raise ConfigError(f"{server_label} : docker.allowed_images doit être une liste")
+    try:
+        return DockerConfig(
+            socket_path=str(raw_docker["socket_path"]) if raw_docker.get("socket_path") else None,
+            allowed_mount_roots=(
+                tuple(str(r) for r in roots) if roots is not None else DEFAULT_ALLOWED_MOUNT_ROOTS
+            ),
+            allowed_devices=tuple(str(d) for d in devs) if devs is not None else (),
+            allowed_images=tuple(str(i) for i in imgs) if imgs is not None else (),
+            max_log_lines=int(raw_docker.get("max_log_lines", DEFAULT_MAX_LOG_LINES)),
+            max_output_bytes=int(raw_docker.get("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES)),
+            request_timeout_s=float(raw_docker.get("request_timeout_s", DEFAULT_DOCKER_TIMEOUT_S)),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{server_label} : bloc docker invalide ({exc})") from exc
 
 
 def _parse_audit_config(raw_audit: Any) -> AuditConfig:
@@ -243,6 +297,14 @@ def load_gateway_file(path: Path, *, check_permissions: bool = True) -> GatewayC
             )
         default_transport = "http" if item.get("url") else "stdio"
         transport = str(item.get("transport", default_transport)).strip().lower()
+        # Serveur Docker natif : sensitive=true forcé (API Docker = root)
+        if transport == "docker":
+            if "sensitive" in item and item["sensitive"] is False:
+                raise ConfigError(
+                    f"{path} : {label} : sensitive=false interdit pour le transport 'docker'"
+                )
+            sensitive = True
+        docker_cfg = _parse_docker_config(item.get("docker"), server_label=label) if transport == "docker" else None
 
         raw_plain_nets = item.get("plain_http_allowed_networks")
         if raw_plain_nets is not None and not isinstance(raw_plain_nets, list):
@@ -281,6 +343,7 @@ def load_gateway_file(path: Path, *, check_permissions: bool = True) -> GatewayC
                     if raw_plain_nets is not None
                     else DEFAULT_PLAIN_HTTP_NETWORKS
                 ),
+                docker=docker_cfg,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"{path} : serveur n°{index} invalide ({exc})") from exc
@@ -385,13 +448,20 @@ class SubprocessHandler:
 
 
 def create_backend_handler(
-    spec: ExportedServer, client_id: str, send: Callable[[dict], None]
+    spec: ExportedServer,
+    client_id: str,
+    send: Callable[[dict], None],
+    *,
+    audit: AuditSink | None = None,
+    hub_id: str = "",
 ) -> SessionHandler:
-    """Instancie le handler backend selon le transport déclaré (stdio, http/streamable-http, sse)."""
+    """Instancie le handler backend selon le transport déclaré (stdio, http/streamable-http, sse, docker)."""
     if spec.transport == "stdio":
         return SubprocessHandler(spec, client_id, send)
     if spec.transport in HTTP_TRANSPORTS:
         return HttpMcpHandler(spec, client_id, send)
+    if spec.transport == "docker":
+        return DockerMcpHandler(spec, client_id, send, audit=audit, hub_id=hub_id)
     raise ConfigError(f"{spec.name} : transport non supporté ({spec.transport!r})")
 
 

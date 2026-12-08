@@ -214,8 +214,8 @@ class ExportFilter:
         self._known_tools: set[str] = set()
         self._catalog_loaded = threading.Event()
         self._pending_list_ids: set[Any] = set()
-        # req_id -> (method, tool_name, client_id, lease_id, args_sha256, started_mono)
-        self._pending_calls: dict[Any, tuple[str, str, str, str | None, str, float]] = {}
+        # req_id -> (method, tool_name, client_id, lease_id, args_sha256, started_mono, target_hint)
+        self._pending_calls: dict[Any, tuple[str, str, str, str | None, str, float, str]] = {}
         self._probe_id = f"__hub_audit_probe_{secrets.token_hex(8)}__"
         self._inner = inner_factory(self._on_inner_response)
 
@@ -380,7 +380,14 @@ class ExportFilter:
 
         if method == "tools/call":
             tool_name = str(params.get("name", ""))
-            args_sha = canonical_params_hash(params.get("arguments") if isinstance(params.get("arguments"), dict) else {})
+            raw_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            args_sha = canonical_params_hash(raw_args)
+            target_parts = [
+                f"{k}={str(raw_args[k])[:80]}"
+                for k in ("container", "image", "tag", "name")
+                if isinstance(raw_args.get(k), str) and raw_args.get(k)
+            ]
+            target_hint = " ".join(target_parts)
             self._ensure_catalog()
             if not self._allowed_set or tool_name not in self._allowed_set:
                 self._deny(
@@ -415,6 +422,7 @@ class ExportFilter:
                         auth_ctx.lease_id,
                         args_sha,
                         time.monotonic(),
+                        target_hint,
                     )
             self._inner.on_message(forwarded_message)
             return
@@ -430,6 +438,7 @@ class ExportFilter:
                     auth_ctx.lease_id,
                     args_sha,
                     time.monotonic(),
+                    "",
                 )
         self._inner.on_message(forwarded_message)
 
@@ -479,7 +488,7 @@ class ExportFilter:
             return
 
         is_list = False
-        call_meta: tuple[str, str, str, str | None, str, float] | None = None
+        call_meta: tuple[str, str, str, str | None, str, float, str] | None = None
         with self._lock:
             if req_id in self._pending_list_ids:
                 self._pending_list_ids.discard(req_id)
@@ -496,17 +505,30 @@ class ExportFilter:
                     "result": {**message["result"], "tools": filtered},
                 }
         elif call_meta is not None:
-            method, called_tool, client_id, lease_id, args_sha, started = call_meta
+            method, called_tool, client_id, lease_id, args_sha, started, target_hint = call_meta
             duration_ms = int((time.monotonic() - started) * 1000)
+            allowed_flag = True
+            reason = "ok"
             if "error" in message:
-                status = "rpc_error"
-                detail = str((message.get("error") or {}).get("message", ""))
+                err_obj = message.get("error") or {}
+                err_code = err_obj.get("code")
+                err_data = err_obj.get("data") if isinstance(err_obj.get("data"), dict) else {}
+                if err_code == ACCESS_DENIED:
+                    allowed_flag = False
+                    status = "denied"
+                    reason = str(err_data.get("reason") or "policy_denied")
+                    target = str(err_data.get("target") or target_hint)
+                    err_msg = str(err_obj.get("message", ""))
+                    detail = f"target={target} {err_msg}".strip() if target else err_msg
+                else:
+                    status = "rpc_error"
+                    detail = str(err_obj.get("message", ""))
             elif isinstance(message.get("result"), dict) and message["result"].get("isError"):
                 status = "tool_error"
-                detail = ""
+                detail = target_hint
             else:
                 status = "ok"
-                detail = ""
+                detail = target_hint
             self._audit.record(
                 event="mcp_call",
                 hub_id=self._hub_id,
@@ -518,8 +540,8 @@ class ExportFilter:
                 method=method,
                 tool=called_tool,
                 args_sha256=args_sha,
-                allowed=True,
-                reason="ok",
+                allowed=allowed_flag,
+                reason=reason,
                 status=status,
                 duration_ms=duration_ms,
                 detail=detail,
