@@ -69,7 +69,7 @@ from .export_security import (
     AuditSink,
     ExportFilter,
 )
-from .gateway import ExportedServer, SubprocessHandler, validate_exported_server
+from .gateway import ExportedServer, SubprocessHandler, create_backend_handler, validate_exported_server
 from .mcp_core import (
     DEFAULT_PROTOCOL_VERSION,
     INTERNAL_ERROR,
@@ -1302,7 +1302,7 @@ class MachineHub:
             return ExportFilter(
                 spec=spec,
                 caller=caller,
-                inner_factory=lambda inner_send: SubprocessHandler(spec, caller, inner_send),
+                inner_factory=lambda inner_send: create_backend_handler(spec, caller, inner_send),
                 send=send,
                 audit=self.audit,
                 hub_id=self.hub_id,

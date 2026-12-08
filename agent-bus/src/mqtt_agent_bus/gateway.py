@@ -46,7 +46,17 @@ from .export_security import (
     AuditSink,
     ExportFilter,
 )
-from .mcp_mqtt import McpMqttServerHost
+from .mcp_http import (
+    DEFAULT_HTTP_MAX_BYTES,
+    DEFAULT_HTTP_TIMEOUT_S,
+    DEFAULT_RECONNECT_BASE_S,
+    DEFAULT_RECONNECT_MAX_S,
+    HTTP_TRANSPORTS,
+    HttpMcpHandler,
+    load_headers_file,
+    validate_mcp_http_url,
+)
+from .mcp_mqtt import McpMqttServerHost, SessionHandler
 
 log = logging.getLogger(__name__)
 
@@ -69,11 +79,14 @@ class AuditConfig:
     backup_count: int = DEFAULT_AUDIT_BACKUP_COUNT
 
 
+ALL_TRANSPORTS = frozenset({"stdio"}) | HTTP_TRANSPORTS
+
+
 @dataclass(frozen=True)
 class ExportedServer:
     name: str
     server_name: str
-    command: str
+    command: str = ""
     args: tuple[str, ...] = ()
     description: str = ""
     env: dict[str, str] = field(default_factory=dict)
@@ -84,6 +97,14 @@ class ExportedServer:
     allowed_methods: tuple[str, ...] = DEFAULT_ALLOWED_METHODS
     sensitive: bool = False
     auth: AuthConfig = field(default_factory=AuthConfig)
+    transport: str = "stdio"
+    url: str | None = None
+    headers_file: str | None = None
+    ca_file: str | None = None
+    request_timeout_s: float = DEFAULT_HTTP_TIMEOUT_S
+    max_message_bytes: int = DEFAULT_HTTP_MAX_BYTES
+    reconnect_base_s: float = DEFAULT_RECONNECT_BASE_S
+    reconnect_max_s: float = DEFAULT_RECONNECT_MAX_S
 
 
 @dataclass(frozen=True)
@@ -93,11 +114,30 @@ class GatewayConfig:
 
 
 def validate_exported_server(spec: ExportedServer) -> None:
-    """Valide strictement un serveur exporté (M1, H1, E8e, sensitive)."""
+    """Valide strictement un serveur exporté (M1, H1, E8e, sensitive, transport stdio/HTTP)."""
     if not spec.name or not isinstance(spec.name, str):
         raise ConfigError("serveur exporté : 'name' non vide requis")
     if not spec.server_name or set(spec.server_name) & {"+", "#"}:
         raise ConfigError(f"{spec.name} : server_name invalide ({spec.server_name!r})")
+    if spec.transport not in ALL_TRANSPORTS:
+        raise ConfigError(f"{spec.name} : transport invalide ({spec.transport!r})")
+    if spec.transport == "stdio":
+        if not spec.command or not isinstance(spec.command, str):
+            raise ConfigError(f"{spec.name} : 'command' requis pour le transport stdio")
+    elif spec.transport in HTTP_TRANSPORTS:
+        if not spec.url:
+            raise ConfigError(f"{spec.name} : 'url' requis pour le transport {spec.transport!r}")
+        validate_mcp_http_url(spec.url)
+        if spec.headers_file:
+            load_headers_file(Path(spec.headers_file).expanduser())
+        if spec.ca_file and not Path(spec.ca_file).expanduser().is_file():
+            raise ConfigError(f"{spec.name} : ca_file introuvable ({spec.ca_file})")
+        if not (1.0 <= float(spec.request_timeout_s) <= 600.0):
+            raise ConfigError(f"{spec.name} : request_timeout_s hors bornes [1, 600]")
+        if not (1024 <= int(spec.max_message_bytes) <= 16 * 1024 * 1024):
+            raise ConfigError(f"{spec.name} : max_message_bytes hors bornes [1024, 16777216]")
+        if not (0.05 <= float(spec.reconnect_base_s) <= float(spec.reconnect_max_s) <= 300.0):
+            raise ConfigError(f"{spec.name} : délais de reconnexion invalides")
     if not isinstance(spec.allow_write, bool):
         raise ConfigError(f"{spec.name} : allow_write doit être un booléen")
     if not spec.allowed_tools or not all(isinstance(t, str) and t.strip() for t in spec.allowed_tools):
@@ -190,12 +230,20 @@ def load_gateway_file(path: Path, *, check_permissions: bool = True) -> GatewayC
         if not isinstance(sensitive, bool):
             raise ConfigError(f"{path} : {label} : 'sensitive' doit être un booléen")
 
+        if "headers" in item:
+            raise ConfigError(
+                f"{path} : {label} : 'headers' en clair interdit dans gateway.json "
+                "(utiliser 'headers_file' en mode 0600)"
+            )
+        default_transport = "http" if item.get("url") else "stdio"
+        transport = str(item.get("transport", default_transport)).strip().lower()
+
         try:
             auth_cfg = _parse_auth_config(item.get("auth"), server_label=label)
             spec = ExportedServer(
                 name=str(item["name"]),
                 server_name=str(item["server_name"]),
-                command=str(item["command"]),
+                command=str(item["command"]) if "command" in item and item["command"] is not None else "",
                 args=tuple(str(a) for a in item.get("args", [])),
                 description=str(item.get("description", "")),
                 env={str(k): str(v) for k, v in item.get("env", {}).items()},
@@ -210,6 +258,14 @@ def load_gateway_file(path: Path, *, check_permissions: bool = True) -> GatewayC
                 ),
                 sensitive=sensitive,
                 auth=auth_cfg,
+                transport=transport,
+                url=str(item["url"]) if item.get("url") else None,
+                headers_file=str(item["headers_file"]) if item.get("headers_file") else None,
+                ca_file=str(item["ca_file"]) if item.get("ca_file") else None,
+                request_timeout_s=float(item.get("request_timeout_s", DEFAULT_HTTP_TIMEOUT_S)),
+                max_message_bytes=int(item.get("max_message_bytes", DEFAULT_HTTP_MAX_BYTES)),
+                reconnect_base_s=float(item.get("reconnect_base_s", DEFAULT_RECONNECT_BASE_S)),
+                reconnect_max_s=float(item.get("reconnect_max_s", DEFAULT_RECONNECT_MAX_S)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"{path} : serveur n°{index} invalide ({exc})") from exc
@@ -313,6 +369,17 @@ class SubprocessHandler:
         log.info("[%s] session %s : processus arrêté", self._spec.name, self._client_id)
 
 
+def create_backend_handler(
+    spec: ExportedServer, client_id: str, send: Callable[[dict], None]
+) -> SessionHandler:
+    """Instancie le handler backend selon le transport déclaré (stdio, http/streamable-http, sse)."""
+    if spec.transport == "stdio":
+        return SubprocessHandler(spec, client_id, send)
+    if spec.transport in HTTP_TRANSPORTS:
+        return HttpMcpHandler(spec, client_id, send)
+    raise ConfigError(f"{spec.name} : transport non supporté ({spec.transport!r})")
+
+
 def build_gateway_hosts(
     config: BusConfig,
     servers: list[ExportedServer],
@@ -341,6 +408,7 @@ def build_gateway_hosts(
         meta = {
             "gateway": f"{config.me.host}",
             "implementation": "mqtt-agent-bus/gateway",
+            "transport": spec.transport,
             "allow_write": spec.allow_write,
             "sensitive": spec.sensitive,
             "auth_mode": spec.auth.mode,
@@ -351,7 +419,7 @@ def build_gateway_hosts(
                 return ExportFilter(
                     spec=s,
                     caller=cid,
-                    inner_factory=lambda inner_send: SubprocessHandler(s, cid, inner_send),
+                    inner_factory=lambda inner_send: create_backend_handler(s, cid, inner_send),
                     send=send,
                     audit=sink,
                     hub_id=sid,

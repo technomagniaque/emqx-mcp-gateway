@@ -8,6 +8,7 @@
     {
       "name": "exemple-fichiers",
       "enabled": false,
+      "transport": "stdio",
       "server_name": "tools/<AGENT_HOST>/fichiers",
       "description": "Serveur MCP stdio local publié sur le bus (exemple, désactivé)",
       "command": "npx",
@@ -25,6 +26,44 @@
         "challenge_ttl_s": 30,
         "max_pending_per_client": 5,
         "per_request_proof": "ecdh-hmac"
+      }
+    },
+    {
+      "name": "zabbix",
+      "enabled": false,
+      "transport": "http",
+      "url": "http://192.168.0.16:8443/mcp",
+      "headers_file": "~/.config/mqtt-agent-bus/zabbix-headers.json",
+      "server_name": "tools/<AGENT_HOST>/zabbix",
+      "description": "Serveur MCP Zabbix LAN via Streamable HTTP / SSE (exemple, désactivé)",
+      "max_sessions": 4,
+      "request_timeout_s": 30,
+      "allow_write": false,
+      "allowed_tools": ["host_get", "hostgroup_get", "problem_get", "trigger_get"],
+      "sensitive": true,
+      "auth": {
+        "mode": "cert-challenge",
+        "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
+        "allowed_clients": ["hub-z640", "hub-etituxedo", "hub-agy-cli"]
+      }
+    },
+    {
+      "name": "grafana",
+      "enabled": false,
+      "transport": "http",
+      "url": "http://192.168.0.16:8444/mcp",
+      "headers_file": "~/.config/mqtt-agent-bus/grafana-headers.json",
+      "server_name": "tools/<AGENT_HOST>/grafana",
+      "description": "Serveur MCP Grafana LAN via Streamable HTTP / SSE (exemple, désactivé)",
+      "max_sessions": 4,
+      "request_timeout_s": 30,
+      "allow_write": false,
+      "allowed_tools": ["search_dashboards", "get_dashboard_summary", "query_prometheus", "list_datasources"],
+      "sensitive": true,
+      "auth": {
+        "mode": "cert-challenge",
+        "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
+        "allowed_clients": ["hub-z640", "hub-etituxedo", "hub-agy-cli"]
       }
     }
   ]
