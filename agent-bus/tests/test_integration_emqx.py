@@ -305,17 +305,38 @@ STDIO_SERVER = textwrap.dedent("""
     from mqtt_agent_bus.mcp_core import McpDispatcher, Tool, schema
     from mqtt_agent_bus.mcp_stdio import serve_stdio
     tool = Tool("add", "addition", schema({"a": {"type": "integer"}, "b": {"type": "integer"}}, ["a", "b"]),
-                lambda a, b: {"sum": a + b})
+                lambda a, b: {"sum": a + b}, read_only=True)
     serve_stdio(McpDispatcher("calc", "1", [tool]), sys.stdin, sys.stdout)
 """)
 
 
 def test_gateway_exports_stdio_server(broker, tmp_path, agents):
+    from mqtt_agent_bus.config import ConfigError
+
     script = tmp_path / "calc.py"
     script.write_text(STDIO_SERVER)
     config = make_config(broker, tmp_path, AGENT_KIND="gateway", AGENT_INSTANCE="gw")
-    spec = ExportedServer(name="calc", server_name="tools/testhost/calc", command=sys.executable,
-                          args=(str(script),), description="calculatrice")
+
+    # M1 : un serveur exporté sans allowed_tools est refusé
+    spec_without_allowlist = ExportedServer(
+        name="calc",
+        server_name="tools/testhost/calc",
+        command=sys.executable,
+        args=(str(script),),
+        description="calculatrice",
+    )
+    with pytest.raises(ConfigError, match="allowed_tools"):
+        build_gateway_hosts(config, [spec_without_allowlist])
+
+    spec = ExportedServer(
+        name="calc",
+        server_name="tools/testhost/calc",
+        command=sys.executable,
+        args=(str(script),),
+        description="calculatrice",
+        allowed_tools=("add",),
+        allow_write=False,
+    )
     (host,) = build_gateway_hosts(config, [spec])
     host.start()
     try:

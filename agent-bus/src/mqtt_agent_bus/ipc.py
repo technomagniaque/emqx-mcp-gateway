@@ -461,48 +461,57 @@ def serve_via_hub(
     conn, rfile = _open_and_handshake(wait_sec=5.0)
     conn_ref: list[socket.socket] = [conn]
     rfile_ref: list[IO[str]] = [rfile]
-    reconnected_ev = threading.Event()
-    reconnected_ev.set()
+    reconnect_lock = threading.Lock()
 
     def send_hub(obj: dict[str, Any]) -> None:
         raw = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         with conn_lock:
             conn_ref[0].sendall(raw)
 
-    def _try_reconnect() -> bool:
-        deadline = time.monotonic() + max(0.0, float(reconnect_timeout_s))
-        delay = 0.1
-        while not eof_stdin.is_set() and time.monotonic() < deadline:
-            try:
-                new_conn, new_rfile = _open_and_handshake(wait_sec=min(1.5, max(0.2, deadline - time.monotonic())))
-                with conn_lock:
-                    old = conn_ref[0]
-                    conn_ref[0] = new_conn
-                    rfile_ref[0] = new_rfile
+    def _ensure_reconnected(failed_conn: socket.socket) -> bool:
+        """Reconnecte au hub de façon synchronisée (sans course entre stdin et pump_from_hub)."""
+        with reconnect_lock:
+            if eof_stdin.is_set():
+                return False
+            with conn_lock:
+                if conn_ref[0] is not failed_conn:
+                    return True  # déjà reconnecté par l'autre thread
+            deadline = time.monotonic() + max(0.0, float(reconnect_timeout_s))
+            delay = 0.05
+            while not eof_stdin.is_set() and time.monotonic() < deadline:
                 try:
-                    old.close()
-                except OSError:
-                    pass
-                # Rejouer silencieusement initialize + notifications/initialized sur le nouveau hub
-                if last_init_message[0] is not None:
-                    reinit = {**last_init_message[0], "id": reinit_id}
-                    send_hub({"op": "mcp", "message": reinit})
-                    if saw_initialized[0]:
-                        send_hub({"op": "mcp", "message": {"jsonrpc": "2.0", "method": "notifications/initialized"}})
-                # Prévenir le client MCP déjà ouvert que le catalogue d'outils a pu évoluer
-                write_stdout({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
-                reconnected_ev.set()
-                return True
-            except (HubUnavailableError, OSError):
-                time.sleep(delay)
-                delay = min(0.5, delay * 1.5)
-        return False
+                    new_conn, new_rfile = _open_and_handshake(
+                        wait_sec=min(1.5, max(0.2, deadline - time.monotonic()))
+                    )
+                    with conn_lock:
+                        old = conn_ref[0]
+                        conn_ref[0] = new_conn
+                        rfile_ref[0] = new_rfile
+                    try:
+                        old.close()
+                    except OSError:
+                        pass
+                    # Rejouer silencieusement initialize + notifications/initialized sur le nouveau hub
+                    if last_init_message[0] is not None:
+                        reinit = {**last_init_message[0], "id": reinit_id}
+                        send_hub({"op": "mcp", "message": reinit})
+                        if saw_initialized[0]:
+                            send_hub({"op": "mcp", "message": {"jsonrpc": "2.0", "method": "notifications/initialized"}})
+                    # Prévenir le client MCP déjà ouvert que le catalogue d'outils a pu évoluer
+                    write_stdout({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+                    return True
+                except (HubUnavailableError, OSError):
+                    time.sleep(delay)
+                    delay = min(0.3, delay * 1.5)
+            return False
 
     try:
         def pump_from_hub() -> None:
             try:
                 while not eof_stdin.is_set():
-                    rf = rfile_ref[0]
+                    with conn_lock:
+                        cur_conn = conn_ref[0]
+                        rf = rfile_ref[0]
                     try:
                         raw = rf.readline(MAX_IPC_LINE + 1)
                     except OSError:
@@ -510,8 +519,7 @@ def serve_via_hub(
                     if not raw:
                         if eof_stdin.is_set():
                             break
-                        reconnected_ev.clear()
-                        if _try_reconnect():
+                        if _ensure_reconnected(cur_conn):
                             continue
                         break
                     if len(raw) > MAX_IPC_LINE:
@@ -534,7 +542,6 @@ def serve_via_hub(
                         write_stdout(resp)
             finally:
                 closed.set()
-                reconnected_ev.set()
 
         reader = threading.Thread(target=pump_from_hub, daemon=True, name="relay-hub-rx")
         reader.start()
@@ -555,15 +562,12 @@ def serve_via_hub(
                     last_init_message[0] = dict(message)
                 elif message.get("method") == "notifications/initialized":
                     saw_initialized[0] = True
-            # Si une reconnexion au hub est en cours, attendre brièvement qu'elle aboutisse
-            reconnected_ev.wait(timeout=max(0.5, float(reconnect_timeout_s)))
-            if closed.is_set():
-                break
+            with conn_lock:
+                cur_conn = conn_ref[0]
             try:
                 send_hub({"op": "mcp", "message": message})
             except OSError:
-                reconnected_ev.wait(timeout=max(0.5, float(reconnect_timeout_s)))
-                if closed.is_set():
+                if not _ensure_reconnected(cur_conn):
                     break
                 try:
                     send_hub({"op": "mcp", "message": message})
