@@ -48,10 +48,12 @@ from .export_security import (
 )
 from .mcp_docker import (
     DEFAULT_ALLOWED_MOUNT_ROOTS,
+    DEFAULT_ALLOWED_PORT_BIND_IPS,
     DEFAULT_DOCKER_TIMEOUT_S,
     DEFAULT_MAX_LOG_LINES,
     DEFAULT_MAX_OUTPUT_BYTES,
     DOCKER_ALL_TOOLS,
+    DOCKER_IMAGE_WRITE_TOOLS,
     DockerConfig,
     DockerMcpHandler,
     validate_docker_config,
@@ -161,13 +163,21 @@ def validate_exported_server(spec: ExportedServer) -> None:
                 f"{spec.name} : serveur Docker : sensitive=true obligatoire "
                 "(l'API Docker équivaut à root sur l'hôte -> E8e obligatoire)"
             )
-        validate_docker_config(spec.docker or DockerConfig(), server_label=spec.name)
+        eff_docker = spec.docker or DockerConfig()
+        validate_docker_config(eff_docker, server_label=spec.name)
         unknown_docker_tools = [t for t in spec.allowed_tools if t not in DOCKER_ALL_TOOLS]
         if unknown_docker_tools:
             raise ConfigError(
                 f"{spec.name} : outils Docker non reconnus ou interdits (aucune suppression autorisée) : "
                 f"{unknown_docker_tools}"
             )
+        # D8 : allowed_images non vide obligatoire si allow_write=true avec create/pull/build
+        if spec.allow_write and (set(spec.allowed_tools) & DOCKER_IMAGE_WRITE_TOOLS):
+            if not eff_docker.allowed_images:
+                raise ConfigError(
+                    f"{spec.name} : docker.allowed_images non vide obligatoire lorsque allow_write=true "
+                    "autorise container_create, image_pull ou image_build (protection D8)"
+                )
     if not isinstance(spec.allow_write, bool):
         raise ConfigError(f"{spec.name} : allow_write doit être un booléen")
     if not spec.allowed_tools or not all(isinstance(t, str) and t.strip() for t in spec.allowed_tools):
@@ -219,6 +229,9 @@ def _parse_docker_config(raw_docker: Any, *, server_label: str) -> DockerConfig:
     imgs = raw_docker.get("allowed_images")
     if imgs is not None and not isinstance(imgs, list):
         raise ConfigError(f"{server_label} : docker.allowed_images doit être une liste")
+    pb_ips = raw_docker.get("allowed_port_bind_ips")
+    if pb_ips is not None and not isinstance(pb_ips, list):
+        raise ConfigError(f"{server_label} : docker.allowed_port_bind_ips doit être une liste")
     try:
         return DockerConfig(
             socket_path=str(raw_docker["socket_path"]) if raw_docker.get("socket_path") else None,
@@ -227,6 +240,9 @@ def _parse_docker_config(raw_docker: Any, *, server_label: str) -> DockerConfig:
             ),
             allowed_devices=tuple(str(d) for d in devs) if devs is not None else (),
             allowed_images=tuple(str(i) for i in imgs) if imgs is not None else (),
+            allowed_port_bind_ips=(
+                tuple(str(ip) for ip in pb_ips) if pb_ips is not None else DEFAULT_ALLOWED_PORT_BIND_IPS
+            ),
             max_log_lines=int(raw_docker.get("max_log_lines", DEFAULT_MAX_LOG_LINES)),
             max_output_bytes=int(raw_docker.get("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES)),
             request_timeout_s=float(raw_docker.get("request_timeout_s", DEFAULT_DOCKER_TIMEOUT_S)),
@@ -504,7 +520,7 @@ def build_gateway_hosts(
                 return ExportFilter(
                     spec=s,
                     caller=cid,
-                    inner_factory=lambda inner_send: create_backend_handler(s, cid, inner_send),
+                    inner_factory=lambda inner_send: create_backend_handler(s, cid, inner_send, hub_id=sid),
                     send=send,
                     audit=sink,
                     hub_id=sid,

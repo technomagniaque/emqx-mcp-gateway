@@ -1302,7 +1302,7 @@ class MachineHub:
             return ExportFilter(
                 spec=spec,
                 caller=caller,
-                inner_factory=lambda inner_send: create_backend_handler(spec, caller, inner_send),
+                inner_factory=lambda inner_send: create_backend_handler(spec, caller, inner_send, hub_id=self.hub_id),
                 send=send,
                 audit=self.audit,
                 hub_id=self.hub_id,

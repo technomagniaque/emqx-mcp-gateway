@@ -29,6 +29,8 @@ from mqtt_agent_bus.mcp_docker import (
     DOCKER_ALL_TOOLS,
     DOCKER_RO_TOOLS,
     DOCKER_RW_TOOLS,
+    OWNER_LABEL_KEY,
+    SERVER_LABEL_KEY,
     DockerConfig,
     demux_docker_stream,
     resolve_docker_socket,
@@ -90,8 +92,55 @@ def _make_pki(tmp_path: Path, cn: str = "hub-agy-cli") -> tuple[Path, Path, Path
     return ca_path, cert_path, key_path
 
 
-def _start_fake_docker_daemon(sock_path: Path):
+def _start_fake_docker_daemon(sock_path: Path, *, inspect_map: dict[str, dict[str, Any]] | None = None):
     calls: list[tuple[str, str, Any]] = []
+    containers_db: dict[str, dict[str, Any]] = {
+        "c123": {
+            "Id": "c123",
+            "State": {"Running": True},
+            "Config": {
+                "Labels": {
+                    OWNER_LABEL_KEY: "hub-z640",
+                    SERVER_LABEL_KEY: "tools/z640/docker",
+                }
+            },
+            "HostConfig": {"Privileged": False, "Binds": [], "Mounts": []},
+            "Mounts": [],
+        },
+        "foreign-root": {
+            "Id": "foreign-root",
+            "State": {"Running": True},
+            "Config": {"Labels": {}},
+            "HostConfig": {"Privileged": True, "Binds": ["/var/run/docker.sock:/var/run/docker.sock"]},
+            "Mounts": [{"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"}],
+        },
+        "labeled-priv": {
+            "Id": "labeled-priv",
+            "State": {"Running": True},
+            "Config": {
+                "Labels": {
+                    OWNER_LABEL_KEY: "hub-z640",
+                    SERVER_LABEL_KEY: "tools/z640/docker",
+                }
+            },
+            "HostConfig": {"Privileged": True, "Binds": []},
+            "Mounts": [],
+        },
+        "labeled-sock": {
+            "Id": "labeled-sock",
+            "State": {"Running": True},
+            "Config": {
+                "Labels": {
+                    OWNER_LABEL_KEY: "hub-z640",
+                    SERVER_LABEL_KEY: "tools/z640/docker",
+                }
+            },
+            "HostConfig": {"Privileged": False, "Binds": ["/var/run/docker.sock:/var/run/docker.sock"]},
+            "Mounts": [{"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"}],
+        },
+    }
+    if inspect_map:
+        containers_db.update(inspect_map)
 
     class FakeDockerHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -125,15 +174,19 @@ def _start_fake_docker_daemon(sock_path: Path):
                 self._reply_json(200, {"Version": "29.10.1-fake", "ApiVersion": "1.47"})
             elif self.path.startswith("/containers/json"):
                 self._reply_json(200, [{"Id": "c123", "Names": ["/demo"], "State": "running"}])
-            elif self.path == "/containers/c123/json":
-                self._reply_json(200, {"Id": "c123", "State": {"Running": True}})
-            elif self.path.startswith("/containers/c123/logs"):
+            elif self.path.startswith("/containers/") and self.path.endswith("/json"):
+                cid = self.path.split("/")[2]
+                if cid in containers_db:
+                    self._reply_json(200, containers_db[cid])
+                else:
+                    self._reply_json(404, {"message": f"no such container: {cid}"})
+            elif self.path.startswith("/containers/") and "/logs" in self.path:
                 body = (
                     _make_docker_stream_frame(1, b"ligne stdout 1\n")
                     + _make_docker_stream_frame(2, b"ligne stderr 2\n")
                 )
                 self._reply_raw(200, body)
-            elif self.path.startswith("/containers/c123/stats"):
+            elif self.path.startswith("/containers/") and "/stats" in self.path:
                 self._reply_json(200, {"cpu_stats": {"online_cpus": 4}, "memory_stats": {"usage": 1024}})
             elif self.path.startswith("/images/json"):
                 self._reply_json(200, [{"Id": "sha256:aaa", "RepoTags": ["debian:trixie"]}])
@@ -232,6 +285,24 @@ def test_docker_gateway_config_forces_sensitive_e8e_and_forbids_deletions(tmp_pa
     with pytest.raises(ConfigError, match="unix://"):
         resolve_docker_socket("tcp://127.0.0.1:2375")
 
+    # D8 : allow_write=true avec image_build / image_pull / container_create exige allowed_images non vide
+    for write_tool in ("container_create", "image_pull", "image_build"):
+        with pytest.raises(ConfigError, match="allowed_images"):
+            load_gateway_config(write_gw({
+                **base,
+                "allow_write": True,
+                "allowed_tools": ["docker_info", write_tool],
+                "docker": {"allowed_mount_roots": ["~/Projets/icue-re"], "allowed_images": []},
+            }))
+        # Avec allowed_images renseigné => accepté
+        (spec_rw,) = load_gateway_config(write_gw({
+            **base,
+            "allow_write": True,
+            "allowed_tools": ["docker_info", write_tool],
+            "docker": {"allowed_mount_roots": ["~/Projets/icue-re"], "allowed_images": ["icue-re*"]},
+        }))
+        assert spec_rw.docker is not None and spec_rw.docker.allowed_images == ("icue-re*",)
+
 
 def test_no_deletion_tools_exist_in_docker_catalog():
     for name in DOCKER_ALL_TOOLS:
@@ -269,7 +340,7 @@ def test_docker_readonly_all_10_tools_with_e8e_on_fake_unix_socket(tmp_path: Pat
         filt = ExportFilter(
             spec=spec,
             caller="hub-agy-cli",
-            inner_factory=lambda s: create_backend_handler(spec, "hub-agy-cli", s),
+            inner_factory=lambda s: create_backend_handler(spec, "hub-agy-cli", s, hub_id="hub-z640"),
             send=sent.append,
             audit=audit,
             hub_id="hub-z640",
@@ -355,7 +426,7 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
         filt = ExportFilter(
             spec=spec,
             caller="hub-agy-cli",
-            inner_factory=lambda s: create_backend_handler(spec, "hub-agy-cli", s),
+            inner_factory=lambda s: create_backend_handler(spec, "hub-agy-cli", s, hub_id="hub-z640"),
             send=sent.append,
             audit=audit,
             hub_id="hub-z640",
@@ -396,6 +467,9 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
             {"image": "debian:trixie", "host_config": {"SecurityOpt": ["seccomp=unconfined"]}},
             {"image": "debian:trixie", "host_config": {"Devices": ["/dev/hidraw0"]}},
             {"image": "debian:trixie", "host_config": {"AutoRemove": True}},
+            # D9 : PortBindings sur 0.0.0.0 ou IP LAN interdit par défaut
+            {"image": "debian:trixie", "host_config": {"PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}}},
+            {"image": "debian:trixie", "host_config": {"PortBindings": {"80/tcp": [{"HostIp": "192.168.0.67", "HostPort": "8080"}]}}},
             # Image hors allowed_images
             {"image": "alpine:latest"},
         ]
@@ -406,46 +480,77 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
         assert calls == [], f"aucun appel refusé ne doit atteindre le démon Docker : {calls}"
 
         # --- Cas AUTORISÉS ---
-        # 1. container_create avec montage sous icue_root et image autorisée
+        # 1. container_create : labels D7 + PortBindings HostIp vide forcé à 127.0.0.1 (D9)
         ok_create = call_tool("container_create", {
             "image": "debian:trixie",
             "name": "icue-build",
             "cmd": ["echo", "ok"],
             "binds": [f"{icue_sub}:/workspace:ro"],
-            "host_config": {"Memory": 512 * 1024 * 1024, "ReadonlyRootfs": True},
+            "host_config": {
+                "Memory": 512 * 1024 * 1024,
+                "ReadonlyRootfs": True,
+                "PortBindings": {"8080/tcp": [{"HostPort": "18080"}]},
+            },
         })
         assert ok_create["result"]["structuredContent"]["Id"] == "new-c999"
+        create_posts = [body for m, p, body in calls if m == "POST" and p.startswith("/containers/create")]
+        assert create_posts[0]["Labels"] == {
+            OWNER_LABEL_KEY: "hub-z640",
+            SERVER_LABEL_KEY: "tools/z640/docker",
+        }
+        assert create_posts[0]["HostConfig"]["PortBindings"]["8080/tcp"] == [
+            {"HostIp": "127.0.0.1", "HostPort": "18080"}
+        ]
 
-        # 2. start / stop / restart / exec
+        # 2. D7 : conteneur NON étiqueté (foreign-root) => lecture OK mais start/stop/restart/exec REFUSÉS (-32001)
+        assert call_tool("container_inspect", {"container": "foreign-root"})["result"]["structuredContent"]["Id"] == "foreign-root"
+        for op, extra in (("container_start", {}), ("container_stop", {}), ("container_restart", {}), ("container_exec", {"cmd": ["id"]})):
+            r_for = call_tool(op, {"container": "foreign-root", **extra})
+            assert r_for["error"]["code"] == ACCESS_DENIED
+            assert r_for["error"]["data"]["reason"] == "container_not_owned"
+
+        # 3. D7 : conteneur étiqueté MAIS privilégié ou montant docker.sock => start et exec REFUSÉS (-32001)
+        assert call_tool("container_start", {"container": "labeled-priv"})["error"]["code"] == ACCESS_DENIED
+        assert call_tool("container_exec", {"container": "labeled-priv", "cmd": ["id"]})["error"]["code"] == ACCESS_DENIED
+        assert call_tool("container_start", {"container": "labeled-sock"})["error"]["code"] == ACCESS_DENIED
+        assert call_tool("container_exec", {"container": "labeled-sock", "cmd": ["id"]})["error"]["code"] == ACCESS_DENIED
+
+        # Vérifier qu'aucun POST n'a été envoyé vers foreign-root, labeled-priv ou labeled-sock
+        assert not any(
+            m == "POST" and any(bad in p for bad in ("foreign-root", "labeled-priv", "labeled-sock"))
+            for m, p, _ in calls
+        )
+
+        # 4. Conteneur étiqueté et sain (c123) : start / stop / restart / exec autorisés !
         assert call_tool("container_start", {"container": "c123"})["result"]["structuredContent"]["ok"] is True
         assert call_tool("container_stop", {"container": "c123", "timeout": 5})["result"]["structuredContent"]["ok"] is True
         assert call_tool("container_restart", {"container": "c123"})["result"]["structuredContent"]["ok"] is True
         exec_res = call_tool("container_exec", {"container": "c123", "cmd": ["id"]})["result"]["structuredContent"]
         assert exec_res["exit_code"] == 0 and "hello from exec" in exec_res["output"]
-        # Vérifier que Privileged=False a bien été imposé sur exec
         exec_posts = [body for m, p, body in calls if m == "POST" and p == "/containers/c123/exec"]
         assert exec_posts and exec_posts[0]["Privileged"] is False
 
-        # 3. image_pull autorisée vs refusée
+        # 5. image_pull autorisée vs refusée
         assert call_tool("image_pull", {"image": "alpine", "tag": "latest"})["error"]["code"] == ACCESS_DENIED
         assert call_tool("image_pull", {"image": "debian", "tag": "trixie"})["result"]["structuredContent"]["status"] == "pulled"
 
-        # 4. image_build : contexte autorisé OK, contexte hors racine refusé, symlink sortant dans contexte refusé
+        # 6. image_build : contexte autorisé OK, contexte hors racine refusé, symlink sortant dans contexte refusé
         assert call_tool("image_build", {"context_dir": str(outside), "tag": "ckb-next-test:1"})["error"]["code"] == ACCESS_DENIED
         assert call_tool("image_build", {"context_dir": str(icue_sub), "tag": "ckb-next-test:1"})["result"]["structuredContent"]["status"] == "built"
 
-        # Ajouter un symlink sortant dans icue_sub -> image_build doit refuser -32001 !
         (icue_sub / "badlink").symlink_to(outside / "secret.txt")
         assert call_tool("image_build", {"context_dir": str(icue_sub), "tag": "ckb-next-test:2"})["error"]["code"] == ACCESS_DENIED
 
-        # 5. Vérifier le journal d'audit (action, cible, args_sha256, décision, client_id E8e, lease_id)
+        # 7. Vérifier le journal d'audit (action, cible, args_sha256, décision, client_id E8e, lease_id)
         entries = [json.loads(l) for l in audit_path.read_text(encoding="utf-8").splitlines()]
         mcp_calls = [e for e in entries if e["event"] == "mcp_call"]
         denied_entries = [e for e in mcp_calls if not e["allowed"]]
         allowed_entries = [e for e in mcp_calls if e["allowed"]]
-        assert len(denied_entries) == len(forbidden_cases) + 3  # + pull alpine + build outside + build symlink
+        # forbidden_cases + 4 foreign-root + 4 labeled-priv/sock + 3 pull/build refusés
+        assert len(denied_entries) == len(forbidden_cases) + 4 + 4 + 3
         assert all(e["client_id"] == "hub-agy-cli" and e["lease_id"] == lease.lease_id and e["args_sha256"] for e in mcp_calls)
         assert any(e["tool"] == "container_create" and "debian:trixie" in e.get("detail", "") for e in allowed_entries)
+        assert any(e["reason"] == "container_not_owned" for e in denied_entries)
     finally:
         srv.shutdown()
         srv.server_close()

@@ -47,10 +47,16 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DOCKER_SOCKET = "/var/run/docker.sock"
 DEFAULT_ALLOWED_MOUNT_ROOTS: tuple[str, ...] = ("~/Projets/icue-re",)
+DEFAULT_ALLOWED_PORT_BIND_IPS: tuple[str, ...] = ("127.0.0.1", "::1")
 DEFAULT_MAX_LOG_LINES = 500
 DEFAULT_MAX_OUTPUT_BYTES = 128 * 1024
 DEFAULT_MAX_BUILD_TAR_BYTES = 64 * 1024 * 1024
 DEFAULT_DOCKER_TIMEOUT_S = 30.0
+
+OWNER_LABEL_KEY = "org.technomagniaque.mqtt-agent-bus.owner"
+SERVER_LABEL_KEY = "org.technomagniaque.mqtt-agent-bus.server"
+
+DOCKER_IMAGE_WRITE_TOOLS = frozenset({"container_create", "image_pull", "image_build"})
 
 # Chemins hôte toujours interdits en montage, même si quelqu'un tentait de les configurer
 _FORBIDDEN_HOST_PATHS: tuple[str, ...] = (
@@ -113,6 +119,7 @@ class DockerConfig:
     allowed_mount_roots: tuple[str, ...] = DEFAULT_ALLOWED_MOUNT_ROOTS
     allowed_devices: tuple[str, ...] = ()
     allowed_images: tuple[str, ...] = ()
+    allowed_port_bind_ips: tuple[str, ...] = DEFAULT_ALLOWED_PORT_BIND_IPS
     max_log_lines: int = DEFAULT_MAX_LOG_LINES
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
     request_timeout_s: float = DEFAULT_DOCKER_TIMEOUT_S
@@ -173,6 +180,9 @@ def validate_docker_config(cfg: DockerConfig, *, server_label: str = "") -> None
     for dev in cfg.allowed_devices:
         if not isinstance(dev, str) or not dev.startswith("/dev/") or ".." in Path(dev).parts:
             raise ConfigError(f"{prefix}périphérique allowed_devices invalide : {dev!r}")
+    for ip_str in cfg.allowed_port_bind_ips:
+        if not isinstance(ip_str, str) or not ip_str.strip():
+            raise ConfigError(f"{prefix}adresse allowed_port_bind_ips invalide : {ip_str!r}")
     if not (1 <= int(cfg.max_log_lines) <= 10000):
         raise ConfigError(f"{prefix}docker.max_log_lines hors bornes [1, 10000]")
     if not (1024 <= int(cfg.max_output_bytes) <= 4 * 1024 * 1024):
@@ -280,10 +290,107 @@ def _validate_device_allowed(dev_path: str, allowed_devices: tuple[str, ...]) ->
     )
 
 
+def _sanitize_port_bindings(
+    raw_pb: Any, allowed_ips: tuple[str, ...], *, target: str
+) -> dict[str, list[dict[str, str]]]:
+    """D9 : force HostIp=127.0.0.1 si vide et refuse toute IP hors allowed_port_bind_ips."""
+    if not isinstance(raw_pb, dict):
+        raise DockerPolicyError("port_bind_ip_forbidden", "PortBindings doit être un objet", target=target)
+    allowed_set = {ip.strip() for ip in allowed_ips if ip.strip()}
+    result: dict[str, list[dict[str, str]]] = {}
+    for container_port, entries in raw_pb.items():
+        if not isinstance(entries, list):
+            raise DockerPolicyError("port_bind_ip_forbidden", f"PortBindings[{container_port!r}] doit être une liste", target=target)
+        clean_list: list[dict[str, str]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise DockerPolicyError("port_bind_ip_forbidden", "entrée PortBindings invalide", target=target)
+            raw_ip = str(entry.get("HostIp") or entry.get("host_ip") or "").strip()
+            eff_ip = raw_ip or "127.0.0.1"
+            if eff_ip not in allowed_set:
+                raise DockerPolicyError(
+                    "port_bind_ip_forbidden",
+                    f"PortBindings HostIp={eff_ip!r} interdit (autorisés : {sorted(allowed_set)})",
+                    target=target,
+                )
+            host_port = str(entry.get("HostPort") or entry.get("host_port") or "").strip()
+            clean_list.append({"HostIp": eff_ip, "HostPort": host_port})
+        result[str(container_port)] = clean_list
+    return result
+
+
+def validate_inspected_host_config(
+    inspect_data: dict[str, Any],
+    cfg: DockerConfig,
+    *,
+    container_id: str,
+) -> None:
+    """D7 : revalide la HostConfig et les Mounts réels d'un conteneur avant start ou exec."""
+    hc = inspect_data.get("HostConfig")
+    if not isinstance(hc, dict):
+        raise DockerPolicyError(
+            "host_config_missing",
+            f"HostConfig absent de l'inspection du conteneur {container_id!r}",
+            target=container_id,
+        )
+    lowered = {k.lower(): v for k, v in hc.items()}
+
+    if lowered.get("privileged"):
+        raise DockerPolicyError("privileged_forbidden", "conteneur privilégié interdit", target=container_id)
+    for mode_key, reason in (
+        ("pidmode", "pid_host_forbidden"),
+        ("networkmode", "network_host_forbidden"),
+        ("ipcmode", "ipc_host_forbidden"),
+        ("utsmode", "uts_host_forbidden"),
+        ("usernsmode", "userns_host_forbidden"),
+        ("cgroupnsmode", "cgroupns_host_forbidden"),
+    ):
+        val = lowered.get(mode_key)
+        if val is not None:
+            sval = str(val).strip().lower()
+            if sval == "host" or sval.startswith("container:") or (mode_key == "ipcmode" and sval == "shareable"):
+                raise DockerPolicyError(reason, f"conteneur {container_id!r} : {mode_key}={val!r} interdit", target=container_id)
+
+    if lowered.get("capadd"):
+        raise DockerPolicyError("cap_add_forbidden", f"conteneur {container_id!r} : CapAdd non vide interdit", target=container_id)
+    if lowered.get("securityopt"):
+        raise DockerPolicyError("security_opt_forbidden", f"conteneur {container_id!r} : SecurityOpt non par défaut interdit", target=container_id)
+    if lowered.get("devicecgrouprules"):
+        raise DockerPolicyError("device_forbidden", f"conteneur {container_id!r} : DeviceCgroupRules interdit", target=container_id)
+
+    for dev in (lowered.get("devices") or []):
+        host_dev = dev.get("PathOnHost", "") if isinstance(dev, dict) else str(dev).split(":", 1)[0]
+        _validate_device_allowed(str(host_dev), cfg.allowed_devices)
+
+    for bind in (lowered.get("binds") or []):
+        if not isinstance(bind, str) or ":" not in bind:
+            raise DockerPolicyError("mount_path_invalid", f"bind invalide sur {container_id!r}", target=container_id)
+        validate_host_mount_path(bind.split(":", 1)[0], cfg.allowed_mount_roots, label="bind existant")
+
+    for m in (lowered.get("mounts") or []):
+        if isinstance(m, dict):
+            mtype = str(m.get("Type") or "").strip().lower()
+            if mtype == "bind":
+                validate_host_mount_path(str(m.get("Source") or ""), cfg.allowed_mount_roots, label="mount existant")
+            elif mtype and mtype != "tmpfs":
+                raise DockerPolicyError("mount_type_forbidden", f"mount {mtype!r} interdit sur {container_id!r}", target=container_id)
+
+    # Vérifier aussi le tableau top-level Mounts de GET /containers/{id}/json
+    for m in (inspect_data.get("Mounts") or []):
+        if isinstance(m, dict):
+            mtype = str(m.get("Type") or "").strip().lower()
+            if mtype == "bind":
+                validate_host_mount_path(str(m.get("Source") or ""), cfg.allowed_mount_roots, label="mount actif")
+            elif mtype and mtype != "tmpfs":
+                raise DockerPolicyError("mount_type_forbidden", f"mount actif {mtype!r} interdit sur {container_id!r}", target=container_id)
+
+
 def validate_and_build_create_payload(
     *,
     image: str,
     cfg: DockerConfig,
+    owner_id: str = "",
+    server_name: str = "",
     cmd: list[str] | None = None,
     env: list[str] | None = None,
     working_dir: str | None = None,
@@ -450,7 +557,12 @@ def validate_and_build_create_payload(
         if key_l in already_handled:
             continue
         if key_l in allowed_scalar_hc:
-            safe_hc[allowed_scalar_hc[key_l]] = val
+            if key_l == "portbindings" and val is not None:
+                safe_hc["PortBindings"] = _sanitize_port_bindings(
+                    val, cfg.allowed_port_bind_ips, target=clean_image
+                )
+            else:
+                safe_hc[allowed_scalar_hc[key_l]] = val
         else:
             raise DockerPolicyError(
                 "host_config_option_forbidden",
@@ -459,6 +571,11 @@ def validate_and_build_create_payload(
             )
 
     payload: dict[str, Any] = {"Image": clean_image, "HostConfig": safe_hc}
+    if owner_id or server_name:
+        payload["Labels"] = {
+            OWNER_LABEL_KEY: owner_id,
+            SERVER_LABEL_KEY: server_name,
+        }
     if cmd is not None:
         payload["Cmd"] = [str(c) for c in cmd]
     if env is not None:
@@ -667,6 +784,7 @@ class DockerMcpHandler:
         self._send = send
         self._audit = audit
         self._hub_id = hub_id
+        self._owner_id = hub_id or spec.name
         self._cfg = spec.docker or DockerConfig()
         validate_docker_config(self._cfg, server_label=spec.name)
         self._sock_path = resolve_docker_socket(self._cfg.socket_path)
@@ -842,6 +960,27 @@ class DockerMcpHandler:
         def volumes_list() -> Any:
             return c.request_json("GET", "/volumes")
 
+        # --- Vérification de propriété + revalidation HostConfig (D7) ---
+        def _require_owned_container(cid: str, *, revalidate_host_config: bool) -> dict[str, Any]:
+            inspect = c.request_json("GET", f"/containers/{urllib.parse.quote(cid, safe='')}/json")
+            if not isinstance(inspect, dict):
+                raise DockerPolicyError("container_not_owned", f"inspection invalide pour {cid!r}", target=cid)
+            labels = (inspect.get("Config") or {}).get("Labels")
+            if not isinstance(labels, dict):
+                labels = {}
+            if (
+                labels.get(OWNER_LABEL_KEY) != self._owner_id
+                or labels.get(SERVER_LABEL_KEY) != self._spec.server_name
+            ):
+                raise DockerPolicyError(
+                    "container_not_owned",
+                    f"conteneur {cid!r} non créé par cette passerelle ({self._owner_id}/{self._spec.server_name})",
+                    target=cid,
+                )
+            if revalidate_host_config:
+                validate_inspected_host_config(inspect, cfg, container_id=cid)
+            return inspect
+
         # --- Écriture (7 outils, read_only=False ; JAMAIS de rm/prune/rmi) ---
         def container_create(
             image: str,
@@ -856,6 +995,8 @@ class DockerMcpHandler:
             payload = validate_and_build_create_payload(
                 image=image,
                 cfg=cfg,
+                owner_id=self._owner_id,
+                server_name=self._spec.server_name,
                 cmd=cmd,
                 env=env,
                 working_dir=working_dir,
@@ -872,15 +1013,18 @@ class DockerMcpHandler:
 
         def container_start(container: str) -> Any:
             cid = _validate_docker_ref(container, "conteneur")
+            _require_owned_container(cid, revalidate_host_config=True)
             return c.request_json("POST", f"/containers/{urllib.parse.quote(cid, safe='')}/start")
 
         def container_stop(container: str, timeout: int = 10) -> Any:
             cid = _validate_docker_ref(container, "conteneur")
+            _require_owned_container(cid, revalidate_host_config=False)
             t = max(0, min(300, int(timeout)))
             return c.request_json("POST", f"/containers/{urllib.parse.quote(cid, safe='')}/stop?t={t}")
 
         def container_restart(container: str, timeout: int = 10) -> Any:
             cid = _validate_docker_ref(container, "conteneur")
+            _require_owned_container(cid, revalidate_host_config=True)
             t = max(0, min(300, int(timeout)))
             return c.request_json("POST", f"/containers/{urllib.parse.quote(cid, safe='')}/restart?t={t}")
 
@@ -891,6 +1035,7 @@ class DockerMcpHandler:
             env: list[str] | None = None,
         ) -> dict[str, Any]:
             cid = _validate_docker_ref(container, "conteneur")
+            _require_owned_container(cid, revalidate_host_config=True)
             if not cmd or not isinstance(cmd, list):
                 raise ToolError("cmd (liste non vide) requis pour container_exec")
             exec_req: dict[str, Any] = {

@@ -91,7 +91,8 @@
         "socket_path": "/var/run/docker.sock",
         "allowed_mount_roots": ["~/Projets/icue-re"],
         "allowed_devices": [],
-        "allowed_images": ["debian:trixie", "ckb-next-*"],
+        "allowed_images": ["icue-re*", "localhost/icue-re*"],
+        "allowed_port_bind_ips": ["127.0.0.1", "::1"],
         "max_log_lines": 500,
         "max_output_bytes": 131072
       },
