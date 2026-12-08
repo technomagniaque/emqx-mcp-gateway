@@ -227,6 +227,10 @@ class _SharedRemoteSession:
         self.inflight: dict[int, _InflightCall] = {}
         # net_progress_token -> (session_id, local_progress_token)
         self.progress_routes: dict[str, tuple[str, Any]] = {}
+        # Court-circuit local quand le hub appelle son propre serveur (server_id == hub_client_id)
+        self.local_handler: SessionHandler | None = None
+        self.local_queue: queue.Queue | None = None
+        self.local_thread: threading.Thread | None = None
 
 
 class SharedMcpClientPool:
@@ -249,6 +253,7 @@ class SharedMcpClientPool:
         echo_filter: EchoFilter,
         timeout: float = 30.0,
         client_auth: E8eClientAuth | None = None,
+        local_server_opener: Callable[[str, str, Callable[[dict], None]], SessionHandler | None] | None = None,
     ) -> None:
         self.hub_client_id = hub_client_id
         self._publish_fn = publish_fn
@@ -258,6 +263,7 @@ class SharedMcpClientPool:
         self._echo = echo_filter
         self._timeout = timeout
         self._client_auth = client_auth
+        self._local_server_opener = local_server_opener
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self._sessions: dict[tuple[str, str], _SharedRemoteSession] = {}
@@ -276,6 +282,16 @@ class SharedMcpClientPool:
     def unregister_notification_sink(self, session_id: str) -> None:
         with self._lock:
             self._notif_sinks.pop(session_id, None)
+
+    def open_local_session(
+        self, server_name: str, client_id: str, send: Callable[[dict], None]
+    ) -> SessionHandler | None:
+        """Ouvre une session locale en mémoire vers un serveur enregistré sur ce hub (auto-appel)."""
+        with self._lock:
+            srv = self._servers.get(server_name)
+        if srv is None:
+            return None
+        return srv.factory(client_id, send)
 
     def _pub_props(self) -> list[tuple[str, str]]:
         return [
@@ -305,6 +321,36 @@ class SharedMcpClientPool:
             self._by_presence.setdefault(ptopic, []).append(sess)
             return sess
 
+    def _deliver(self, sess: _SharedRemoteSession, topic: str, payload: dict[str, Any]) -> None:
+        if sess.local_queue is not None:
+            try:
+                sess.local_queue.put_nowait(payload)
+            except queue.Full:
+                raise McpMqttError("file locale du serveur saturée")
+            return
+        self._send_json(topic, payload)
+
+    def _run_local_loopback(self, sess: _SharedRemoteSession) -> None:
+        assert sess.local_queue is not None
+        assert sess.local_handler is not None
+        try:
+            while not sess.closed:
+                try:
+                    item = sess.local_queue.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if item is _STOP:
+                    break
+                try:
+                    sess.local_handler.on_message(item)
+                except Exception:  # noqa: BLE001
+                    log.exception("auto-appel hub %s : erreur handler", sess.server_name)
+        finally:
+            try:
+                sess.local_handler.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def ensure_initialized(self, server_id: str, server_name: str, timeout: float | None = None) -> _SharedRemoteSession:
         key = (server_id, server_name)
         with self._lock:
@@ -313,9 +359,30 @@ class SharedMcpClientPool:
             sess = self._get_or_create(server_id, server_name)
             if sess.initialized and not sess.closed:
                 return sess
-            ptopic = mcp_presence_topic(server_id, server_name)
-            ctopic = server_capability_topic(server_id, server_name)
-            self._subscribe_fn([(ctopic, False), (ptopic, False), (sess.rpc, True)])
+            # Court-circuit local si le hub interroge son propre serveur (évite le blocage noLocal MQTT 5
+            # et la collision sur $mcp-rpc/{hub_id}/{hub_id}/..., tout en passant par la même factory sécurisée).
+            if server_id == self.hub_client_id and self._local_server_opener is not None:
+                handler = self._local_server_opener(
+                    server_name,
+                    self.hub_client_id,
+                    lambda msg, s=sess: self._handle_rpc_message(s, msg),
+                )
+                if handler is None:
+                    self._close_session(sess, f"serveur local inconnu : {server_name}")
+                    raise McpMqttError(f"serveur MCP local inconnu sur {self.hub_client_id} : {server_name!r}")
+                sess.local_handler = handler
+                sess.local_queue = queue.Queue(maxsize=SESSION_QUEUE_MAX)
+                sess.local_thread = threading.Thread(
+                    target=self._run_local_loopback,
+                    args=(sess,),
+                    daemon=True,
+                    name=f"hub-self-{server_name}",
+                )
+                sess.local_thread.start()
+            else:
+                ptopic = mcp_presence_topic(server_id, server_name)
+                ctopic = server_capability_topic(server_id, server_name)
+                self._subscribe_fn([(ctopic, False), (ptopic, False), (sess.rpc, True)])
             init_params: dict[str, Any] = {
                 "protocolVersion": DEFAULT_PROTOCOL_VERSION,
                 "capabilities": {},
@@ -335,7 +402,7 @@ class SharedMcpClientPool:
             )
             sess.server_info = result or {}
             sess.initialized = True
-            self._send_json(sess.rpc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+            self._deliver(sess, sess.rpc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
             return sess
 
     def _negotiate_e8e(
@@ -477,10 +544,11 @@ class SharedMcpClientPool:
             if net_progress_token is not None:
                 sess.progress_routes[net_progress_token] = (session_id, raw_meta["progressToken"])  # type: ignore[index]
 
-        self._send_json(topic, {"jsonrpc": "2.0", "id": net_id, "method": method, "params": out_params})
+        self._deliver(sess, topic, {"jsonrpc": "2.0", "id": net_id, "method": method, "params": out_params})
         try:
             if not call.event.wait(timeout):
-                self._send_json(
+                self._deliver(
+                    sess,
                     sess.rpc,
                     {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": net_id}},
                 )
@@ -511,7 +579,8 @@ class SharedMcpClientPool:
                         to_cancel.append((sess, net_id, call))
         for sess, net_id, call in to_cancel:
             if not sess.closed:
-                self._send_json(
+                self._deliver(
+                    sess,
                     sess.rpc,
                     {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": net_id}},
                 )
@@ -533,7 +602,8 @@ class SharedMcpClientPool:
                         to_cancel.append((sess, net_id, call))
         for sess, net_id, call in to_cancel:
             if not sess.closed:
-                self._send_json(
+                self._deliver(
+                    sess,
                     sess.rpc,
                     {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": net_id}},
                 )
@@ -573,6 +643,32 @@ class SharedMcpClientPool:
                 except Exception:  # noqa: BLE001
                     log.debug("échec diffusion notification %s", method)
 
+    def _handle_rpc_message(self, rpc_sess: _SharedRemoteSession, message: dict[str, Any]) -> None:
+        if message.get("method") == "notifications/disconnected":
+            self._close_session(rpc_sess, "serveur déconnecté")
+            return
+        if "method" in message and "id" not in message:
+            self._route_notification(rpc_sess, message)
+            return
+        if "method" in message and "id" in message:
+            if message["method"] == "ping":
+                self._deliver(rpc_sess, rpc_sess.rpc, {"jsonrpc": "2.0", "id": message["id"], "result": {}})
+            else:
+                self._deliver(
+                    rpc_sess,
+                    rpc_sess.rpc,
+                    error_response(message["id"], METHOD_NOT_FOUND, "non supporté"),
+                )
+            return
+        net_id = message.get("id")
+        if not isinstance(net_id, int):
+            return
+        with self._lock:
+            call = rpc_sess.inflight.get(net_id)
+        if call is not None:
+            call.box.append(message)
+            call.event.set()
+
     def handle_mqtt_message(self, topic: str, payload: bytes) -> bool:
         """Traite un message entrant destiné au pool client. Retourne True s'il a été consommé."""
         with self._lock:
@@ -601,29 +697,7 @@ class SharedMcpClientPool:
             return True
         if not self._is_mqtt5() and self._echo.is_self_echo("client", topic, payload, message):
             return True
-        if message.get("method") == "notifications/disconnected":
-            self._close_session(rpc_sess, "serveur déconnecté")
-            return True
-        if "method" in message and "id" not in message:
-            self._route_notification(rpc_sess, message)
-            return True
-        if "method" in message and "id" in message:
-            if message["method"] == "ping":
-                self._send_json(rpc_sess.rpc, {"jsonrpc": "2.0", "id": message["id"], "result": {}})
-            else:
-                self._send_json(
-                    rpc_sess.rpc,
-                    error_response(message["id"], METHOD_NOT_FOUND, "non supporté"),
-                )
-            return True
-        net_id = message.get("id")
-        if not isinstance(net_id, int):
-            return True
-        with self._lock:
-            call = rpc_sess.inflight.get(net_id)
-        if call is not None:
-            call.box.append(message)
-            call.event.set()
+        self._handle_rpc_message(rpc_sess, message)
         return True
 
     def _close_session(self, sess: _SharedRemoteSession, reason: str) -> None:
@@ -642,8 +716,14 @@ class SharedMcpClientPool:
                 if not self._by_presence[ptopic]:
                     self._by_presence.pop(ptopic, None)
             sess.progress_routes.clear()
+            local_q = sess.local_queue
             pending = list(sess.inflight.values())
             sess.inflight.clear()
+        if local_q is not None:
+            try:
+                local_q.put_nowait(_STOP)
+            except queue.Full:
+                pass
         for call in pending:
             call.box.append({"error": {"code": -32000, "message": reason}})
             call.event.set()
@@ -732,6 +812,16 @@ class HubMcpServerMux:
                 max_sessions=max_sessions,
                 is_primary=is_primary,
             )
+
+    def open_local_session(
+        self, server_name: str, client_id: str, send: Callable[[dict], None]
+    ) -> SessionHandler | None:
+        """Ouvre une session locale en mémoire vers un serveur enregistré sur ce hub (auto-appel)."""
+        with self._lock:
+            srv = self._servers.get(server_name)
+        if srv is None:
+            return None
+        return srv.factory(client_id, send)
 
     def _pub_props(self) -> list[tuple[str, str]]:
         return [
@@ -1165,6 +1255,14 @@ class MachineHub:
             cert_file=config.cert_file,
             key_file=config.key_file,
         )
+        self.server_mux = HubMcpServerMux(
+            hub_id=self.hub_id,
+            publish_fn=self._raw_publish_with_expiry,
+            subscribe_fn=self._subscribe_many,
+            unsubscribe_fn=self._unsubscribe_many,
+            is_mqtt5_fn=self.is_mqtt5,
+            echo_filter=self._echo,
+        )
         self.mcp_pool = SharedMcpClientPool(
             hub_client_id=self.hub_id,
             publish_fn=self._raw_publish,
@@ -1173,14 +1271,7 @@ class MachineHub:
             is_mqtt5_fn=self.is_mqtt5,
             echo_filter=self._echo,
             client_auth=self._client_auth,
-        )
-        self.server_mux = HubMcpServerMux(
-            hub_id=self.hub_id,
-            publish_fn=self._raw_publish_with_expiry,
-            subscribe_fn=self._subscribe_many,
-            unsubscribe_fn=self._unsubscribe_many,
-            is_mqtt5_fn=self.is_mqtt5,
-            echo_filter=self._echo,
+            local_server_opener=self.server_mux.open_local_session,
         )
         self._exported_auth_providers: dict[str, AuthProvider] = {}
         self._register_hub_servers()

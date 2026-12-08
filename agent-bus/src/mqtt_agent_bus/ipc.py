@@ -17,7 +17,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, Callable
 
 from . import __version__
 from .mcp_core import PARSE_ERROR, McpDispatcher, error_response
@@ -104,7 +104,42 @@ class HubIpcServer:
         self._stopping = threading.Event()
         self._accept_thread: threading.Thread | None = None
         self._active_conns: set[socket.socket] = set()
+        self._session_emitters: dict[str, Callable[[dict[str, Any]], None]] = {}
+        self._session_dispatchers: dict[str, McpDispatcher] = {}
         self._lock = threading.Lock()
+
+    def broadcast_tools_list_changed(self) -> int:
+        """Émet ``notifications/tools/list_changed`` vers tous les clients MCP ouverts."""
+        notif = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+        with self._lock:
+            emitters = list(self._session_emitters.values())
+        count = 0
+        for emit in emitters:
+            try:
+                emit({"op": "mcp_response", "response": notif})
+                count += 1
+            except Exception:  # noqa: BLE001
+                pass
+        return count
+
+    def update_session_tools(self, tools_by_session: Callable[[str], list[Any]] | list[Any]) -> int:
+        """Met à jour le catalogue d'outils des sessions ouvertes et émet ``list_changed`` si modifié."""
+        with self._lock:
+            items = list(self._session_dispatchers.items())
+            emitters = dict(self._session_emitters)
+        notified = 0
+        notif = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+        for sid, disp in items:
+            new_tools = tools_by_session(sid) if callable(tools_by_session) else tools_by_session
+            if disp.update_tools(new_tools):
+                emit = emitters.get(sid)
+                if emit is not None:
+                    try:
+                        emit({"op": "mcp_response", "response": notif})
+                        notified += 1
+                    except Exception:  # noqa: BLE001
+                        pass
+        return notified
 
     def start(self) -> None:
         _ensure_private_dir(self.socket_path.parent)
@@ -236,7 +271,11 @@ class HubIpcServer:
                 __version__,
                 build_agent_tools(view, self._hub.directory, mcp_adapter),
                 INSTRUCTIONS,
+                list_changed=True,
             )
+            with self._lock:
+                self._session_emitters[session_id] = send_frame
+                self._session_dispatchers[session_id] = dispatcher
             send_frame({"ok": True, "session_id": session_id, "address": str(view.me)})
 
             def run_mcp(message: Any) -> None:
@@ -279,6 +318,9 @@ class HubIpcServer:
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
             if session_id is not None:
+                with self._lock:
+                    self._session_emitters.pop(session_id, None)
+                    self._session_dispatchers.pop(session_id, None)
                 self._hub.mcp_pool.unregister_notification_sink(session_id)
                 self._hub.unregister_local_agent(session_id)
             with self._lock:
@@ -361,13 +403,22 @@ def serve_via_hub(
     instance: str | None = None,
     description: str = "",
     autostart: bool = True,
+    reconnect_timeout_s: float = 10.0,
 ) -> int:
-    """Relais MCP stdio <-> socket Unix du hub. N'ouvre JAMAIS de connexion au broker."""
+    """Relais MCP stdio <-> socket Unix du hub. N'ouvre JAMAIS de connexion au broker.
+
+    Sur coupure du hub (ex. mise à jour / redémarrage du service) pendant qu'une session
+    MCP est ouverte, se reconnecte au hub, ré-initialise la session en interne et émet
+    ``notifications/tools/list_changed`` vers le client MCP pour recharger le catalogue.
+    """
     path = default_socket_path(socket_path)
-    conn = _connect_socket(path, autostart=autostart)
-    sock_lock = threading.Lock()
     out_lock = threading.Lock()
+    conn_lock = threading.Lock()
+    eof_stdin = threading.Event()
     closed = threading.Event()
+    reinit_id = "__relay_reinit__"
+    last_init_message: list[dict[str, Any] | None] = [None]
+    saw_initialized = [False]
 
     def write_stdout(obj: Any) -> None:
         line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -375,39 +426,97 @@ def serve_via_hub(
             stdout.write(line)
             stdout.flush()
 
-    def send_hub(obj: dict[str, Any]) -> None:
-        raw = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        with sock_lock:
-            conn.sendall(raw)
-
-    rfile = conn.makefile("r", encoding="utf-8", errors="replace")
-    try:
+    def _open_and_handshake(*, wait_sec: float) -> tuple[socket.socket, IO[str]]:
+        c = _connect_socket(path, autostart=autostart, wait_sec=wait_sec)
+        rf = c.makefile("r", encoding="utf-8", errors="replace")
         try:
-            send_hub({
-                "op": "hello",
-                "kind": kind,
-                "instance": instance or "",
-                "description": description,
-            })
-            ack_line = rfile.readline(MAX_IPC_LINE)
+            hello = (
+                json.dumps(
+                    {
+                        "op": "hello",
+                        "kind": kind,
+                        "instance": instance or "",
+                        "description": description,
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                + "\n"
+            ).encode("utf-8")
+            c.sendall(hello)
+            ack_line = rf.readline(MAX_IPC_LINE)
         except OSError as exc:
+            c.close()
             raise HubUnavailableError(f"handshake refusé ou coupé par le hub : {exc}") from exc
         if not ack_line:
+            c.close()
             raise HubUnavailableError("le hub a fermé la connexion au handshake")
         ack = json.loads(ack_line)
         if not ack.get("ok"):
+            c.close()
             raise HubUnavailableError(str(ack.get("error") or "handshake refusé"))
         log.info("relais stdio connecté au hub (%s)", ack.get("address"))
+        return c, rf
 
+    conn, rfile = _open_and_handshake(wait_sec=5.0)
+    conn_ref: list[socket.socket] = [conn]
+    rfile_ref: list[IO[str]] = [rfile]
+    reconnected_ev = threading.Event()
+    reconnected_ev.set()
+
+    def send_hub(obj: dict[str, Any]) -> None:
+        raw = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        with conn_lock:
+            conn_ref[0].sendall(raw)
+
+    def _try_reconnect() -> bool:
+        deadline = time.monotonic() + max(0.0, float(reconnect_timeout_s))
+        delay = 0.1
+        while not eof_stdin.is_set() and time.monotonic() < deadline:
+            try:
+                new_conn, new_rfile = _open_and_handshake(wait_sec=min(1.5, max(0.2, deadline - time.monotonic())))
+                with conn_lock:
+                    old = conn_ref[0]
+                    conn_ref[0] = new_conn
+                    rfile_ref[0] = new_rfile
+                try:
+                    old.close()
+                except OSError:
+                    pass
+                # Rejouer silencieusement initialize + notifications/initialized sur le nouveau hub
+                if last_init_message[0] is not None:
+                    reinit = {**last_init_message[0], "id": reinit_id}
+                    send_hub({"op": "mcp", "message": reinit})
+                    if saw_initialized[0]:
+                        send_hub({"op": "mcp", "message": {"jsonrpc": "2.0", "method": "notifications/initialized"}})
+                # Prévenir le client MCP déjà ouvert que le catalogue d'outils a pu évoluer
+                write_stdout({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+                reconnected_ev.set()
+                return True
+            except (HubUnavailableError, OSError):
+                time.sleep(delay)
+                delay = min(0.5, delay * 1.5)
+        return False
+
+    try:
         def pump_from_hub() -> None:
             try:
-                while True:
-                    raw = rfile.readline(MAX_IPC_LINE + 1)
+                while not eof_stdin.is_set():
+                    rf = rfile_ref[0]
+                    try:
+                        raw = rf.readline(MAX_IPC_LINE + 1)
+                    except OSError:
+                        raw = ""
                     if not raw:
+                        if eof_stdin.is_set():
+                            break
+                        reconnected_ev.clear()
+                        if _try_reconnect():
+                            continue
                         break
                     if len(raw) > MAX_IPC_LINE:
                         while len(raw) > MAX_IPC_LINE and not raw.endswith("\n"):
-                            raw = rfile.readline(MAX_IPC_LINE + 1)
+                            raw = rf.readline(MAX_IPC_LINE + 1)
                             if not raw:
                                 break
                         continue
@@ -419,11 +528,13 @@ def serve_via_hub(
                     except ValueError:
                         continue
                     if frame.get("op") == "mcp_response" and "response" in frame:
-                        write_stdout(frame["response"])
-            except OSError:
-                pass
+                        resp = frame["response"]
+                        if isinstance(resp, dict) and resp.get("id") == reinit_id:
+                            continue  # réponse interne de ré-initialisation après reconnexion
+                        write_stdout(resp)
             finally:
                 closed.set()
+                reconnected_ev.set()
 
         reader = threading.Thread(target=pump_from_hub, daemon=True, name="relay-hub-rx")
         reader.start()
@@ -439,14 +550,36 @@ def serve_via_hub(
             except ValueError:
                 write_stdout(error_response(None, PARSE_ERROR, "JSON invalide"))
                 continue
+            if isinstance(message, dict):
+                if message.get("method") == "initialize":
+                    last_init_message[0] = dict(message)
+                elif message.get("method") == "notifications/initialized":
+                    saw_initialized[0] = True
+            # Si une reconnexion au hub est en cours, attendre brièvement qu'elle aboutisse
+            reconnected_ev.wait(timeout=max(0.5, float(reconnect_timeout_s)))
+            if closed.is_set():
+                break
             try:
                 send_hub({"op": "mcp", "message": message})
             except OSError:
-                break
+                reconnected_ev.wait(timeout=max(0.5, float(reconnect_timeout_s)))
+                if closed.is_set():
+                    break
+                try:
+                    send_hub({"op": "mcp", "message": message})
+                except OSError:
+                    break
+        eof_stdin.set()
         return 0
     finally:
+        eof_stdin.set()
+        with conn_lock:
+            cur = conn_ref[0]
         try:
-            conn.shutdown(socket.SHUT_RDWR)
+            cur.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-        conn.close()
+        try:
+            cur.close()
+        except OSError:
+            pass

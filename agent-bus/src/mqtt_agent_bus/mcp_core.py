@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -78,12 +79,27 @@ class McpDispatcher:
         version: str,
         tools: list[Tool],
         instructions: str = "",
+        *,
+        list_changed: bool = False,
     ) -> None:
         self.name = name
         self.version = version
         self.instructions = instructions
+        self._list_changed = bool(list_changed)
+        self._tools_lock = threading.RLock()
         self._tools = {tool.name: tool for tool in tools}
         self.initialized = False
+
+    def update_tools(self, tools: list[Tool]) -> bool:
+        """Met à jour le catalogue d'outils atomiquement. Retourne True si la liste a changé."""
+        new_map = {tool.name: tool for tool in tools}
+        with self._tools_lock:
+            old_desc = [t.describe() for t in self._tools.values()]
+            new_desc = [t.describe() for t in new_map.values()]
+            if old_desc == new_desc:
+                return False
+            self._tools = new_map
+            return True
 
     def handle(self, message: Any) -> dict | list | None:
         """Traite un message JSON-RPC (déjà décodé). Renvoie la réponse ou ``None``."""
@@ -113,9 +129,9 @@ class McpDispatcher:
             if method == "ping":
                 return result_response(request_id, {})
             if method == "tools/list":
-                return result_response(
-                    request_id, {"tools": [t.describe() for t in self._tools.values()]}
-                )
+                with self._tools_lock:
+                    described = [t.describe() for t in self._tools.values()]
+                return result_response(request_id, {"tools": described})
             if method == "tools/call":
                 return self._call_tool(request_id, params)
             return error_response(request_id, METHOD_NOT_FOUND, f"méthode inconnue : {method}")
@@ -130,7 +146,7 @@ class McpDispatcher:
         )
         result: dict[str, Any] = {
             "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": False}},
+            "capabilities": {"tools": {"listChanged": self._list_changed}},
             "serverInfo": {"name": self.name, "version": self.version},
         }
         if self.instructions:
@@ -139,7 +155,8 @@ class McpDispatcher:
 
     def _call_tool(self, request_id: Any, params: dict) -> dict:
         name = params.get("name")
-        tool = self._tools.get(name) if isinstance(name, str) else None
+        with self._tools_lock:
+            tool = self._tools.get(name) if isinstance(name, str) else None
         if tool is None:
             return error_response(request_id, INVALID_PARAMS, f"outil inconnu : {name!r}")
         arguments = params.get("arguments") or {}
