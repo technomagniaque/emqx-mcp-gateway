@@ -41,6 +41,16 @@ HOMIE_FILTERS = ("homie/+/$name", "homie/+/$state", "homie/+/$nodes")
 
 _HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$")
 _RESERVED_PREFIXES = ("$SYS", "$mcp-server", "$mcp-client", "$mcp-rpc", "agents", "emqx", "homeassistant")
+# Racines déjà gérées par un pilote validé : interdites au chemin « générique » (D1, relecture 2026-12-06).
+_DRIVER_ROOTS = ("wled", "homeassistant", "zigbee2mqtt", "tele", "stat", "cmnd", "tasmota", "homie", "agents", "emqx")
+# Commandes Tasmota autorisées (D2) : pilotage d'état uniquement, jamais Reset/Upgrade/Backlog/Rule/WifiConfig…
+TASMOTA_ALLOWED_COMMANDS = frozenset({
+    "power", "dimmer", "color", "ct", "hsbcolor", "white", "fade", "speed", "scheme", "state", "status",
+})
+_TASMOTA_POWER_RE = re.compile(r"^power([1-8])?$", re.IGNORECASE)
+_TASMOTA_NAME_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
+MAX_GENERIC_STATE_KEYS = 32
+WLED_MAX_SEGMENT = 31
 
 
 class DeviceError(ValueError):
@@ -136,6 +146,10 @@ def build_wled_command(
             p["on"] = bool(p.pop("power"))
         if "color_hex" in p and "rgb" not in p and "color" not in p:
             p["color"] = p.pop("color_hex")
+        p.pop("color_hex", None)
+        # WLED applique « ps » après « seg » : un preset écraserait les couleurs restaurées (D4).
+        if "preset" in p and any(k in p for k in ("rgb", "color", "effect", "speed", "intensity", "brightness")):
+            p.pop("preset")
         act = "set"
 
     if act != "set":
@@ -181,7 +195,10 @@ def build_wled_command(
             seg[wled_k] = val
 
     if seg:
-        seg["id"] = int(p.get("segment", 0))
+        seg_id = int(p.get("segment", 0))
+        if not 0 <= seg_id <= WLED_MAX_SEGMENT:
+            raise DeviceError(f"segment WLED doit être entre 0 et {WLED_MAX_SEGMENT}")
+        seg["id"] = seg_id
         payload["seg"] = [seg]
         if "on" not in payload:
             payload["on"] = True
@@ -301,7 +318,7 @@ class DeviceRegistry:
         with self._lock:
             self._z2m_bridge_online = online
             for dev in self._devices.values():
-                if dev["protocol"] == "zigbee2mqtt" and dev["online"] is None:
+                if dev["protocol"] == "zigbee2mqtt":
                     dev["online"] = online
 
     def _on_z2m_devices(self, msg: mqtt.MQTTMessage) -> None:
@@ -447,6 +464,8 @@ class DeviceRegistry:
                 if topic not in obs and len(obs) < 32:
                     obs.append(topic)
                 preview = m.get("payload")
+                if topic not in dev["state"] and len(dev["state"]) >= MAX_GENERIC_STATE_KEYS:
+                    continue
                 dev["state"][topic] = preview if isinstance(preview, (dict, list, int, float, bool)) else str(preview)[:160]
         return added
 
@@ -524,6 +543,22 @@ class DeviceRegistry:
         return {"devices_total": sum(counts.values()), "devices_by_protocol": counts}
 
 
+def _check_generic_topic(device: dict[str, Any], topic: str) -> None:
+    """D1 : un appareil générique ne publie que sous son propre préfixe découvert.
+
+    La publication libre reste possible par l'outil explicite ``mqtt_publish``.
+    """
+    if "+" in topic or "#" in topic or topic.startswith("$") or "\x00" in topic:
+        raise DeviceError(f"topic générique invalide : {topic!r}")
+    if topic.split("/")[0] in _DRIVER_ROOTS:
+        raise DeviceError(f"topic {topic!r} réservé à un pilote validé (utiliser son device_id) ou à mqtt_publish")
+    observed = [str(t) for t in ((device.get("topics") or {}).get("observed") or [])]
+    base = str(device.get("name") or "")
+    if topic in observed or (base and (topic == base or topic.startswith(base + "/"))):
+        return
+    raise DeviceError(f"topic {topic!r} hors du préfixe de l'appareil générique {device.get('device_id')!r}")
+
+
 def build_device_command(
     device: dict[str, Any],
     *,
@@ -556,6 +591,13 @@ def build_device_command(
         if not prefix:
             raise DeviceError(f"command_prefix absent pour {device['device_id']}")
         cmd = str(p.get("command") or "POWER").strip()
+        if not _TASMOTA_NAME_RE.match(cmd) or not (
+            cmd.lower() in TASMOTA_ALLOWED_COMMANDS or _TASMOTA_POWER_RE.match(cmd)
+        ):
+            raise DeviceError(
+                f"commande Tasmota refusée : {cmd!r} (autorisées : Power[1-8], "
+                + ", ".join(sorted(c for c in TASMOTA_ALLOWED_COMMANDS if c != "power")) + ")"
+            )
         if act in ("on", "off", "toggle"):
             val = act.upper()
         elif "value" in p:
@@ -587,6 +629,7 @@ def build_device_command(
         cmd_topic = str(p.get("topic") or "").strip()
         if not cmd_topic or "payload" not in p:
             raise DeviceError("appareil générique : fournir params.topic et params.payload")
+        _check_generic_topic(device, cmd_topic)
         payload = p["payload"] if isinstance(p["payload"], str) else json.dumps(p["payload"])
         listen = [str(t) for t in (p.get("listen_topics") or [])]
         return cmd_topic, payload, listen

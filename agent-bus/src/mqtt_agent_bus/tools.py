@@ -172,26 +172,40 @@ def build_agent_tools(bus: AgentBus, directory: Directory, mcp: McpMqttClientMan
                 )
             raise ToolError(f"appareil hors ligne : {dev['device_id']} (passer force=true pour forcer)")
 
-        topic, payload, listen_topics = build_device_command(dev, action=action, params=params)
-        if hasattr(bus, "audit_device_command"):
-            bus.audit_device_command(
-                device_id=dev["device_id"],
-                protocol=protocol,
-                action=str(action or "set"),
-                allowed=True,
-                status="published",
-                detail=f"topic={topic} payload={payload[:160]}",
-            )
+        forced = bool(force) and dev.get("online") is False
+
+        def _audit(allowed: bool, status: str, detail: str) -> None:
+            if hasattr(bus, "audit_device_command"):
+                bus.audit_device_command(
+                    device_id=dev["device_id"],
+                    protocol=protocol,
+                    action=str(action or "set"),
+                    allowed=allowed,
+                    status=status,
+                    detail=(detail + (" forced=true (appareil hors ligne)" if forced else ""))[:400],
+                )
+
+        try:
+            topic, payload, listen_topics = build_device_command(dev, action=action, params=params)
+        except DeviceError as exc:
+            _audit(False, "rejected", str(exc))
+            raise
+        sent = f"topic={topic} payload={payload[:160]}"
         replies: list[dict[str, Any]] = []
-        if listen_topics and listen_seconds > 0:
-            replies = bus.collect(
-                listen_topics,
-                _clamp(listen_seconds, 0.2, MAX_COLLECT),
-                30,
-                publish=(topic, payload, 1, False),
-            )
-        else:
-            bus.publish(topic, payload, 1, False)
+        try:
+            if listen_topics and listen_seconds > 0:
+                replies = bus.collect(
+                    listen_topics,
+                    _clamp(listen_seconds, 0.2, MAX_COLLECT),
+                    30,
+                    publish=(topic, payload, 1, False),
+                )
+            else:
+                bus.publish(topic, payload, 1, False)
+        except Exception as exc:
+            _audit(True, "publish_failed", f"{sent} erreur={exc}")
+            raise
+        _audit(True, "published", sent)
         updated = directory.devices.get_device(dev["device_id"]) or dev
         return {
             "device_id": dev["device_id"],
