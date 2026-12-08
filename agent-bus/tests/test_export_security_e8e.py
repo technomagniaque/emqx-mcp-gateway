@@ -424,9 +424,9 @@ def test_e8e_cert_rejects_expired_and_missing_client_auth_eku(tmp_path: Path):
 
 
 # =========================================================================
-# 6. E8e mode token (§4.4)
+# 6. E8e mode token (§4.4 + R1 baux par client / redémarrage / plafond)
 # =========================================================================
-def test_e8e_token_mode_0600_constant_time_and_replay(tmp_path: Path):
+def test_e8e_token_mode_0600_per_client_leases_restart_and_replay(tmp_path: Path):
     tok_file = tmp_path / "srv.token"
     tok_file.write_text("S" * 48 + "\n", encoding="utf-8")
     os.chmod(tok_file, 0o644)
@@ -444,17 +444,119 @@ def test_e8e_token_mode_0600_constant_time_and_replay(tmp_path: Path):
         config=AuthConfig(mode="token", token_file=str(tok_file)),
         sensitive=True,
     )
-    cli = E8eClientAuth(token_file=str(tok_file), client_id="hub-z640")
-    lease = cli.make_token_lease(hub_id="hub-1", server_name="tools/x/tok", client_id="hub-z640")
 
-    p1 = E8eClientAuth.attach_request_proof(lease, req_id=7, method="tools/call", params={"name": "info"})
-    ctx = prov.verify_request(7, "tools/call", p1)
-    assert ctx.auth_mode == "token" and ctx.client_id == "hub-z640"
+    # Deux clients indépendants obtiennent chacun leur propre bail et leur propre ReplayWindow (R1)
+    cli_a = E8eClientAuth(token_file=str(tok_file), client_id="hub-z640")
+    cli_b = E8eClientAuth(token_file=str(tok_file), client_id="hub-etituxedo")
+    lease_a = cli_a.negotiate_token_lease(
+        hub_id="hub-1", server_name="tools/x/tok",
+        rpc_call=lambda m, p: prov.handle_auth_method(m, 1, p),
+    )
+    lease_b = cli_b.negotiate_token_lease(
+        hub_id="hub-1", server_name="tools/x/tok",
+        rpc_call=lambda m, p: prov.handle_auth_method(m, 2, p),
+    )
+    assert lease_a.lease_id != lease_b.lease_id
 
-    # Rejeu refusé
+    # Les deux clients utilisent le compteur 1 sans se bloquer mutuellement !
+    pa1 = E8eClientAuth.attach_request_proof(lease_a, req_id=7, method="tools/call", params={"name": "info"})
+    pb1 = E8eClientAuth.attach_request_proof(lease_b, req_id=7, method="tools/call", params={"name": "info"})
+    ctx_a = prov.verify_request(7, "tools/call", pa1)
+    ctx_b = prov.verify_request(7, "tools/call", pb1)
+    assert ctx_a.auth_mode == "token" and ctx_a.client_id == "hub-z640"
+    assert ctx_b.auth_mode == "token" and ctx_b.client_id == "hub-etituxedo"
+
+    # Rejeu sur le même bail refusé
     with pytest.raises(AuthError) as rep:
-        prov.verify_request(7, "tools/call", p1)
+        prov.verify_request(7, "tools/call", pa1)
     assert rep.value.reason == "counter_replay"
+
+    # Redémarrage de cli_a : demande un nouveau bail -> compteur 1 accepté immédiatement !
+    lease_a2 = cli_a.negotiate_token_lease(
+        hub_id="hub-1", server_name="tools/x/tok",
+        rpc_call=lambda m, p: prov.handle_auth_method(m, 3, p),
+    )
+    pa2 = E8eClientAuth.attach_request_proof(lease_a2, req_id=8, method="tools/call", params={"name": "info"})
+    assert prov.verify_request(8, "tools/call", pa2).client_id == "hub-z640"
+
+    # Plafond par client borné (max_leases_per_client)
+    prov._max_leases_per_client = 2
+    with pytest.raises(AuthError) as lim:
+        cli_a.negotiate_token_lease(
+            hub_id="hub-1", server_name="tools/x/tok",
+            rpc_call=lambda m, p: prov.handle_auth_method(m, 4, p),
+        )
+    assert lim.value.reason == "too_many_leases"
+
+
+def test_r2_canonical_fields_reject_pipe_and_control_chars(tmp_path: Path):
+    ca_path, _, _, _ = _make_ca_and_client(tmp_path, cn="hub-z640", suffix="-r2")
+    prov = AuthProvider(
+        hub_id="hub-1", server_name="tools/x/r2",
+        config=AuthConfig(mode="cert-challenge", ca_file=str(ca_path)),
+    )
+    for bad_client in ("hub|evil", "hub\nevil", "hub\x00evil", "hub\x7fevil"):
+        with pytest.raises(AuthError) as exc:
+            prov.handle_auth_method("auth/challenge", 1, {"client_id": bad_client, "client_ecdh_pub": "AA=="})
+        assert exc.value.reason == "invalid_field"
+
+
+def test_r3_notifications_cancelled_requires_auth_and_session_ownership(tmp_path: Path):
+    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-z640", suffix="-r3")
+    inner_received: list[dict[str, Any]] = []
+
+    class HoldInner:
+        def __init__(self, send):
+            self._send = send
+
+        def on_message(self, msg: dict) -> None:
+            inner_received.append(msg)
+            if msg.get("method") == "tools/list":
+                self._send({
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {"tools": [{"name": "slow_ro", "annotations": {"readOnlyHint": True}}]},
+                })
+
+        def close(self) -> None:
+            pass
+
+    spec = ExportedServer(
+        name="r3",
+        server_name="tools/x/r3",
+        command="true",
+        allowed_tools=("slow_ro",),
+        allow_write=False,
+        sensitive=True,
+        auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-z640",)),
+    )
+    audit = AuditSink(tmp_path / "audit-r3.jsonl")
+    prov = AuthProvider(hub_id="hub-1", server_name=spec.server_name, config=spec.auth, sensitive=True, audit_cb=audit.record)
+    sent: list[dict[str, Any]] = []
+    filt = ExportFilter(spec, "hub-z640", HoldInner, sent.append, audit, hub_id="hub-1", auth_provider=prov)
+
+    # 1. notifications/cancelled SANS auth => bloqué
+    filt.on_message({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 42}})
+    assert not any(m.get("method") == "notifications/cancelled" for m in inner_received)
+
+    # 2. Authentifier et lancer une requête en cours (id=42)
+    cli = E8eClientAuth(cert_file=str(cert_path), key_file=str(key_path))
+    lease = cli.negotiate_cert_challenge(
+        hub_id="hub-1", server_name=spec.server_name,
+        rpc_call=lambda m, p: prov.handle_auth_method(m, 1, p),
+    )
+    p_call = E8eClientAuth.attach_request_proof(lease, req_id=42, method="tools/call", params={"name": "slow_ro", "arguments": {}})
+    filt.on_message({"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": p_call})
+
+    # 3. notifications/cancelled authentifié pour une requête INCONNUE (999) => ignoré
+    p_bad = E8eClientAuth.attach_request_proof(lease, req_id=999, method="notifications/cancelled", params={"requestId": 999})
+    filt.on_message({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": p_bad})
+    assert not any(m.get("method") == "notifications/cancelled" for m in inner_received)
+
+    # 4. notifications/cancelled authentifié pour la requête en cours (42) => transmis !
+    p_ok = E8eClientAuth.attach_request_proof(lease, req_id=42, method="notifications/cancelled", params={"requestId": 42})
+    filt.on_message({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": p_ok})
+    assert any(m.get("method") == "notifications/cancelled" and m["params"]["requestId"] == 42 for m in inner_received)
 
 
 # =========================================================================

@@ -233,6 +233,14 @@ def canonical_params_hash(params: dict[str, Any] | None) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _validate_canonical_field(name: str, value: Any) -> str:
+    """R2 : interdit '|' et les caractères de contrôle dans tout champ canonique."""
+    text = str(value)
+    if "|" in text or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise AuthError("invalid_field", f"caractère interdit dans le champ canonique {name!r}")
+    return text
+
+
 def canonical_challenge_message(
     *,
     hub_id: str,
@@ -244,11 +252,35 @@ def canonical_challenge_message(
     client_ecdh_pub: str,
     hub_ecdh_pub: str,
 ) -> bytes:
-    text = (
-        f"mcp-auth-v1|{hub_id}|{server_name}|{client_id}|{challenge_id}|"
-        f"{nonce}|{expires_at}|{client_ecdh_pub}|{hub_ecdh_pub}"
+    fields = (
+        _validate_canonical_field("hub_id", hub_id),
+        _validate_canonical_field("server_name", server_name),
+        _validate_canonical_field("client_id", client_id),
+        _validate_canonical_field("challenge_id", challenge_id),
+        _validate_canonical_field("nonce", nonce),
+        _validate_canonical_field("expires_at", expires_at),
+        _validate_canonical_field("client_ecdh_pub", client_ecdh_pub),
+        _validate_canonical_field("hub_ecdh_pub", hub_ecdh_pub),
     )
-    return text.encode("utf-8")
+    return ("mcp-auth-v1|" + "|".join(fields)).encode("utf-8")
+
+
+def canonical_token_lease_message(
+    *,
+    hub_id: str,
+    server_name: str,
+    client_id: str,
+    client_nonce: str,
+    ts: int,
+) -> bytes:
+    fields = (
+        _validate_canonical_field("hub_id", hub_id),
+        _validate_canonical_field("server_name", server_name),
+        _validate_canonical_field("client_id", client_id),
+        _validate_canonical_field("client_nonce", client_nonce),
+        _validate_canonical_field("ts", ts),
+    )
+    return ("mcp-token-lease-v1|" + "|".join(fields)).encode("utf-8")
 
 
 def canonical_request_message(
@@ -262,11 +294,17 @@ def canonical_request_message(
     params_sha256: str,
     counter: int,
 ) -> bytes:
-    text = (
-        f"v1|{hub_id}|{server_name}|{client_id}|{lease_id}|"
-        f"{req_id}|{method}|{params_sha256}|{counter}"
+    fields = (
+        _validate_canonical_field("hub_id", hub_id),
+        _validate_canonical_field("server_name", server_name),
+        _validate_canonical_field("client_id", client_id),
+        _validate_canonical_field("lease_id", lease_id),
+        _validate_canonical_field("req_id", req_id),
+        _validate_canonical_field("method", method),
+        _validate_canonical_field("params_sha256", params_sha256),
+        _validate_canonical_field("counter", counter),
     )
-    return text.encode("utf-8")
+    return ("v1|" + "|".join(fields)).encode("utf-8")
 
 
 def canonical_approval_message(
@@ -279,11 +317,16 @@ def canonical_approval_message(
     expires_at: str,
     decision: str,
 ) -> bytes:
-    text = (
-        f"mcp-approve-v1|{approval_id}|{nonce}|{hub_id}|{server_name}|"
-        f"{requesting_client_id}|{expires_at}|{decision}"
+    fields = (
+        _validate_canonical_field("approval_id", approval_id),
+        _validate_canonical_field("nonce", nonce),
+        _validate_canonical_field("hub_id", hub_id),
+        _validate_canonical_field("server_name", server_name),
+        _validate_canonical_field("requesting_client_id", requesting_client_id),
+        _validate_canonical_field("expires_at", expires_at),
+        _validate_canonical_field("decision", decision),
     )
-    return text.encode("utf-8")
+    return ("mcp-approve-v1|" + "|".join(fields)).encode("utf-8")
 
 
 def encode_ec_public_key_b64(pub: ec.EllipticCurvePublicKey) -> str:
@@ -313,6 +356,16 @@ def derive_session_key(shared_secret: bytes, nonce: str, hub_id: str, lease_id: 
         info=f"mcp-e8e-v1|{hub_id}|{lease_id}".encode("utf-8"),
     )
     return hkdf.derive(shared_secret)
+
+
+def derive_token_session_key(token_bytes: bytes, nonce: str, hub_id: str, lease_id: str) -> bytes:
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=nonce.encode("utf-8"),
+        info=f"mcp-e8e-token-v1|{hub_id}|{lease_id}".encode("utf-8"),
+    )
+    return hkdf.derive(token_bytes)
 
 
 def compute_hmac_proof(key: bytes, message: bytes) -> str:
@@ -568,8 +621,10 @@ class AuthProvider:
         self._lock = threading.Lock()
         self._challenges: dict[str, _PendingChallenge] = {}
         self._leases: dict[str, _ActiveLease] = {}
+        self._seen_token_nonces: dict[str, datetime] = {}
+        self._max_active_leases = 256
+        self._max_leases_per_client = 16
         self._token_bytes: bytes | None = None
-        self._token_replay = ReplayWindow()
         if config.mode == "token" and config.token_file:
             self._token_bytes = load_token_from_file(Path(config.token_file).expanduser())
 
@@ -616,9 +671,26 @@ class AuthProvider:
         expired_ls = [lid for lid, ls in self._leases.items() if now > ls.expires_dt]
         for lid in expired_ls:
             self._leases.pop(lid, None)
+        expired_nonces = [n for n, exp in self._seen_token_nonces.items() if now > exp]
+        for n in expired_nonces:
+            self._seen_token_nonces.pop(n, None)
 
     # ------------------------------------------------------------ Méthodes auth/*
     def handle_auth_method(self, method: str, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "auth/revoke":
+            if self.config.mode not in ("cert-challenge", "human-approval", "token"):
+                raise AuthError(
+                    "auth_method_not_supported",
+                    f"méthode {method} non supportée en mode auth={self.config.mode!r}",
+                )
+            return self._handle_revoke(req_id, params)
+        if method == "auth/token-lease":
+            if self.config.mode != "token":
+                raise AuthError(
+                    "auth_method_not_supported",
+                    f"méthode {method} réservée au mode auth='token'",
+                )
+            return self._handle_token_lease(req_id, params)
         if self.config.mode not in ("cert-challenge", "human-approval"):
             raise AuthError(
                 "auth_method_not_supported",
@@ -628,9 +700,97 @@ class AuthProvider:
             return self._handle_challenge(req_id, params)
         if method == "auth/verify":
             return self._handle_verify(req_id, params)
-        if method == "auth/revoke":
-            return self._handle_revoke(req_id, params)
         raise AuthError("method_not_allowed", f"méthode d'authentification inconnue : {method}")
+
+    def _handle_token_lease(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """R1 : délivre un bail par client avec nonce aléatoire et fenêtre anti-rejeu dédiée."""
+        assert self._token_bytes is not None
+        client_id = str(params.get("client_id", "")).strip()
+        client_nonce = str(params.get("client_nonce", "")).strip()
+        ts = params.get("ts")
+        proof = str(params.get("proof", "")).strip()
+
+        if not client_id or len(client_nonce) < 16 or not isinstance(ts, int) or isinstance(ts, bool) or not proof:
+            self._emit_audit(
+                event="auth_denied", client_id=client_id, allowed=False,
+                reason="invalid_token_lease_request", status="denied", req_id=req_id, method="auth/token-lease",
+            )
+            raise AuthError("invalid_token_lease_request", "paramètres auth/token-lease invalides")
+
+        _validate_canonical_field("client_id", client_id)
+        _validate_canonical_field("client_nonce", client_nonce)
+
+        if self.config.allowed_clients and client_id not in self.config.allowed_clients:
+            self._emit_audit(
+                event="auth_denied", client_id=client_id, allowed=False,
+                reason="client_not_allowed", status="denied", req_id=req_id, method="auth/token-lease",
+            )
+            raise AuthError("client_not_allowed", f"client {client_id!r} non autorisé")
+
+        now = _now_utc()
+        now_ts = int(now.timestamp())
+        if abs(now_ts - ts) > self.config.challenge_ttl_s:
+            self._emit_audit(
+                event="auth_denied", client_id=client_id, allowed=False,
+                reason="timestamp_out_of_window", status="denied", req_id=req_id, method="auth/token-lease",
+            )
+            raise AuthError("timestamp_out_of_window", "horodatage auth/token-lease expiré")
+
+        canonical = canonical_token_lease_message(
+            hub_id=self.hub_id,
+            server_name=self.server_name,
+            client_id=client_id,
+            client_nonce=client_nonce,
+            ts=ts,
+        )
+        if not verify_hmac_proof(self._token_bytes, canonical, proof):
+            self._emit_audit(
+                event="auth_denied", client_id=client_id, allowed=False,
+                reason="invalid_proof", status="denied", req_id=req_id, method="auth/token-lease",
+            )
+            raise AuthError("invalid_proof", "preuve HMAC auth/token-lease invalide")
+
+        with self._lock:
+            self._purge_expired_locked(now)
+            if client_nonce in self._seen_token_nonces:
+                self._emit_audit(
+                    event="auth_denied", client_id=client_id, allowed=False,
+                    reason="nonce_replay", status="denied", req_id=req_id, method="auth/token-lease",
+                )
+                raise AuthError("nonce_replay", "client_nonce déjà utilisé")
+            client_leases = sum(1 for ls in self._leases.values() if ls.client_id == client_id)
+            if len(self._leases) >= self._max_active_leases or client_leases >= self._max_leases_per_client:
+                self._emit_audit(
+                    event="auth_denied", client_id=client_id, allowed=False,
+                    reason="too_many_leases", status="denied", req_id=req_id, method="auth/token-lease",
+                )
+                raise AuthError("too_many_leases", "plafond de baux actifs atteint")
+            self._seen_token_nonces[client_nonce] = now + timedelta(seconds=2 * self.config.challenge_ttl_s)
+            lease_id = f"ls_{secrets.token_hex(12)}"
+            server_nonce = secrets.token_hex(32)
+            expires_dt = now + timedelta(seconds=self.config.lease_ttl_s)
+            expires_at = _iso_utc(expires_dt)
+            session_key = derive_token_session_key(self._token_bytes, server_nonce, self.hub_id, lease_id)
+            self._leases[lease_id] = _ActiveLease(
+                lease_id=lease_id,
+                client_id=client_id,
+                expires_dt=expires_dt,
+                proof_mode="token-hmac",
+                session_key=session_key,
+            )
+
+        self._emit_audit(
+            event="auth_verify", client_id=client_id, allowed=True,
+            reason="ok", status="ok", lease_id=lease_id, req_id=req_id, method="auth/token-lease",
+        )
+        return {
+            "lease_id": lease_id,
+            "nonce": server_nonce,
+            "hub_id": self.hub_id,
+            "server_name": self.server_name,
+            "expires_at": expires_at,
+            "proof_mode": "token-hmac",
+        }
 
     def _handle_challenge(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         client_id = str(params.get("client_id", "")).strip()
@@ -640,6 +800,7 @@ class AuthProvider:
                 status="denied", req_id=req_id, method="auth/challenge",
             )
             raise AuthError("missing_client_id", "client_id requis pour auth/challenge")
+        _validate_canonical_field("client_id", client_id)
 
         if self.config.allowed_clients and client_id not in self.config.allowed_clients:
             self._emit_audit(
@@ -844,36 +1005,7 @@ class AuthProvider:
 
         params_sha = canonical_params_hash(params_dict)
 
-        if self.config.mode == "token":
-            assert self._token_bytes is not None
-            lease_id = str(auth_block.get("lease_id") or "token")
-            client_id = str(auth_block.get("client_id") or claimed_client_id or "token-client")
-            canonical = canonical_request_message(
-                hub_id=self.hub_id,
-                server_name=self.server_name,
-                client_id=client_id,
-                lease_id=lease_id,
-                req_id=req_id,
-                method=method,
-                params_sha256=params_sha,
-                counter=counter,
-            )
-            if not verify_hmac_proof(self._token_bytes, canonical, proof):
-                self._emit_audit(
-                    event="auth_denied", client_id=client_id, allowed=False,
-                    reason="invalid_proof", status="denied", lease_id=lease_id, req_id=req_id, method=method,
-                )
-                raise AuthError("invalid_proof", "preuve HMAC par jeton invalide")
-            # Vérification de la fenêtre anti-rejeu APRÈS la vérification cryptographique
-            if not self._token_replay.check_and_mark(counter):
-                self._emit_audit(
-                    event="auth_denied", client_id=client_id, allowed=False,
-                    reason="counter_replay", status="denied", lease_id=lease_id, req_id=req_id, method=method,
-                )
-                raise AuthError("counter_replay", "compteur rejoué ou hors fenêtre anti-rejeu")
-            return AuthContext(client_id=client_id, lease_id=lease_id, auth_mode="token")
-
-        # Modes cert-challenge et human-approval
+        # Modes cert-challenge, human-approval et token (R1 : bail par client + fenêtre dédiée)
         lease_id = str(auth_block.get("lease_id") or "").strip()
         if not lease_id:
             self._emit_audit(
@@ -891,6 +1023,7 @@ class AuthProvider:
                     "reason": "auth_required",
                 },
             )
+        _validate_canonical_field("lease_id", lease_id)
 
         now = _now_utc()
         with self._lock:
@@ -925,7 +1058,7 @@ class AuthProvider:
             counter=counter,
         )
 
-        if lease.proof_mode == "ecdh-hmac":
+        if lease.proof_mode in ("ecdh-hmac", "token-hmac"):
             assert lease.session_key is not None
             ok = verify_hmac_proof(lease.session_key, canonical, proof)
         else:
@@ -1128,17 +1261,52 @@ class E8eClientAuth:
             private_key=self._private_key if proof_mode == "ecdsa" else None,
         )
 
-    def make_token_lease(self, *, hub_id: str, server_name: str, client_id: str | None = None) -> E8eClientLease:
+    def negotiate_token_lease(
+        self,
+        *,
+        hub_id: str,
+        server_name: str,
+        rpc_call: Callable[[str, dict[str, Any]], dict[str, Any]],
+        client_id: str | None = None,
+    ) -> E8eClientLease:
         if not self._token_bytes:
             raise AuthError("token_missing", "jeton E8e absent côté client")
+        eff_client = client_id or self._client_id or "token-client"
+        client_nonce = secrets.token_hex(16)
+        ts = int(_now_utc().timestamp())
+        canonical = canonical_token_lease_message(
+            hub_id=hub_id,
+            server_name=server_name,
+            client_id=eff_client,
+            client_nonce=client_nonce,
+            ts=ts,
+        )
+        proof = compute_hmac_proof(self._token_bytes, canonical)
+        res = rpc_call(
+            "auth/token-lease",
+            {
+                "client_id": eff_client,
+                "client_nonce": client_nonce,
+                "ts": ts,
+                "proof": proof,
+            },
+        )
+        if not isinstance(res, dict) or not res.get("lease_id"):
+            raise AuthError("invalid_token_lease", "réponse auth/token-lease invalide")
+        if res.get("hub_id") != hub_id or res.get("server_name") != server_name:
+            raise AuthError("challenge_mismatch", "hub_id ou server_name incohérent dans auth/token-lease")
+        lease_id = str(res["lease_id"])
+        server_nonce = str(res["nonce"])
+        expires_dt = _parse_iso_utc(str(res["expires_at"]))
+        session_key = derive_token_session_key(self._token_bytes, server_nonce, hub_id, lease_id)
         return E8eClientLease(
             hub_id=hub_id,
             server_name=server_name,
-            client_id=client_id or self._client_id or "token-client",
-            lease_id="token",
-            expires_dt=_now_utc() + timedelta(days=3650),
+            client_id=eff_client,
+            lease_id=lease_id,
+            expires_dt=expires_dt,
             proof_mode="token-hmac",
-            session_key=self._token_bytes,
+            session_key=session_key,
         )
 
     @staticmethod

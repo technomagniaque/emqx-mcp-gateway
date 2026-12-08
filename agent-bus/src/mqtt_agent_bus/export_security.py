@@ -38,16 +38,17 @@ DEFAULT_ALLOWED_METHODS: tuple[str, ...] = (
 )
 
 # Méthodes de transport/session qui précèdent l'authentification E8e
+# R3 : notifications/cancelled n'est PAS pré-auth (exige E8e si actif + vérif session)
 _PRE_AUTH_METHODS = frozenset({
     "initialize",
     "ping",
     "notifications/initialized",
-    "notifications/cancelled",
 })
 
 _AUTH_PROTOCOL_METHODS = frozenset({
     "auth/challenge",
     "auth/verify",
+    "auth/token-lease",
     "auth/revoke",
 })
 
@@ -323,16 +324,18 @@ class ExportFilter:
             )
             return
 
-        # 3. Vérification E8e par requête (H2) pour toutes les méthodes métier
+        # 3. Vérification E8e par requête (H2) pour toutes les méthodes métier (dont notifications/cancelled : R3)
         auth_ctx = AuthContext(client_id=self._caller, lease_id=None, auth_mode=self._auth_mode())
         forwarded_message = message
         if self._auth is not None and self._auth.mode != "none" and method not in _PRE_AUTH_METHODS:
+            verify_req_id = params.get("requestId") if method == "notifications/cancelled" else req_id
             try:
                 auth_ctx = self._auth.verify_request(
-                    req_id,
+                    verify_req_id,
                     method,
                     params,
                     claimed_client_id=self._caller,
+                    skip_human_approval=(method == "notifications/cancelled"),
                 )
             except AuthError as exc:
                 # Déjà journalisé en auth_denied par AuthProvider
@@ -343,6 +346,30 @@ class ExportFilter:
             clean_params = strip_meta_auth(params)
             forwarded_message = {**message, "params": clean_params}
             params = clean_params
+
+        # R3 : notifications/cancelled ne peut annuler qu'une requête en cours de cette session
+        if method == "notifications/cancelled":
+            target_id = params.get("requestId")
+            with self._lock:
+                is_owned = target_id in self._pending_calls or target_id in self._pending_list_ids
+            if not is_owned:
+                self._audit.record(
+                    event="mcp_call",
+                    hub_id=self._hub_id,
+                    server_name=self._spec.server_name,
+                    client_id=auth_ctx.client_id,
+                    auth_mode=self._auth_mode(),
+                    lease_id=auth_ctx.lease_id,
+                    req_id=target_id,
+                    method=method,
+                    allowed=False,
+                    reason="cancelled_unknown_request",
+                    status="denied",
+                    detail="notifications/cancelled ignoré : requête inconnue dans cette session",
+                )
+                return
+            self._inner.on_message(forwarded_message)
+            return
 
         # 4. Filtrage spécifique tools/list et tools/call (M1)
         if method == "tools/list" and req_id is not None:

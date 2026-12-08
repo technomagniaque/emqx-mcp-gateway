@@ -368,9 +368,19 @@ class SharedMcpClientPool:
                 )
                 return True
             if auth_mode == "token" and self._client_auth.can_token:
-                sess.e8e_lease = self._client_auth.make_token_lease(
+                sess.e8e_lease = self._client_auth.negotiate_token_lease(
                     hub_id=hub_id,
                     server_name=sess.server_name,
+                    rpc_call=lambda m, p: self._do_request(
+                        sess,
+                        session_id="__hub_auth__",
+                        local_req_id=m,
+                        method=m,
+                        params=p,
+                        timeout=timeout,
+                        topic=sess.rpc,
+                        attach_proof=False,
+                    ),
                     client_id=self.hub_client_id,
                 )
                 return True
