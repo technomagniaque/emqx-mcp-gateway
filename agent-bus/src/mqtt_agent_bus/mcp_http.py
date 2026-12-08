@@ -42,38 +42,89 @@ MAX_SSE_LINE_BYTES = 256 * 1024
 
 HTTP_TRANSPORTS = frozenset({"http", "streamable-http", "sse"})
 
+# R6 : HTTP en clair limité explicitement au loopback et au LAN local (jamais les tunnels VPN/sites distants)
+DEFAULT_PLAIN_HTTP_NETWORKS: tuple[str, ...] = (
+    "127.0.0.0/8",
+    "::1/128",
+    "192.168.0.0/24",
+)
+
+IpNet = ipaddress.IPv4Network | ipaddress.IPv6Network
+
 
 # =========================================================================
-# Validation URL (HTTP clair limité au LAN privé) & chargement headers_file
+# Validation URL (HTTP clair limité aux réseaux LAN explicites) & headers_file
 # =========================================================================
-def _is_private_ip(addr: str) -> bool:
+def parse_allowed_networks(networks: tuple[str, ...] | list[str]) -> tuple[IpNet, ...]:
+    parsed: list[IpNet] = []
+    for entry in networks:
+        try:
+            parsed.append(ipaddress.ip_network(str(entry).strip(), strict=False))
+        except ValueError as exc:
+            raise ConfigError(f"réseau plain_http_allowed_networks invalide : {entry!r}") from exc
+    return tuple(parsed)
+
+
+def _ip_in_networks(addr: str, nets: tuple[IpNet, ...]) -> bool:
     try:
         ip = ipaddress.ip_address(addr)
     except ValueError:
         return False
-    return bool(ip.is_private or ip.is_loopback or ip.is_link_local)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return any(ip.version == net.version and ip in net for net in nets)
 
 
-def _is_private_host(hostname: str) -> bool:
-    host = hostname.strip().lower().rstrip(".")
+def resolve_and_verify_plain_http_ip(
+    hostname: str,
+    port: int,
+    allowed_networks: tuple[str, ...] = DEFAULT_PLAIN_HTTP_NETWORKS,
+) -> str:
+    """Résout ``hostname`` et vérifie que TOUTES les IP appartiennent à ``allowed_networks`` (R6/R7).
+
+    Retourne une IP littérale validée à épingler lors de l'ouverture de la connexion (anti-rebinding).
+    """
+    nets = parse_allowed_networks(allowed_networks)
+    host = hostname.strip()
     if not host:
-        return False
-    if host == "localhost":
-        return True
-    if _is_private_ip(host):
-        return True
-    # Nom DNS : autorisé en HTTP clair uniquement si TOUTES ses résolutions sont privées/LAN
+        raise ConfigError("nom d'hôte vide pour HTTP en clair")
+    # Cas d'une IP littérale : pas de résolution DNS nécessaire
     try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if not _ip_in_networks(str(ip), nets):
+            raise ConfigError(
+                f"HTTP en clair refusé pour {host!r} (hors plain_http_allowed_networks : "
+                f"{list(allowed_networks)}) — utiliser https://"
+            )
+        return str(ip)
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ConfigError(
+            f"HTTP en clair refusé : résolution DNS impossible pour {host!r} ({exc})"
+        ) from exc
     if not infos:
-        return False
-    return all(_is_private_ip(str(info[4][0])) for info in infos)
+        raise ConfigError(f"HTTP en clair refusé : aucune adresse résolue pour {host!r}")
+    ips = [str(info[4][0]) for info in infos]
+    for resolved_ip in ips:
+        if not _ip_in_networks(resolved_ip, nets):
+            raise ConfigError(
+                f"HTTP en clair refusé pour {host!r} (résolu vers {resolved_ip!r}, "
+                f"hors plain_http_allowed_networks)"
+            )
+    return ips[0]
 
 
-def validate_mcp_http_url(url: str) -> urllib.parse.SplitResult:
-    """Valide une URL de serveur MCP HTTP(S) selon la règle LAN/TLS du 2026-12-07."""
+def validate_mcp_http_url(
+    url: str,
+    *,
+    plain_http_allowed_networks: tuple[str, ...] = DEFAULT_PLAIN_HTTP_NETWORKS,
+) -> urllib.parse.SplitResult:
+    """Valide une URL de serveur MCP HTTP(S) selon la règle LAN/TLS du 2026-12-07 (R6)."""
     if not url or not isinstance(url, str):
         raise ConfigError("url de serveur MCP HTTP manquante")
     parsed = urllib.parse.urlsplit(url.strip())
@@ -90,10 +141,11 @@ def validate_mcp_http_url(url: str) -> urllib.parse.SplitResult:
         raise ConfigError(f"port invalide dans l'URL : {url!r}") from exc
     if port is not None and not (1 <= port <= 65535):
         raise ConfigError(f"port hors bornes dans l'URL : {url!r}")
-    if scheme == "http" and not _is_private_host(parsed.hostname):
-        raise ConfigError(
-            f"HTTP en clair refusé pour un hôte hors LAN privé ({parsed.hostname!r}) : "
-            "utiliser https:// (règle du 2026-12-07)"
+    if scheme == "http":
+        resolve_and_verify_plain_http_ip(
+            parsed.hostname,
+            port or 80,
+            allowed_networks=plain_http_allowed_networks,
         )
     return parsed
 
@@ -242,7 +294,10 @@ class HttpMcpHandler:
         self._spec = spec
         self._client_id = client_id
         self._send = send
-        self._parsed = validate_mcp_http_url(spec.url)
+        self._plain_http_networks = spec.plain_http_allowed_networks
+        self._parsed = validate_mcp_http_url(
+            spec.url, plain_http_allowed_networks=self._plain_http_networks
+        )
         self._base_url = spec.url.strip()
         self._ssl_ctx = build_http_ssl_context(spec.ca_file) if self._parsed.scheme == "https" else None
         self._secret_headers: dict[str, str] = (
@@ -279,7 +334,20 @@ class HttpMcpHandler:
         port = parsed.port
         if parsed.scheme == "https":
             return http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
-        return http.client.HTTPConnection(host, port, timeout=timeout)
+        # R7 : résolution et vérification à chaque connexion + épinglage de l'IP validée (anti-rebinding)
+        pinned_ip = resolve_and_verify_plain_http_ip(
+            host, port or 80, allowed_networks=self._plain_http_networks
+        )
+        return http.client.HTTPConnection(pinned_ip, port or 80, timeout=timeout)
+
+    @staticmethod
+    def _host_header(parsed: urllib.parse.SplitResult) -> str:
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        if parsed.port is not None:
+            return f"{host}:{parsed.port}"
+        return host
 
     @staticmethod
     def _path_with_query(parsed: urllib.parse.SplitResult) -> str:
@@ -288,9 +356,13 @@ class HttpMcpHandler:
             return f"{path}?{parsed.query}"
         return path
 
-    def _common_headers(self, *, accept: str) -> dict[str, str]:
+    def _common_headers(
+        self, *, accept: str, parsed: urllib.parse.SplitResult | None = None
+    ) -> dict[str, str]:
+        target = parsed or self._parsed
         headers = {
             **self._secret_headers,
+            "Host": self._host_header(target),
             "Accept": accept,
             "MCP-Protocol-Version": self._protocol_version,
         }
@@ -381,7 +453,9 @@ class HttpMcpHandler:
     # ------------------------------------------------------------ Ancien HTTP+SSE (2024-11-05)
     def _resolve_same_origin_endpoint(self, raw_endpoint: str) -> str:
         joined = urllib.parse.urljoin(self._base_url, raw_endpoint.strip())
-        parsed = validate_mcp_http_url(joined)
+        parsed = validate_mcp_http_url(
+            joined, plain_http_allowed_networks=self._plain_http_networks
+        )
         if (
             parsed.scheme != self._parsed.scheme
             or parsed.hostname != self._parsed.hostname

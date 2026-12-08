@@ -49,11 +49,13 @@ from .export_security import (
 from .mcp_http import (
     DEFAULT_HTTP_MAX_BYTES,
     DEFAULT_HTTP_TIMEOUT_S,
+    DEFAULT_PLAIN_HTTP_NETWORKS,
     DEFAULT_RECONNECT_BASE_S,
     DEFAULT_RECONNECT_MAX_S,
     HTTP_TRANSPORTS,
     HttpMcpHandler,
     load_headers_file,
+    parse_allowed_networks,
     validate_mcp_http_url,
 )
 from .mcp_mqtt import McpMqttServerHost, SessionHandler
@@ -105,6 +107,7 @@ class ExportedServer:
     max_message_bytes: int = DEFAULT_HTTP_MAX_BYTES
     reconnect_base_s: float = DEFAULT_RECONNECT_BASE_S
     reconnect_max_s: float = DEFAULT_RECONNECT_MAX_S
+    plain_http_allowed_networks: tuple[str, ...] = DEFAULT_PLAIN_HTTP_NETWORKS
 
 
 @dataclass(frozen=True)
@@ -127,7 +130,10 @@ def validate_exported_server(spec: ExportedServer) -> None:
     elif spec.transport in HTTP_TRANSPORTS:
         if not spec.url:
             raise ConfigError(f"{spec.name} : 'url' requis pour le transport {spec.transport!r}")
-        validate_mcp_http_url(spec.url)
+        parse_allowed_networks(spec.plain_http_allowed_networks)
+        validate_mcp_http_url(
+            spec.url, plain_http_allowed_networks=spec.plain_http_allowed_networks
+        )
         if spec.headers_file:
             load_headers_file(Path(spec.headers_file).expanduser())
         if spec.ca_file and not Path(spec.ca_file).expanduser().is_file():
@@ -238,6 +244,10 @@ def load_gateway_file(path: Path, *, check_permissions: bool = True) -> GatewayC
         default_transport = "http" if item.get("url") else "stdio"
         transport = str(item.get("transport", default_transport)).strip().lower()
 
+        raw_plain_nets = item.get("plain_http_allowed_networks")
+        if raw_plain_nets is not None and not isinstance(raw_plain_nets, list):
+            raise ConfigError(f"{path} : {label} : 'plain_http_allowed_networks' doit être une liste")
+
         try:
             auth_cfg = _parse_auth_config(item.get("auth"), server_label=label)
             spec = ExportedServer(
@@ -266,6 +276,11 @@ def load_gateway_file(path: Path, *, check_permissions: bool = True) -> GatewayC
                 max_message_bytes=int(item.get("max_message_bytes", DEFAULT_HTTP_MAX_BYTES)),
                 reconnect_base_s=float(item.get("reconnect_base_s", DEFAULT_RECONNECT_BASE_S)),
                 reconnect_max_s=float(item.get("reconnect_max_s", DEFAULT_RECONNECT_MAX_S)),
+                plain_http_allowed_networks=(
+                    tuple(str(n) for n in raw_plain_nets)
+                    if raw_plain_nets is not None
+                    else DEFAULT_PLAIN_HTTP_NETWORKS
+                ),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"{path} : serveur n°{index} invalide ({exc})") from exc

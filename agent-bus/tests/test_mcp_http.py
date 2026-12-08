@@ -108,9 +108,9 @@ def _make_https_ca_and_server_cert(tmp_path: Path) -> tuple[Path, Path, Path]:
 @pytest.mark.parametrize("url", [
     "http://192.168.0.16:8443/mcp",
     "http://127.0.0.1:8080/mcp",
-    "http://10.10.0.5/mcp",
     "http://[::1]:8444/mcp",
     "https://mcp.example.com/mcp",
+    "https://192.168.1.10:8443/mcp",
 ])
 def test_validate_mcp_http_url_accepts_lan_http_and_any_https(url: str):
     parsed = validate_mcp_http_url(url)
@@ -120,13 +120,59 @@ def test_validate_mcp_http_url_accepts_lan_http_and_any_https(url: str):
 @pytest.mark.parametrize("url", [
     "http://8.8.8.8/mcp",
     "http://1.1.1.1:8080/mcp",
+    # R6 : sites distants WireGuard (ffjd, maman) et réseaux VPN refusés en clair par défaut
+    "http://192.168.1.10:8443/mcp",
+    "http://192.168.5.10:8443/mcp",
+    "http://192.168.100.1:8443/mcp",
+    "http://192.168.101.2:8443/mcp",
+    "http://192.168.102.2:8443/mcp",
+    "http://10.10.0.5/mcp",
     "http://user:secret@192.168.0.16:8443/mcp",
     "ftp://192.168.0.16/mcp",
     "http:///mcp",
 ])
-def test_validate_mcp_http_url_rejects_public_http_and_bad_urls(url: str):
+def test_validate_mcp_http_url_rejects_public_vpn_and_bad_urls(url: str):
     with pytest.raises(ConfigError):
         validate_mcp_http_url(url)
+
+
+def test_r6_plain_http_allowed_networks_explicit_override():
+    parsed = validate_mcp_http_url(
+        "http://10.10.0.5:8080/mcp",
+        plain_http_allowed_networks=("10.10.0.0/24",),
+    )
+    assert parsed.hostname == "10.10.0.5"
+
+
+def test_r7_dns_rebinding_blocked_at_connect_time(monkeypatch):
+    import socket as sock_mod
+
+    state = {"ip": "127.0.0.1"}
+
+    def fake_getaddrinfo(host, port, type=0):  # noqa: A002
+        if host == "rebind.lan":
+            return [(sock_mod.AF_INET, sock_mod.SOCK_STREAM, 6, "", (state["ip"], port or 80))]
+        raise OSError("unexpected host")
+
+    monkeypatch.setattr(sock_mod, "getaddrinfo", fake_getaddrinfo)
+
+    spec = ExportedServer(
+        name="rebind", server_name="tools/z640/rebind",
+        transport="streamable-http", url="http://rebind.lan:8443/mcp",
+        allowed_tools=("ping",), allow_write=False,
+    )
+    # Chargement OK car rebind.lan -> 127.0.0.1
+    h = HttpMcpHandler(spec, "cli", lambda _m: None)
+    try:
+        # Simulation d'un DNS rebinding vers un site VPN / public juste avant la requête
+        state["ip"] = "192.168.1.50"
+        out: list[dict[str, Any]] = []
+        h._send = out.append
+        h.on_message({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        assert "error" in out[-1]
+        assert "hors plain_http_allowed_networks" in out[-1]["error"]["message"]
+    finally:
+        h.close()
 
 
 def test_headers_file_0600_formats_and_gateway_rejects_inline_headers(tmp_path: Path):
