@@ -12,7 +12,7 @@ import javax.security.auth.x500.X500Principal
  * l'associer à une clé du Keystore (phase 2). Logique pure, testable sur la JVM.
  *
  * Contrôles : un seul certificat PEM, signature par `homelab-ca`, période de validité, sujet exact
- * `CN=<alias>, O=Homelab`, usage étendu `clientAuth`, pas d'AC, et surtout **clé publique identique**
+ * `CN=<commonName>, O=Homelab` (par défaut le nom de la clé ; `agent-pixel11pro` pour `agent-pixel11pro-tls`), usage étendu `clientAuth`, pas d'AC, et surtout **clé publique identique**
  * à celle de la clé privée du Keystore (sinon le certificat ne correspond pas à la clé du téléphone).
  */
 object CertificateChainValidator {
@@ -37,6 +37,7 @@ object CertificateChainValidator {
         ca: X509Certificate,
         keystorePublicKey: PublicKey,
         now: Date = Date(),
+        commonName: String = alias,
     ): Array<X509Certificate> {
         try {
             leaf.verify(ca.publicKey)
@@ -52,9 +53,9 @@ object CertificateChainValidator {
             throw InvalidCertificateException("certificat de $alias hors de sa période de validité : ${e.message}")
         }
         // Même ensemble d'attributs, quel que soit l'ordre DER (le CT 100 émet CN puis O).
-        val accepted = setOf(X500Principal("CN=$alias, O=Homelab"), X500Principal("O=Homelab, CN=$alias"))
+        val accepted = setOf(X500Principal("CN=$commonName, O=Homelab"), X500Principal("O=Homelab, CN=$commonName"))
         if (leaf.subjectX500Principal !in accepted) {
-            throw InvalidCertificateException("sujet ${leaf.subjectX500Principal.name} ≠ CN=$alias, O=Homelab")
+            throw InvalidCertificateException("sujet ${leaf.subjectX500Principal.name} ≠ CN=$commonName, O=Homelab")
         }
         if (leaf.basicConstraints != -1) throw InvalidCertificateException("le certificat de $alias est une AC")
         val eku = leaf.extendedKeyUsage ?: emptyList()

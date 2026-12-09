@@ -27,6 +27,8 @@ object StrongBoxDiagnostic {
         val digest = MessageDigest.getInstance("SHA-256").digest("diagnostic agentbus".toByteArray())
         append("1. ${KeystoreManager.ALIAS_TRANSPORT} + NONEwithECDSA : ")
         append(tryNone(ks.getKey(KeystoreManager.ALIAS_TRANSPORT, null) as? PrivateKey, digest))
+        append("\n1b. ${KeystoreManager.ALIAS_TLS} + NONEwithECDSA : ")
+        append(tryNone(ks.getKey(KeystoreManager.ALIAS_TLS, null) as? PrivateKey, digest, ks.getCertificate(KeystoreManager.ALIAS_TLS)?.publicKey))
         append("\n2. StrongBox + DIGEST_NONE (clé de test) : ")
         append(
             try {

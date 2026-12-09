@@ -57,12 +57,13 @@ class MainActivity : AppCompatActivity() {
         inbox = TextView(this).apply { setTextIsSelectable(true) }
 
         val send = Button(this).apply { text = "Envoyer"; setOnClickListener { onSend() } }
-        val csr = Button(this).apply { text = "Créer les clés et les CSR"; setOnClickListener { onCreateKeys() } }
+        val tlsKey = Button(this).apply { text = "Créer la clé TLS et sa CSR"; setOnClickListener { onCreateTlsKey() } }
+        val csr = Button(this).apply { text = "Créer la clé des ordres et sa CSR"; setOnClickListener { onCreateOrdresKey() } }
 
         root.addView(label("Connexion")); root.addView(status)
         root.addView(label("Agents en ligne")); root.addView(agents)
         root.addView(label("Envoyer un message")); root.addView(to); root.addView(text); root.addView(send)
-        root.addView(label("Clés StrongBox")); root.addView(keys); root.addView(csr)
+        root.addView(label("Clés StrongBox")); root.addView(keys); root.addView(tlsKey); root.addView(csr)
         certs = TextView(this)
         password = EditText(this).apply {
             hint = "mot de passe EMQX agent-pixel11pro"
@@ -95,6 +96,8 @@ class MainActivity : AppCompatActivity() {
         status.text = buildString {
             append(s.connection)
             if (s.address.isNotEmpty()) append(" — ").append(s.address)
+            if (s.endpoint.isNotEmpty()) append("\npoint d'accès : ").append(s.endpoint)
+            if (s.tls.isNotEmpty()) append("\nTLS : ").append(s.tls)
             s.lastError?.let { append("\nerreur : ").append(it) }
         }
         agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
@@ -121,23 +124,40 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val desc = withContext(Dispatchers.IO) {
                 val km = KeystoreManager()
-                listOf(KeystoreManager.ALIAS_TRANSPORT, KeystoreManager.ALIAS_ORDRES).joinToString("\n") { km.describe(it) } +
+                listOf(KeystoreManager.ALIAS_TLS, KeystoreManager.ALIAS_ORDRES).joinToString("\n") { km.describe(it) } +
+                    "\n" + km.describe(KeystoreManager.ALIAS_TRANSPORT) + " (phase 1, plus utilisée)" +
                     "\nCSR : ${csrDir().absolutePath}"
             }
             keys.text = desc
         }
     }
 
-    /** Crée les deux clés si besoin, écrit la CSR de transport, puis celle des ordres après la biométrie. */
-    private fun onCreateKeys() {
+    /**
+     * Crée la clé `agent-pixel11pro-tls` si besoin (StrongBox, DIGEST_NONE + SHA-256) et écrit sa CSR
+     * `csr/agent-pixel11pro-tls.csr`, sujet `CN=agent-pixel11pro, O=Homelab`. Ne touche à aucune autre clé.
+     */
+    private fun onCreateTlsKey() {
+        lifecycleScope.launch {
+            try {
+                val f = withContext(Dispatchers.IO) {
+                    val km = KeystoreManager()
+                    km.ensureKey(KeystoreManager.ALIAS_TLS)
+                    km.writeCsr(KeystoreManager.ALIAS_TLS, km.signature(KeystoreManager.ALIAS_TLS), csrDir())
+                }
+                toast("CSR écrite : ${f.absolutePath}")
+            } catch (e: Exception) {
+                toast("clé TLS : ${e.message}")
+            }
+            refreshKeys()
+        }
+    }
+
+    /** Crée la clé des ordres si besoin, puis écrit sa CSR après la biométrie. */
+    private fun onCreateOrdresKey() {
         lifecycleScope.launch {
             try {
                 val km = KeystoreManager()
-                withContext(Dispatchers.IO) {
-                    km.ensureKey(KeystoreManager.ALIAS_TRANSPORT)
-                    km.ensureKey(KeystoreManager.ALIAS_ORDRES)
-                    km.writeCsr(KeystoreManager.ALIAS_TRANSPORT, km.signature(KeystoreManager.ALIAS_TRANSPORT), csrDir())
-                }
+                withContext(Dispatchers.IO) { km.ensureKey(KeystoreManager.ALIAS_ORDRES) }
                 signOrdresCsr(km)
             } catch (e: Exception) {
                 toast("clés : ${e.message}")
@@ -176,7 +196,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun certDir(): File = File(getExternalFilesDir(null), "certs")
 
-    private val aliases = listOf(KeystoreManager.ALIAS_TRANSPORT, KeystoreManager.ALIAS_ORDRES)
+    private val aliases = listOf(KeystoreManager.ALIAS_TLS, KeystoreManager.ALIAS_ORDRES)
 
     private fun refreshCerts(extra: String? = null) {
         lifecycleScope.launch {
@@ -204,6 +224,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             refreshCerts(report)
+            BusService.reselect()
         }
     }
 
@@ -223,6 +244,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 withContext(Dispatchers.IO) { SecretStore(this@MainActivity).saveEmqxPassword(chars) }
                 toast("mot de passe enregistré, chiffré par le Keystore")
+                BusService.reselect()
             } catch (e: Exception) {
                 toast("mot de passe : ${e.message}")
             } finally {

@@ -14,21 +14,49 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 
 /**
- * Les deux clés ECDSA P-256 du Pixel, dans l'Android Keystore, **StrongBox exigé**, non exportables.
+ * Noms des clés et nom commun (CN) de leur certificat. Logique pure, testable sur la JVM.
  *
- * - [ALIAS_TRANSPORT] `agent-pixel11pro` : client mTLS (phase 2), sans authentification par usage.
+ * Option A′ (décision du coordinateur, 2026-12-09) : la clé de transport de la phase 1
+ * `agent-pixel11pro` n'autorise que SHA-256 et la pile TLS signe en `NONEwithECDSA` ; elle est
+ * **gardée mais plus utilisée** (jamais supprimée). La nouvelle clé de transport est
+ * [TLS] `agent-pixel11pro-tls`, dont le certificat garde le CN du compte du bus `agent-pixel11pro`.
+ */
+object KeyAliases {
+    const val TRANSPORT_PHASE1 = "agent-pixel11pro"
+    const val TLS = "agent-pixel11pro-tls"
+    const val ORDRES = "agent-pixel11pro-ordres"
+
+    /** Compte EMQX et CN du certificat client TLS. */
+    const val BUS_ACCOUNT = "agent-pixel11pro"
+
+    /** CN du certificat de [alias] (sujet exact `CN=<cn>, O=Homelab`). */
+    fun commonName(alias: String): String = when (alias) {
+        TLS -> BUS_ACCOUNT
+        TRANSPORT_PHASE1, ORDRES -> alias
+        else -> throw IllegalArgumentException("alias inconnu : $alias")
+    }
+}
+
+/**
+ * Les clés ECDSA P-256 du Pixel, dans l'Android Keystore, **StrongBox exigé**, non exportables.
+ *
+ * - [ALIAS_TLS] `agent-pixel11pro-tls` : client mTLS vers 8883, sans authentification par usage,
+ *   `DIGEST_NONE` + `DIGEST_SHA256` (le CertificateVerify de TLS 1.3 est signé en `NONEwithECDSA`).
  * - [ALIAS_ORDRES] `agent-pixel11pro-ordres` : signature des ordres d'Étienne (phase 3),
- *   authentification **biométrique forte à chaque usage** (délai 0, `BIOMETRIC_STRONG`).
+ *   authentification **biométrique forte à chaque usage** (délai 0, `BIOMETRIC_STRONG`). Inchangée.
+ * - [ALIAS_TRANSPORT] `agent-pixel11pro` (phase 1) : conservée telle quelle, plus utilisée, plus créée.
  *
  * Seules les CSR sortent (dossier lisible par `adb pull`) ; aucune clé privée ne quitte le Keystore.
+ * Aucune méthode de cette classe ne supprime de clé.
  */
 class KeystoreManager {
 
     class StrongBoxRequiredException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
     companion object {
-        const val ALIAS_TRANSPORT = "agent-pixel11pro"
-        const val ALIAS_ORDRES = "agent-pixel11pro-ordres"
+        const val ALIAS_TRANSPORT = KeyAliases.TRANSPORT_PHASE1
+        const val ALIAS_TLS = KeyAliases.TLS
+        const val ALIAS_ORDRES = KeyAliases.ORDRES
         private const val PROVIDER = "AndroidKeyStore"
     }
 
@@ -41,14 +69,20 @@ class KeystoreManager {
         if (exists(alias)) return
         val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)   // StrongBox : SHA-256 seulement
             .setIsStrongBoxBacked(true)
         when (alias) {
-            ALIAS_TRANSPORT -> builder.setUserAuthenticationRequired(false)
+            // DIGEST_NONE : accepté par le StrongBox du Pixel 11 Pro (diagnostic du 2026-12-09).
+            ALIAS_TLS -> builder
+                .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
+                .setUserAuthenticationRequired(false)
             ALIAS_ORDRES -> builder
+                .setDigests(KeyProperties.DIGEST_SHA256)
                 .setUserAuthenticationRequired(true)
                 .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
                 .setInvalidatedByBiometricEnrollment(true)
+            ALIAS_TRANSPORT -> throw IllegalArgumentException(
+                "$alias (phase 1) n'est plus créée : la clé de transport est $ALIAS_TLS (option A′)"
+            )
             else -> throw IllegalArgumentException("alias inconnu : $alias")
         }
         val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, PROVIDER)
@@ -77,11 +111,28 @@ class KeystoreManager {
         return info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
     }
 
-    /** Écrit la CSR PEM de [alias] dans [dir] (`<alias>.csr`) avec une [signature] déjà autorisée. */
+    /**
+     * Écrit la CSR PEM de [alias] dans [dir] (`<alias>.csr`) avec une [signature] déjà autorisée.
+     * Sujet `CN=<KeyAliases.commonName(alias)>, O=Homelab` (pour la clé TLS : `CN=agent-pixel11pro`).
+     */
     fun writeCsr(alias: String, signature: Signature, dir: File): File {
-        val der = Pkcs10CsrBuilder.buildDer(alias, publicKey(alias), signature)
+        val der = Pkcs10CsrBuilder.buildDer(KeyAliases.commonName(alias), publicKey(alias), signature)
         dir.mkdirs()
         return File(dir, "$alias.csr").apply { writeText(Pkcs10CsrBuilder.toPem(der)) }
+    }
+
+    /** Identité TLS client adossée au Keystore (aucune copie de la clé privée). */
+    fun tlsIdentity(): ca.technomagniaque.agentbus.tls.ClientIdentity {
+        check(exists(ALIAS_TLS)) { "clé $ALIAS_TLS absente" }
+        return ca.technomagniaque.agentbus.tls.ClientIdentity(
+            alias = ALIAS_TLS,
+            privateKey = { privateKey(ALIAS_TLS) },
+            chain = {
+                keyStore.getCertificateChain(ALIAS_TLS)
+                    ?.map { it as java.security.cert.X509Certificate }?.toTypedArray()
+                    ?: throw IllegalStateException("chaîne de $ALIAS_TLS absente")
+            },
+        )
     }
 
     fun describe(alias: String): String =

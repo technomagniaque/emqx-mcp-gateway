@@ -43,7 +43,7 @@ class CertificateImporter(private val caCertificate: InputStream) {
         val publicKey = keyStore.getCertificate(alias)?.publicKey
             ?: return "$alias : clé publique introuvable, import refusé"
         val leaf = CertificateChainValidator.parsePem(file.readBytes())
-        val chain = CertificateChainValidator.validate(alias, leaf, ca, publicKey)
+        val chain = CertificateChainValidator.validate(alias, leaf, ca, publicKey, commonName = KeyAliases.commonName(alias))
         keyStore.setKeyEntry(alias, key, null, chain)
         val done = File(dir, "importes").apply { mkdirs() }
         file.renameTo(File(done, "${file.name}.${System.currentTimeMillis()}"))

@@ -59,7 +59,8 @@ android {
                 "META-INF/INDEX.LIST",
                 "META-INF/io.netty.versions.properties",
                 "META-INF/LICENSE*",
-                "META-INF/NOTICE*"
+                "META-INF/NOTICE*",
+                "META-INF/versions/*/OSGI-INF/MANIFEST.MF"
             )
         }
     }
@@ -78,7 +79,16 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     implementation("com.hivemq:hivemq-mqtt-client:1.3.3")
+    // Même version que celle exigée par HiveMQ 1.3.3 : SslContext injecté (tls/HiveMqTls.kt).
+    implementation("io.netty:netty-handler:4.1.99.Final")
+
+    // TLS 1.3 post-quantique (X25519MLKEM768) vers 8883 : Bouncy Castle JSSE + fournisseur BC,
+    // instances privées (jamais enregistrées dans Security : le « BC » réduit d'Android reste intact).
+    implementation("org.bouncycastle:bctls-jdk18on:1.87")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    implementation("org.bouncycastle:bcutil-jdk18on:1.87")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.bouncycastle:bcpkix-jdk18on:1.87")
 }

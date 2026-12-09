@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.ui.MainActivity
@@ -18,6 +19,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
 
 /**
  * Service de premier plan (`remoteMessaging`) qui garde la connexion MQTT ouverte, avec une
@@ -30,6 +34,8 @@ class BusService : Service() {
         private const val NOTIF_ID = 1
         private const val PREFS = "agentbus"
         private const val KEY_INSTANCE = "instance"
+        /** Journal logcat : choix du point d'accès, groupe TLS négocié, échecs. */
+        const val LOG_TAG = "AgentBusTls"
 
         private val _state = MutableStateFlow(BusState())
         val state: StateFlow<BusState> = _state.asStateFlow()
@@ -51,6 +57,11 @@ class BusService : Service() {
             return true
         }
 
+        /** Nouvelle sélection du point d'accès (après import d'un certificat ou d'un mot de passe). */
+        fun reselect() {
+            client?.onNetworkChanged()
+        }
+
         /** Instance stable (6 caractères hexadécimaux), tirée une fois puis gardée. */
         fun instanceId(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -63,9 +74,10 @@ class BusService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private var unwatchNetwork: (() -> Unit)? = null
     private val refresh = object : Runnable {
         override fun run() {
-            client?.takeIf { _state.value.connection == "connecté" }?.publishPresence("en ligne")
+            client?.publishPresence("en ligne")
             handler.postDelayed(this, BusProtocol.PRESENCE_REFRESH_SEC * 1000)
         }
     }
@@ -84,13 +96,22 @@ class BusService : Service() {
         startForeground(NOTIF_ID, notification(getString(R.string.notif_connecting)),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         if (client == null) {
+            val endpoints = NetworkEndpoints(this)
+            val ca = resources.openRawResource(R.raw.homelab_ca).use {
+                CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
+            }
             val c = BusClient(
-                caCertificate = resources.openRawResource(R.raw.homelab_ca),
+                ca = ca,
                 instance = instanceId(this),
                 listener = { s -> onState(s) },
+                candidates = endpoints::candidates,
+                internet = endpoints::internet,
+                lanHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier(),
+                log = { Log.i(LOG_TAG, it) },
             )
             client = c
             c.connect()
+            unwatchNetwork = endpoints.watch { c.onNetworkChanged() }
             handler.postDelayed(refresh, BusProtocol.PRESENCE_REFRESH_SEC * 1000)
         }
         return START_STICKY
@@ -102,9 +123,10 @@ class BusService : Service() {
         if (previous != s.connection) {
             val text = when (s.connection) {
                 "connecté" -> getString(R.string.notif_connected)
-                "connexion…", "reconnexion…" -> getString(R.string.notif_connecting)
-                else -> getString(R.string.notif_disconnected)
-            }
+                "reconnexion…" -> getString(R.string.notif_connecting)
+                else -> if (s.connection.startsWith("connexion")) getString(R.string.notif_connecting)
+                    else getString(R.string.notif_disconnected)
+            }.let { if (s.connection == "connecté" && s.endpoint.isNotEmpty()) "$it — ${s.endpoint}" else it }
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
         }
     }
@@ -124,6 +146,8 @@ class BusService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(refresh)
+        unwatchNetwork?.invoke()
+        unwatchNetwork = null
         client?.disconnect()
         client = null
         _state.value = _state.value.copy(connection = "déconnecté")

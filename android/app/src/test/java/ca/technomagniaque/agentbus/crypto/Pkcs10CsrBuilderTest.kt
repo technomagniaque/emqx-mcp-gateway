@@ -49,6 +49,16 @@ class Pkcs10CsrBuilderTest {
         }
     }
 
+    /** CSR de la clé TLS : sujet `CN=agent-pixel11pro, O=Homelab` (le CN reste celui du compte du bus). */
+    @Test
+    fun csrDeLaCleTlsAuCnDuCompte() {
+        assumeTrue("openssl absent", opensslPresent())
+        val pem = csr(KeyAliases.commonName(KeyAliases.TLS))
+        assertEquals(0, openssl("req", "-noout", "-verify", input = pem).first)
+        val subject = openssl("req", "-noout", "-subject", "-nameopt", "RFC2253", input = pem).second.trim()
+        assertEquals("subject=O=Homelab,CN=agent-pixel11pro", subject)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun refuseUnNomInvalide() {
         csr("agent pixel/../x")
