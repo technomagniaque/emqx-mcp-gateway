@@ -61,8 +61,10 @@ def pki(tmp_path):
     ca_key, ca_name, ca_path = _ca(tmp_path, "homelab-ca-test")
     ct100 = _client(tmp_path, ca_key, ca_name, "agent-agy-cli")
     pixel = _client(tmp_path, ca_key, ca_name, "agent-pixel11pro")
-    autre_key, autre_name, _ = _ca(tmp_path, "autre-ca")
-    intrus = _client(tmp_path, autre_key, autre_name, "agent-agy-cli")
+    autre = tmp_path / "autre"
+    autre.mkdir()
+    autre_key, autre_name, _ = _ca(autre, "autre-ca")
+    intrus = _client(autre, autre_key, autre_name, "agent-agy-cli")  # même CN, autre autorité
     return {"ca": str(ca_path), "ct100": ct100, "pixel": pixel, "intrus": intrus}
 
 
