@@ -25,7 +25,7 @@
         </activity>
 
         <service
-            android:name=".mqtt.MqttBusService"
+            android:name=".mqtt.BusService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
 

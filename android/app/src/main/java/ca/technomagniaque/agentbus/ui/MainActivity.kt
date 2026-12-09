@@ -1,0 +1,160 @@
+package ca.technomagniaque.agentbus.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.text.InputType
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import ca.technomagniaque.agentbus.crypto.KeystoreManager
+import ca.technomagniaque.agentbus.mqtt.BusService
+import ca.technomagniaque.agentbus.mqtt.BusState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Écran unique : état de la connexion, agents en ligne, boîte de réception, envoi d'un message, clés et CSR. */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var status: TextView
+    private lateinit var agents: TextView
+    private lateinit var inbox: TextView
+    private lateinit var keys: TextView
+    private lateinit var to: EditText
+    private lateinit var text: EditText
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad * 3, pad, pad) }
+        fun label(t: String) = TextView(this).apply { text = t; textSize = 16f; setPadding(0, pad, 0, 0) }
+
+        status = TextView(this).apply { textSize = 15f }
+        agents = TextView(this)
+        keys = TextView(this)
+        to = EditText(this).apply { setText("claude@agy-cli"); hint = "destinataire (kind@host/instance)"; inputType = InputType.TYPE_CLASS_TEXT }
+        text = EditText(this).apply { hint = "message"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+        inbox = TextView(this).apply { setTextIsSelectable(true) }
+
+        val send = Button(this).apply { text = "Envoyer"; setOnClickListener { onSend() } }
+        val csr = Button(this).apply { text = "Créer les clés et les CSR"; setOnClickListener { onCreateKeys() } }
+
+        root.addView(label("Connexion")); root.addView(status)
+        root.addView(label("Agents en ligne")); root.addView(agents)
+        root.addView(label("Envoyer un message")); root.addView(to); root.addView(text); root.addView(send)
+        root.addView(label("Clés StrongBox")); root.addView(keys); root.addView(csr)
+        root.addView(label("Boîte de réception")); root.addView(inbox)
+        setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        BusService.start(this)
+        refreshKeys()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                BusService.state.collect { render(it) }
+            }
+        }
+    }
+
+    private fun render(s: BusState) {
+        status.text = buildString {
+            append(s.connection)
+            if (s.address.isNotEmpty()) append(" — ").append(s.address)
+            s.lastError?.let { append("\nerreur : ").append(it) }
+        }
+        agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
+        inbox.text = if (s.inbox.isEmpty()) "(vide)" else s.inbox.joinToString("\n\n") { m ->
+            val sig = if (m.signed) " [signé]" else ""
+            "${m.receivedAt}  de ${m.from}$sig\n${m.text}"
+        }
+    }
+
+    private fun onSend() {
+        val dest = to.text.toString().trim()
+        val body = text.text.toString()
+        if (dest.isEmpty() || body.isBlank()) return
+        try {
+            if (BusService.send(dest, body)) text.setText("") else toast("service non démarré")
+        } catch (e: IllegalArgumentException) {
+            toast(e.message ?: "adresse invalide")
+        }
+    }
+
+    private fun csrDir(): File = File(getExternalFilesDir(null), "csr")
+
+    private fun refreshKeys() {
+        lifecycleScope.launch {
+            val desc = withContext(Dispatchers.IO) {
+                val km = KeystoreManager()
+                listOf(KeystoreManager.ALIAS_TRANSPORT, KeystoreManager.ALIAS_ORDRES).joinToString("\n") { km.describe(it) } +
+                    "\nCSR : ${csrDir().absolutePath}"
+            }
+            keys.text = desc
+        }
+    }
+
+    /** Crée les deux clés si besoin, écrit la CSR de transport, puis celle des ordres après la biométrie. */
+    private fun onCreateKeys() {
+        lifecycleScope.launch {
+            try {
+                val km = KeystoreManager()
+                withContext(Dispatchers.IO) {
+                    km.ensureKey(KeystoreManager.ALIAS_TRANSPORT)
+                    km.ensureKey(KeystoreManager.ALIAS_ORDRES)
+                    km.writeCsr(KeystoreManager.ALIAS_TRANSPORT, km.signature(KeystoreManager.ALIAS_TRANSPORT), csrDir())
+                }
+                signOrdresCsr(km)
+            } catch (e: Exception) {
+                toast("clés : ${e.message}")
+            }
+            refreshKeys()
+        }
+    }
+
+    private fun signOrdresCsr(km: KeystoreManager) {
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                val sig = result.cryptoObject?.signature ?: return toast("signature absente")
+                lifecycleScope.launch {
+                    try {
+                        val f = withContext(Dispatchers.IO) { km.writeCsr(KeystoreManager.ALIAS_ORDRES, sig, csrDir()) }
+                        toast("CSR écrites : ${f.parentFile?.absolutePath}")
+                    } catch (e: Exception) {
+                        toast("CSR des ordres : ${e.message}")
+                    }
+                    refreshKeys()
+                }
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                toast("biométrie : $errString")
+            }
+        })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Clé des ordres")
+            .setSubtitle("Signer la demande de certificat agent-pixel11pro-ordres")
+            .setAllowedAuthenticators(BIOMETRIC_STRONG)
+            .setNegativeButtonText("Annuler")
+            .build()
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(km.signature(KeystoreManager.ALIAS_ORDRES)))
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+}

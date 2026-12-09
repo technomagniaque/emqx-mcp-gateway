@@ -12,7 +12,7 @@ KEYSTORE_HOST="${STATE_DIR}/agentbus-debug.p12"
 PASS_HOST="${STATE_DIR}/keystore.pass"
 KEY_ALIAS="agentbus-debug"
 
-mkdir -p "${STATE_DIR}" "${CACHE_DIR}"
+mkdir -p "${STATE_DIR}" "${CACHE_DIR}/home" "${CACHE_DIR}/android"
 chmod 0700 "${STATE_DIR}"
 
 echo "[1/4] Construction de l'image Docker ${IMAGE_NAME}..."
@@ -52,6 +52,8 @@ docker run --rm \
     -v "${SCRIPT_DIR}:/workspace" \
     -v "${CACHE_DIR}:/gradle-cache" \
     -v "${STATE_DIR}:/signing:ro" \
+    -e "HOME=/gradle-cache/home" \
+    -e "ANDROID_USER_HOME=/gradle-cache/android" \
     -e "AGENTBUS_SIGNING_STORE_FILE=/signing/agentbus-debug.p12" \
     -e "AGENTBUS_SIGNING_STORE_PASSWORD=${PASS}" \
     -e "AGENTBUS_SIGNING_KEY_ALIAS=${KEY_ALIAS}" \
