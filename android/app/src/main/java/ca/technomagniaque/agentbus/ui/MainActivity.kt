@@ -22,6 +22,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import ca.technomagniaque.agentbus.crypto.CertificateImporter
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.crypto.SecretStore
+import ca.technomagniaque.agentbus.crypto.StrongBoxDiagnostic
 import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
@@ -71,6 +72,8 @@ class MainActivity : AppCompatActivity() {
         val savePassword = Button(this).apply { text = "Enregistrer le mot de passe (chiffré)"; setOnClickListener { onSavePassword() } }
         root.addView(label("Internet (mTLS, phase 2)")); root.addView(certs); root.addView(importCerts)
         root.addView(password); root.addView(savePassword)
+        val diag = Button(this).apply { text = "Diagnostic TLS / StrongBox"; setOnClickListener { onDiagnostic() } }
+        root.addView(diag)
         root.addView(label("Boîte de réception")); root.addView(inbox)
         setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
 
@@ -201,6 +204,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             refreshCerts(report)
+        }
+    }
+
+    private fun onDiagnostic() {
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { StrongBoxDiagnostic.run() }
+            android.util.Log.i("AgentBusDiag", r)
+            refreshCerts("Diagnostic :\n$r")
         }
     }
 
