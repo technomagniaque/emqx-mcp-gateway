@@ -58,7 +58,8 @@ from .bus import (
     _Collector,
     decode_payload,
 )
-from .auth import AuthProvider, E8eClientAuth, E8eClientLease
+from .auth import AuthError, AuthProvider, E8eClientAuth, E8eClientLease
+from .signature_ordres import SignataireMessages, VerificateurMessages
 from .config import BusConfig, ConfigError
 from .directory import Directory
 from .export_security import (
@@ -1255,6 +1256,14 @@ class MachineHub:
             cert_file=config.cert_file,
             key_file=config.key_file,
         )
+        # Signature des messages et reconnaissance des ordres du coordinateur (règle du 2026-12-09)
+        self._signataire: SignataireMessages | None = None
+        if config.cert_file and config.key_file:
+            try:
+                self._signataire = SignataireMessages(config.cert_file, config.key_file)
+            except (OSError, ValueError, AuthError) as exc:
+                log.warning("signature des messages désactivée : %s", exc)
+        self._verificateur = VerificateurMessages(config.ca_file, config.coordinateurs)
         self.server_mux = HubMcpServerMux(
             hub_id=self.hub_id,
             publish_fn=self._raw_publish_with_expiry,
@@ -1739,7 +1748,9 @@ class MachineHub:
             "verified": verified,
             "sender_account": sender_acc,
             "received_at": _now_iso(),
+            "ordre": self._verificateur.verifier(data),
         }
+        enriched.pop("signature", None)  # le certificat et la signature ne sont pas recopiés dans la boîte
         with self._lock:
             agents = list(self._local_agents.values())
         for st in agents:
@@ -1791,6 +1802,8 @@ class MachineHub:
             "data": data,
             "sent_at": _now_iso(),
         }
+        if self._signataire is not None:
+            payload["signature"] = self._signataire.signer(payload)
         topic = message_topic(self.config.prefix, target, self._account)
         expiry = MESSAGE_EXPIRY if self.is_mqtt5() else None
         self._raw_publish_with_expiry(topic, dumps(payload), 1, False, [], expiry)

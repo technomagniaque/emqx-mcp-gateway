@@ -47,6 +47,8 @@ class BusConfig:
     audit_log: str | None = None
     gateway_config: str | None = None
     mqtt_protocol: str = "auto"  # "auto" (5 -> repli 3.1.1), "5", "3.1.1"
+    # CN des certificats dont les messages signés valent ordres du coordinateur (règle du 2026-12-09)
+    coordinateurs: tuple[str, ...] = ("agent-agy-cli",)
 
     @property
     def client_id(self) -> str:
@@ -186,6 +188,7 @@ def load_config(env: Mapping[str, str] | None = None) -> BusConfig:
         audit_log=settings.get("MQTT_AGENT_BUS_AUDIT_LOG") or None,
         gateway_config=settings.get("MQTT_AGENT_BUS_GATEWAY_CONFIG") or None,
         mqtt_protocol=_protocol(settings.get("MQTT_PROTOCOL", "auto")),
+        coordinateurs=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_COORDINATEURS") or "agent-agy-cli").split(",") if c.strip()),
     )
 
 
