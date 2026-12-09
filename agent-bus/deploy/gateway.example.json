@@ -21,7 +21,7 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["hub-z640", "hub-etituxedo"],
+        "allowed_clients": ["agent-debian13z640eti", "agent-etituxedo"],
         "lease_ttl_s": 900,
         "challenge_ttl_s": 30,
         "max_pending_per_client": 5,
@@ -44,7 +44,7 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["hub-z640", "hub-etituxedo", "hub-agy-cli"]
+        "allowed_clients": ["agent-debian13z640eti", "agent-etituxedo", "agent-agy-cli"]
       }
     },
     {
@@ -63,7 +63,7 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["hub-z640", "hub-etituxedo", "hub-agy-cli"]
+        "allowed_clients": ["agent-debian13z640eti", "agent-etituxedo", "agent-agy-cli"]
       }
     },
     {
@@ -99,7 +99,7 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["hub-agy-cli", "hub-etituxedo"]
+        "allowed_clients": ["agent-agy-cli", "agent-etituxedo"]
       }
     }
   ]
