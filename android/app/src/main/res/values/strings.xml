@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">AgentBus MQTT</string>
+    <string name="notif_channel_name">Bus MQTT des agents</string>
+    <string name="notif_connected">bus MQTT connecté</string>
+    <string name="notif_connecting">bus MQTT en cours de connexion…</string>
+    <string name="notif_disconnected">bus MQTT déconnecté</string>
+</resources>
