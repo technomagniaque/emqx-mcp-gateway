@@ -19,7 +19,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import ca.technomagniaque.agentbus.crypto.CertificateImporter
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
+import ca.technomagniaque.agentbus.crypto.SecretStore
+import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +39,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var keys: TextView
     private lateinit var to: EditText
     private lateinit var text: EditText
+    private lateinit var certs: TextView
+    private lateinit var password: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,6 +62,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(label("Agents en ligne")); root.addView(agents)
         root.addView(label("Envoyer un message")); root.addView(to); root.addView(text); root.addView(send)
         root.addView(label("Clés StrongBox")); root.addView(keys); root.addView(csr)
+        certs = TextView(this)
+        password = EditText(this).apply {
+            hint = "mot de passe EMQX agent-pixel11pro"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val importCerts = Button(this).apply { text = "Importer les certificats"; setOnClickListener { onImportCerts() } }
+        val savePassword = Button(this).apply { text = "Enregistrer le mot de passe (chiffré)"; setOnClickListener { onSavePassword() } }
+        root.addView(label("Internet (mTLS, phase 2)")); root.addView(certs); root.addView(importCerts)
+        root.addView(password); root.addView(savePassword)
         root.addView(label("Boîte de réception")); root.addView(inbox)
         setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
 
@@ -65,6 +79,7 @@ class MainActivity : AppCompatActivity() {
         }
         BusService.start(this)
         refreshKeys()
+        refreshCerts()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -154,6 +169,56 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButtonText("Annuler")
             .build()
         prompt.authenticate(info, BiometricPrompt.CryptoObject(km.signature(KeystoreManager.ALIAS_ORDRES)))
+    }
+
+    private fun certDir(): File = File(getExternalFilesDir(null), "certs")
+
+    private val aliases = listOf(KeystoreManager.ALIAS_TRANSPORT, KeystoreManager.ALIAS_ORDRES)
+
+    private fun refreshCerts(extra: String? = null) {
+        lifecycleScope.launch {
+            val desc = withContext(Dispatchers.IO) {
+                val imp = CertificateImporter(resources.openRawResource(R.raw.homelab_ca))
+                aliases.joinToString("\n") { a ->
+                    "$a : " + if (imp.isImported(a)) "certificat homelab-ca jusqu'au ${imp.leafCertificate(a)?.notAfter}" else "pas de certificat"
+                } + "\nmot de passe EMQX : " + (if (SecretStore(this@MainActivity).hasEmqxPassword()) "enregistré (chiffré)" else "absent") +
+                    "\ndépôt adb : ${certDir().absolutePath}"
+            }
+            certs.text = if (extra != null) "$extra\n$desc" else desc
+        }
+    }
+
+    /** Importe les `.crt` déposés par `adb push` (aucune clé exportée). */
+    private fun onImportCerts() {
+        lifecycleScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                aliases.joinToString("\n") { a ->
+                    try {
+                        CertificateImporter(resources.openRawResource(R.raw.homelab_ca)).importFrom(certDir(), a)
+                    } catch (e: Exception) {
+                        "$a : import refusé — ${e.message}"
+                    }
+                }
+            }
+            refreshCerts(report)
+        }
+    }
+
+    private fun onSavePassword() {
+        val chars = CharArray(password.text.length).also { password.text.getChars(0, it.size, it, 0) }
+        password.setText("")
+        if (chars.isEmpty()) return toast("mot de passe vide")
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { SecretStore(this@MainActivity).saveEmqxPassword(chars) }
+                toast("mot de passe enregistré, chiffré par le Keystore")
+            } catch (e: Exception) {
+                toast("mot de passe : ${e.message}")
+            } finally {
+                chars.fill('\u0000')
+            }
+            refreshCerts()
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
