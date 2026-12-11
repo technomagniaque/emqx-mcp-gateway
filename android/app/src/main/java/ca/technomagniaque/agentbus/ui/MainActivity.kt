@@ -24,6 +24,7 @@ import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.crypto.SecretStore
 import ca.technomagniaque.agentbus.crypto.StrongBoxDiagnostic
 import ca.technomagniaque.agentbus.R
+import ca.technomagniaque.agentbus.bus.EtienneOrder
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var text: EditText
     private lateinit var certs: TextView
     private lateinit var password: EditText
+    private lateinit var orderTo: EditText
+    private lateinit var orderText: EditText
+    private lateinit var orderStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +67,13 @@ class MainActivity : AppCompatActivity() {
         root.addView(label("Connexion")); root.addView(status)
         root.addView(label("Agents en ligne")); root.addView(agents)
         root.addView(label("Envoyer un message")); root.addView(to); root.addView(text); root.addView(send)
+        orderTo = EditText(this).apply {
+            setText(EtienneOrder.DEFAULT_TO); hint = "coordinateur (claude@agy-cli[/instance])"; inputType = InputType.TYPE_CLASS_TEXT
+        }
+        orderText = EditText(this).apply { hint = "ordre pour le coordinateur"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+        orderStatus = TextView(this).apply { text = "Signé par la clé agent-pixel11pro-ordres (empreinte à chaque ordre), valable 10 min, une seule fois." }
+        val sendOrder = Button(this).apply { text = "Signer (empreinte) et envoyer l'ordre"; setOnClickListener { onSendOrder() } }
+        root.addView(label("Ordre d'Étienne (phase 3)")); root.addView(orderStatus); root.addView(orderTo); root.addView(orderText); root.addView(sendOrder)
         root.addView(label("Clés StrongBox")); root.addView(keys); root.addView(tlsKey); root.addView(csr)
         certs = TextView(this)
         password = EditText(this).apply {
@@ -115,6 +126,59 @@ class MainActivity : AppCompatActivity() {
             if (BusService.send(dest, body)) text.setText("") else toast("service non démarré")
         } catch (e: IllegalArgumentException) {
             toast(e.message ?: "adresse invalide")
+        }
+    }
+
+    /**
+     * Ordre d'Étienne : la biométrie déverrouille la clé `agent-pixel11pro-ordres`, puis la charge
+     * est construite et signée au même instant ([EtienneOrder.build]) et publiée vers le coordinateur.
+     */
+    private fun onSendOrder() {
+        val dest = orderTo.text.toString().trim()
+        val body = orderText.text.toString()
+        if (body.isBlank()) return toast("ordre vide")
+        try {
+            EtienneOrder.checkDestination(dest)
+        } catch (e: IllegalArgumentException) {
+            return toast(e.message ?: "destination refusée")
+        }
+        val me = BusService.address() ?: return toast("service non démarré")
+        val cert = CertificateImporter(resources.openRawResource(R.raw.homelab_ca)).let { imp ->
+            if (!imp.isImported(KeystoreManager.ALIAS_ORDRES)) null else imp.leafCertificate(KeystoreManager.ALIAS_ORDRES)
+        } ?: return toast("certificat agent-pixel11pro-ordres non importé")
+        val km = KeystoreManager()
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                val sig = result.cryptoObject?.signature ?: return toast("signature absente")
+                try {
+                    val payload = EtienneOrder.build(me, dest, body, cert, sig)
+                    val id = payload["id"] as String
+                    val sent = BusService.sendSignedOrder(payload) { err ->
+                        runOnUiThread {
+                            orderStatus.text = if (err == null) "Ordre $id envoyé à $dest (signé, valable 10 min)." else "Ordre $id NON envoyé : $err"
+                        }
+                    }
+                    if (sent) orderText.setText("") else toast("service non démarré")
+                } catch (e: Exception) {
+                    toast("ordre : ${e.message}")
+                }
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                toast("biométrie : $errString — ordre non envoyé")
+            }
+        })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Ordre d'Étienne")
+            .setSubtitle("Signer l'ordre pour $dest")
+            .setDescription(body.take(200))
+            .setAllowedAuthenticators(BIOMETRIC_STRONG)
+            .setNegativeButtonText("Annuler")
+            .build()
+        try {
+            prompt.authenticate(info, BiometricPrompt.CryptoObject(km.signature(KeystoreManager.ALIAS_ORDRES)))
+        } catch (e: Exception) {
+            toast("clé des ordres : ${e.message}")
         }
     }
 

@@ -6,6 +6,7 @@ import ca.technomagniaque.agentbus.bus.AgentPresence
 import ca.technomagniaque.agentbus.bus.BusMessage
 import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.bus.CanonicalJson
+import ca.technomagniaque.agentbus.bus.EtienneOrder
 import ca.technomagniaque.agentbus.bus.OrderSignature
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
@@ -250,6 +251,28 @@ class BusClient(
             .send()
             .whenComplete { _, err ->
                 if (err != null) update { it.copy(lastError = "envoi : ${err.message}") }
+            }
+    }
+
+    /** Adresse de cette instance (`agent@pixel11pro/<instance>`), pour construire un ordre signé. */
+    val address: Address get() = me
+
+    /**
+     * Publie un ordre d'Étienne déjà signé ([EtienneOrder.build]) vers le coordinateur.
+     * [onDone] reçoit `null` en cas de succès, sinon le message d'erreur.
+     */
+    fun sendSignedOrder(payload: Map<String, Any?>, onDone: (String?) -> Unit) {
+        val c = current ?: return onDone("envoi impossible : pas connecté")
+        val target = EtienneOrder.checkDestination(payload["to"] as String)
+        c.publishWith()
+            .topic(Addressing.messageTopic(prefix, target, account()))
+            .payload(CanonicalJson.compact(payload).toByteArray(Charsets.UTF_8))
+            .qos(MqttQos.AT_LEAST_ONCE)
+            .messageExpiryInterval(OrderSignature.DUREE_VALIDITE_S)
+            .send()
+            .whenComplete { _, err ->
+                if (err != null) update { it.copy(lastError = "ordre : ${err.message}") }
+                onDone(err?.message)
             }
     }
 

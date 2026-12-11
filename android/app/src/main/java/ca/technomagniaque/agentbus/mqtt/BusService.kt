@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import ca.technomagniaque.agentbus.R
+import ca.technomagniaque.agentbus.bus.Address
 import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +55,16 @@ class BusService : Service() {
         fun send(to: String, text: String): Boolean {
             val c = client ?: return false
             c.send(to, text)
+            return true
+        }
+
+        /** Adresse de l'instance connectée, ou `null` si le service n'est pas démarré. */
+        fun address(): Address? = client?.address
+
+        /** Publie un ordre signé ; faux si le service n'est pas démarré. */
+        fun sendSignedOrder(payload: Map<String, Any?>, onDone: (String?) -> Unit): Boolean {
+            val c = client ?: return false
+            c.sendSignedOrder(payload, onDone)
             return true
         }
 
