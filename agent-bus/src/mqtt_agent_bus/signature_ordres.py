@@ -14,6 +14,17 @@ peut choisir.
   ``{"signe": bool, "valide": bool, "signe_par": CN|None, "coordinateur": bool, "raison": str}``.
   ``coordinateur`` n'est vrai que si la signature est valide ET que le CN figure dans
   ``MQTT_AGENT_BUS_COORDINATEURS`` (défaut : ``agent-agy-cli``).
+
+Phase 3 (ordres d'Étienne depuis le Pixel, règle du 2026-12-09) :
+
+- ``etienne`` : vrai seulement sur le hub d'un coordinateur, pour un message signé par une clé
+  d'Étienne (``MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE``, défaut ``agent-pixel11pro-ordres`` : clé
+  StrongBox à biométrie obligatoire) et adressé à un agent de cette machine (jamais ``*``). Sur
+  tout autre hub, un ordre venu directement du Pixel n'est jamais un ordre.
+- Relais : le coordinateur joint l'ordre d'origine complet (``data.ordre_origine``, signature
+  comprise). Le hub qui reçoit le relais revérifie lui-même l'origine : ``origine_etienne`` n'est
+  vrai que si le relais vient d'un coordinateur valide ET que l'ordre d'origine porte une signature
+  d'Étienne valide, adressée à la machine du coordinateur, non expirée et jamais relayée deux fois.
 """
 from __future__ import annotations
 
@@ -39,6 +50,7 @@ DUREE_VALIDITE_S = 600          # expiration d'un message signé
 TOLERANCE_HORLOGE_S = 120       # écart d'horloge toléré entre machines
 MAX_IDS_VUS = 10000
 COORDINATEURS_DEFAUT = ("agent-agy-cli",)
+SIGNATAIRES_ETIENNE_DEFAUT = ("agent-pixel11pro-ordres",)
 
 
 def _iso(dt: datetime) -> str:
@@ -48,6 +60,12 @@ def _iso(dt: datetime) -> str:
 def _parse(value: str) -> datetime:
     dt = datetime.fromisoformat(str(value))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def hote_destination(adresse: Any) -> str:
+    """Hôte d'une adresse ``kind@host/instance`` (``""`` si absente ou mal formée)."""
+    a = str(adresse or "")
+    return a.split("@", 1)[1].split("/", 1)[0] if "@" in a else ""
 
 
 def message_canonique(payload: dict[str, Any], expires_at: str, cert_sha256: str) -> bytes:
@@ -78,11 +96,23 @@ class SignataireMessages:
 
 
 class VerificateurMessages:
-    """Vérifie les signatures entrantes et reconnaît les ordres du coordinateur."""
+    """Vérifie les signatures entrantes, reconnaît les ordres du coordinateur et ceux d'Étienne."""
 
-    def __init__(self, ca_file: str | None, coordinateurs: tuple[str, ...] = COORDINATEURS_DEFAUT):
+    def __init__(
+        self,
+        ca_file: str | None,
+        coordinateurs: tuple[str, ...] = COORDINATEURS_DEFAUT,
+        signataires_etienne: tuple[str, ...] = SIGNATAIRES_ETIENNE_DEFAUT,
+        *,
+        mon_cn: str | None = None,
+        hote_local: str = "",
+    ):
         self.ca_file = ca_file
         self.coordinateurs = tuple(coordinateurs)
+        self.signataires_etienne = tuple(signataires_etienne)
+        self.hote_local = hote_local
+        # Ce hub est-il celui d'un coordinateur ? (certificat de la machine dans la liste)
+        self.est_coordinateur = bool(mon_cn) and mon_cn in self.coordinateurs
         self._vus: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -96,41 +126,82 @@ class VerificateurMessages:
             self._vus[cle] = expire
             return False
 
+    def _verifier_bloc(self, payload: dict[str, Any], now: datetime, prefixe_rejeu: str) -> str:
+        """Vérifie le bloc ``signature`` de ``payload`` ; renvoie le CN ou lève une exception."""
+        bloc = payload.get("signature")
+        if not isinstance(bloc, dict):
+            raise AuthError("non_signe", "message non signé")
+        if bloc.get("v") != VERSION:
+            raise AuthError("version", "version de signature inconnue")
+        cert_pem = str(bloc.get("cert_pem", ""))
+        cert = x509.load_pem_x509_certificate(cert_pem.encode())
+        cn_attrs = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
+        cn = str(cn_attrs[0].value) if cn_attrs else ""
+        # Chaîne homelab-ca, usage clientAuth, P-256, CN présent dans le certificat
+        _c, cle_pub = verify_client_certificate(cert_pem, self.ca_file, cn, ())
+        expires = _parse(bloc.get("expires_at", ""))
+        envoye = _parse(payload.get("sent_at", ""))
+        if now > expires + timedelta(seconds=TOLERANCE_HORLOGE_S):
+            raise AuthError("expire", "message signé expiré")
+        if envoye > now + timedelta(seconds=TOLERANCE_HORLOGE_S) or expires - envoye > timedelta(seconds=DUREE_VALIDITE_S + 5):
+            raise AuthError("dates_incoherentes", "dates d'envoi/expiration incohérentes")
+        empreinte = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+        sig = base64.b64decode(str(bloc.get("signature", "")), validate=True)
+        cle_pub.verify(sig, message_canonique(payload, bloc["expires_at"], empreinte), ec.ECDSA(hashes.SHA256()))
+        if self._deja_vu(f"{prefixe_rejeu}{empreinte}:{payload.get('id')}", expires.timestamp() + TOLERANCE_HORLOGE_S):
+            raise AuthError("rejeu", "message signé déjà reçu (rejeu)")
+        return cn
+
+    @staticmethod
+    def _raison(exc: Exception) -> str:
+        if isinstance(exc, AuthError):
+            return exc.reason
+        return "signature_invalide" if isinstance(exc, InvalidSignature) else "bloc_invalide"
+
+    def _verifier_origine(self, payload: dict[str, Any], now: datetime) -> tuple[bool, str, str | None]:
+        """Ordre d'origine joint à un relais du coordinateur : (valide, raison, CN)."""
+        data = payload.get("data")
+        origine = data.get("ordre_origine") if isinstance(data, dict) else None
+        if not isinstance(origine, dict):
+            return False, "pas_d_origine", None
+        try:
+            cn = self._verifier_bloc(origine, now, "origine:")
+        except (AuthError, InvalidSignature, ValueError, KeyError, TypeError) as exc:
+            return False, self._raison(exc), None
+        if cn not in self.signataires_etienne:
+            return False, "origine_pas_etienne", cn
+        # L'ordre d'Étienne était adressé à la machine du coordinateur qui le relaie
+        hote_relais = hote_destination(payload.get("from"))
+        if not hote_relais or hote_destination(origine.get("to")) != hote_relais:
+            return False, "origine_mal_adressee", cn
+        return True, "ok", cn
+
     def verifier(self, payload: dict[str, Any], *, maintenant: datetime | None = None) -> dict[str, Any]:
         bloc = payload.get("signature")
-        res = {"signe": isinstance(bloc, dict), "valide": False, "signe_par": None,
-               "coordinateur": False, "raison": "non_signe"}
+        res: dict[str, Any] = {"signe": isinstance(bloc, dict), "valide": False, "signe_par": None,
+                               "coordinateur": False, "etienne": False, "raison": "non_signe"}
         if not isinstance(bloc, dict):
             return res
         if not self.ca_file:
             res["raison"] = "ca_absente"
             return res
+        now = maintenant or datetime.now(timezone.utc)
         try:
-            if bloc.get("v") != VERSION:
-                raise AuthError("version", "version de signature inconnue")
-            cert_pem = str(bloc.get("cert_pem", ""))
-            cert = x509.load_pem_x509_certificate(cert_pem.encode())
-            cn_attrs = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
-            cn = str(cn_attrs[0].value) if cn_attrs else ""
-            # Chaîne homelab-ca, usage clientAuth, P-256, CN présent dans le certificat
-            _c, cle_pub = verify_client_certificate(cert_pem, self.ca_file, cn, ())
-            now = maintenant or datetime.now(timezone.utc)
-            expires = _parse(bloc.get("expires_at", ""))
-            envoye = _parse(payload.get("sent_at", ""))
-            if now > expires + timedelta(seconds=TOLERANCE_HORLOGE_S):
-                raise AuthError("expire", "message signé expiré")
-            if envoye > now + timedelta(seconds=TOLERANCE_HORLOGE_S) or expires - envoye > timedelta(seconds=DUREE_VALIDITE_S + 5):
-                raise AuthError("dates_incoherentes", "dates d'envoi/expiration incohérentes")
-            empreinte = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
-            sig = base64.b64decode(str(bloc.get("signature", "")), validate=True)
-            cle_pub.verify(sig, message_canonique(payload, bloc["expires_at"], empreinte), ec.ECDSA(hashes.SHA256()))
-            if self._deja_vu(f"{empreinte}:{payload.get('id')}", expires.timestamp() + TOLERANCE_HORLOGE_S):
-                raise AuthError("rejeu", "message signé déjà reçu (rejeu)")
-        except AuthError as exc:
-            res["raison"] = exc.reason
+            cn = self._verifier_bloc(payload, now, "")
+        except (AuthError, InvalidSignature, ValueError, KeyError, TypeError) as exc:
+            res["raison"] = self._raison(exc)
             return res
-        except (InvalidSignature, ValueError, KeyError, TypeError) as exc:
-            res["raison"] = "signature_invalide" if isinstance(exc, InvalidSignature) else "bloc_invalide"
-            return res
-        res.update(valide=True, signe_par=cn, coordinateur=cn in self.coordinateurs, raison="ok")
+        coordinateur = cn in self.coordinateurs
+        res.update(valide=True, signe_par=cn, coordinateur=coordinateur, raison="ok")
+        if cn in self.signataires_etienne:
+            hote = hote_destination(payload.get("to"))
+            if not self.est_coordinateur:
+                res["raison"] = "ordre_etienne_hors_coordinateur"
+            elif not self.hote_local or hote != self.hote_local:
+                res["raison"] = "ordre_etienne_mal_adresse"
+            else:
+                res["etienne"] = True
+        if coordinateur and isinstance(payload.get("data"), dict) and "ordre_origine" in payload["data"]:
+            ok, raison, cn_origine = self._verifier_origine(payload, now)
+            res.update(origine_etienne=ok, origine_raison=raison, origine_signe_par=cn_origine)
         return res

@@ -1263,7 +1263,15 @@ class MachineHub:
                 self._signataire = SignataireMessages(config.cert_file, config.key_file)
             except (OSError, ValueError, AuthError) as exc:
                 log.warning("signature des messages désactivée : %s", exc)
-        self._verificateur = VerificateurMessages(config.ca_file, config.coordinateurs)
+        self._verificateur = VerificateurMessages(
+            config.ca_file,
+            config.coordinateurs,
+            config.signataires_etienne,
+            mon_cn=self._signataire.cn if self._signataire is not None else None,
+            hote_local=self.host,
+        )
+        # Ordres d'Étienne vérifiés (coordinateur seulement), gardés pour le relais : id -> (message signé, expiration)
+        self._ordres_etienne: dict[str, tuple[dict[str, Any], float]] = {}
         self.server_mux = HubMcpServerMux(
             hub_id=self.hub_id,
             publish_fn=self._raw_publish_with_expiry,
@@ -1750,7 +1758,12 @@ class MachineHub:
             "received_at": _now_iso(),
             "ordre": self._verificateur.verifier(data),
         }
+        self._suivre_ordre(data, enriched["ordre"], claimed_from, sender_acc)
         enriched.pop("signature", None)  # le certificat et la signature ne sont pas recopiés dans la boîte
+        origine = enriched.get("data", {}).get("ordre_origine") if isinstance(enriched.get("data"), dict) else None
+        if isinstance(origine, dict) and "signature" in origine:
+            # L'origine est vérifiée par le hub (bloc ordre) ; la boîte n'en garde que le contenu
+            enriched["data"] = {**enriched["data"], "ordre_origine": {k: v for k, v in origine.items() if k != "signature"}}
         with self._lock:
             agents = list(self._local_agents.values())
         for st in agents:
@@ -1758,6 +1771,58 @@ class MachineHub:
                 continue  # ne jamais se livrer son propre message
             if any(mqtt.topic_matches_sub(f, msg.topic) for f in st.inbox_topics):
                 self.deliver_to_agent(st, enriched)
+
+    def _suivre_ordre(self, data: dict[str, Any], ordre: dict[str, Any], claimed_from: str, sender_acc: str | None) -> None:
+        """Coordinateur : journalise les ordres d'Étienne et les signatures refusées, garde les ordres pour le relais."""
+        if not self._verificateur.est_coordinateur or not ordre.get("signe"):
+            return
+        if not ordre.get("etienne") and ordre.get("raison") == "ok":
+            return  # message signé valide ordinaire : rien à tracer
+        msg_id = str(data.get("id", ""))
+        texte = str(data.get("text", ""))
+        self.audit.record(
+            event="ordre_etienne" if ordre.get("etienne") else "signature_refusee",
+            server_name="agent-bus",
+            allowed=bool(ordre.get("etienne")),
+            status="recu" if ordre.get("etienne") else "refuse",
+            hub_id=self.hub_id,
+            caller=claimed_from,
+            auth_mode=f"signature:{ordre.get('signe_par') or '?'}",
+            req_id=msg_id,
+            args_sha256=hashlib.sha256(texte.encode()).hexdigest(),
+            reason=str(ordre.get("raison", "")),
+            detail=f"compte={sender_acc or '?'} to={data.get('to')} texte={texte[:300]}",
+        )
+        if ordre.get("etienne") and msg_id:
+            now = time.time()
+            with self._lock:
+                self._ordres_etienne = {k: v for k, v in self._ordres_etienne.items() if v[1] > now}
+                # Gardé le temps de la validité de la signature (+ tolérance) : un relais tardif serait refusé
+                self._ordres_etienne[msg_id] = (dict(data), now + 720)
+
+    def _preparer_relais(self, data: dict[str, Any], to: str) -> dict[str, Any]:
+        """Remplace ``relayer_ordre: <id>`` par l'ordre d'Étienne authentique gardé par le hub."""
+        if not self._verificateur.est_coordinateur or self._signataire is None:
+            raise BusError("relayer_ordre : réservé au hub du coordinateur (certificat signataire requis)")
+        ordre_id = str(data.get("relayer_ordre", ""))
+        with self._lock:
+            entree = self._ordres_etienne.get(ordre_id)
+        if entree is None or entree[1] <= time.time():
+            raise BusError(f"relayer_ordre : aucun ordre d'Étienne vérifié et encore valide pour l'id {ordre_id!r}")
+        original = entree[0]
+        self.audit.record(
+            event="ordre_etienne_relaye",
+            server_name="agent-bus",
+            allowed=True,
+            status="relaye",
+            hub_id=self.hub_id,
+            caller=str(original.get("from", "")),
+            req_id=ordre_id,
+            detail=f"vers={to}",
+        )
+        nouveau = {k: v for k, v in data.items() if k != "relayer_ordre"}
+        nouveau["ordre_origine"] = original
+        return nouveau
 
     def deliver_to_agent(self, st: _LocalAgentState, data: dict[str, Any]) -> str:
         msg_id = str(data.get("id") or uuid.uuid4().hex)
@@ -1788,6 +1853,8 @@ class MachineHub:
             target = parse_address(to)
         except AddressError as exc:
             raise BusError(str(exc)) from exc
+        if isinstance(data, dict) and "relayer_ordre" in data:
+            data = self._preparer_relais(data, str(target))
         if data is not None and len(dumps(data)) > MAX_DATA_LEN:
             raise BusError(f"champ data trop volumineux (> {MAX_DATA_LEN} octets)")
         msg_id = uuid.uuid4().hex
