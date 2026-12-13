@@ -169,7 +169,7 @@ class VerificationsAppareil {
             val ms = try {
                 allerRetour(client, KeyAliases.BUS_ACCOUNT)
             } catch (e: Throwable) {
-                throw AssertionError("8883 : ${rejet.getNow(null) ?: e.message}", e)
+                throw AssertionError("8883 : ${rejet.getNow(null)?.let { "TLS refusé : $it ; " } ?: ""}${e.message}", e)
             } finally {
                 access.password.fill(0)
             }
@@ -242,29 +242,51 @@ class VerificationsAppareil {
         return "agent-${a.host}-${a.instance}"
     }
 
-    /** Connexion (session propre, sans présence), abonnement à sa boîte, message à soi-même ; durée en ms. */
+    /**
+     * Connexion (session propre, sans présence), abonnement à sa boîte, message à soi-même ; durée en ms.
+     * Le message est lu directement (champ `text`) : `BusProtocol.parseIncoming` ignore volontairement les
+     * messages dont l'émetteur est l'instance elle-même. Chaque étape a son propre délai et son propre message.
+     */
     private fun allerRetour(client: Mqtt5AsyncClient, compte: String): Long {
         val me = adresse!!
-        val recu = CompletableFuture<String>()
+        val recu = CompletableFuture<Long>()
         val texte = "vérification adb ${System.currentTimeMillis()}"
+        val boite = Addressing.inboxTopics(Addressing.DEFAULT_PREFIX, me)[0]
         client.publishes(MqttGlobalPublishFilter.ALL) { p ->
-            val m = BusProtocol.parseIncoming(me, p.topic.toString(), p.payloadAsBytes)
-            if (m != null && m.text == texte) recu.complete(m.id)
+            if (!Addressing.topicMatches(boite, p.topic.toString())) return@publishes
+            val m = try {
+                CanonicalJson.parse(p.payloadAsBytes.toString(Charsets.UTF_8)) as? Map<*, *>
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (m?.get("text") == texte) recu.complete(System.nanoTime())
+        }
+        fun <T> etape(nom: String, secondes: Long, f: () -> java.util.concurrent.CompletableFuture<T>): T = try {
+            f().get(secondes, TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            throw AssertionError("$nom : pas de réponse en $secondes s", e)
+        } catch (e: java.util.concurrent.ExecutionException) {
+            val cause = generateSequence<Throwable>(e) { it.cause }.last()
+            throw AssertionError("$nom : ${cause.javaClass.simpleName}: ${cause.message}", e)
         }
         val debut = System.nanoTime()
         try {
-            client.connectWith().cleanStart(true).sessionExpiryInterval(0).keepAlive(30)
-                .send().get(25, TimeUnit.SECONDS)
-            client.subscribeWith().topicFilter(Addressing.inboxTopics(Addressing.DEFAULT_PREFIX, me)[0])
-                .qos(MqttQos.AT_LEAST_ONCE).send().get(10, TimeUnit.SECONDS)
+            etape("connexion MQTT", 25) {
+                client.connectWith().cleanStart(true).sessionExpiryInterval(0).keepAlive(30).send()
+            }
+            etape("abonnement à $boite", 10) {
+                client.subscribeWith().topicFilter(boite).qos(MqttQos.AT_LEAST_ONCE).send()
+            }
             val (cible, charge) = BusProtocol.buildMessage(me, me.toString(), texte)
-            client.publishWith()
-                .topic(Addressing.messageTopic(Addressing.DEFAULT_PREFIX, cible, compte))
-                .payload(CanonicalJson.compact(charge).toByteArray(Charsets.UTF_8))
-                .qos(MqttQos.AT_LEAST_ONCE).messageExpiryInterval(60)
-                .send().get(10, TimeUnit.SECONDS)
-            recu.get(15, TimeUnit.SECONDS)
-            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - debut)
+            etape("publication", 10) {
+                client.publishWith()
+                    .topic(Addressing.messageTopic(Addressing.DEFAULT_PREFIX, cible, compte))
+                    .payload(CanonicalJson.compact(charge).toByteArray(Charsets.UTF_8))
+                    .qos(MqttQos.AT_LEAST_ONCE).messageExpiryInterval(60)
+                    .send()
+            }
+            val fin = etape("réception du message renvoyé par le broker", 15) { recu }
+            return TimeUnit.NANOSECONDS.toMillis(fin - debut)
         } finally {
             try { client.disconnect().get(5, TimeUnit.SECONDS) } catch (_: Exception) { }
         }
