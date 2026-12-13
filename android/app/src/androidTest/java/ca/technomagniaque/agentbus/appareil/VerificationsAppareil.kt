@@ -1,5 +1,6 @@
 package ca.technomagniaque.agentbus.appareil
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -20,6 +21,7 @@ import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.crypto.SecretStore
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
 import ca.technomagniaque.agentbus.mqtt.InternetAvailability
+import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.MqttClients
 import ca.technomagniaque.agentbus.mqtt.NetworkEndpoints
 import ca.technomagniaque.agentbus.tls.PostQuantumTls
@@ -54,6 +56,11 @@ import javax.net.ssl.HttpsURLConnection
  * - `lan` : connexion à `192.168.0.20:8885` (TLS vérifié par homelab-ca) et aller-retour d'un message.
  * - `internet` : connexion **par le réseau cellulaire** (le Wi-Fi reste allumé ; seul ce processus est lié
  *   au réseau mobile) à `…:8883` en mTLS, groupe `X25519MLKEM768` exigé, aller-retour d'un message.
+ *
+ * Avant les tests réseau, le service de l'app est démarré ([premierPlan]) : le processus passe en service de
+ * premier plan, comme en usage réel. Sans cela, une instrumentation tourne « en arrière-plan » et Android lui
+ * coupe le réseau mesuré si les données en arrière-plan de l'app sont restreintes (constaté le 2026-12-13 :
+ * `REJECT_METERED_BACKGROUND`, `effective=METERED_USER_RESTRICTED`).
  *
  * Les connexions de test ont leur propre identifiant MQTT et leur propre instance (`verif…`) : elles ne
  * publient aucune présence et ne gênent pas le service de l'app.
@@ -134,6 +141,7 @@ class VerificationsAppareil {
     @Test
     fun lan() {
         assumeTrue(demande("lan"))
+        premierPlan()
         val ep = EndpointSelector.LAN
         val client = MqttClients.lan(ep, clientId(), ca(), HttpsURLConnection.getDefaultHostnameVerifier())
         val ms = allerRetour(client, BusProtocol.ACCOUNT_ANONYMOUS)
@@ -143,6 +151,7 @@ class VerificationsAppareil {
     @Test
     fun internet() {
         assumeTrue(demande("internet"))
+        premierPlan()
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val (mobile, rappel) = reseauCellulaire(cm)
         assertTrue("liaison au réseau cellulaire refusée", cm.bindProcessToNetwork(mobile))
@@ -175,6 +184,22 @@ class VerificationsAppareil {
     }
 
     // --- outils ---------------------------------------------------------------------------------
+
+    /** Démarre le service de l'app et attend que ce processus soit un service de premier plan (≤ 15 s). */
+    private fun premierPlan() {
+        BusService.start(context)
+        val info = ActivityManager.RunningAppProcessInfo()
+        val fin = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < fin) {
+            ActivityManager.getMyMemoryState(info)
+            if (info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) {
+                Thread.sleep(1_000)   // mise à jour des règles réseau (netpolicy) après le changement d'état
+                return
+            }
+            Thread.sleep(200)
+        }
+        throw AssertionError("le service de l'app n'est pas passé au premier plan (importance ${info.importance})")
+    }
 
     private fun instance(): String {
         val b = ByteArray(3).also { SecureRandom().nextBytes(it) }
