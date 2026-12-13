@@ -161,6 +161,7 @@ class VerificationsAppareil {
                 is InternetAvailability.Unavailable -> throw AssertionError("accès 8883 indisponible : ${a.reason}")
             }
             val ep = EndpointSelector.INTERNET
+            etapesReseau(cm, mobile, ep.host, ep.port)
             val poignee = CompletableFuture<TlsHandshakeInfo>()
             val rejet = CompletableFuture<String>()
             val client = MqttClients.internet(ep, clientId(), ca(), access,
@@ -184,6 +185,33 @@ class VerificationsAppareil {
     }
 
     // --- outils ---------------------------------------------------------------------------------
+
+    /**
+     * Relevé pas à pas sur [reseau] avant MQTT, pour qu'un échec dise où il se produit : état du processus,
+     * restriction des données en arrière-plan, résolution DNS, connexion TCP (5 s).
+     */
+    private fun etapesReseau(cm: ConnectivityManager, reseau: Network, hote: String, port: Int) {
+        val info = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
+        val caps = cm.getNetworkCapabilities(reseau)
+        Rapport.ligne("    processus : importance ${info.importance} ; réseau mesuré : " +
+            "${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false} ; " +
+            "restriction d'arrière-plan : ${cm.restrictBackgroundStatus}")
+        var t = System.nanoTime()
+        val adresses = try {
+            reseau.getAllByName(hote)
+        } catch (e: Exception) {
+            throw AssertionError("DNS de $hote sur le réseau mobile : ${e.javaClass.simpleName}: ${e.message}", e)
+        }
+        Rapport.ligne("    DNS : ${adresses.joinToString { it.hostAddress ?: "?" }} " +
+            "(${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t)} ms)")
+        t = System.nanoTime()
+        try {
+            reseau.socketFactory.createSocket().use { it.connect(java.net.InetSocketAddress(adresses[0], port), 5_000) }
+        } catch (e: Exception) {
+            throw AssertionError("TCP ${adresses[0].hostAddress}:$port sur le réseau mobile : ${e.javaClass.simpleName}: ${e.message}", e)
+        }
+        Rapport.ligne("    TCP ${adresses[0].hostAddress}:$port : ouvert (${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t)} ms)")
+    }
 
     /** Démarre le service de l'app et attend que ce processus soit un service de premier plan (≤ 15 s). */
     private fun premierPlan() {
