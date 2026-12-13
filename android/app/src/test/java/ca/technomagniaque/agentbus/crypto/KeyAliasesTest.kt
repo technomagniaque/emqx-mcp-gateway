@@ -21,6 +21,20 @@ class KeyAliasesTest {
         assertEquals("agent-pixel11pro-tls", KeystoreManager.ALIAS_TLS)
     }
 
+    /** Rotation de la clé d'ordres : générations successives, même CN pour toutes. */
+    @Test
+    fun generationsDeLaCleDOrdres() {
+        assertEquals("agent-pixel11pro-ordres", KeyAliases.ordresGeneration(1))
+        assertEquals("agent-pixel11pro-ordres-2", KeyAliases.ordresGeneration(2))
+        assertEquals(1, KeyAliases.generationOrdres("agent-pixel11pro-ordres"))
+        assertEquals(3, KeyAliases.generationOrdres("agent-pixel11pro-ordres-3"))
+        assertEquals(null, KeyAliases.generationOrdres("agent-pixel11pro-ordres-1"))
+        assertEquals(null, KeyAliases.generationOrdres("agent-pixel11pro-ordres-x"))
+        assertEquals(null, KeyAliases.generationOrdres("agent-pixel11pro-tls"))
+        assertEquals("agent-pixel11pro-ordres", KeyAliases.commonName("agent-pixel11pro-ordres-2"))
+        assertTrue(KeyAliases.isOrdres("agent-pixel11pro-ordres-12"))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun aliasInconnu() {
         KeyAliases.commonName("autre")

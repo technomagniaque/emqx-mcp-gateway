@@ -29,10 +29,28 @@ object KeyAliases {
     /** Compte EMQX et CN du certificat client TLS. */
     const val BUS_ACCOUNT = "agent-pixel11pro"
 
+    /**
+     * Générations de la clé d'ordres : `agent-pixel11pro-ordres` (1), puis `agent-pixel11pro-ordres-2`, `-3`…
+     * Une nouvelle génération est créée quand l'ajout d'une empreinte ou d'un visage a invalidé la précédente
+     * (`setInvalidatedByBiometricEnrollment`) ; l'ancienne n'est jamais effacée. Toutes gardent le CN
+     * `agent-pixel11pro-ordres` (celui que les hubs reconnaissent comme preuve d'Étienne).
+     */
+    fun ordresGeneration(n: Int): String = if (n <= 1) ORDRES else "$ORDRES-$n"
+
+    /** Numéro de génération si [alias] est une clé d'ordres, sinon `null`. */
+    fun generationOrdres(alias: String): Int? = when {
+        alias == ORDRES -> 1
+        alias.startsWith("$ORDRES-") -> alias.removePrefix("$ORDRES-").toIntOrNull()?.takeIf { it >= 2 }
+        else -> null
+    }
+
+    fun isOrdres(alias: String): Boolean = generationOrdres(alias) != null
+
     /** CN du certificat de [alias] (sujet exact `CN=<cn>, O=Homelab`). */
-    fun commonName(alias: String): String = when (alias) {
-        TLS -> BUS_ACCOUNT
-        TRANSPORT_PHASE1, ORDRES -> alias
+    fun commonName(alias: String): String = when {
+        alias == TLS -> BUS_ACCOUNT
+        alias == TRANSPORT_PHASE1 -> alias
+        isOrdres(alias) -> ORDRES
         else -> throw IllegalArgumentException("alias inconnu : $alias")
     }
 }
@@ -64,6 +82,31 @@ class KeystoreManager {
 
     fun exists(alias: String): Boolean = keyStore.containsAlias(alias)
 
+    private fun aliasesOrdresPossibles(alias: String): Set<String> =
+        if (KeyAliases.isOrdres(alias)) setOf(alias) else emptySet()
+
+    /** Clés d'ordres présentes, de la plus ancienne à la plus récente génération. */
+    fun ordresPresentes(): List<String> =
+        keyStore.aliases().toList().filter { KeyAliases.isOrdres(it) }.sortedBy { KeyAliases.generationOrdres(it) }
+
+    /** Clé d'ordres **courante** : la génération la plus récente présente (ou la 1re si aucune). */
+    fun ordresAlias(): String = ordresPresentes().lastOrNull() ?: KeyAliases.ORDRES
+
+    /** Alias de la génération suivante (rotation après ajout d'une biométrie). */
+    fun prochaineGenerationOrdres(): String =
+        KeyAliases.ordresGeneration((KeyAliases.generationOrdres(ordresAlias()) ?: 1) + 1)
+
+    /**
+     * Vrai si [alias] a été invalidée pour toujours (empreinte ou visage ajouté ou retiré depuis sa création).
+     * `initSign` le révèle sans biométrie : la signature elle-même n'a pas lieu.
+     */
+    fun estInvalidee(alias: String): Boolean = try {
+        Signature.getInstance("SHA256withECDSA").initSign(privateKey(alias))
+        false
+    } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException) {
+        true
+    }
+
     /**
      * Crée la clé si elle n'existe pas ; échoue explicitement si le Pixel n'a pas de StrongBox.
      *
@@ -82,7 +125,7 @@ class KeystoreManager {
             ALIAS_TLS -> builder
                 .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
                 .setUserAuthenticationRequired(false)
-            ALIAS_ORDRES -> builder
+            in aliasesOrdresPossibles(alias) -> builder
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setUserAuthenticationRequired(true)
                 .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)

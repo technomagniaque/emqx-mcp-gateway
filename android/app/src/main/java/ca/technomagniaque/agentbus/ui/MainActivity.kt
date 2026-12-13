@@ -144,7 +144,7 @@ class MainActivity : AppCompatActivity() {
         }
         val me = BusService.address() ?: return toast("service non démarré")
         val cert = CertificateImporter(resources.openRawResource(R.raw.homelab_ca)).let { imp ->
-            if (!imp.isImported(KeystoreManager.ALIAS_ORDRES)) null else imp.leafCertificate(KeystoreManager.ALIAS_ORDRES)
+            KeystoreManager().ordresAlias().let { a -> if (!imp.isImported(a)) null else imp.leafCertificate(a) }
         } ?: return toast("certificat agent-pixel11pro-ordres non importé")
         val km = KeystoreManager()
         val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
@@ -176,7 +176,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButtonText("Annuler")
             .build()
         try {
-            prompt.authenticate(info, BiometricPrompt.CryptoObject(km.signature(KeystoreManager.ALIAS_ORDRES)))
+            prompt.authenticate(info, BiometricPrompt.CryptoObject(km.signature(km.ordresAlias())))
         } catch (e: Exception) {
             toast("clé des ordres : ${e.message}")
         }
@@ -188,7 +188,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val desc = withContext(Dispatchers.IO) {
                 val km = KeystoreManager()
-                listOf(KeystoreManager.ALIAS_TLS, KeystoreManager.ALIAS_ORDRES).joinToString("\n") { km.describe(it) } +
+                listOf(KeystoreManager.ALIAS_TLS, km.ordresAlias()).joinToString("\n") { km.describe(it) } +
                     "\n" + km.describe(KeystoreManager.ALIAS_TRANSPORT) + " (phase 1, plus utilisée)" +
                     "\nCSR : ${csrDir().absolutePath}"
             }
@@ -260,7 +260,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun certDir(): File = File(getExternalFilesDir(null), "certs")
 
-    private val aliases = listOf(KeystoreManager.ALIAS_TLS, KeystoreManager.ALIAS_ORDRES)
+    /** Clé TLS et génération courante de la clé d'ordres. */
+    private val aliases: List<String> get() = listOf(KeystoreManager.ALIAS_TLS, KeystoreManager().ordresAlias())
 
     private fun refreshCerts(extra: String? = null) {
         lifecycleScope.launch {

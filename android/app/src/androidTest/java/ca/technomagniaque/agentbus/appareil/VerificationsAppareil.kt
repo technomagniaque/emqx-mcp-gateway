@@ -85,7 +85,8 @@ class VerificationsAppareil {
         val km = KeystoreManager()
         val importer = CertificateImporter(context.resources.openRawResource(R.raw.homelab_ca))
         val limite = Date(System.currentTimeMillis() + 30L * 86_400_000)
-        for (alias in listOf(KeyAliases.TLS, KeyAliases.ORDRES)) {
+        val ordresAlias = km.ordresAlias()
+        for (alias in listOf(KeyAliases.TLS, ordresAlias)) {
             assertTrue("$alias absente", km.exists(alias))
             val info = km.keyInfo(alias)
             assertEquals("$alias hors StrongBox", KeyProperties.SECURITY_LEVEL_STRONGBOX, info.securityLevel)
@@ -96,7 +97,7 @@ class VerificationsAppareil {
         }
         val tls = km.keyInfo(KeyAliases.TLS)
         assertFalse("clé TLS : authentification exigée (le service ne pourrait pas signer)", tls.isUserAuthenticationRequired)
-        val ordres = km.keyInfo(KeyAliases.ORDRES)
+        val ordres = km.keyInfo(ordresAlias)
         assertTrue("clé d'ordres sans authentification", ordres.isUserAuthenticationRequired)
         assertEquals("clé d'ordres : biométrie forte seule attendue",
             KeyProperties.AUTH_BIOMETRIC_STRONG, ordres.userAuthenticationType)
@@ -119,11 +120,11 @@ class VerificationsAppareil {
         // Clé d'ordres : une nouvelle empreinte enregistrée l'invalide pour toujours ; initSign le révèle
         // sans biométrie (la signature elle-même n'a pas lieu).
         try {
-            Signature.getInstance("SHA256withECDSA").initSign(ks.getKey(KeyAliases.ORDRES, null) as PrivateKey)
-            Rapport.ligne("OK  clé d'ordres : utilisable (non invalidée)")
+            Signature.getInstance("SHA256withECDSA").initSign(ks.getKey(ordresAlias, null) as PrivateKey)
+            Rapport.ligne("OK  clé d'ordres $ordresAlias : utilisable (non invalidée)")
         } catch (e: KeyPermanentlyInvalidatedException) {
-            throw AssertionError("clé d'ordres INVALIDÉE (empreinte ajoutée ou retirée depuis sa création) : " +
-                "décision d'Étienne requise pour en créer une nouvelle", e)
+            throw AssertionError("clé d'ordres $ordresAlias INVALIDÉE (empreinte ou visage ajouté depuis sa création) : " +
+                "relancer pixel-reinstaller.sh, qui crée et certifie la génération suivante", e)
         }
     }
 

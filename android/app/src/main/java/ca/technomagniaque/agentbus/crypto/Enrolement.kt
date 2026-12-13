@@ -41,7 +41,7 @@ object EnrolementFormat {
  * Enrôlement **sans écran** du Pixel, piloté par adb (`am instrument`, voir `androidTest/…/appareil/`)
  * depuis `outils/pixel/pixel-reinstaller.sh` d'apart-lab. Idempotent ; ne supprime **aucune clé**.
  *
- * 1. [preparer] : pour chaque clé ([ALIASES]) pas encore certifiée par homelab-ca, crée la clé StrongBox
+ * 1. [preparer] : pour chaque clé ([aliases] : TLS et génération courante de la clé d'ordres) pas encore certifiée par homelab-ca, crée la clé StrongBox
  *    avec le défi du CT 100 (si elle n'existe pas) et écrit sa chaîne d'attestation dans
  *    `<stockage externe de l'app>/attestation/<alias>.pem` (lisible par `adb pull`).
  * 2. Le script fait signer chaque attestation par `homelab-ca sign-attestation` et dépose
@@ -53,7 +53,6 @@ object EnrolementFormat {
 class Enrolement(private val context: Context, private val km: KeystoreManager = KeystoreManager()) {
 
     companion object {
-        val ALIASES = listOf(KeyAliases.TLS, KeyAliases.ORDRES)
         const val DOSSIER_ATTESTATION = "attestation"
         const val DOSSIER_CERTS = "certs"
         /** Relatif à `filesDir` (stockage privé de l'app ; écrit par `run-as`). */
@@ -68,6 +67,9 @@ class Enrolement(private val context: Context, private val km: KeystoreManager =
     private val externe: File =
         context.getExternalFilesDir(null) ?: throw IllegalStateException("stockage externe de l'app indisponible")
 
+    /** Clés à tenir prêtes : la clé TLS et la génération **courante** de la clé d'ordres. */
+    fun aliases(): List<String> = listOf(KeyAliases.TLS, km.ordresAlias())
+
     private fun certificateImporter() = CertificateImporter(context.resources.openRawResource(R.raw.homelab_ca))
 
     fun preparer(defi: ByteArray): List<Ligne> {
@@ -79,10 +81,19 @@ class Enrolement(private val context: Context, private val km: KeystoreManager =
             anciennes.mkdirs()
             f.renameTo(File(anciennes, "${f.name}.${System.currentTimeMillis()}"))
         }
-        return ALIASES.map { alias ->
+        return aliases().map { courant ->
             try {
+                var alias = courant
+                var rotation = ""
+                // Clé d'ordres invalidée par l'ajout d'une empreinte ou d'un visage : nouvelle génération
+                // (l'ancienne reste dans le Keystore, inutilisable, jamais effacée).
+                if (KeyAliases.isOrdres(alias) && km.exists(alias) && km.estInvalidee(alias)) {
+                    alias = km.prochaineGenerationOrdres()
+                    rotation = "$courant invalidée (biométrie ajoutée) → nouvelle génération $alias ; "
+                }
                 when {
-                    certificateImporter().isImported(alias) -> Ligne(true, "$alias : déjà certifiée par homelab-ca")
+                    km.exists(alias) && certificateImporter().isImported(alias) ->
+                        Ligne(true, "$alias : déjà certifiée par homelab-ca")
                     else -> {
                         val creee = !km.exists(alias)
                         km.ensureKey(alias, defi)
@@ -92,20 +103,23 @@ class Enrolement(private val context: Context, private val km: KeystoreManager =
                                 "elle ne peut pas être certifiée par attestation : décision d'Étienne requise")
                         } else {
                             File(dir, "$alias.pem").writeText(EnrolementFormat.toPem(chain))
-                            Ligne(true, "$alias : ${if (creee) "clé créée (StrongBox), " else ""}" +
+                            Ligne(true, "$rotation$alias : ${if (creee) "clé créée (StrongBox), " else ""}" +
                                 "attestation écrite (${chain.size} certificats)")
                         }
                     }
                 }
             } catch (e: Exception) {
-                Ligne(false, "$alias : ${e.javaClass.simpleName}: ${e.message}")
+                Ligne(false, "$courant : ${e.javaClass.simpleName}: ${e.message}")
             }
         }
     }
 
     fun importer(): List<Ligne> {
         val certs = File(externe, DOSSIER_CERTS)
-        val out = ALIASES.map { alias ->
+        // Tous les certificats déposés : clé TLS et toute génération de la clé d'ordres présente.
+        val candidats = (listOf(KeyAliases.TLS) + km.ordresPresentes()).distinct()
+        val deposes = candidats.filter { File(certs, "$it.crt").isFile }
+        val out = (deposes.ifEmpty { aliases() }).map { alias ->
             try {
                 val imp = certificateImporter()
                 val texte = imp.importFrom(certs, alias)
@@ -147,8 +161,10 @@ class Enrolement(private val context: Context, private val km: KeystoreManager =
     /** État lisible (sans aucun secret) pour le compte rendu du script. */
     fun etat(): List<Ligne> {
         val imp = certificateImporter()
-        val lignes = ALIASES.map { alias ->
+        val lignes = aliases().map { alias ->
             if (!km.exists(alias)) Ligne(false, "$alias : absente")
+            else if (KeyAliases.isOrdres(alias) && km.estInvalidee(alias))
+                Ligne(false, "$alias : INVALIDÉE (empreinte ou visage ajouté) : nouvelle génération à créer")
             else {
                 val leaf = imp.leafCertificate(alias)
                 val certifiee = imp.isImported(alias)
