@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Variante debug seulement : les vérifications par adb (androidTest) demandent un réseau cellulaire
+     (ConnectivityManager.requestNetwork) pour tester le vrai port Internet 8883 depuis la maison. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+</manifest>

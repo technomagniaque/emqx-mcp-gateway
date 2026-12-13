@@ -64,12 +64,19 @@ class KeystoreManager {
 
     fun exists(alias: String): Boolean = keyStore.containsAlias(alias)
 
-    /** Crée la clé si elle n'existe pas ; échoue explicitement si le Pixel n'a pas de StrongBox. */
-    fun ensureKey(alias: String) {
+    /**
+     * Crée la clé si elle n'existe pas ; échoue explicitement si le Pixel n'a pas de StrongBox.
+     *
+     * Avec [attestationChallenge] (défi émis par `homelab-ca android-challenge` sur le CT 100), le Keystore
+     * attache à la clé une **chaîne d'attestation** jusqu'à une racine Google ([certificateChain]) : elle
+     * prouve au CT 100 que la clé est dans StrongBox avec ses règles d'usage, sans CSR ni biométrie.
+     */
+    fun ensureKey(alias: String, attestationChallenge: ByteArray? = null) {
         if (exists(alias)) return
         val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setIsStrongBoxBacked(true)
+        if (attestationChallenge != null) builder.setAttestationChallenge(attestationChallenge)
         when (alias) {
             // DIGEST_NONE : accepté par le StrongBox du Pixel 11 Pro (diagnostic du 2026-12-09).
             ALIAS_TLS -> builder
@@ -93,6 +100,16 @@ class KeystoreManager {
             throw StrongBoxRequiredException("StrongBox indisponible : clé $alias NON créée (aucun repli logiciel)", e)
         }
         check(isStrongBox(alias)) { "la clé $alias n'est pas dans StrongBox" }
+    }
+
+    /** Chaîne de certificats de [alias] : chaîne d'attestation, ou `[certificat, homelab-ca]` une fois importé. */
+    fun certificateChain(alias: String): List<java.security.cert.X509Certificate> =
+        keyStore.getCertificateChain(alias)?.map { it as java.security.cert.X509Certificate } ?: emptyList()
+
+    /** Propriétés matérielles de la clé (StrongBox, authentification…), lues dans le Keystore. */
+    fun keyInfo(alias: String): KeyInfo {
+        val key = privateKey(alias)
+        return KeyFactory.getInstance(key.algorithm, PROVIDER).getKeySpec(key, KeyInfo::class.java)
     }
 
     fun publicKey(alias: String): PublicKey =

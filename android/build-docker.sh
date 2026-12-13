@@ -18,8 +18,26 @@ chmod 0700 "${STATE_DIR}"
 echo "[1/4] Construction de l'image Docker ${IMAGE_NAME}..."
 docker build -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
 
-if [[ ! -f "${KEYSTORE_HOST}" ]]; then
-    echo "[2/4] Génération de la clé de signature d'APK ECDSA P-256 hors Git (${KEYSTORE_HOST})..."
+# Clé de signature de l'APK : celle du dépôt pve (chiffrée GPG, décision d'Étienne du 2026-12-13), pour que
+# l'app garde le même signataire d'une machine à l'autre (`adb install -r` sans désinstaller, et empreinte
+# épinglée sur le CT 100 dans homelab-ca/android-applications.conf).
+PVE_CANDIDATS=("${PVE_DIR:-}" "${HOME}/Documents/pve/pve" "${HOME}/Documents/GitHub/pve")
+SIGNATURE_GPG="${AGENTBUS_SIGNATURE_GPG:-}"
+if [[ -z "${SIGNATURE_GPG}" ]]; then
+    for d in "${PVE_CANDIDATS[@]}"; do
+        [[ -n "$d" && -f "$d/cles/android/agentbus-signature.tar.gpg" ]] && { SIGNATURE_GPG="$d/cles/android/agentbus-signature.tar.gpg"; break; }
+    done
+fi
+
+if [[ -f "${KEYSTORE_HOST}" && -f "${PASS_HOST}" ]]; then
+    echo "[2/4] Clé de signature d'APK existante réutilisée (${KEYSTORE_HOST})."
+elif [[ -n "${SIGNATURE_GPG}" ]]; then
+    echo "[2/4] Restauration de la clé de signature depuis ${SIGNATURE_GPG} (GPG : YubiKey ou phrase de passe)..."
+    umask 077
+    gpg --decrypt "${SIGNATURE_GPG}" | tar -x -C "${STATE_DIR}" agentbus-debug.p12 keystore.pass
+    chmod 0600 "${KEYSTORE_HOST}" "${PASS_HOST}"
+elif [[ "${AGENTBUS_NOUVELLE_CLE:-0}" == "1" ]]; then
+    echo "[2/4] Génération d'une NOUVELLE clé de signature d'APK ECDSA P-256 hors Git (${KEYSTORE_HOST})..."
     umask 077
     python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "${PASS_HOST}"
     chmod 0600 "${PASS_HOST}"
@@ -40,8 +58,13 @@ if [[ ! -f "${KEYSTORE_HOST}" ]]; then
             -validity 3650 \
             -dname "CN=AgentBus Debug, O=Homelab"'
     chmod 0600 "${KEYSTORE_HOST}"
+    echo "ATTENTION : nouveau signataire. Le sauvegarder (sauvegarder-cle-signature.sh) et mettre à jour" \
+         "l'empreinte épinglée sur le CT 100 (homelab-ca/android-applications.conf)." >&2
 else
-    echo "[2/4] Clé de signature d'APK existante réutilisée (${KEYSTORE_HOST})."
+    echo "ERREUR : aucune clé de signature (ni ${KEYSTORE_HOST}, ni pve/cles/android/agentbus-signature.tar.gpg)." >&2
+    echo "Une nouvelle clé (AGENTBUS_NOUVELLE_CLE=1) changerait le signataire : l'app installée ne pourrait plus" >&2
+    echo "être mise à jour sans désinstallation et le CT 100 refuserait ses attestations." >&2
+    exit 1
 fi
 
 PASS="$(cat "${PASS_HOST}")"
@@ -59,15 +82,19 @@ docker run --rm \
     -e "AGENTBUS_SIGNING_KEY_ALIAS=${KEY_ALIAS}" \
     -e "AGENTBUS_SIGNING_KEY_PASSWORD=${PASS}" \
     "${IMAGE_NAME}" \
-    gradle --no-daemon testDebugUnitTest assembleDebug
+    gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
 
 APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/debug/app-debug.apk"
-echo "[4/4] Vérification de la signature de l'APK..."
-docker run --rm \
-    --user "$(id -u):$(id -g)" \
-    -v "${SCRIPT_DIR}:/workspace:ro" \
-    "${IMAGE_NAME}" \
-    apksigner verify --print-certs /workspace/app/build/outputs/apk/debug/app-debug.apk
+APK_TEST_PATH="${SCRIPT_DIR}/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+echo "[4/4] Vérification de la signature des deux APK (app + instrumentation adb)..."
+for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk; do
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        -v "${SCRIPT_DIR}:/workspace:ro" \
+        "${IMAGE_NAME}" \
+        apksigner verify --print-certs "/workspace/${apk}"
+done
 
-echo "APK prêt : ${APK_PATH}"
-sha256sum "${APK_PATH}"
+echo "APK prêts : ${APK_PATH}"
+echo "            ${APK_TEST_PATH}"
+sha256sum "${APK_PATH}" "${APK_TEST_PATH}"

@@ -86,7 +86,11 @@ class SecretStore(context: Context) {
     fun hasEmqxPassword(): Boolean = prefs.contains(EMQX_PASSWORD)
 
     fun saveEmqxPassword(password: CharArray) {
-        prefs.edit().putString(EMQX_PASSWORD, cipher.encrypt(EMQX_PASSWORD, password)).apply()
+        // commit() (synchrone) : l'enrôlement par adb tourne dans une instrumentation dont le processus
+        // est arrêté juste après ; apply() pourrait perdre l'écriture.
+        check(prefs.edit().putString(EMQX_PASSWORD, cipher.encrypt(EMQX_PASSWORD, password)).commit()) {
+            "écriture du mot de passe chiffré impossible"
+        }
     }
 
     fun emqxPassword(): CharArray? = prefs.getString(EMQX_PASSWORD, null)?.let { cipher.decrypt(EMQX_PASSWORD, it) }
