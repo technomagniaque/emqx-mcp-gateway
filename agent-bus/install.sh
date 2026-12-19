@@ -9,6 +9,9 @@
 # --ca  : certificat de l'autorité qui a signé le certificat TLS d'EMQX
 # --cert / --key : certificat client mTLS de la machine (homelab-ca sign agent-<machine>
 #         --usage client) ; la clé peut être chiffrée GPG (.key.gpg)
+# --host / --port : imposent MQTT_HOST / MQTT_PORT (nom, IPv4 ou IPv6) à la place des valeurs du --env
+# --config-only : écrit seulement config.env, ca.crt, client.crt et client.key (sauvegarde préalable,
+#         retour par --retour) sans réinstaller le code, l'unité ni les clients ; redémarrer ensuite le hub
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +22,7 @@ UNIT_DIR="$HOME/.config/systemd/user"
 BACKUP_DIR="$HOME/.local/state/mqtt-agent-bus/backups"
 SERVER_NAME="mqtt-bus"
 ENV_FILE="" CA_FILE="" CERT_FILE="" KEY_FILE="" CLIENTS="claude,gemini,antigravity" SKIP_CHECK=0 ROLLBACK=0
+HOST_OVERRIDE="" PORT_OVERRIDE="" CONFIG_ONLY=0
 
 die() { echo "ERREUR : $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -31,6 +35,9 @@ while [[ $# -gt 0 ]]; do
     --key) KEY_FILE="$2"; shift 2 ;;
     --clients) CLIENTS="$2"; shift 2 ;;
     --skip-check) SKIP_CHECK=1; shift ;;
+    --host) HOST_OVERRIDE="$2"; shift 2 ;;
+    --port) PORT_OVERRIDE="$2"; shift 2 ;;
+    --config-only) CONFIG_ONLY=1; shift ;;
     --retour) ROLLBACK=1; shift ;;
     -h|--help) sed -n '2,12p' "$0"; echo "#   ./install.sh --retour   # restaure la sauvegarde précédente sans rien supprimer"; exit 0 ;;
     *) die "option inconnue : $1" ;;
@@ -72,6 +79,11 @@ PY
     cp -a "$BDIR/mqtt-agent-bus-hub.service" "$UNIT_DIR/mqtt-agent-bus-hub.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
+  # Relance le hub restauré (avant ce correctif, --retour le laissait arrêté et désactivé)
+  if [[ -f "$UNIT_DIR/mqtt-agent-bus-hub.service" ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl --user enable --now mqtt-agent-bus-hub.service >/dev/null 2>&1 || \
+      echo "    ATTENTION : relancer à la main : systemctl --user enable --now mqtt-agent-bus-hub.service" >&2
+  fi
   info "Retour arrière terminé (version précédente du code et configuration restaurées)."
   exit 0
 fi
@@ -80,6 +92,15 @@ fi
 [[ -f "$CA_FILE" ]] || die "--ca obligatoire (certificat de la CA du broker)"
 if [[ -n "$CERT_FILE$KEY_FILE" ]]; then
   [[ -f "$CERT_FILE" && -f "$KEY_FILE" ]] || die "--cert et --key vont ensemble (fichiers existants)"
+fi
+if [[ -n "$HOST_OVERRIDE" ]]; then
+  # nom DNS ou IPv4 (lettres, chiffres, points, tirets) ; IPv6 littérale (au moins un « : »)
+  [[ "$HOST_OVERRIDE" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ || \
+     "$HOST_OVERRIDE" =~ ^[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*$ ]] || die "--host invalide : $HOST_OVERRIDE"
+fi
+if [[ -n "$PORT_OVERRIDE" ]]; then
+  [[ "$PORT_OVERRIDE" =~ ^[0-9]{1,5}$ ]] && (( PORT_OVERRIDE >= 1 && PORT_OVERRIDE <= 65535 )) || \
+    die "--port invalide : $PORT_OVERRIDE"
 fi
 PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || die "python3 introuvable"
@@ -106,12 +127,14 @@ PY
 fi
 echo "$BDIR" > "$BACKUP_DIR/latest"
 
-info "Environnement Python : $INSTALL_HOME/venv"
-mkdir -p "$INSTALL_HOME"
-[[ -x "$INSTALL_HOME/venv/bin/python" ]] || "$PYTHON" -m venv "$INSTALL_HOME/venv"
-"$INSTALL_HOME/venv/bin/python" -m pip install --quiet --upgrade pip
-"$INSTALL_HOME/venv/bin/python" -m pip install --quiet --upgrade "$SRC_DIR"
 BIN="$INSTALL_HOME/venv/bin/mqtt-agent-bus"
+if [[ $CONFIG_ONLY -eq 0 ]]; then
+  info "Environnement Python : $INSTALL_HOME/venv"
+  mkdir -p "$INSTALL_HOME"
+  [[ -x "$INSTALL_HOME/venv/bin/python" ]] || "$PYTHON" -m venv "$INSTALL_HOME/venv"
+  "$INSTALL_HOME/venv/bin/python" -m pip install --quiet --upgrade pip
+  "$INSTALL_HOME/venv/bin/python" -m pip install --quiet --upgrade "$SRC_DIR"
+fi
 
 info "Configuration : $CONF_DIR"
 mkdir -p "$CONF_DIR" && chmod 700 "$CONF_DIR"
@@ -132,7 +155,13 @@ read_secret() {
 ENV_CONTENT="$(read_secret "$ENV_FILE")" || die "lecture de $ENV_FILE impossible (clé GPG absente ?)"
 {
   echo "# Généré par install.sh le $(date "+%Y-%m-%dT%H:%M:%S")"
-  grep -E '^[A-Z_]+=' <<< "$ENV_CONTENT"
+  # les valeurs de --host / --port remplacent celles du fichier d'identifiants
+  awk -v h="$HOST_OVERRIDE" -v p="$PORT_OVERRIDE" '/^[A-Z_]+=/ {
+    if (h != "" && /^MQTT_HOST=/) next
+    if (p != "" && /^MQTT_PORT=/) next
+    print }' <<< "$ENV_CONTENT"
+  if [[ -n "$HOST_OVERRIDE" ]]; then echo "MQTT_HOST=$HOST_OVERRIDE"; fi
+  if [[ -n "$PORT_OVERRIDE" ]]; then echo "MQTT_PORT=$PORT_OVERRIDE"; fi
   echo "MQTT_CA_FILE=$CONF_DIR/ca.crt"
   if [[ -n "$CERT_FILE" ]]; then
     echo "MQTT_CERT_FILE=$CONF_DIR/client.crt"
@@ -147,6 +176,12 @@ fi
 unset ENV_CONTENT
 chmod 600 "$CONF_DIR/config.env"
 umask 022
+
+if [[ $CONFIG_ONLY -eq 1 ]]; then
+  info "Configuration seule écrite (code, unité et clients inchangés ; sauvegarde : $BDIR)."
+  echo "    Redémarrer le hub : systemctl --user restart mqtt-agent-bus-hub.service ; retour : $0 --retour"
+  exit 0
+fi
 
 # Service systemd utilisateur du hub unique par machine (E1 / E10)
 if [[ -f "$SRC_DIR/deploy/systemd/mqtt-agent-bus-hub.service" ]] && command -v systemctl >/dev/null 2>&1; then
