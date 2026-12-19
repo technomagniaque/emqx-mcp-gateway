@@ -26,6 +26,7 @@ class FakeTlsBroker(
     private val groups: Array<String>,
     private val needClientAuth: Boolean = true,
     bindAddress: InetAddress = InetAddress.getLoopbackAddress(),
+    private val sendConnack: Boolean = false,
 ) : Closeable {
 
     data class Result(val group: String?, val clientSubject: String?, val firstBytes: ByteArray)
@@ -55,6 +56,12 @@ class FakeTlsBroker(
                 val client = (s.session.peerCertificatesOrNull()?.firstOrNull() as? X509Certificate)?.subjectX500Principal?.name
                 val buf = ByteArray(256)
                 val n = try { s.inputStream.read(buf) } catch (_: SocketTimeoutException) { -1 }
+                if (sendConnack && n > 0) {
+                    // MQTT 5 CONNACK (succès, 0 propriété) : permet à BusClient de valider le vainqueur Happy Eyeballs.
+                    s.outputStream.write(byteArrayOf(0x20, 0x03, 0x00, 0x00, 0x00))
+                    s.outputStream.flush()
+                    Thread.sleep(500L)
+                }
                 result.complete(Result(group, client, if (n > 0) buf.copyOf(n) else ByteArray(0)))
             }
         } catch (e: Exception) {

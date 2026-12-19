@@ -29,10 +29,14 @@ import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
 import ca.technomagniaque.agentbus.mqtt.NetworkEndpoints
+import ca.technomagniaque.agentbus.provisionnement.ProvisionnementManager
+import ca.technomagniaque.agentbus.provisionnement.ProvisionnementStore
+import ca.technomagniaque.agentbus.provisionnement.QrInscription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
 
 /** Écran unique : état de la connexion, agents en ligne, boîte de réception, envoi d'un message, clés et CSR. */
 class MainActivity : AppCompatActivity() {
@@ -50,6 +54,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var orderStatus: TextView
     private lateinit var brokerHost: EditText
     private lateinit var brokerPort: EditText
+    private lateinit var provStatus: TextView
+    private lateinit var qrInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,7 +105,14 @@ class MainActivity : AppCompatActivity() {
         }
         val saveBroker = Button(this).apply { text = "Enregistrer le broker (mTLS)"; setOnClickListener { onSaveBroker() } }
         root.addView(label("Broker mTLS (adresse unique)")); root.addView(brokerHost); root.addView(brokerPort); root.addView(saveBroker)
-        root.addView(label("Internet (mTLS, phase 2)")); root.addView(certs); root.addView(importCerts)
+        provStatus = TextView(this)
+        qrInput = EditText(this).apply {
+            hint = "JSON du QR d'inscription v1 (protocole réseau en attente de l'étape C)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val validerQr = Button(this).apply { text = "Valider le QR d'inscription (sans adb)"; setOnClickListener { onValidateQr() } }
+        root.addView(label("Provisionnement automatique (E3, sans adb)")); root.addView(provStatus); root.addView(qrInput); root.addView(validerQr)
+        root.addView(label("Internet (mTLS, phase 2 / transition E4)")); root.addView(certs); root.addView(importCerts)
         root.addView(password); root.addView(savePassword)
         val diag = Button(this).apply { text = "Diagnostic TLS / StrongBox"; setOnClickListener { onDiagnostic() } }
         root.addView(diag)
@@ -112,6 +125,7 @@ class MainActivity : AppCompatActivity() {
         BusService.start(this)
         refreshKeys()
         refreshCerts()
+        refreshProvisionnement()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -286,10 +300,59 @@ class MainActivity : AppCompatActivity() {
                 val imp = CertificateImporter(resources.openRawResource(R.raw.homelab_ca))
                 aliases.joinToString("\n") { a ->
                     "$a : " + if (imp.isImported(a)) "certificat homelab-ca jusqu'au ${imp.leafCertificate(a)?.notAfter}" else "pas de certificat"
-                } + "\nmot de passe EMQX : " + (if (SecretStore(this@MainActivity).hasEmqxPassword()) "enregistré (chiffré)" else "absent") +
+                } + "\nmot de passe EMQX (facultatif, transition E4) : " +
+                    (if (SecretStore(this@MainActivity).hasEmqxPassword()) "enregistré (chiffré)" else "absent — certificat seul") +
                     "\ndépôt adb : ${certDir().absolutePath}"
             }
             certs.text = if (extra != null) "$extra\n$desc" else desc
+        }
+        refreshProvisionnement()
+    }
+
+    private fun refreshProvisionnement(extra: String? = null) {
+        lifecycleScope.launch {
+            val desc = withContext(Dispatchers.IO) {
+                val store = ProvisionnementStore(this@MainActivity)
+                val imp = CertificateImporter(resources.openRawResource(R.raw.homelab_ca))
+                val caEpinglee = store.caSha256Epinglee()
+                val lignes = aliases.map { a ->
+                    val leaf = imp.leafCertificate(a)
+                    if (imp.isImported(a) && leaf != null) {
+                        val renouvelerDes = leaf.notAfter.toInstant().minus(ProvisionnementManager.MARGE_DEFAUT)
+                        "$a : valide jusqu'au ${leaf.notAfter} (renouvellement dès $renouvelerDes)"
+                    } else {
+                        "$a : non certifiée"
+                    }
+                }
+                buildString {
+                    extra?.let { append(it).append('\n') }
+                    append("service : ").append(store.serviceUrl() ?: "(aucun QR validé)")
+                    append("\nAC épinglée SHA-256 : ").append(caEpinglee?.let { "${it.take(16)}…${it.takeLast(8)}" } ?: "(non définie)")
+                    store.dernierStatut()?.let { append("\nétat : ").append(it) }
+                    lignes.forEach { append('\n').append(it) }
+                    append("\nProtocole réseau d'inscription : non fixé (étape C avec Étienne)")
+                }
+            }
+            provStatus.text = desc
+        }
+    }
+
+    private fun onValidateQr() {
+        val raw = qrInput.text.toString().trim()
+        // On efface immédiatement le champ pour ne pas laisser le code à usage unique affiché à l'écran.
+        qrInput.setText("")
+        if (raw.isEmpty()) return toast("QR vide")
+        try {
+            val qr = QrInscription.parse(raw)
+            if (qr.isExpired(Instant.now())) {
+                return refreshProvisionnement("ERREUR : QR expiré (${qr.expire})")
+            }
+            ProvisionnementStore(this).enregistrerMetadonneesQr(qr)
+            refreshProvisionnement("QR v${qr.version} valide : ${qr.serviceUrl} (AC ${qr.caSha256.take(12)}…, expire ${qr.expire}, code masqué et non conservé)")
+            toast("QR d'inscription validé (protocole réseau en attente de l'étape C)")
+        } catch (e: Exception) {
+            refreshProvisionnement("ERREUR QR : ${e.message}")
+            toast("QR invalide : ${e.message}")
         }
     }
 

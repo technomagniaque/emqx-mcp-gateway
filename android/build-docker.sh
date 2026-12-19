@@ -41,16 +41,14 @@ elif [[ "${AGENTBUS_NOUVELLE_CLE:-0}" == "1" ]]; then
     umask 077
     python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "${PASS_HOST}"
     chmod 0600 "${PASS_HOST}"
-    PASS="$(cat "${PASS_HOST}")"
     docker run --rm \
         --user "$(id -u):$(id -g)" \
         -v "${STATE_DIR}:/signing" \
-        -e "PASS=${PASS}" \
         "${IMAGE_NAME}" \
         bash -c 'keytool -genkeypair \
             -keystore /signing/agentbus-debug.p12 \
             -storetype PKCS12 \
-            -storepass:env PASS \
+            -storepass:file /signing/keystore.pass \
             -alias "'"${KEY_ALIAS}"'" \
             -keyalg EC \
             -groupname secp256r1 \
@@ -67,8 +65,6 @@ else
     exit 1
 fi
 
-PASS="$(cat "${PASS_HOST}")"
-
 echo "[3/4] Tests unitaires + compilation APK dans Docker..."
 docker run --rm \
     --user "$(id -u):$(id -g)" \
@@ -78,9 +74,9 @@ docker run --rm \
     -e "HOME=/gradle-cache/home" \
     -e "ANDROID_USER_HOME=/gradle-cache/android" \
     -e "AGENTBUS_SIGNING_STORE_FILE=/signing/agentbus-debug.p12" \
-    -e "AGENTBUS_SIGNING_STORE_PASSWORD=${PASS}" \
+    -e "AGENTBUS_SIGNING_STORE_PASSWORD_FILE=/signing/keystore.pass" \
     -e "AGENTBUS_SIGNING_KEY_ALIAS=${KEY_ALIAS}" \
-    -e "AGENTBUS_SIGNING_KEY_PASSWORD=${PASS}" \
+    -e "AGENTBUS_SIGNING_KEY_PASSWORD_FILE=/signing/keystore.pass" \
     "${IMAGE_NAME}" \
     gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
 

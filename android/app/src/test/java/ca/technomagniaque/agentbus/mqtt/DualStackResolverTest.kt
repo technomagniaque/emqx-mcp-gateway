@@ -3,6 +3,10 @@ package ca.technomagniaque.agentbus.mqtt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -171,5 +175,143 @@ class DualStackResolverTest {
         assertEquals("hfd092be1bq.sn.mynetname.net", sockV4.hostString)
         assertEquals(targetV4.address.toList(), sockV4.address.address.toList())
         assertTrue(sockV4.address is Inet4Address)
+    }
+
+    @Test
+    fun happyEyeballsIpv6SilencieuxBasculeVersIpv4EnMoinsDeDeuxSecondes() {
+        val v6a = v6("2001:db8::1")
+        val v4a = v4(192, 0, 2, 1)
+        val resolver = HostResolver { listOf(v6a, v4a) }
+        val v6Cancelled = AtomicBoolean(false)
+        val v6Release = CountDownLatch(1)
+        val startNs = System.nanoTime()
+
+        val result = DualStackResolver.connectHappyEyeballs(
+            host = "broker.example",
+            resolver = resolver,
+            attemptDelayMs = 250L,
+            attemptTimeoutMs = 5_000L,
+            attempt = { addr, _, registerCancel ->
+                if (addr is Inet6Address) {
+                    registerCancel {
+                        v6Cancelled.set(true)
+                        v6Release.countDown()
+                    }
+                    // Simule une IPv6 en trou noir qui ne répond jamais.
+                    v6Release.await(15, TimeUnit.SECONDS)
+                    null to "annulé"
+                } else {
+                    "ok-v4" to null
+                }
+            },
+        )
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        val ok = result as DualStackResolver.AttemptResult.Connected
+        assertEquals("ok-v4", ok.value)
+        assertEquals(v4a, ok.address)
+        assertTrue("attendu annulation IPv6", v6Cancelled.get())
+        assertTrue("bascule attendue >= 200 ms (départ décalé), mesuré ${elapsedMs} ms", elapsedMs >= 200L)
+        assertTrue("bascule attendue < 2000 ms (pas 20 s), mesuré ${elapsedMs} ms", elapsedMs < 2_000L)
+    }
+
+    @Test
+    fun happyEyeballsIpv6RapideNeLancePasIpv4() {
+        val v6a = v6("2001:db8::1")
+        val v4a = v4(192, 0, 2, 1)
+        val resolver = HostResolver { listOf(v6a, v4a) }
+        val v4Calls = AtomicInteger(0)
+
+        val result = DualStackResolver.connectHappyEyeballs(
+            host = "broker.example",
+            resolver = resolver,
+            attemptDelayMs = 250L,
+            attemptTimeoutMs = 5_000L,
+            attempt = { addr, _, _ ->
+                if (addr is Inet6Address) {
+                    Thread.sleep(30L)
+                    "ok-v6" to null
+                } else {
+                    v4Calls.incrementAndGet()
+                    "ok-v4" to null
+                }
+            },
+        )
+
+        val ok = result as DualStackResolver.AttemptResult.Connected
+        assertEquals("ok-v6", ok.value)
+        assertEquals(v6a, ok.address)
+        assertEquals("IPv4 ne doit pas être lancée si IPv6 réussit avant 250 ms", 0, v4Calls.get())
+    }
+
+    @Test
+    fun happyEyeballsGardeLePremierQuiReussitEtFermeLAutre() {
+        val v6a = v6("2001:db8::1")
+        val v4a = v4(192, 0, 2, 1)
+        val resolver = HostResolver { listOf(v6a, v4a) }
+        val discarded = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val discardedLatch = CountDownLatch(1)
+
+        val result = DualStackResolver.connectHappyEyeballs(
+            host = "broker.example",
+            resolver = resolver,
+            attemptDelayMs = 200L,
+            attemptTimeoutMs = 5_000L,
+            onDiscard = { v ->
+                discarded += v
+                discardedLatch.countDown()
+            },
+            attempt = { addr, _, _ ->
+                if (addr is Inet6Address) {
+                    // Réussit à ~320 ms (avant IPv4 lancée à 200 ms qui prend 250 ms -> ~450 ms).
+                    Thread.sleep(320L)
+                    "conn-v6" to null
+                } else {
+                    // Simule une connexion IPv4 qui avait déjà franchi l'annulation et rend un client tardif.
+                    val deadline = System.currentTimeMillis() + 250L
+                    while (System.currentTimeMillis() < deadline) {
+                        try { Thread.sleep(deadline - System.currentTimeMillis()) } catch (_: InterruptedException) { }
+                    }
+                    "conn-v4" to null
+                }
+            },
+        )
+
+        val ok = result as DualStackResolver.AttemptResult.Connected
+        assertEquals("conn-v6", ok.value)
+        assertTrue("la connexion IPv4 tardive doit être fermée proprement", discardedLatch.await(2, TimeUnit.SECONDS))
+        assertEquals(listOf("conn-v4"), discarded.toList())
+    }
+
+    @Test
+    fun happyEyeballsBorneLeTempsSiToutesLesAdressesSontSilencieuses() {
+        val v6a = v6("2001:db8::1")
+        val v4a = v4(192, 0, 2, 1)
+        val resolver = HostResolver { listOf(v6a, v4a) }
+        val cancelled = AtomicInteger(0)
+        val release = CountDownLatch(1)
+        val startNs = System.nanoTime()
+
+        val result = DualStackResolver.connectHappyEyeballs<String>(
+            host = "broker.example",
+            resolver = resolver,
+            attemptDelayMs = 100L,
+            attemptTimeoutMs = 450L,
+            attempt = { _, _, registerCancel ->
+                registerCancel {
+                    cancelled.incrementAndGet()
+                    release.countDown()
+                }
+                release.await(10, TimeUnit.SECONDS)
+                null to "annulé"
+            },
+        )
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        assertTrue("échec attendu après expiration", result is DualStackResolver.AttemptResult.Failed)
+        val summary = (result as DualStackResolver.AttemptResult.Failed).summary()
+        assertTrue("message délai dépassé attendu : $summary", summary.contains("délai dépassé"))
+        assertEquals("les deux tentatives doivent être annulées", 2, cancelled.get())
+        assertTrue("durée bornée attendue < 2000 ms, mesuré ${elapsedMs} ms", elapsedMs < 2_000L)
     }
 }

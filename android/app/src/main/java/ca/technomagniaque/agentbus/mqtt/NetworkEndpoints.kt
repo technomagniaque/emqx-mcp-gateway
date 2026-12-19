@@ -84,7 +84,10 @@ class NetworkEndpoints(private val context: Context) {
         return EndpointSelector.candidates(transport, ipv4, configuredEndpoint(), devLegacyLan)
     }
 
-    /** Accès 8883 prêt (clé TLS + certificat homelab-ca + mot de passe), ou la raison du manque. */
+    /**
+     * Accès mTLS prêt (clé TLS + certificat homelab-ca). Le mot de passe EMQX est **facultatif** (E4) :
+     * s'il est présent dans [SecretStore] (transition), il est envoyé ; sinon connexion par certificat seul.
+     */
     fun internet(): InternetAvailability {
         val km = KeystoreManager()
         if (!km.exists(KeyAliases.TLS)) {
@@ -95,9 +98,13 @@ class NetworkEndpoints(private val context: Context) {
             return InternetAvailability.Unavailable("certificat ${KeyAliases.TLS} non importé")
         }
         val password = SecretStore(context).emqxPassword()
-            ?: return InternetAvailability.Unavailable("mot de passe EMQX absent")
-        val bytes = String(password).toByteArray(Charsets.UTF_8)
-        password.fill('\u0000')
+        val bytes = password?.let { chars ->
+            try {
+                String(chars).toByteArray(Charsets.UTF_8)
+            } finally {
+                chars.fill('\u0000')
+            }
+        }?.takeIf { it.isNotEmpty() }
         val signer = Security.getProvider(KEYSTORE_SIGNER_PROVIDER)
             ?: return InternetAvailability.Unavailable("fournisseur $KEYSTORE_SIGNER_PROVIDER introuvable")
         return InternetAvailability.Ready(InternetAccess(km.tlsIdentity(), bytes, signer))

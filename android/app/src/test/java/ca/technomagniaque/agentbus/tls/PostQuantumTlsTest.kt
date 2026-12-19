@@ -36,13 +36,13 @@ class PostQuantumTlsTest {
     private fun broker(groups: Array<String>, server: TestPki.Issued = serverCert, needClientAuth: Boolean = true) =
         FakeTlsBroker(pki, server, groups, needClientAuth).also { brokers += it }
 
-    private fun access() = InternetAccess(
+    private fun access(password: ByteArray? = "mot-de-passe-de-test".toByteArray()) = InternetAccess(
         identity = ClientIdentity(
             alias = "agent-pixel11pro-tls",
             privateKey = { FakeStrongBox.OpaqueKey(client.keyPair.private) },
             chain = { arrayOf(client.certificate, pki.caCert) },
         ),
-        password = "mot-de-passe-de-test".toByteArray(),
+        password = password,
         alternateSigner = FakeStrongBox.provider,
     )
 
@@ -52,9 +52,10 @@ class PostQuantumTlsTest {
         port: Int,
         trust: X509Certificate = pki.caCert,
         targetAddress: java.net.InetAddress? = null,
+        password: ByteArray? = "mot-de-passe-de-test".toByteArray(),
     ): Throwable? {
         val endpoint = Endpoint(host, port, mutualTls = true, label = "test")
-        val mqtt = MqttClients.internet(endpoint, "agent-pixel11pro-test", trust, access(),
+        val mqtt = MqttClients.internet(endpoint, "agent-pixel11pro-test", trust, access(password),
             onHandshake = { handshakes += it }, onRejected = { rejections += it }, targetAddress = targetAddress)
         return try {
             mqtt.connectWith().cleanStart(true).send().get(20, TimeUnit.SECONDS)
@@ -196,5 +197,39 @@ class PostQuantumTlsTest {
         assertNull(km.getPrivateKey("autre"))
         assertNull(km.chooseEngineServerAlias("EC", null, null))
         assertEquals(2, km.getCertificateChain("agent-pixel11pro-tls")!!.size)
+    }
+
+    private fun mqtt5ConnectFlags(packet: ByteArray): Int {
+        assertTrue("paquet CONNECT (0x10) attendu", packet.isNotEmpty() && packet[0] == 0x10.toByte())
+        var idx = 1
+        var b: Int
+        do { b = packet[idx++].toInt() and 0xFF } while ((b and 0x80) != 0)
+        assertEquals("MQTT", String(packet, idx + 2, 4, Charsets.US_ASCII))
+        assertEquals(5, packet[idx + 6].toInt() and 0xFF)
+        return packet[idx + 7].toInt() and 0xFF
+    }
+
+    @Test
+    fun connexionParCertificatSeulSansMotDePasseNiSimpleAuth() {
+        val b = broker(arrayOf(PostQuantumTls.GROUP))
+        connect("localhost", b.port, password = null)
+        val r = b.result.get(20, TimeUnit.SECONDS)
+
+        assertEquals("X25519MLKEM768", r.group)
+        assertEquals(setOf("CN=agent-pixel11pro", "O=Homelab"), r.clientSubject!!.split(",").map { it.trim() }.toSet())
+        val flags = mqtt5ConnectFlags(r.firstBytes)
+        assertEquals("flag username doit être 0", 0, flags and 0x80)
+        assertEquals("flag password doit être 0", 0, flags and 0x40)
+    }
+
+    @Test
+    fun motDePasseVideTraiteCommeCertificatSeul() {
+        val b = broker(arrayOf(PostQuantumTls.GROUP))
+        connect("localhost", b.port, password = ByteArray(0))
+        val r = b.result.get(20, TimeUnit.SECONDS)
+
+        val flags = mqtt5ConnectFlags(r.firstBytes)
+        assertEquals("flag username doit être 0", 0, flags and 0x80)
+        assertEquals("flag password doit être 0", 0, flags and 0x40)
     }
 }

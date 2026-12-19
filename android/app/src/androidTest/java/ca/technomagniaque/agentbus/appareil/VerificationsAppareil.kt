@@ -172,7 +172,7 @@ class VerificationsAppareil {
             } catch (e: Throwable) {
                 throw AssertionError("8883 : ${rejet.getNow(null)?.let { "TLS refusé : $it ; " } ?: ""}${e.message}", e)
             } finally {
-                access.password.fill(0)
+                access.password?.fill(0)
             }
             val info = poignee.get(1, TimeUnit.SECONDS)
             assertEquals("groupe TLS négocié", PostQuantumTls.GROUP, info.group)

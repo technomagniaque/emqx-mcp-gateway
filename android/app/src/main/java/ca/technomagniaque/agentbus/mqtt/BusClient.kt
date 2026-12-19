@@ -64,7 +64,7 @@ class BusClient(
     companion object {
         const val DESCRIPTION = "Pixel 11 Pro — application AgentBus (mTLS post-quantique, double pile IPv6)"
         private const val SESSION_EXPIRY_S = 24L * 3600
-        private const val CONNECT_WAIT_S = 20L
+        private const val CONNECT_WAIT_S = DualStackResolver.MQTT_CONNECT_TIMEOUT_S
         private const val MAX_INBOX = 200
         private const val MIN_RETRY_S = 1L
         private const val MAX_RETRY_S = 60L
@@ -131,6 +131,12 @@ class BusClient(
         scheduleRetry()
     }
 
+    private data class ConnectedCandidate(
+        val client: Mqtt5AsyncClient,
+        val tlsInfo: TlsHandshakeInfo?,
+        val authMode: String,
+    )
+
     /** Renvoie `null` si connecté, sinon la raison de l'échec. */
     private fun tryEndpoint(endpoint: Endpoint): String? {
         if (!endpoint.mutualTls && !devLegacyLanEnabled) {
@@ -141,23 +147,55 @@ class BusClient(
                 is InternetAvailability.Unavailable -> return "indisponible — ${net.reason}"
                 is InternetAvailability.Ready -> net.access
             }
-            val result = DualStackResolver.connectFirst(endpoint.host, resolver) { target ->
-                val err = tryConnect(endpoint, access, target)
-                if (err == null) Unit to null else null to err
+            val result = DualStackResolver.connectHappyEyeballs<ConnectedCandidate>(
+                host = endpoint.host,
+                resolver = resolver,
+                attemptDelayMs = DualStackResolver.RESOLUTION_DELAY_MS,
+                attemptTimeoutMs = CONNECT_WAIT_S * 1_000L,
+                onDiscard = { candidate -> candidate.client.disconnect() },
+            ) { target, isCancelled, registerCancel ->
+                tryConnectCandidate(endpoint, access, target, isCancelled, registerCancel)
             }
             when (result) {
-                is DualStackResolver.AttemptResult.Connected -> null
+                is DualStackResolver.AttemptResult.Connected -> {
+                    if (stopped) {
+                        result.value.client.disconnect()
+                        return null
+                    }
+                    onConnected(result.value.client, endpoint, result.value.tlsInfo, result.address, result.value.authMode)
+                    null
+                }
                 is DualStackResolver.AttemptResult.Failed -> result.summary()
             }
         } else {
-            tryConnect(endpoint, access = null, targetAddress = null)
+            val (candidate, err) = tryConnectCandidate(endpoint, access = null, targetAddress = null, isCancelled = { stopped }, registerCancel = {})
+            if (candidate != null) {
+                if (stopped) {
+                    candidate.client.disconnect()
+                    return null
+                }
+                onConnected(candidate.client, endpoint, candidate.tlsInfo, targetAddress = null, candidate.authMode)
+                null
+            } else err ?: "échec inconnu"
         }
     }
 
-    /** Tente une connexion HiveMQ unique (mTLS double pile ou chemin LAN dev). `null` si connecté. */
-    private fun tryConnect(endpoint: Endpoint, access: InternetAccess?, targetAddress: InetAddress?): String? {
+    /** Tente une connexion HiveMQ unique sans muter [current] ; l'appelant retient le vainqueur. */
+    private fun tryConnectCandidate(
+        endpoint: Endpoint,
+        access: InternetAccess?,
+        targetAddress: InetAddress?,
+        isCancelled: () -> Boolean,
+        registerCancel: (() -> Unit) -> Unit,
+    ): Pair<ConnectedCandidate?, String?> {
+        if (isCancelled()) return null to "annulé"
         var tlsInfo: TlsHandshakeInfo? = null
         val holder = arrayOfNulls<Mqtt5AsyncClient>(1)
+        val authMode = when {
+            access == null -> "LAN dev"
+            access.utiliserSimpleAuth -> "certificat + mot de passe (transition)"
+            else -> "certificat seul"
+        }
         // Coupure d'une connexion établie : nouvelle sélection (le réseau a peut-être changé).
         // HiveMQ appelle aussi ce rappel après un échec de connexion : ignoré si ce n'est pas le client actif.
         val onDisconnected: (Throwable) -> Unit = { cause ->
@@ -179,45 +217,62 @@ class BusClient(
                     onHandshake = { info ->
                         tlsInfo = info
                         val fam = targetAddress?.let { " [${DualStackResolver.familyLabel(it)}]" } ?: ""
-                        log("TLS ${info.host}:${info.port}$fam — ${info.protocol}, ${info.cipherSuite}, groupe ${info.group}, serveur ${info.peerSubject}")
+                        log("TLS ${info.host}:${info.port}$fam — ${info.protocol}, ${info.cipherSuite}, groupe ${info.group}, auth $authMode, serveur ${info.peerSubject}")
                     },
                     onRejected = { reason -> log("TLS ${endpoint.label} : $reason") },
-                    targetAddress = targetAddress)
+                    targetAddress = targetAddress,
+                    onChannel = { ch -> registerCancel { ch.close() } })
             } else {
                 MqttClients.lan(endpoint, clientId, ca, lanHostnameVerifier, onDisconnected)
             }
         } catch (e: Exception) {
-            return "préparation : ${e.javaClass.simpleName}: ${e.message}"
+            return null to "préparation : ${e.javaClass.simpleName}: ${e.message}"
         }
         holder[0] = client
+        registerCancel { client.disconnect() }
+        if (isCancelled()) {
+            client.disconnect()
+            return null to "annulé"
+        }
         client.publishes(MqttGlobalPublishFilter.ALL) { onPublish(it) }
+        val future = client.connectWith()
+            .cleanStart(false)
+            .sessionExpiryInterval(SESSION_EXPIRY_S)
+            .keepAlive(30)
+            .willPublish()
+                .topic(presenceTopic)
+                .payload(ByteArray(0))
+                .qos(MqttQos.AT_LEAST_ONCE)
+                .retain(true)
+                .applyWillPublish()
+            .send()
+        registerCancel { future.cancel(true) }
         return try {
-            client.connectWith()
-                .cleanStart(false)
-                .sessionExpiryInterval(SESSION_EXPIRY_S)
-                .keepAlive(30)
-                .willPublish()
-                    .topic(presenceTopic)
-                    .payload(ByteArray(0))
-                    .qos(MqttQos.AT_LEAST_ONCE)
-                    .retain(true)
-                    .applyWillPublish()
-                .send()
-                .get(CONNECT_WAIT_S, TimeUnit.SECONDS)
-            onConnected(client, endpoint, tlsInfo, targetAddress)
-            null
+            future.get(CONNECT_WAIT_S, TimeUnit.SECONDS)
+            if (isCancelled()) {
+                client.disconnect()
+                null to "annulé"
+            } else {
+                ConnectedCandidate(client, tlsInfo, authMode) to null
+            }
         } catch (e: Exception) {
             client.disconnect()
             val cause = generateSequence<Throwable>(e) { it.cause }.last()
-            "${cause.javaClass.simpleName}: ${cause.message}"
+            null to "${cause.javaClass.simpleName}: ${cause.message}"
         }
     }
 
-    private fun onConnected(client: Mqtt5AsyncClient, endpoint: Endpoint, tls: TlsHandshakeInfo?, targetAddress: InetAddress?) {
+    private fun onConnected(
+        client: Mqtt5AsyncClient,
+        endpoint: Endpoint,
+        tls: TlsHandshakeInfo?,
+        targetAddress: InetAddress?,
+        authMode: String,
+    ) {
         current = client
         currentEndpoint = endpoint
         val family = targetAddress?.let { " (${DualStackResolver.familyLabel(it)})" } ?: ""
-        val tlsText = (tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS serveur (Conscrypt)") + family
+        val tlsText = (tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS serveur (Conscrypt)") + "$family, $authMode"
         update { it.copy(connection = "connecté", endpoint = endpoint.label, tls = tlsText, lastError = null) }
         (inboxFilters + Addressing.presenceFilter(prefix)).forEach { f ->
             client.subscribeWith().topicFilter(f).qos(MqttQos.AT_LEAST_ONCE).send()

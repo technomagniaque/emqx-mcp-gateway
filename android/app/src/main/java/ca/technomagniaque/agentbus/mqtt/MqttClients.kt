@@ -9,6 +9,7 @@ import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
 import com.hivemq.client.mqtt.MqttClient
 import com.hivemq.client.mqtt.mqtt5.Mqtt5AsyncClient
 import com.hivemq.client.mqtt.mqtt5.Mqtt5ClientBuilder
+import io.netty.channel.Channel
 import java.net.InetAddress
 import java.security.KeyStore
 import java.security.Provider
@@ -19,16 +20,19 @@ import javax.net.ssl.TrustManagerFactory
 
 /**
  * Ce qu'il faut pour 8883 : l'identité TLS (clé `agent-pixel11pro-tls` du Keystore + chaîne
- * homelab-ca), le mot de passe du compte EMQX (déchiffré juste avant chaque tentative, copie gardée
- * par HiveMQ pour la durée du client) et le fournisseur
- * qui sait signer avec la clé opaque (fournisseur de l'Android Keystore).
+ * homelab-ca), le fournisseur qui sait signer avec la clé opaque (Android Keystore) et, pour la
+ * transition E4 seulement, le mot de passe facultatif du compte EMQX (si absent ou vide, connexion
+ * par certificat client seul, sans `simpleAuth`).
  */
 class InternetAccess(
     val identity: ClientIdentity,
-    val password: ByteArray,
+    val password: ByteArray? = null,
     val alternateSigner: Provider?,
     val username: String = KeyAliases.BUS_ACCOUNT,
-)
+) {
+    /** Vrai uniquement si un mot de passe non vide est fourni (mode transition). */
+    val utiliserSimpleAuth: Boolean get() = password != null && password.isNotEmpty()
+}
 
 /** Construction d'un client HiveMQ pour un [Endpoint] (un client par tentative de connexion). */
 object MqttClients {
@@ -90,6 +94,7 @@ object MqttClients {
         onHandshake: (TlsHandshakeInfo) -> Unit,
         onRejected: (String) -> Unit,
         targetAddress: InetAddress? = null,
+        onChannel: (Channel) -> Unit = {},
     ): Mqtt5AsyncClient {
         val provider = PostQuantumTls.jsseProvider(access.alternateSigner)
         val keyManager = ClientIdentityKeyManager(access.identity, ca.subjectX500Principal)
@@ -100,21 +105,24 @@ object MqttClients {
         } else {
             transport.serverHost(endpoint.host).serverPort(endpoint.port)
         }
-        val client = addressed
+        val builder = addressed
                 .sslConfig()
                     .trustManagerFactory(trustOnly(ca))
                     .hostnameVerifier(PostQuantumTls.CONFIRMED_SESSION_VERIFIER)
                     .protocols(listOf(PostQuantumTls.PROTOCOL))
                     .applySslConfig()
-                .socketConnectTimeout(SOCKET_TIMEOUT_S, TimeUnit.SECONDS)
-                .mqttConnectTimeout(MQTT_TIMEOUT_S, TimeUnit.SECONDS)
+                .socketConnectTimeout(DualStackResolver.SOCKET_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+                .mqttConnectTimeout(DualStackResolver.MQTT_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
                 .applyTransportConfig()
-            .simpleAuth()
+        val client = (if (access.utiliserSimpleAuth) {
+            builder.simpleAuth()
                 .username(access.username)
-                .password(access.password)
+                .password(access.password!!)
                 .applySimpleAuth()
-            .buildAsync()
-        HiveMqTls.inject(client, PostQuantumTls.nettyContext(ssl, onHandshake, onRejected))
+        } else {
+            builder
+        }).buildAsync()
+        HiveMqTls.inject(client, PostQuantumTls.nettyContext(ssl, onHandshake, onRejected, onChannel))
         return client
     }
 

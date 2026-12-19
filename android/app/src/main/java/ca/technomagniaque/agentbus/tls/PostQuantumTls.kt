@@ -1,13 +1,17 @@
 package ca.technomagniaque.agentbus.tls
 
+import io.netty.buffer.ByteBufAllocator
 import io.netty.channel.Channel
+import io.netty.channel.ChannelHandlerContext
 import io.netty.handler.ssl.ApplicationProtocolConfig
+import io.netty.handler.ssl.ApplicationProtocolNegotiator
 import io.netty.handler.ssl.ClientAuth
-import io.netty.handler.ssl.DelegatingSslContext
 import io.netty.handler.ssl.IdentityCipherSuiteFilter
 import io.netty.handler.ssl.JdkSslContext
 import io.netty.handler.ssl.SslContext
 import io.netty.handler.ssl.SslHandler
+import java.util.concurrent.Executor
+import javax.net.ssl.SSLSessionContext
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.jsse.BCSSLConnection
 import org.bouncycastle.jsse.BCSSLEngine
@@ -84,18 +88,20 @@ object PostQuantumTls {
 
     /**
      * [SslContext] Netty à injecter dans HiveMQ ([HiveMqTls.inject]). [onHandshake] reçoit le groupe
-     * négocié ; [onRejected] est appelé (et le canal fermé) si l'échange n'est pas hybride.
+     * négocié ; [onRejected] est appelé (et le canal fermé) si l'échange n'est pas hybride ;
+     * [onChannel] reçoit le [Channel] Netty dès l'ajout du gestionnaire TLS (fermeture propre Happy Eyeballs).
      */
     fun nettyContext(
         sslContext: SSLContext,
         onHandshake: (TlsHandshakeInfo) -> Unit = {},
         onRejected: (String) -> Unit = {},
+        onChannel: (Channel) -> Unit = {},
     ): SslContext {
         val jdk = JdkSslContext(
             sslContext, true, CIPHER_SUITES, IdentityCipherSuiteFilter.INSTANCE,
             ApplicationProtocolConfig.DISABLED, ClientAuth.NONE, arrayOf(PROTOCOL), false,
         )
-        return PqSslContext(jdk, onHandshake, onRejected)
+        return PqSslContext(jdk, onHandshake, onRejected, onChannel)
     }
 
     /**
@@ -153,17 +159,55 @@ object PostQuantumTls {
         }
     }
 
+    private class TrackedSslHandler(
+        engine: SSLEngine,
+        startTls: Boolean,
+        delegatedTaskExecutor: Executor?,
+        private val onChannel: (Channel) -> Unit,
+    ) : SslHandler(engine, startTls, delegatedTaskExecutor ?: Executor { it.run() }) {
+        override fun handlerAdded(ctx: ChannelHandlerContext) {
+            super.handlerAdded(ctx)
+            onChannel(ctx.channel())
+        }
+    }
+
     private class PqSslContext(
-        delegate: SslContext,
+        private val delegate: SslContext,
         private val onHandshake: (TlsHandshakeInfo) -> Unit,
         private val onRejected: (String) -> Unit,
-    ) : DelegatingSslContext(delegate) {
+        private val onChannel: (Channel) -> Unit,
+    ) : SslContext() {
 
-        override fun initEngine(engine: SSLEngine) = restrict(engine)
+        override fun isClient(): Boolean = delegate.isClient
+        override fun cipherSuites(): List<String> = delegate.cipherSuites()
+        override fun applicationProtocolNegotiator(): ApplicationProtocolNegotiator = delegate.applicationProtocolNegotiator()
+        override fun sessionContext(): SSLSessionContext = delegate.sessionContext()
 
-        override fun initHandler(handler: SslHandler) {
-            super.initHandler(handler)
-            val engine = handler.engine()
+        override fun newEngine(alloc: ByteBufAllocator): SSLEngine =
+            delegate.newEngine(alloc).also(::restrict)
+
+        override fun newEngine(alloc: ByteBufAllocator, peerHost: String, peerPort: Int): SSLEngine =
+            delegate.newEngine(alloc, peerHost, peerPort).also(::restrict)
+
+        override fun newHandler(alloc: ByteBufAllocator, startTls: Boolean): SslHandler =
+            buildHandler(newEngine(alloc), startTls, null)
+
+        override fun newHandler(alloc: ByteBufAllocator, peerHost: String, peerPort: Int, startTls: Boolean): SslHandler =
+            buildHandler(newEngine(alloc, peerHost, peerPort), startTls, null)
+
+        override fun newHandler(alloc: ByteBufAllocator, startTls: Boolean, executor: Executor): SslHandler =
+            buildHandler(newEngine(alloc), startTls, executor)
+
+        override fun newHandler(
+            alloc: ByteBufAllocator,
+            peerHost: String,
+            peerPort: Int,
+            startTls: Boolean,
+            executor: Executor,
+        ): SslHandler = buildHandler(newEngine(alloc, peerHost, peerPort), startTls, executor)
+
+        private fun buildHandler(engine: SSLEngine, startTls: Boolean, executor: Executor?): SslHandler {
+            val handler = TrackedSslHandler(engine, startTls, executor, onChannel)
             handler.handshakeFuture().addListener { f ->
                 if (!f.isSuccess) return@addListener
                 val channel = f.now as Channel
@@ -181,6 +225,7 @@ object PostQuantumTls {
                 session.putValue(SESSION_MARK, info)
                 onHandshake(info)
             }
+            return handler
         }
     }
 }

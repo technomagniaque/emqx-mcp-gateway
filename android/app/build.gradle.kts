@@ -17,10 +17,21 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    fun readPasswordFile(path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        val f = file(path)
+        require(f.isFile) { "fichier de mot de passe de signature introuvable : $path" }
+        val value = f.readText(Charsets.UTF_8).trimEnd('\r', '\n')
+        require(value.isNotEmpty() && !value.contains('\n') && !value.contains('\r')) {
+            "fichier de mot de passe de signature invalide : $path"
+        }
+        return value
+    }
+
     val signingStoreFile = System.getenv("AGENTBUS_SIGNING_STORE_FILE")
-    val signingStorePassword = System.getenv("AGENTBUS_SIGNING_STORE_PASSWORD")
+    val signingStorePassword = readPasswordFile(System.getenv("AGENTBUS_SIGNING_STORE_PASSWORD_FILE"))
     val signingKeyAlias = System.getenv("AGENTBUS_SIGNING_KEY_ALIAS") ?: "agentbus-debug"
-    val signingKeyPassword = System.getenv("AGENTBUS_SIGNING_KEY_PASSWORD") ?: signingStorePassword
+    val signingKeyPassword = readPasswordFile(System.getenv("AGENTBUS_SIGNING_KEY_PASSWORD_FILE")) ?: signingStorePassword
 
     signingConfigs {
         if (!signingStoreFile.isNullOrBlank() && !signingStorePassword.isNullOrBlank()) {
