@@ -1,0 +1,24 @@
+{
+ "payload": {
+  "id": "b1",
+  "from": "claude@agy-cli/52b436",
+  "to": "agent@pixel11pro/*",
+  "text": "Ordre « test » — é",
+  "thread": "pixel-mqtt",
+  "reply_to": null,
+  "data": {
+   "x": [
+    1,
+    2.5
+   ]
+  },
+  "sent_at": "2026-12-09T02:00:00+00:00"
+ },
+ "signature": {
+  "v": 1,
+  "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBSjCB8aADAgECAgEBMAoGCCqGSM49BAMCMC8xGzAZBgNVBAMMEmFnZW50LXRl\nc3QtdmVjdGV1cjEQMA4GA1UECgwHSG9tZWxhYjAeFw0yNjEyMDkwMDAwMDBaFw0y\nNjEyMTAwMDAwMDBaMC8xGzAZBgNVBAMMEmFnZW50LXRlc3QtdmVjdGV1cjEQMA4G\nA1UECgwHSG9tZWxhYjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCwJJu6DeF/U\ni5eB0cP9SmBk9Fzd8OjBW+nGEdYmoM44ORkRo0S8S+XIdVhSlTmInSXgfj/Zc+5I\nAcxr6tUHUCYwCgYIKoZIzj0EAwIDSAAwRQIgdZlg3FJBKR89Fr3lli/RT73PjZMd\nH0VHrtlJ3acKeIQCIQDu+PG04mXRPVk1F88fS6kZFRRw7Eo+dUooN5ez2ir/mA==\n-----END CERTIFICATE-----\n",
+  "expires_at": "2026-12-09T00:10:00+00:00",
+  "signature": "MEQCIDIDWlS9TCE3Qw+pPjNLuERBTgrWfMxhRlHc+A1KAR/WAiBqW8OxsgzlL3nMCLj8TxQE1fZ9rhDIuMUsF+gIidhAdA=="
+ },
+ "cert_sha256": "f889807b038b515cb17e22ca74aa20a0ae7210e1ee5194c41c80ec482ce3378b"
+}

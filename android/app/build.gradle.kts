@@ -1,0 +1,100 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "ca.technomagniaque.agentbus"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "ca.technomagniaque.agentbus"
+        minSdk = 35
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val signingStoreFile = System.getenv("AGENTBUS_SIGNING_STORE_FILE")
+    val signingStorePassword = System.getenv("AGENTBUS_SIGNING_STORE_PASSWORD")
+    val signingKeyAlias = System.getenv("AGENTBUS_SIGNING_KEY_ALIAS") ?: "agentbus-debug"
+    val signingKeyPassword = System.getenv("AGENTBUS_SIGNING_KEY_PASSWORD") ?: signingStorePassword
+
+    signingConfigs {
+        if (!signingStoreFile.isNullOrBlank() && !signingStorePassword.isNullOrBlank()) {
+            getByName("debug") {
+                storeFile = file(signingStoreFile)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+                storeType = "PKCS12"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/INDEX.LIST",
+                "META-INF/io.netty.versions.properties",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/versions/*/OSGI-INF/MANIFEST.MF"
+            )
+        }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    implementation("com.hivemq:hivemq-mqtt-client:1.3.3")
+    // Même version que celle exigée par HiveMQ 1.3.3 : SslContext injecté (tls/HiveMqTls.kt).
+    implementation("io.netty:netty-handler:4.1.99.Final")
+
+    // TLS 1.3 post-quantique (X25519MLKEM768) vers 8883 : Bouncy Castle JSSE + fournisseur BC,
+    // instances privées (jamais enregistrées dans Security : le « BC » réduit d'Android reste intact).
+    implementation("org.bouncycastle:bctls-jdk18on:1.87")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    implementation("org.bouncycastle:bcutil-jdk18on:1.87")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.bouncycastle:bcpkix-jdk18on:1.87")
+
+    // Enrôlement et vérifications sur le vrai téléphone, lancés par adb (am instrument).
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("junit:junit:4.13.2")
+}

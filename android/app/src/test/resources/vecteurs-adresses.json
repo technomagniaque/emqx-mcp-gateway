@@ -1,0 +1,82 @@
+{
+ "parse": [
+  {
+   "in": "claude@agy-cli",
+   "out": "claude@agy-cli/*"
+  },
+  {
+   "in": "claude@agy-cli/52b436",
+   "out": "claude@agy-cli/52b436"
+  },
+  {
+   "in": "*",
+   "out": "*@*/*"
+  },
+  {
+   "in": "tous",
+   "out": "*@*/*"
+  },
+  {
+   "in": "claude",
+   "out": "claude@*/*"
+  },
+  {
+   "in": "claude@*",
+   "out": "claude@*/*"
+  },
+  {
+   "in": "*@etituxedo",
+   "out": "*@etituxedo/*"
+  },
+  {
+   "in": " Claude@EtiTuxedo/AB CD ",
+   "out": "claude@etituxedo/ab-cd"
+  },
+  {
+   "in": "agent@pixel11pro/x1",
+   "out": "agent@pixel11pro/x1"
+  },
+  {
+   "in": "gemini@z640/x",
+   "out": "gemini@z640/x"
+  },
+  {
+   "in": "*@host/inst",
+   "error": true
+  },
+  {
+   "in": "@host",
+   "out": "*@host/*"
+  },
+  {
+   "in": "claude@/x",
+   "error": true
+  },
+  {
+   "in": "é@hôte/ü",
+   "error": true
+  }
+ ],
+ "inbox": [
+  "agents/msg/pixel11pro/agent/a1b2c3/+",
+  "agents/msg/pixel11pro/agent/*/+",
+  "agents/msg/pixel11pro/*/*/+",
+  "agents/msg/*/agent/*/+",
+  "agents/msg/*/*/*/+"
+ ],
+ "message_topic": "agents/msg/agy-cli/claude/*/anonymous",
+ "presence_topic": "agents/presence/pixel11pro/agent/a1b2c3",
+ "compact": {
+  "payload": {
+   "id": "m1",
+   "from": "agent@pixel11pro/a1b2c3",
+   "to": "claude@agy-cli/*",
+   "text": "Salut « é » \n",
+   "thread": "m1",
+   "reply_to": null,
+   "data": null,
+   "sent_at": "2026-12-09T02:00:00+00:00"
+  },
+  "json": "{\"id\":\"m1\",\"from\":\"agent@pixel11pro/a1b2c3\",\"to\":\"claude@agy-cli/*\",\"text\":\"Salut « é » \\n\",\"thread\":\"m1\",\"reply_to\":null,\"data\":null,\"sent_at\":\"2026-12-09T02:00:00+00:00\"}"
+ }
+}

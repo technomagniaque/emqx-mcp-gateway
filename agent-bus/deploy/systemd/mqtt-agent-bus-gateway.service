@@ -1,0 +1,15 @@
+[Unit]
+Description=mqtt-agent-bus gateway (serveurs MCP stdio locaux -> MCP over MQTT via EMQX)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/mqtt-agent-bus/venv/bin/mqtt-agent-bus gateway
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
