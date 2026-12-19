@@ -49,6 +49,9 @@ class BusConfig:
     mqtt_protocol: str = "auto"  # "auto" (5 -> repli 3.1.1), "5", "3.1.1"
     # CN des certificats dont les messages signés valent ordres du coordinateur (règle du 2026-12-09)
     coordinateurs: tuple[str, ...] = ("agent-agy-cli",)
+    # CN des clés d'Étienne (Pixel, biométrie) dont les messages signés valent ses ordres,
+    # reconnus seulement par le hub d'un coordinateur (phase 3, règle du 2026-12-09)
+    signataires_etienne: tuple[str, ...] = ("agent-pixel11pro-ordres",)
 
     @property
     def client_id(self) -> str:
@@ -189,6 +192,7 @@ def load_config(env: Mapping[str, str] | None = None) -> BusConfig:
         gateway_config=settings.get("MQTT_AGENT_BUS_GATEWAY_CONFIG") or None,
         mqtt_protocol=_protocol(settings.get("MQTT_PROTOCOL", "auto")),
         coordinateurs=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_COORDINATEURS") or "agent-agy-cli").split(",") if c.strip()),
+        signataires_etienne=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE") or "agent-pixel11pro-ordres").split(",") if c.strip()),
     )
 
 

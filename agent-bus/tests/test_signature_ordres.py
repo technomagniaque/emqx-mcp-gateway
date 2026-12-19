@@ -77,7 +77,8 @@ def _signe(pki_cle, msg):
 
 def test_ordre_du_coordinateur_reconnu(pki):
     r = VerificateurMessages(pki["ca"]).verifier(_signe(pki["ct100"], _message()))
-    assert r == {"signe": True, "valide": True, "signe_par": "agent-agy-cli", "coordinateur": True, "raison": "ok"}
+    assert r == {"signe": True, "valide": True, "signe_par": "agent-agy-cli", "coordinateur": True,
+                 "etienne": False, "raison": "ok"}
 
 
 def test_pixel_signe_mais_pas_coordinateur(pki):
