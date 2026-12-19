@@ -4,16 +4,19 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.util.Log
 import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.crypto.CertificateImporter
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.crypto.SecretStore
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.security.Security
 
 /**
- * Lien entre Android et la logique pure de [EndpointSelector] / [BusClient] : réseau par défaut,
+ * Lien entre Android et la logique pure de [EndpointSelector] / [DualStackResolver] / [BusClient] :
+ * réseau par défaut, configuration du point d'accès unique, résolveur DNS du réseau actif,
  * état de la clé TLS, du certificat et du mot de passe.
  */
 class NetworkEndpoints(private val context: Context) {
@@ -21,11 +24,45 @@ class NetworkEndpoints(private val context: Context) {
     companion object {
         /** Fournisseur JCA de l'Android Keystore qui signe avec les clés opaques (`NONEwithECDSA`). */
         const val KEYSTORE_SIGNER_PROVIDER = "AndroidKeyStoreBCWorkaround"
+        private const val PREFS = "agentbus"
+        private const val KEY_BROKER_HOST = "broker_host"
+        private const val KEY_BROKER_PORT = "broker_port"
     }
 
     private val cm = context.getSystemService(ConnectivityManager::class.java)
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** Points d'accès à essayer, d'après le réseau par défaut actuel. */
+    /** Point d'accès unique configuré (défaut `hfd092be1bq.sn.mynetname.net:8883`, toujours mTLS). */
+    fun configuredEndpoint(): Endpoint {
+        val host = prefs.getString(KEY_BROKER_HOST, EndpointSelector.DEFAULT_HOST) ?: EndpointSelector.DEFAULT_HOST
+        val port = prefs.getInt(KEY_BROKER_PORT, EndpointSelector.DEFAULT_PORT)
+        return try {
+            EndpointSelector.uniqueEndpoint(host, port)
+        } catch (e: IllegalArgumentException) {
+            Log.w(BusService.LOG_TAG, "configuration broker invalide ($host:$port), repli défaut : ${e.message}")
+            EndpointSelector.INTERNET
+        }
+    }
+
+    /** Valide et enregistre le point d'accès unique (hôte DNS, IPv4 ou IPv6 + port). */
+    fun saveEndpoint(host: String, port: Int): Endpoint {
+        val endpoint = EndpointSelector.uniqueEndpoint(host, port)
+        check(
+            prefs.edit()
+                .putString(KEY_BROKER_HOST, endpoint.host)
+                .putInt(KEY_BROKER_PORT, endpoint.port)
+                .commit()
+        ) { "écriture de la configuration broker impossible" }
+        return endpoint
+    }
+
+    /** Résolveur DNS lié au réseau actif (retourne `A` et `AAAA` du réseau courant). */
+    fun resolver(): HostResolver = HostResolver { host ->
+        val network = cm.activeNetwork
+        (network?.getAllByName(host) ?: InetAddress.getAllByName(host)).toList()
+    }
+
+    /** Points d'accès à essayer, d'après le réseau par défaut actuel (E1 : adresse unique mTLS). */
     fun candidates(): List<Endpoint> {
         val network = cm.activeNetwork ?: return emptyList()
         val caps = cm.getNetworkCapabilities(network) ?: return emptyList()
@@ -36,10 +73,15 @@ class NetworkEndpoints(private val context: Context) {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> EndpointSelector.Transport.CELLULAR
             else -> EndpointSelector.Transport.NONE
         }
-        val ipv4 = cm.getLinkProperties(network)?.linkAddresses
-            ?.mapNotNull { (it.address as? Inet4Address)?.hostAddress }
-            ?: emptyList()
-        return EndpointSelector.candidates(transport, ipv4)
+        val devLegacyLan = EndpointSelector.DEV_LEGACY_LAN_ENABLED
+        val ipv4 = if (devLegacyLan) {
+            cm.getLinkProperties(network)?.linkAddresses
+                ?.mapNotNull { (it.address as? Inet4Address)?.hostAddress }
+                ?: emptyList()
+        } else {
+            emptyList()
+        }
+        return EndpointSelector.candidates(transport, ipv4, configuredEndpoint(), devLegacyLan)
     }
 
     /** Accès 8883 prêt (clé TLS + certificat homelab-ca + mot de passe), ou la raison du manque. */

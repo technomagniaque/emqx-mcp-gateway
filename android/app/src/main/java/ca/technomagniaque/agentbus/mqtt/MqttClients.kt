@@ -9,6 +9,7 @@ import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
 import com.hivemq.client.mqtt.MqttClient
 import com.hivemq.client.mqtt.mqtt5.Mqtt5AsyncClient
 import com.hivemq.client.mqtt.mqtt5.Mqtt5ClientBuilder
+import java.net.InetAddress
 import java.security.KeyStore
 import java.security.Provider
 import java.security.cert.X509Certificate
@@ -70,8 +71,11 @@ object MqttClients {
             .buildAsync()
 
     /**
-     * Internet `hfd092be1bq.sn.mynetname.net:8883` : mTLS **post-quantique** (Bouncy Castle,
-     * `X25519MLKEM768` seul) injecté dans HiveMQ, compte EMQX `agent-pixel11pro`.
+     * Point d'accès mTLS **post-quantique** (Bouncy Castle, `X25519MLKEM768` seul) injecté dans HiveMQ,
+     * compte EMQX `agent-pixel11pro`. Utilisé sur **tous** les réseaux (E1).
+     *
+     * Si [targetAddress] est fourni (résolution double pile E2), HiveMQ ouvre la socket vers ces octets
+     * IPv6 ou IPv4 tout en conservant `endpoint.host` pour le SNI et la vérification HTTPS du certificat.
      *
      * La configuration TLS « HiveMQ » ci-dessous ne sert que de garde-fou : le contexte réellement utilisé
      * est celui injecté ; si HiveMQ en recréait un, [PostQuantumTls.CONFIRMED_SESSION_VERIFIER] refuserait
@@ -85,14 +89,18 @@ object MqttClients {
         onDisconnected: (Throwable) -> Unit = {},
         onHandshake: (TlsHandshakeInfo) -> Unit,
         onRejected: (String) -> Unit,
+        targetAddress: InetAddress? = null,
     ): Mqtt5AsyncClient {
         val provider = PostQuantumTls.jsseProvider(access.alternateSigner)
         val keyManager = ClientIdentityKeyManager(access.identity, ca.subjectX500Principal)
         val ssl = PostQuantumTls.sslContext(ca, keyManager, provider)
-        val client = base(clientId, onDisconnected)
-            .transportConfig()
-                .serverHost(endpoint.host)
-                .serverPort(endpoint.port)
+        val transport = base(clientId, onDisconnected).transportConfig()
+        val addressed = if (targetAddress != null) {
+            transport.serverAddress(DualStackResolver.targetSocketAddress(endpoint, targetAddress))
+        } else {
+            transport.serverHost(endpoint.host).serverPort(endpoint.port)
+        }
+        val client = addressed
                 .sslConfig()
                     .trustManagerFactory(trustOnly(ca))
                     .hostnameVerifier(PostQuantumTls.CONFIRMED_SESSION_VERIFIER)

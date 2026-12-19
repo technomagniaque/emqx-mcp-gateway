@@ -119,6 +119,8 @@ class BusService : Service() {
                 internet = endpoints::internet,
                 lanHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier(),
                 log = { Log.i(LOG_TAG, it) },
+                resolver = endpoints.resolver(),
+                devLegacyLanEnabled = EndpointSelector.DEV_LEGACY_LAN_ENABLED,
             )
             client = c
             c.connect()

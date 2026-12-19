@@ -14,6 +14,7 @@ import com.hivemq.client.mqtt.MqttGlobalPublishFilter
 import com.hivemq.client.mqtt.datatypes.MqttQos
 import com.hivemq.client.mqtt.mqtt5.Mqtt5AsyncClient
 import com.hivemq.client.mqtt.mqtt5.message.publish.Mqtt5Publish
+import java.net.InetAddress
 import java.security.cert.X509Certificate
 import java.time.Instant
 import java.util.concurrent.Executors
@@ -41,12 +42,12 @@ sealed class InternetAvailability {
 /**
  * Client du bus des agents (protocole de `agent-bus/src/mqtt_agent_bus/hub.py`) avec HiveMQ MQTT 5.
  *
- * Bascule automatique ([EndpointSelector]) : on essaie les points d'accès dans l'ordre (à la maison :
- * `192.168.0.20:8885` en TLS Conscrypt, accepté seulement si le certificat d'EMQX est vérifié par
- * `homelab-ca` ; sinon `hfd092be1bq.sn.mynetname.net:8883` en mTLS post-quantique). Un client HiveMQ par
- * tentative ; même identifiant MQTT et session persistante (24 h, `cleanStart=false`) : le broker garde le
- * courrier QoS 1 d'une coupure ou d'un changement de point d'accès. Reconnexion gérée ici (délai 1 s → 60 s),
- * sans la reconnexion automatique de HiveMQ (elle ne permet pas de changer de pile TLS).
+ * Adresse unique mTLS (E1 + E2) : le client se connecte au point d'accès configuré (défaut
+ * `hfd092be1bq.sn.mynetname.net:8883`) en mTLS TLS 1.3 post-quantique (`X25519MLKEM768`) sur tous les
+ * réseaux, avec résolution double pile IPv6/IPv4 ([DualStackResolver]). L'ancien chemin LAN 8885 reste
+ * désactivé derrière [devLegacyLanEnabled] (`false` par défaut). Un client HiveMQ par tentative ; même
+ * identifiant MQTT et session persistante (24 h, `cleanStart=false`) : le broker garde le courrier QoS 1
+ * d'une coupure ou d'un changement d'adresse. Reconnexion gérée ici (délai 1 s → 60 s).
  */
 class BusClient(
     private val ca: X509Certificate,
@@ -57,9 +58,11 @@ class BusClient(
     private val lanHostnameVerifier: HostnameVerifier,
     private val log: (String) -> Unit = {},
     private val prefix: String = Addressing.DEFAULT_PREFIX,
+    private val resolver: HostResolver = DualStackResolver.systemResolver(),
+    private val devLegacyLanEnabled: Boolean = EndpointSelector.DEV_LEGACY_LAN_ENABLED,
 ) {
     companion object {
-        const val DESCRIPTION = "Pixel 11 Pro — application AgentBus (phase 2, LAN 8885 / Internet 8883 mTLS post-quantique)"
+        const val DESCRIPTION = "Pixel 11 Pro — application AgentBus (mTLS post-quantique, double pile IPv6)"
         private const val SESSION_EXPIRY_S = 24L * 3600
         private const val CONNECT_WAIT_S = 20L
         private const val MAX_INBOX = 200
@@ -130,6 +133,29 @@ class BusClient(
 
     /** Renvoie `null` si connecté, sinon la raison de l'échec. */
     private fun tryEndpoint(endpoint: Endpoint): String? {
+        if (!endpoint.mutualTls && !devLegacyLanEnabled) {
+            return "chemin sans mTLS désactivé (E1 : mTLS obligatoire)"
+        }
+        return if (endpoint.mutualTls) {
+            val access = when (val net = internet()) {
+                is InternetAvailability.Unavailable -> return "indisponible — ${net.reason}"
+                is InternetAvailability.Ready -> net.access
+            }
+            val result = DualStackResolver.connectFirst(endpoint.host, resolver) { target ->
+                val err = tryConnect(endpoint, access, target)
+                if (err == null) Unit to null else null to err
+            }
+            when (result) {
+                is DualStackResolver.AttemptResult.Connected -> null
+                is DualStackResolver.AttemptResult.Failed -> result.summary()
+            }
+        } else {
+            tryConnect(endpoint, access = null, targetAddress = null)
+        }
+    }
+
+    /** Tente une connexion HiveMQ unique (mTLS double pile ou chemin LAN dev). `null` si connecté. */
+    private fun tryConnect(endpoint: Endpoint, access: InternetAccess?, targetAddress: InetAddress?): String? {
         var tlsInfo: TlsHandshakeInfo? = null
         val holder = arrayOfNulls<Mqtt5AsyncClient>(1)
         // Coupure d'une connexion établie : nouvelle sélection (le réseau a peut-être changé).
@@ -148,17 +174,15 @@ class BusClient(
             }
         }
         val client = try {
-            if (endpoint.mutualTls) {
-                when (val net = internet()) {
-                    is InternetAvailability.Unavailable -> return "indisponible — ${net.reason}"
-                    is InternetAvailability.Ready ->
-                        MqttClients.internet(endpoint, clientId, ca, net.access, onDisconnected,
-                            onHandshake = { info ->
-                                tlsInfo = info
-                                log("TLS ${info.host}:${info.port} — ${info.protocol}, ${info.cipherSuite}, groupe ${info.group}, serveur ${info.peerSubject}")
-                            },
-                            onRejected = { reason -> log("TLS ${endpoint.label} : $reason") })
-                }
+            if (access != null) {
+                MqttClients.internet(endpoint, clientId, ca, access, onDisconnected,
+                    onHandshake = { info ->
+                        tlsInfo = info
+                        val fam = targetAddress?.let { " [${DualStackResolver.familyLabel(it)}]" } ?: ""
+                        log("TLS ${info.host}:${info.port}$fam — ${info.protocol}, ${info.cipherSuite}, groupe ${info.group}, serveur ${info.peerSubject}")
+                    },
+                    onRejected = { reason -> log("TLS ${endpoint.label} : $reason") },
+                    targetAddress = targetAddress)
             } else {
                 MqttClients.lan(endpoint, clientId, ca, lanHostnameVerifier, onDisconnected)
             }
@@ -180,7 +204,7 @@ class BusClient(
                     .applyWillPublish()
                 .send()
                 .get(CONNECT_WAIT_S, TimeUnit.SECONDS)
-            onConnected(client, endpoint, tlsInfo)
+            onConnected(client, endpoint, tlsInfo, targetAddress)
             null
         } catch (e: Exception) {
             client.disconnect()
@@ -189,10 +213,11 @@ class BusClient(
         }
     }
 
-    private fun onConnected(client: Mqtt5AsyncClient, endpoint: Endpoint, tls: TlsHandshakeInfo?) {
+    private fun onConnected(client: Mqtt5AsyncClient, endpoint: Endpoint, tls: TlsHandshakeInfo?, targetAddress: InetAddress?) {
         current = client
         currentEndpoint = endpoint
-        val tlsText = tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS serveur (Conscrypt)"
+        val family = targetAddress?.let { " (${DualStackResolver.familyLabel(it)})" } ?: ""
+        val tlsText = (tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS serveur (Conscrypt)") + family
         update { it.copy(connection = "connecté", endpoint = endpoint.label, tls = tlsText, lastError = null) }
         (inboxFilters + Addressing.presenceFilter(prefix)).forEach { f ->
             client.subscribeWith().topicFilter(f).qos(MqttQos.AT_LEAST_ONCE).send()

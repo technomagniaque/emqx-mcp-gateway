@@ -25,6 +25,7 @@ class FakeTlsBroker(
     server: TestPki.Issued,
     private val groups: Array<String>,
     private val needClientAuth: Boolean = true,
+    bindAddress: InetAddress = InetAddress.getLoopbackAddress(),
 ) : Closeable {
 
     data class Result(val group: String?, val clientSubject: String?, val firstBytes: ByteArray)
@@ -39,7 +40,7 @@ class FakeTlsBroker(
         val kmf = KeyManagerFactory.getInstance("PKIX", provider).apply { init(pki.keyStore(server, password), password) }
         val tmf = TrustManagerFactory.getInstance("PKIX", provider).apply { init(pki.trustStore()) }
         val ctx = SSLContext.getInstance("TLS", provider).apply { init(kmf.keyManagers, tmf.trustManagers, null) }
-        socket = ctx.serverSocketFactory.createServerSocket(0, 1, InetAddress.getLoopbackAddress()) as SSLServerSocket
+        socket = ctx.serverSocketFactory.createServerSocket(0, 1, bindAddress) as SSLServerSocket
         Thread({ serve() }, "faux-broker").apply { isDaemon = true }.start()
     }
 

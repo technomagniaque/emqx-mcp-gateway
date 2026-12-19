@@ -27,6 +27,8 @@ import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.bus.EtienneOrder
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
+import ca.technomagniaque.agentbus.mqtt.EndpointSelector
+import ca.technomagniaque.agentbus.mqtt.NetworkEndpoints
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,6 +48,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var orderTo: EditText
     private lateinit var orderText: EditText
     private lateinit var orderStatus: TextView
+    private lateinit var brokerHost: EditText
+    private lateinit var brokerPort: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,6 +86,19 @@ class MainActivity : AppCompatActivity() {
         }
         val importCerts = Button(this).apply { text = "Importer les certificats"; setOnClickListener { onImportCerts() } }
         val savePassword = Button(this).apply { text = "Enregistrer le mot de passe (chiffré)"; setOnClickListener { onSavePassword() } }
+        val currentEndpoint = NetworkEndpoints(this).configuredEndpoint()
+        brokerHost = EditText(this).apply {
+            setText(currentEndpoint.host)
+            hint = "broker (nom DNS, IPv4 ou IPv6)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        brokerPort = EditText(this).apply {
+            setText(currentEndpoint.port.toString())
+            hint = "port mTLS (défaut 8883)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val saveBroker = Button(this).apply { text = "Enregistrer le broker (mTLS)"; setOnClickListener { onSaveBroker() } }
+        root.addView(label("Broker mTLS (adresse unique)")); root.addView(brokerHost); root.addView(brokerPort); root.addView(saveBroker)
         root.addView(label("Internet (mTLS, phase 2)")); root.addView(certs); root.addView(importCerts)
         root.addView(password); root.addView(savePassword)
         val diag = Button(this).apply { text = "Diagnostic TLS / StrongBox"; setOnClickListener { onDiagnostic() } }
@@ -298,6 +315,21 @@ class MainActivity : AppCompatActivity() {
             val r = withContext(Dispatchers.IO) { StrongBoxDiagnostic.run() }
             android.util.Log.i("AgentBusDiag", r)
             refreshCerts("Diagnostic :\n$r")
+        }
+    }
+
+    private fun onSaveBroker() {
+        try {
+            val port = EndpointSelector.parsePort(brokerPort.text.toString())
+            val ep = NetworkEndpoints(this).saveEndpoint(brokerHost.text.toString(), port)
+            brokerHost.setText(ep.host)
+            brokerPort.setText(ep.port.toString())
+            toast("broker enregistré : ${ep.label}")
+            BusService.reselect()
+        } catch (e: IllegalArgumentException) {
+            toast("broker invalide : ${e.message}")
+        } catch (e: Exception) {
+            toast("broker : ${e.message}")
         }
     }
 

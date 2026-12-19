@@ -38,11 +38,11 @@ data class TlsHandshakeInfo(
 )
 
 /**
- * TLS 1.3 **post-quantique** pour `hfd092be1bq.sn.mynetname.net:8883` (flux qui sort du LAN : règle
- * post-quantique d'apart-lab, échange hybride ML-KEM obligatoire).
+ * TLS 1.3 **post-quantique** pour le point d'accès mTLS unique (défaut `hfd092be1bq.sn.mynetname.net:8883`,
+ * sur **tous** les réseaux : règle E1 et règle post-quantique d'apart-lab, échange hybride ML-KEM obligatoire).
  *
  * - Pile : Bouncy Castle JSSE 1.87 avec des instances privées de `BouncyCastleJsseProvider` et
- *   `BouncyCastleProvider` (jamais enregistrées dans `Security` : Conscrypt reste la pile du LAN).
+ *   `BouncyCastleProvider` (jamais enregistrées dans `Security` : le « BC » réduit d'Android reste intact).
  * - Échange de clés : **`X25519MLKEM768` seul** (groupes supportés et part de clé initiale). Un serveur
  *   qui ne le propose pas fait échouer la poignée de main ; après coup, le groupe réellement négocié
  *   est relu et la connexion est fermée s'il diffère (défense en profondeur, avant tout envoi MQTT).

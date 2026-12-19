@@ -47,10 +47,15 @@ class PostQuantumTlsTest {
     )
 
     /** Connexion MQTT par le chemin de production ([MqttClients.internet]) ; renvoie l'erreur éventuelle. */
-    private fun connect(host: String, port: Int, trust: X509Certificate = pki.caCert): Throwable? {
+    private fun connect(
+        host: String,
+        port: Int,
+        trust: X509Certificate = pki.caCert,
+        targetAddress: java.net.InetAddress? = null,
+    ): Throwable? {
         val endpoint = Endpoint(host, port, mutualTls = true, label = "test")
         val mqtt = MqttClients.internet(endpoint, "agent-pixel11pro-test", trust, access(),
-            onHandshake = { handshakes += it }, onRejected = { rejections += it })
+            onHandshake = { handshakes += it }, onRejected = { rejections += it }, targetAddress = targetAddress)
         return try {
             mqtt.connectWith().cleanStart(true).send().get(20, TimeUnit.SECONDS)
             null
@@ -113,6 +118,44 @@ class PostQuantumTlsTest {
         val err = connect("127.0.0.1", b.port)   // le certificat ne porte que DNS:localhost
         assertTrue("échec attendu", err != null)
         assertTrue(handshakes.isEmpty())
+    }
+
+    @Test
+    fun hivemqConnecteAdresseResolueAvecSniDuNomDns() {
+        val dnsName = "broker.test.local"
+        val b = broker(arrayOf(PostQuantumTls.GROUP), server = pki.server(dnsName))
+        val target = java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        connect(dnsName, b.port, targetAddress = target)
+        val r = b.result.get(20, TimeUnit.SECONDS)
+
+        assertEquals("X25519MLKEM768", r.group)
+        assertEquals(1, handshakes.size)
+        assertEquals(dnsName, handshakes[0].host)
+        assertTrue(rejections.isEmpty())
+    }
+
+    @Test
+    fun hivemqRefuseMauvaisNomMemeSurAdresseResolue() {
+        val b = broker(arrayOf(PostQuantumTls.GROUP), server = pki.server("broker.test.local"), needClientAuth = false)
+        val target = java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val err = connect("autre.test.local", b.port, targetAddress = target)
+        assertTrue("échec attendu", err != null)
+        assertTrue(handshakes.isEmpty())
+    }
+
+    @Test
+    fun hivemqConnecteEnIpv6LoopbackAvecSniDuNomDns() {
+        val dnsName = "broker-v6.test.local"
+        val loopbackV6 = java.net.InetAddress.getByName("::1")
+        val b = FakeTlsBroker(pki, pki.server(dnsName), arrayOf(PostQuantumTls.GROUP), needClientAuth = true, bindAddress = loopbackV6)
+            .also { brokers += it }
+        connect(dnsName, b.port, targetAddress = loopbackV6)
+        val r = b.result.get(20, TimeUnit.SECONDS)
+
+        assertEquals("X25519MLKEM768", r.group)
+        assertEquals(1, handshakes.size)
+        assertEquals(dnsName, handshakes[0].host)
+        assertTrue(rejections.isEmpty())
     }
 
     /**
