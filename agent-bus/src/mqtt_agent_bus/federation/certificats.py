@@ -14,7 +14,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from . import lecture as l
 from .erreurs import ErreurFederation
-from .membres import Membre, Type, lire_cn
+from .membres import DE_GROUPE, Membre, lire_cn
 
 MAX_CERT_PEM = 8192
 MAX_SIGNATURE = 80                # une signature ECDSA P-256 en DER fait au plus 72 octets
@@ -32,11 +32,11 @@ class CertificatVerifie:
     empreinte: str
     fin: datetime
     cle: ec.EllipticCurvePublicKey
-    ou: str | None = None         # groupe d'un téléphone, sans son organisation
+    ou: str | None = None         # groupe d'un téléphone ou d'un agent, sans son organisation
 
     @property
     def groupe(self) -> str | None:
-        """Groupe qualifié ``<organisation>/<groupe>`` d'un téléphone ; ``None`` pour les autres membres."""
+        """Groupe qualifié ``<organisation>/<groupe>`` d'un téléphone ou d'un agent ; ``None`` pour les autres membres."""
         return f"{self.organisation}/{self.ou}" if self.ou else None
 
     @property
@@ -118,8 +118,8 @@ def _controler_feuille(cert: x509.Certificate) -> tuple[str, ec.EllipticCurvePub
 
 
 def _groupe(cert: x509.Certificate, cn: str) -> str | None:
-    """Groupe d'un téléphone : une seule valeur ``OU``, écrite par l'organisation à l'inscription."""
-    if not cn.startswith(f"{Type.TELEPHONE.value}-"):
+    """Groupe d'un téléphone ou d'un agent : une seule valeur ``OU``, écrite par l'organisation à l'inscription."""
+    if cn.partition("-")[0] not in {t.value for t in DE_GROUPE}:
         return None
     valeurs = cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
     try:
@@ -127,7 +127,7 @@ def _groupe(cert: x509.Certificate, cn: str) -> str | None:
             return l.machine(valeurs[0].value, "groupe")
     except ErreurFederation:
         pass
-    raise ErreurFederation("groupe_invalide", "un téléphone appartient à un groupe, et à un seul")
+    raise ErreurFederation("groupe_invalide", "ce membre appartient à un groupe, et à un seul")
 
 
 def emis_par(cert: x509.Certificate, ac: x509.Certificate) -> bool:

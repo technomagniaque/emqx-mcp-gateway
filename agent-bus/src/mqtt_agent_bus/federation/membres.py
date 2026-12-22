@@ -8,7 +8,7 @@ from . import lecture as l
 from .erreurs import ErreurFederation
 
 SUFFIXE_ORDRES = "-ordres"
-PRINCIPAL = "principal"          # groupe des téléphones rattachés au contrôleur de la zone
+PRINCIPAL = "principal"          # groupe des membres rattachés au contrôleur de la zone
 
 
 class Type(Enum):
@@ -23,6 +23,7 @@ class Type(Enum):
 
 CLIENTS = (Type.AGENT, Type.CONTROLEUR, Type.SOUSCONTROLEUR, Type.TELEPHONE)
 _MACHINES = (Type.AGENT, Type.SOUSCONTROLEUR, Type.TELEPHONE)      # leur nom est celui de leur machine
+DE_GROUPE = (Type.AGENT, Type.TELEPHONE)         # leur certificat nomme leur groupe
 RELAIS = (Type.CONNECTEUR, Type.PASSERELLE)
 
 

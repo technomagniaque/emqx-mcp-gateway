@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID
 from federation_outils import DEBUT, MAINTENANT, Autorite, pem_cle
 
+from mqtt_agent_bus.federation import attributions as at_
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
@@ -51,13 +52,15 @@ class Atelier:
         a, b, c = (self.ac[o] for o in (A, B, C))
         self.id: dict[str, tuple[str, Signataire]] = {
             "serveur_a": (A, a.signataire("agent-serveur-a")),
-            "telephone_a": (A, self.appareils_a.signataire("telephone-mobile-a", groupes=["principal"])),
-            "telephone_a_ordres": (A, self.appareils_a.signataire("telephone-mobile-a-ordres", groupes=["principal"])),
-            "tablette_a": (A, self.appareils_a.signataire("telephone-tablette-a", groupes=["principal"])),
+            "telephone_a": (A, self.appareils_a.signataire("telephone-mobile-a")),
+            "telephone_a_ordres": (A, self.appareils_a.signataire("telephone-mobile-a-ordres")),
+            "tablette_a": (A, self.appareils_a.signataire("telephone-tablette-a")),
+            "agent_g": (A, a.signataire("agent-ia-g", groupes=["serveur-g"])),
+            "agent_g_emis_principal": (A, a.signataire("agent-ia-g")),
             "souscontroleur_g": (A, a.signataire("souscontroleur-serveur-g")),
             "telephone_g": (A, self.appareils_a.signataire("telephone-mobile-g", groupes=["serveur-g"])),
             "telephone_g_ordres": (A, self.appareils_a.signataire("telephone-mobile-g-ordres", groupes=["serveur-g"])),
-            "telephone_b": (B, b.signataire("telephone-mobile-b", groupes=["principal"])),
+            "telephone_b": (B, b.signataire("telephone-mobile-b")),
             "serveur_b": (B, b.signataire("agent-serveur-b")),
             "serveur_ab_de_a": (A, a.signataire("agent-serveur-ab")),
             "serveur_ab_de_b": (B, b.signataire("agent-serveur-ab")),
@@ -310,6 +313,7 @@ def cas_transit(v: Enveloppes) -> None:
     for nom, groupes in (("telephone_sans_groupe", []), ("telephone_a_deux_groupes", ["principal", "serveur-g"]),
                          ("telephone_au_groupe_mal_ecrit", ["Serveur G"])):
         certificat(nom, "groupe_invalide", at.appareils_a, "telephone-mobile-a", groupes=groupes)
+    certificat("agent_sans_groupe", "groupe_invalide", at.ac[A], groupes=[])
     certificat("certificat_rsa", "cle_refusee", at.ac[A], cle=rsa.generate_private_key(65537, 2048))
     certificat("certificat_p384", "cle_refusee", at.ac[A], cle=ec.generate_private_key(ec.SECP384R1()))
 
@@ -318,6 +322,26 @@ def cas_transit(v: Enveloppes) -> None:
     v.ajouter("certificat_revoque_localement", vole, refus("certificat_revoque"), confiance="agent_revoque")
     v.ajouter("certificat_revoque_par_sa_liste_signee", vole, refus("certificat_revoque"), revocations="valide")
     v.ajouter("revocation_par_une_autre_organisation_sans_effet", vole, OK, revocations="d_une_autre_organisation")
+    tel_g = v.saut(v.signe("telephone_g", de="agent@mobile-g/app"), "passerelle_1", "connecteur_b")
+    ag = v.saut(v.signe("agent_g", de="claude@ia-g/x"), "connecteur_a", "passerelle_1")
+    chef = v.saut(v.signe("souscontroleur_g", de="claude@serveur-g/x"), "connecteur_a", "passerelle_1")
+    par_1 = {"moi": "connecteur_b", "deposant": "passerelle_1"}
+    v.ajouter("groupe_avant_la_revocation", tel_g, OK, **par_1)
+    v.ajouter("telephone_d_un_souscontroleur_revoque", tel_g, refus("groupe_revoque"), revocations="groupe_revoque", **par_1)
+    v.ajouter("agent_d_un_souscontroleur_revoque", ag, refus("groupe_revoque"), revocations="groupe_revoque")
+    v.ajouter("souscontroleur_revoque", chef, refus("groupe_revoque"), revocations="groupe_revoque")
+    v.ajouter("autre_groupe_que_celui_revoque", simple, OK, revocations="groupe_revoque")
+    v.ajouter("telephone_revoque_par_son_souscontroleur", tel_g, refus("certificat_revoque"),
+              revocations="d_un_souscontroleur_dans_son_groupe", **par_1)
+    v.ajouter("agent_revoque_par_son_souscontroleur", ag, refus("certificat_revoque"),
+              revocations="d_un_souscontroleur_dans_son_groupe")
+    sans_effet = {"revocations": "d_un_souscontroleur_hors_de_son_groupe"}
+    v.ajouter("souscontroleur_ne_revoque_pas_un_agent_d_un_autre_groupe", simple, OK, **sans_effet)
+    v.ajouter("souscontroleur_ne_revoque_pas_un_telephone_d_un_autre_groupe", v.saut(v.signe(
+        "telephone_a", de="agent@mobile-a/app"), "passerelle_1", "connecteur_b"), OK, **par_1, **sans_effet)
+    v.ajouter("souscontroleur_ne_revoque_pas_le_controleur", v.saut(v.signe("controleur_a"), "connecteur_a",
+                                                                   "passerelle_1"), OK, **sans_effet)
+    v.ajouter("souscontroleur_ne_se_revoque_pas_lui_meme", chef, OK, **sans_effet)
     v.ajouter("organisation_revoquee", simple, refus("organisation_revoquee"), confiance="organisation_a_revoquee")
     v.ajouter("organisation_inconnue", v.saut(v.signe(organisation="organisation-z"), "connecteur_a", "passerelle_1"),
               refus("organisation_hors_zone"))
@@ -468,8 +492,12 @@ def regle(**remplace) -> dict:
             "destinataires": ["claude@*"], **remplace}
 
 
+def mandats(zone: str) -> dict[str, int]:
+    return {A: 1, B: 1} if zone == "zone-ab" else {B: 1} if zone == "zone-b" else {A: 1}
+
+
 def corps_droits(zone="zone-a", avec="zone-b", version=3, sortie=(), entree=(), **plus) -> str:
-    return l.ecrire_json({"v": 1, "zone": zone, "avec": avec, "version": version, "emis": quand(-3600),
+    return l.ecrire_json({"v": 1, "zone": zone, "avec": avec, "mandats": mandats(zone), "version": version, "emis": quand(-3600),
                           "sortie": list(sortie), "entree": list(entree), **plus})
 
 
@@ -494,15 +522,25 @@ def documents_groupes() -> dict[str, str]:
             **sc, **ordres, signataires_ordres=[chef], destinataires=["claude@serveur-x"])),
         "interne_souscontroleur_sans_ordre": corps_interne(regle(**sc, **ordres)),
         "interne_vers_telephones_g": corps_interne(
-            regle(types=["agent"], groupes=[G], destinataires=["agent@mobile-g", "agent@serveur-g"])),
+            regle(types=["agent"], groupes=[f"{A}/principal", G], destinataires=["agent@mobile-g", "agent@serveur-g"])),
         "interne_vers_telephones_g_pas_leur_souscontroleur": corps_interne(
-            regle(types=["agent"], groupes=[G], destinataires=["agent@mobile-g"])),
+            regle(types=["agent"], groupes=[f"{A}/principal", G], destinataires=["agent@mobile-g"])),
+        "interne_vers_telephones_g_autre_programme": corps_interne(regle(
+            types=["agent"], groupes=[f"{A}/principal", G], destinataires=["agent@mobile-g", "claude@serveur-g"])),
+        "interne_vers_telephones_g_autre_programme_autre_machine": corps_interne(regle(
+            types=["agent"], groupes=[f"{A}/principal", G], destinataires=["agent@mobile-g", "claude@serveur-x"])),
         "interne_du_souscontroleur_a_ses_telephones": corps_interne(
             regle(types=["souscontroleur"], groupes=[G], destinataires=["agent@mobile-g"])),
         "interne_entre_telephones": corps_interne(regle(**tel, groupes=[f"{A}/principal", G],
                                                         destinataires=["*"]), regle(**{**sc, "groupes": ["*"]},
                                                                                     destinataires=["*"])),
         "interne_entre_telephones_un_seul_groupe": corps_interne(regle(**tel, groupes=[G], destinataires=["*"])),
+        "interne_agents_g": corps_interne(regle(types=["agent"], groupes=[G]), regle(**sc)),
+        "interne_agents_g_sans_leur_souscontroleur": corps_interne(regle(types=["agent"], groupes=[G])),
+        "interne_agents_sans_groupe": corps_interne(regle(types=["agent"], groupes=[])),
+        "interne_ordres_a_mon_groupe": corps_interne(regle(
+            types=["souscontroleur"], **ordres, signataires_ordres=[chef], destinataires=["@mon-groupe"])),
+        "interne_mon_groupe_pour_tous": corps_interne(regle(destinataires=["@mon-groupe"])),
         "a_vers_b_telephones_seulement": corps_droits(sortie=[regle(**tel)]),
         "b_depuis_a_groupes_vides": corps_droits("zone-b", "zone-a", entree=[regle(groupes=[])]),
         "b_depuis_a_telephones_seulement": corps_droits("zone-b", "zone-a", entree=[regle(**tel)]),
@@ -534,6 +572,22 @@ def documents_droits(at: Atelier) -> tuple[list[dict], dict[str, str]]:
          refus("version_excessive")),
         ("type_inconnu", signer(corps_droits(sortie=[regle(types=["robot"])]), "admin_a"), refus("champ_invalide")),
         ("type_joker", signer(corps_droits(sortie=[regle(types=["*"])]), "admin_a"), refus("champ_invalide")),
+        ("mandat_absent_pour_une_organisation", signer(corps_droits("zone-ab", "zone-a", mandats={A: 1}),
+                                                       "controleur_ab_de_a", "controleur_ab_de_b"), refus("champ_invalide")),
+        ("mandat_d_une_organisation_en_trop", signer(corps_droits(mandats={A: 1, B: 1}), "controleur_a"),
+         refus("champ_invalide")),
+        ("mandat_zero", signer(corps_droits(mandats={A: 0}), "controleur_a"), refus("champ_invalide")),
+        ("mandat_booleen", signer(corps_droits(mandats={A: True}), "controleur_a"), refus("champ_invalide")),
+        ("mandats_en_entier", signer(corps_droits(mandats=1), "controleur_a"), refus("champ_invalide")),
+        ("mandat_plus_grand_que_la_date", signer(corps_droits(mandats={A: 2**62}), "controleur_a"),
+         refus("version_excessive")),
+        ("mandat_suivant", signer(corps_droits(mandats={A: 2}), "controleur_a"), OK),
+        ("mandat_suivant_signe_par_un_souscontroleur", signer(corps_droits(mandats={A: 2}), "souscontroleur_g"),
+         refus("droits_non_signes")),
+        ("mon_groupe_entre_deux_zones", signer(corps_droits(sortie=[regle(destinataires=["@mon-groupe"])]),
+                                              "controleur_a"), refus("champ_invalide")),
+        ("autre_mot_apres_arobase", signer(corps_interne(regle(destinataires=["@groupe"])), "controleur_a"),
+         refus("champ_invalide")),
         ("signataire_d_ordres_agent", signer(corps_droits(sortie=[regle(
             signataires_ordres=[f"{A}/agent-serveur-a"])]), "admin_a"), refus("champ_invalide")),
         ("listes_absentes_valent_vides", signer(corps_droits(sortie=[{"donnees": True, "ordres": False}]), "admin_a"), OK),
@@ -625,6 +679,7 @@ def cas_internes() -> list[tuple]:
     g, tel = {**TEL_G, **ici}, {**ici, "qui": "telephone_a", "de": "agent@mobile-a/app"}
     sc = {**ici, "qui": "souscontroleur_g", "de": "claude@serveur-g/x"}
     vers_g = {**ici, "vers": "agent@mobile-g"}
+    ag = {**ici, "qui": "agent_g", "de": "claude@ia-g/x"}
     return [
         ("groupe_permis", g, "interne_groupe_g", None, None),
         ("groupe_principal_permis", tel, "interne_groupe_principal", None, None),
@@ -650,15 +705,38 @@ def cas_internes() -> list[tuple]:
         ("ordre_du_souscontroleur_non_nomme", {**sc, "nature": "ordre"}, "interne_souscontroleur_sans_ordre", None,
          "signataire_refuse"),
         ("vers_un_telephone_du_groupe", vers_g, "interne_vers_telephones_g", G, None),
-        ("vers_un_telephone_d_un_autre_groupe", vers_g, "interne_vers_telephones_g", f"{A}/principal",
+        ("vers_un_telephone_d_un_autre_groupe", vers_g, "interne_vers_telephones_g", f"{A}/serveur-h",
          "groupe_refuse"),
         ("vers_un_telephone_mais_pas_son_souscontroleur", vers_g, "interne_vers_telephones_g_pas_leur_souscontroleur",
          G, "heritage_refuse"),
+        ("souscontroleur_permis_sous_un_autre_programme_que_le_telephone", vers_g,
+         "interne_vers_telephones_g_autre_programme", G, None),
+        ("autre_programme_sur_une_autre_machine_que_le_souscontroleur", vers_g,
+         "interne_vers_telephones_g_autre_programme_autre_machine", G, "heritage_refuse"),
+        ("demande_directe_toujours_jugee_avec_son_programme", {**vers_g, "vers": "codex@mobile-g"},
+         "interne_vers_telephones_g_autre_programme", G, "destinataire_refuse"),
         ("du_souscontroleur_a_son_telephone", {**sc, "vers": "agent@mobile-g"},
          "interne_du_souscontroleur_a_ses_telephones", G, None),
         ("entre_deux_telephones", {**tel, "vers": "agent@mobile-g"}, "interne_entre_telephones", G, None),
         ("entre_deux_telephones_dont_un_groupe_non_permis", {**tel, "vers": "agent@mobile-g"},
          "interne_entre_telephones_un_seul_groupe", G, "groupe_refuse"),
+        ("agent_et_son_souscontroleur_permis", ag, "interne_agents_g", None, None),
+        ("agent_permis_par_son_groupe_mais_pas_par_son_souscontroleur", ag,
+         "interne_agents_g_sans_leur_souscontroleur", None, "heritage_refuse"),
+        ("agent_sans_groupe_nomme", ag, "interne_agents_sans_groupe", None, "groupe_refuse"),
+        ("ordre_a_un_agent_de_son_groupe", {**sc, "nature": "ordre", "vers": "claude@ia-g"},
+         "interne_ordres_a_mon_groupe", G, None),
+        ("ordre_a_un_agent_d_un_autre_groupe", {**sc, "nature": "ordre", "vers": "claude@ia-h"},
+         "interne_ordres_a_mon_groupe", f"{A}/serveur-h", "destinataire_refuse"),
+        ("ordre_a_un_agent_sans_attribution", {**sc, "nature": "ordre"}, "interne_ordres_a_mon_groupe", None,
+         "destinataire_refuse"),
+        ("ordre_a_un_groupe_de_meme_nom_d_une_autre_organisation", {**sc, "nature": "ordre", "vers": "claude@ia-g"},
+         "interne_ordres_a_mon_groupe", f"{B}/serveur-g", "destinataire_refuse"),
+        ("entre_agents_du_meme_groupe", {**ag, "vers": "claude@ia-g2"}, "interne_mon_groupe_pour_tous", G, None),
+        ("agent_vers_son_souscontroleur_par_mon_groupe", {**ag, "vers": "claude@serveur-g"},
+         "interne_mon_groupe_pour_tous", None, None),
+        ("mon_groupe_n_existe_pas_pour_le_groupe_principal", tel, "interne_mon_groupe_pour_tous", None,
+         "destinataire_refuse"),
         ("interne_sans_document", tel, "absent", None, "droits_absents"),
         ("interne_document_d_un_autre_couple", tel, "a_vers_b", None, "droits_absents"),
         ("interne_pour_un_message_vers_une_autre_zone", {}, "interne_groupe_g", None, "zone_non_representee"),
@@ -720,9 +798,12 @@ def autorisations(at: Atelier) -> list[dict]:
 def listes_revocation(at: Atelier) -> list[dict]:
     vole = empreinte(lire_certificat(at.s("agent_revoque").cert_pem))
 
-    def liste(qui="admin_a", organisation=A, revoques=(vole,), emis=-3600, version=1) -> str:
-        texte = l.ecrire_json({"v": 1, "organisation": organisation, "version": version, "emis": quand(emis),
-                               "revoques": list(revoques)})
+    def marque(qui: str) -> str:
+        return empreinte(lire_certificat(at.s(qui).cert_pem))
+
+    def liste(qui="admin_a", organisation=A, revoques=(vole,), emis=-3600, version=1, mandat=1, groupes=()) -> str:
+        texte = l.ecrire_json({"v": 1, "organisation": organisation, "mandat": mandat, "version": version,
+                               "emis": quand(emis), "revoques": list(revoques), "groupes": list(groupes)})
         return l.ecrire_json({"corps": texte, "cert_pem": at.s(qui).cert_pem,
                               "sig": b64(at.s(qui).signer(r.octets_revocations(texte)))})
     valide = liste()
@@ -735,12 +816,98 @@ def listes_revocation(at: Atelier) -> list[dict]:
         ("vide", liste(revoques=()), False, OK),
         ("d_une_autre_organisation", liste("admin_b", B), False, OK),
         ("pas_republiee_depuis_31_jours", liste(emis=-31 * 86400), True, OK),
-        ("signee_par_un_souscontroleur", liste("souscontroleur_g"), None, refus("revocations_non_signees")),
+        ("d_un_souscontroleur_dans_son_groupe", liste("souscontroleur_g", revoques=[
+            marque("telephone_g"), marque("agent_g")]), False, OK),
+        ("d_un_souscontroleur_hors_de_son_groupe", liste("souscontroleur_g", revoques=[marque(q) for q in (
+            "telephone_a", "serveur_a", "controleur_a", "souscontroleur_g")]), False, OK),
+        ("d_un_souscontroleur_qui_revoque_un_groupe", liste("souscontroleur_g", revoques=(), groupes=["serveur-h"]),
+         None, refus("revocations_non_signees")),
+        ("groupe_revoque", liste("controleur_a", revoques=(), groupes=["serveur-g"]), False, OK),
+        ("groupe_principal_revoque", liste("controleur_a", groupes=["principal"]), None, refus("champ_invalide")),
+        ("mandat_zero", liste(mandat=0), None, refus("champ_invalide")),
+        ("mandat_plus_grand_que_la_date", liste(mandat=2**62), None, refus("version_excessive")),
         ("signee_par_un_agent", liste("serveur_a"), None, refus("revocations_non_signees")),
         ("au_nom_d_une_autre_organisation", liste("admin_b", A), None, refus("certificat_non_reconnu")),
         ("modifiee", valide.replace(vole, "0" * 64), None, refus("signature_invalide")),
         ("empreinte_en_majuscules", liste(revoques=("A" * 64,)), None, refus("champ_invalide")),
         ("du_futur", liste(emis=121), None, refus("dates_incoherentes"))]]
+
+
+def attributions(at: Atelier) -> tuple[list[dict], list[dict]]:
+    def doc(*qui, telephones=("mobile-g",), agents=("ia-g",), zone="zone-a", chef=G, **plus) -> str:
+        texte = l.ecrire_json({"v": 1, "zone": zone, "souscontroleur": chef, "mandats": mandats(zone), "version": 1,
+                               "emis": quand(-3600), "telephones": list(telephones), "agents": list(agents), **plus})
+        return l.ecrire_json({"corps": texte, "signatures": [
+            {"role": "autorite", "organisation": at.id[q][0], "cert_pem": at.s(q).cert_pem,
+             "sig": b64(at.s(q).signer(at_.octets_attribution(texte)))} for q in qui]})
+    h, invalide = f"{A}/serveur-h", refus("champ_invalide")
+    documents = [
+        ("groupe_g", doc("controleur_a"), OK),
+        ("groupe_g_par_le_secours", doc("admin_a"), OK),
+        ("groupe_g_vide", doc("controleur_a", telephones=(), agents=()), OK),
+        ("groupe_g_types_inverses", doc("controleur_a", telephones=["ia-g"], agents=["mobile-g"]), OK),
+        ("groupe_h", doc("controleur_a", chef=h, telephones=["mobile-h"], agents=["ia-h"]), OK),
+        ("groupe_h_qui_reprend_un_identifiant_de_g", doc("controleur_a", chef=h, telephones=["mobile-g"], agents=()), OK),
+        ("groupe_h_qui_reprend_un_identifiant_sous_un_autre_type",
+         doc("controleur_a", chef=h, telephones=(), agents=["mobile-g"]), OK),
+        ("groupe_h_qui_contient_le_souscontroleur_g", doc("controleur_a", chef=h, telephones=(), agents=["serveur-g"]), OK),
+        ("zone_a_deux", doc("controleur_ab_de_a", "controleur_ab_de_b", zone="zone-ab"), OK),
+        ("zone_a_deux_meme_nom_chez_b", doc("controleur_ab_de_a", "controleur_ab_de_b", zone="zone-ab",
+                                             chef=f"{B}/serveur-g", telephones=(), agents=()), OK),
+        ("zone_a_deux_signee_par_une_seule", doc("controleur_ab_de_a", zone="zone-ab"), refus("droits_non_signes")),
+        ("signee_par_le_souscontroleur", doc("souscontroleur_g"), refus("droits_non_signes")),
+        ("signee_par_le_controleur_d_une_autre_zone", doc("controleur_ab_de_a"), refus("droits_non_signes")),
+        ("souscontroleur_d_une_organisation_hors_de_la_zone", doc("controleur_a", chef=f"{B}/serveur-g"),
+         refus("organisation_hors_zone")),
+        ("modifiee", doc("controleur_a").replace("mobile-g", "mobile-x"), refus("signature_invalide")),
+        ("identifiant_deux_fois", doc("controleur_a", telephones=["mobile-g", "mobile-g"]), refus("identifiant_en_double")),
+        ("identifiant_telephone_et_agent", doc("controleur_a", agents=["mobile-g"]), refus("identifiant_en_double")),
+        ("identifiant_principal", doc("controleur_a", agents=["principal"]), invalide),
+        ("identifiant_en_ordres", doc("controleur_a", telephones=["mobile-g-ordres"]), invalide),
+        ("identifiant_avec_son_type", doc("controleur_a", telephones=["Mobile G"]), invalide),
+        ("souscontroleur_principal", doc("controleur_a", chef=f"{A}/principal"), invalide),
+        ("souscontroleur_sans_organisation", doc("controleur_a", chef="serveur-g"), invalide),
+        ("trop_d_identifiants", doc("controleur_a", telephones=[f"t{n}" for n in range(5001)],
+                                    agents=[f"a{n}" for n in range(5000)]), invalide),
+        ("champ_inconnu", doc("controleur_a", quota=3), invalide),
+        ("du_futur", doc("controleur_a", emis=quand(121)), refus("dates_incoherentes")),
+        ("version_plus_grande_que_la_date", doc("controleur_a", version=2**62), refus("version_excessive"))]
+    g_tel, g_ag = {"qui": "telephone_g", "de": "agent@mobile-g/app"}, {"qui": "agent_g", "de": "claude@ia-g/x"}
+    vers = {"zone_destination": "zone-a", "vers": "agent@mobile-g"}
+    non, double = "identifiant_non_attribue", "identifiant_en_double"
+    # nom, attributions, message, groupe inscrit du téléphone destinataire, groupe trouvé ou code du refus
+    cas = [
+        ("telephone_attribue", ["groupe_g"], g_tel, None, None), ("agent_attribue", ["groupe_g"], g_ag, None, None),
+        ("groupe_principal_sans_attribution", [], {}, None, None),
+        ("attribution_absente", [], g_tel, None, (non,)), ("identifiant_retire", ["groupe_g_vide"], g_ag, None, (non,)),
+        ("identifiant_d_un_autre_type", ["groupe_g_types_inverses"], g_tel, None, (non,)),
+        ("identifiant_d_un_autre_groupe", ["groupe_h_qui_reprend_un_identifiant_de_g"], g_tel, None, (non,)),
+        ("certificat_principal_pour_un_identifiant_attribue", ["groupe_g"], {**g_ag, "qui": "agent_g_emis_principal"},
+         None, (non,)),
+        ("doublon_entre_deux_attributions", ["groupe_g", "groupe_h_qui_reprend_un_identifiant_de_g"], {}, None, (double,)),
+        ("doublon_entre_deux_types", ["groupe_g", "groupe_h_qui_reprend_un_identifiant_sous_un_autre_type"], {}, None,
+         (double,)),
+        ("doublon_avec_un_souscontroleur", ["groupe_g_vide", "groupe_h_qui_contient_le_souscontroleur_g"], {}, None,
+         (double,)),
+        ("deux_souscontroleurs_de_meme_nom", ["zone_a_deux", "zone_a_deux_meme_nom_chez_b"], {}, None, (double,)),
+        ("deux_attributions", ["groupe_g", "groupe_h"], g_tel, None, None),
+        ("meme_identifiant_dans_une_autre_zone", ["groupe_g", "zone_a_deux"], g_tel, None, None),
+        ("destinataire_telephone_attribue", ["groupe_g"], vers, G, G),
+        ("destinataire_telephone_retire", ["groupe_g_vide"], vers, G, (non,)),
+        ("destinataire_telephone_principal", ["groupe_h"], {**vers, "vers": "agent@mobile-a"}, f"{A}/principal",
+         f"{A}/principal"),
+        ("destinataire_telephone_principal_mais_attribue", ["groupe_g"], vers, f"{A}/principal", (non,)),
+        ("destinataire_agent_attribue", ["groupe_g"], {**vers, "vers": "claude@ia-g"}, None, G),
+        ("destinataire_agent_sans_attribution", ["groupe_g"], {**vers, "vers": "claude@serveur-x"}, None, None)]
+    appartenances = []
+    for nom, docs, remplace, telephone, resultat in cas:
+        remplace = dict(remplace)
+        qui = remplace.pop("qui", "serveur_a")
+        appartenances.append({
+            "nom": nom, "attributions": docs, "groupe_inscrit": telephone,
+            "enveloppe": enveloppe_brute(at.s(qui), l.ecrire_json(corps(**remplace))),
+            "attendu": refus(resultat[0]) if isinstance(resultat, tuple) else {**OK, "groupe_destinataire": resultat}})
+    return [{"nom": n, "document": x, "attendu": a} for n, x, a in documents], appartenances
 
 
 def confiances(at: Atelier) -> tuple[dict[str, str], list[dict]]:
@@ -874,6 +1041,7 @@ def construire() -> dict:
     cas_telephones(v)
     droits, documents = documents_droits(at)
     valides, refusees = confiances(at)
+    attribuees, appartenances = attributions(at)
     return {
         "avertissement": "CLÉS JETABLES D'ESSAI, sans aucune valeur : ne jamais les utiliser hors de ces essais.",
         "protocole": "agent-bus/docs/PROTOCOLE-PASSERELLE.md", "v": 1, "maintenant": quand(0),
@@ -883,7 +1051,8 @@ def construire() -> dict:
                                for o, x in {**at.ac, "appareils-organisation-a": at.appareils_a}.items()},
         "confiances": valides, "confiances_refusees": refusees, "lecture_json": lectures(),
         "octets_signes": octets_signes(at), "droits": droits, "documents_droits": documents,
-        "autorisations": autorisations(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
+        "autorisations": autorisations(at), "attributions": attribuees, "appartenances": appartenances,
+        "revocations": listes_revocation(at), "enveloppes": v.cas,
         "invitation": invitations(at)}
 
 

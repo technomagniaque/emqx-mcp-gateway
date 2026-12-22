@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import stat
 from dataclasses import replace
 from datetime import timedelta
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 from test_federation_vecteurs import MAINTENANT, V, confiance
 
+from mqtt_agent_bus.federation import attributions as at
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
@@ -68,10 +70,10 @@ def test_rejeu_impossible_jusqu_a_la_derniere_seconde_acceptee():
     assert code_de(lambda: etat.marquer(message, limite)) == "rejeu"
 
 
-def _droits(version, sujets=("*",)):
-    texte = l.ecrire_json({"v": 1, "zone": "zone-a", "avec": "zone-b", "version": version,
+def _droits(version, sujets=("*",), mandat=1, avec="zone-b"):
+    texte = l.ecrire_json({"v": 1, "zone": "zone-a", "avec": avec, "mandats": {"organisation-a": mandat}, "version": version,
                            "emis": l.ecrire_date(MAINTENANT), "entree": [], "sortie": [
-                               {"types": ["agent"], "auteurs": ["*"], "donnees": True, "ordres": False,
+                               {"types": ["agent"], "auteurs": ["*"], "groupes": ["*"], "donnees": True, "ordres": False,
                                 "sujets": list(sujets), "destinataires": ["*"]}]})
     brut = d.signer_droits(texte, [("organisation-a", signataire("controleur_a"))])
     return d.verifier_droits(brut, confiance(), MAINTENANT), brut
@@ -89,19 +91,156 @@ def test_droits_jamais_en_arriere(tmp_path):
     assert [d.verifier_droits(b, confiance(), MAINTENANT).version for b in etat.documents("droits")] == [5]
 
 
+def _liste(version, qui="admin_a", mandat=1, revoques=("ab" * 32,), groupes=(), conf=None):
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": mandat, "version": version,
+                           "emis": l.ecrire_date(MAINTENANT), "revoques": list(revoques), "groupes": list(groupes)})
+    brut = r.signer_revocations(texte, signataire(qui))
+    return r.verifier_revocations(brut, conf or confiance(), MAINTENANT), brut
+
+
 def test_revocations_gardees_au_redemarrage(tmp_path):
-    def liste(version):
-        texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "version": version,
-                               "emis": l.ecrire_date(MAINTENANT), "revoques": ["ab" * 32]})
-        brut = r.signer_revocations(texte, signataire("admin_a"))
-        return r.verifier_revocations(brut, confiance(), MAINTENANT), brut
     etat = Etat(tmp_path / "e.sqlite")
-    etat.accepter_revocations(*liste(2))
+    etat.accepter_revocations(*_liste(2))
     etat.fermer()
     etat = Etat(tmp_path / "e.sqlite")
-    assert code_de(lambda: etat.accepter_revocations(*liste(1))) == "document_ancien"
+    assert code_de(lambda: etat.accepter_revocations(*_liste(1))) == "document_ancien"
     gardee = r.verifier_revocations(etat.documents("revocations")[0], confiance(), MAINTENANT)
     assert gardee.revoques == ("ab" * 32,) and etat.documents("droits") == []
+
+
+def test_un_ancien_mandat_ne_publie_plus_rien(tmp_path):
+    """Barrière contre deux contrôleurs simultanés, même pour un document encore jamais vu."""
+    etat = Etat(tmp_path / "e.sqlite")
+    etat.accepter_droits(*_droits(9))
+    etat.accepter_droits(*_droits(1, mandat=2))              # nouveau mandat : nouvelle suite de versions
+    etat.fermer()
+    etat = Etat(tmp_path / "e.sqlite")
+    assert code_de(lambda: etat.accepter_droits(*_droits(10))) == "mandat_depasse"
+    assert code_de(lambda: etat.accepter_droits(*_droits(1, avec="zone-c"))) == "mandat_depasse"
+    assert code_de(lambda: etat.accepter_revocations(*_liste(1, "controleur_a"))) == "mandat_depasse"
+    assert code_de(lambda: etat.accepter_attribution(*_attribution(1))) == "mandat_depasse"
+    # Le secours et un sous-contrôleur n'exercent pas le mandat de la zone : ils révoquent toujours.
+    etat.accepter_revocations(*_liste(1, "admin_a"))
+    etat.accepter_revocations(*_liste(1, "souscontroleur_g"))
+    etat.accepter_revocations(*_liste(1, "controleur_a", mandat=2))
+    etat.accepter_attribution(*_attribution(1, mandat=2))
+    assert [len(etat.documents(g)) for g in ("droits", "attributions", "revocations")] == [1, 1, 3]
+
+
+def test_chaque_organisation_d_une_zone_a_son_mandat(tmp_path):
+    """Un relais chez l'une ne bloque pas les documents de l'autre."""
+    def droits(version, a, b):
+        texte = l.ecrire_json({"v": 1, "zone": "zone-ab", "avec": "zone-a", "version": version, "sortie": [], "entree": [],
+                               "mandats": {"organisation-a": a, "organisation-b": b}, "emis": l.ecrire_date(MAINTENANT)})
+        brut = d.signer_droits(texte, [("organisation-a", signataire("controleur_ab_de_a")),
+                                       ("organisation-b", signataire("controleur_ab_de_b"))])
+        return d.verifier_droits(brut, confiance(), MAINTENANT), brut
+    etat = Etat(tmp_path / "e.sqlite")
+    etat.accepter_droits(*droits(5, 2, 1))
+    assert code_de(lambda: etat.accepter_droits(*droits(6, 1, 1))) == "mandat_depasse"
+    assert code_de(lambda: etat.accepter_droits(*droits(6, 1, 2))) == "mandat_depasse"
+    assert code_de(lambda: etat.accepter_droits(*droits(4, 2, 1))) == "document_ancien"
+    etat.accepter_droits(*droits(1, 2, 2))
+    assert etat._mandat("zone-ab/organisation-b") == 2
+
+
+def test_un_document_deja_garde_peut_etre_recu_de_nouveau_sous_un_mandat_suivant(tmp_path):
+    """Le serveur MQTT redonne les documents retenus à chaque connexion."""
+    etat = Etat(tmp_path / "e.sqlite")
+    etat.accepter_droits(*(ancien := _droits(3)))
+    etat.accepter_droits(*_droits(1, mandat=2, avec="zone-c"))
+    etat.accepter_droits(*ancien)
+    assert len(etat.documents("droits")) == 2
+
+
+def test_echec_d_ecriture_ne_laisse_pas_un_mandat_a_moitie(tmp_path):
+    etat = Etat(tmp_path / "e.sqlite")
+    droits, _ = _droits(1, mandat=7)
+    with pytest.raises(sqlite3.Error):
+        etat.accepter_droits(droits, None)                   # texte manquant : la seconde écriture échoue
+    assert etat._mandat("zone-a/organisation-a") == 0
+    etat.accepter_droits(*_droits(1))
+
+
+def _attribution(version, mandat=1, telephones=("mobile-g",)):
+    texte = l.ecrire_json({"v": 1, "zone": "zone-a", "souscontroleur": "organisation-a/serveur-g",
+                           "mandats": {"organisation-a": mandat}, "version": version,
+                           "emis": l.ecrire_date(MAINTENANT), "telephones": list(telephones), "agents": []})
+    brut = at.signer_attribution(texte, [("organisation-a", signataire("controleur_a"))])
+    return at.verifier_attribution(brut, confiance(), MAINTENANT), brut
+
+
+def _marque(nom):
+    return confiance().verifier(V["identites"][nom]["cert_pem"], "organisation-a", MAINTENANT).empreinte
+
+
+def _refus_de(conf, nom):
+    try:
+        conf.verifier(V["identites"][nom]["cert_pem"], "organisation-a", MAINTENANT)
+    except ErreurFederation as exc:
+        return exc.code
+    return None
+
+
+def test_la_liste_d_un_signataire_revoque_cesse_aussitot_d_agir():
+    """Un sous-contrôleur ou un contrôleur volé coupe des membres honnêtes ; sa révocation les rétablit."""
+    _, par_chef = _liste(1, "souscontroleur_g", revoques=[_marque("telephone_g")])
+    conf, ecartees = r.appliquer(confiance(), [par_chef], MAINTENANT)
+    assert _refus_de(conf, "telephone_g") == "certificat_revoque" and ecartees == {}
+    _, par_controleur = _liste(1, "controleur_a", revoques=[_marque("souscontroleur_g"), _marque("serveur_a")])
+    conf, ecartees = r.appliquer(confiance(), [par_chef, par_controleur], MAINTENANT)
+    assert _refus_de(conf, "telephone_g") is None and _refus_de(conf, "serveur_a") == "certificat_revoque"
+    assert {b: x.code for b, x in ecartees.items()} == {par_chef: "certificat_revoque"}
+    _, par_secours = _liste(1, "admin_a", revoques=[_marque("controleur_a")])
+    conf, ecartees = r.appliquer(confiance(), [par_chef, par_controleur, par_secours], MAINTENANT)
+    assert _refus_de(conf, "serveur_a") is None and _refus_de(conf, "controleur_a") == "certificat_revoque"
+    assert _refus_de(conf, "telephone_g") == "certificat_revoque" and len(ecartees) == 1
+
+
+@pytest.mark.parametrize("inverse", [False, True])
+def test_deux_controleurs_qui_se_revoquent_restent_revoques(tmp_path, inverse):
+    """Même résultat dans les deux ordres d'arrivée et après un redémarrage ; seul le secours tranche."""
+    a, b = "controleur_a", "controleur_ab_de_a"
+    listes = [_liste(1, a, revoques=[_marque(b), _marque("agent_revoque")])[1],
+              _liste(1, b, revoques=[_marque(a), _marque("serveur_a")])[1]]
+    etat, locale = Etat(tmp_path / "e.sqlite"), confiance()
+    for brut in reversed(listes) if inverse else listes:
+        conf = etat.recevoir_revocations(brut, locale, MAINTENANT)
+    etat.fermer()
+    etat = Etat(tmp_path / "e.sqlite")
+    for c in (conf, r.appliquer(locale, etat.documents("revocations"), MAINTENANT)[0]):
+        assert {_refus_de(c, x) for x in (a, b, "agent_revoque", "serveur_a")} == {"certificat_revoque"}
+    conf = etat.recevoir_revocations(_liste(1, "admin_a", revoques=[_marque(b)])[1], locale, MAINTENANT)
+    assert [_refus_de(conf, x) for x in (a, b, "serveur_a")] == [None, "certificat_revoque", None]
+
+
+def test_liste_d_un_souscontroleur_deja_revoque_refusee(tmp_path):
+    etat = Etat(tmp_path / "e.sqlite")
+    etat.recevoir_revocations(_liste(1, "controleur_a", revoques=(), groupes=["serveur-g"])[1], confiance(), MAINTENANT)
+    par_chef = _liste(1, "souscontroleur_g", revoques=[_marque("telephone_g")])[1]
+    assert code_de(lambda: etat.recevoir_revocations(par_chef, confiance(), MAINTENANT)) == "groupe_revoque"
+    assert len(etat.documents("revocations")) == 1
+
+
+def test_les_droits_en_vigueur_survivent_a_un_nouveau_mandat(tmp_path):
+    """Le mandat juge un document nouveau, jamais un document déjà accepté : sinon un relais éteindrait la zone au
+    redémarrage suivant."""
+    etat = Etat(tmp_path / "e.sqlite")
+    etat.accepter_droits(*_droits(1))
+    etat.recevoir_revocations(_liste(1, "controleur_a", mandat=2)[1], confiance(), MAINTENANT)
+    etat.fermer()
+    etat = Etat(tmp_path / "e.sqlite")
+    [brut] = etat.documents("droits")
+    droits = d.verifier_droits(brut, confiance(), MAINTENANT)
+    etat.accepter_droits(droits, brut)
+    c = cas("transit_un_saut")
+    d.autoriser_sortie(droits, verifier(c["enveloppe"], c))
+    assert code_de(lambda: etat.accepter_droits(*_droits(2))) == "mandat_depasse"
+
+
+def test_origine_non_verifiee_n_appartient_a_aucun_groupe():
+    v = replace(verifier(cas("transit_un_saut")["enveloppe"], cas("transit_un_saut")), auteur=None)
+    assert code_de(lambda: at.Attributions().controler_auteur(v)) == "origine_non_verifiee"
 
 
 def test_un_controleur_vole_ne_revoque_pas_le_secours():

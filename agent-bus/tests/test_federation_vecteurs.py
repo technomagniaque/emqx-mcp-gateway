@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from cryptography.x509.oid import NameOID
 
+from mqtt_agent_bus.federation import attributions as at
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
@@ -17,7 +18,7 @@ from mqtt_agent_bus.federation.certificats import lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
-from mqtt_agent_bus.federation.revocations import verifier_revocations
+from mqtt_agent_bus.federation.revocations import appliquer, verifier_revocations
 
 V = json.loads((Path(__file__).parent / "vecteurs" / "federation-v1.json").read_text(encoding="utf-8"))
 MAINTENANT = l.date_utc(V["maintenant"], "maintenant")
@@ -76,8 +77,8 @@ def test_enveloppe(c):
     conf = confiance(c["confiance"])
     if c["revocations"]:
         document = next(r["document"] for r in V["revocations"] if r["nom"] == c["revocations"])
-        liste = verifier_revocations(document, conf, MAINTENANT)
-        conf = conf.avec_revocations(liste.organisation, liste.signataire, liste.revoques)
+        conf, ecartees = appliquer(conf, [document], MAINTENANT)
+        assert ecartees == {}
     etat = Etat(":memory:")
     for cle in c["deja_vus"]:
         etat._base.execute("INSERT INTO vus VALUES (?, ?)", (cle, 2**40))
@@ -92,14 +93,39 @@ def test_enveloppe(c):
         assert verifiee.message.texte.startswith("Bonjour, « ça » marche ? 🙂\n")
 
 
+def depot(enveloppe, conf):
+    corps = json.loads(json.loads(enveloppe)["corps"])
+    auteur = lire_certificat(json.loads(enveloppe)["signature"]["cert_pem"])
+    cn = auteur.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value.removesuffix("-ordres")
+    return e.verifier_depot(enveloppe, conf, zone=corps["zone_origine"], maintenant=MAINTENANT,
+                            telephone=f"{corps['organisation']}/{cn}" if cn.startswith("telephone-") else None)
+
+
+@cas(V["attributions"])
+def test_document_d_attribution(c):
+    juger(c["attendu"], lambda: at.verifier_attribution(c["document"], confiance(), MAINTENANT))
+
+
+@cas(V["appartenances"])
+def test_appartenance(c):
+    conf, documents = confiance(), {x["nom"]: x["document"] for x in V["attributions"]}
+    env = depot(c["enveloppe"], conf)
+
+    def tout():
+        registre = at.Attributions()
+        for nom in c["attributions"]:
+            registre = registre.avec(at.verifier_attribution(documents[nom], conf, MAINTENANT))
+        registre.controler_auteur(env)
+        return registre, registre.groupe_destinataire(env.message, c["groupe_inscrit"])
+    resultat = juger(c["attendu"], tout)
+    if resultat:
+        assert resultat[1] == c["attendu"]["groupe_destinataire"]
+
+
 @cas(V["autorisations"])
 def test_autorisation(c):
     conf = confiance()
-    corps = json.loads(json.loads(c["enveloppe"])["corps"])
-    auteur = lire_certificat(json.loads(c["enveloppe"])["signature"]["cert_pem"])
-    cn = auteur.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value.removesuffix("-ordres")
-    env = e.verifier_depot(c["enveloppe"], conf, zone=corps["zone_origine"], maintenant=MAINTENANT,
-                           telephone=f"{corps['organisation']}/{cn}" if cn.startswith("telephone-") else None)
+    env = depot(c["enveloppe"], conf)
     groupe = c["groupe_destinataire"]
 
     def document(nom):

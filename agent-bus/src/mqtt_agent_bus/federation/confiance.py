@@ -27,10 +27,19 @@ from . import lecture as l
 from .adresses import Adresse, correspond, lire_adresse
 from .certificats import CertificatVerifie, controler_ac, empreinte, lire_certificat, verifier_feuille
 from .erreurs import ErreurFederation
+from .membres import Type, lire_cn
 
 MAX_CONFIANCE = 1024 * 1024
 CRITICITES = ("standard", "critique", "production_critique")
 _BLOC_PEM_RE = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.S)
+
+
+@dataclass(frozen=True)
+class Exclusions:
+    """Contenu d'une liste de révocation vérifiée."""
+
+    revoques: frozenset[str]       # empreintes de certificats
+    groupes: frozenset[str]        # sous-contrôleurs révoqués : eux et tout leur groupe
 
 
 @dataclass(frozen=True)
@@ -74,17 +83,19 @@ def _table(valeur: Any, nom: str) -> dict[str, Any]:
 
 class Confiance:
     def __init__(self, organisations: dict[str, Organisation], zones: dict[str, Zone], revoques: frozenset[str],
-                 listes: Mapping[tuple[str, str], frozenset[str]] | None = None):
+                 listes: Mapping[tuple[str, str], Exclusions] | None = None):
         self.organisations = organisations
         self.zones = zones
         self.revoques = revoques
         self.listes = dict(listes or {})
 
-    def avec_revocations(self, organisation: str, signataire: str, revoques: Iterable[str]) -> Confiance:
+    def avec_revocations(self, organisation: str, signataire: str, revoques: Iterable[str],
+                         groupes: Iterable[str] = ()) -> Confiance:
         """Copie qui tient compte d'une liste **déjà vérifiée**. Elle n'agit que sur les certificats de
         ``organisation`` : une organisation ne peut pas exclure les membres d'une autre."""
         return Confiance(self.organisations, self.zones, self.revoques,
-                         {**self.listes, (organisation, signataire): frozenset(revoques)})
+                         {**self.listes, (organisation, signataire): Exclusions(
+                             frozenset(revoques), frozenset(groupes))})
 
     @classmethod
     def lire(cls, brut: str | bytes) -> Confiance:
@@ -136,15 +147,27 @@ class Confiance:
         if o.revoquee:
             raise ErreurFederation("organisation_revoquee", f"organisation révoquée : {organisation}")
         cert = verifier_feuille(cert_pem, organisation, o.ancres, self.revoques, maintenant)
-        secours = f"admin-{organisation}"
-        for (org, signataire), revoques in self.listes.items():
-            # Un contrôleur volé ne peut pas écarter le certificat de secours qui sert à le révoquer.
-            if org == organisation and cert.empreinte in revoques and (cert.cn != secours or signataire == secours):
-                raise ErreurFederation("certificat_revoque", "certificat révoqué par son organisation")
+        for (org, signataire), liste in self.listes.items():
+            if org == organisation:
+                self._exclure(cert, signataire, liste)
         return cert
 
-    def signe_pour(self, cert: CertificatVerifie, zone: str) -> bool:
-        """Contrôleur de ``zone`` pour son organisation, ou certificat de secours de cette organisation."""
+    @staticmethod
+    def _exclure(cert: CertificatVerifie, signataire: str, liste: Exclusions) -> None:
+        auteur, secours = lire_cn(signataire), f"admin-{cert.organisation}"
+        if auteur.type is Type.SOUSCONTROLEUR and cert.ou != auteur.nom:
+            return                 # il ne révoque que dans son groupe : ni lui-même, ni un contrôleur
+        if cert.cn == secours and signataire != secours:
+            return                 # un contrôleur volé n'écarte pas le certificat qui sert à le révoquer
+        if cert.empreinte in liste.revoques:
+            raise ErreurFederation("certificat_revoque", "certificat révoqué par son organisation")
+        if cert.ou in liste.groupes or any(cert.cn == f"{Type.SOUSCONTROLEUR.value}-{g}" for g in liste.groupes):
+            raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
+
+    def signe_pour(self, cert: CertificatVerifie, zone: str, mandat: int) -> bool:
+        """**Seul endroit** qui dit qui signe au nom de ``zone`` sous ce mandat : son contrôleur, ou le certificat
+        de secours, pour leur organisation. ``mandat`` ne change rien en v1 ; il servira au relais d'un contrôleur
+        en panne, et d'ici là un sous-contrôleur est toujours refusé."""
         return (cert.organisation in self.zone(zone).organisations
                 and cert.cn in (f"controleur-{zone}", f"admin-{cert.organisation}"))
 

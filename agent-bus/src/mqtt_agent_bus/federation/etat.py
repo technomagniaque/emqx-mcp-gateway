@@ -5,23 +5,34 @@ et un certificat révoqué redeviendrait accepté jusqu'à la prochaine publicat
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
+from .attributions import Attribution
+from .confiance import Confiance
 from .droits import Droits
 from .enveloppe import Message
 from .erreurs import ErreurFederation
-from .revocations import Revocations
+from .membres import Type, lire_cn
+from .revocations import Revocations, appliquer, verifier_revocations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS vus_fin ON vus (fin);
 CREATE TABLE IF NOT EXISTS documents (
-    document TEXT PRIMARY KEY, version INTEGER NOT NULL, empreinte TEXT NOT NULL, brut TEXT NOT NULL);
+    document TEXT PRIMARY KEY, mandats TEXT NOT NULL, version INTEGER NOT NULL, empreinte TEXT NOT NULL,
+    brut TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mandats (titulaire TEXT PRIMARY KEY, mandat INTEGER NOT NULL);
 """
+
+
+def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
+    return {f"{zone}/{organisation}": mandat for organisation, mandat in mandats.items()}
 
 
 class Etat:
@@ -46,26 +57,67 @@ class Etat:
         if not ajoute:
             raise ErreurFederation("rejeu", "message déjà reçu")
 
-    def _accepter(self, document: str, version: int, empreinte: str, brut: str) -> None:
+    def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str) -> None:
+        """``mandats`` : titulaire -> mandat. Le dernier vu est retenu par titulaire, tous documents confondus :
+        un ancien contrôleur ne peut plus rien publier, même un document que l'on n'avait jamais vu."""
         with self._verrou:
-            connue = self._base.execute("SELECT version, empreinte FROM documents WHERE document = ?",
-                                        (document,)).fetchone()
-            if connue and version < connue[0]:
-                raise ErreurFederation("document_ancien", "document plus ancien que le dernier vu")
-            if connue and version == connue[0] and empreinte != connue[1]:
-                raise ErreurFederation("document_contradictoire", "deux documents différents portent la même version")
-            self._base.execute("INSERT OR REPLACE INTO documents (document, version, empreinte, brut) "
-                               "VALUES (?, ?, ?, ?)", (document, version, empreinte, brut))
+            connu = self._base.execute("SELECT mandats, version, empreinte FROM documents WHERE document = ?",
+                                       (document,)).fetchone()
+            if connu and empreinte == connu[2]:
+                return
+            vus = {t: self._mandat(t) for t in mandats}
+            if any(mandats[t] < vus[t] for t in mandats):
+                raise ErreurFederation("mandat_depasse", "document signé sous un mandat qui n'a plus cours")
+            # Un mandat plus grand repart avec sa propre suite de versions.
+            if connu and mandats == json.loads(connu[0]):
+                if version < connu[1]:
+                    raise ErreurFederation("document_ancien", "document plus ancien que le dernier vu")
+                if version == connu[1]:
+                    raise ErreurFederation("document_contradictoire", "deux documents différents portent la même version")
+            self._base.execute("BEGIN IMMEDIATE")
+            try:
+                self._base.executemany("INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", mandats.items())
+                self._base.execute("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) "
+                                   "VALUES (?, ?, ?, ?, ?)",
+                                   (document, json.dumps(dict(mandats)), version, empreinte, brut))
+            except BaseException:
+                self._base.execute("ROLLBACK")
+                raise
+            self._base.execute("COMMIT")
+
+    def _mandat(self, titulaire: str) -> int:
+        ligne = self._base.execute("SELECT mandat FROM mandats WHERE titulaire = ?", (titulaire,)).fetchone()
+        return ligne[0] if ligne else 0
 
     def accepter_droits(self, droits: Droits, brut: str) -> None:
-        """``version`` ne fait que croître ; deux textes pour une même version sont refusés."""
-        self._accepter(f"droits/{droits.zone}/{droits.avec}", droits.version, droits.empreinte, brut)
+        """(mandat, version) ne fait que croître ; deux textes pour un même numéro sont refusés."""
+        self._accepter(f"droits/{droits.zone}/{droits.avec}", _titulaires(droits.zone, droits.mandats),
+                       droits.version, droits.empreinte, brut)
+
+    def accepter_attribution(self, a: Attribution, brut: str) -> None:
+        self._accepter(f"attributions/{a.zone}/{a.souscontroleur}", _titulaires(a.zone, a.mandats), a.version,
+                       a.empreinte, brut)
 
     def accepter_revocations(self, liste: Revocations, brut: str) -> None:
-        self._accepter(f"revocations/{liste.organisation}/{liste.signataire}", liste.version, liste.empreinte, brut)
+        """La liste d'un contrôleur suit le mandat de sa zone ; secours et sous-contrôleurs n'en exercent aucun :
+        la leur n'est comparée qu'à elle-même."""
+        auteur = lire_cn(liste.signataire)
+        titulaire = (f"{auteur.nom}/{liste.organisation}" if auteur.type is Type.CONTROLEUR
+                     else f"revocations/{liste.organisation}/{liste.signataire}")
+        self._accepter(f"revocations/{liste.organisation}/{liste.signataire}", {titulaire: liste.mandat},
+                       liste.version, liste.empreinte, brut)
+
+    def recevoir_revocations(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
+        """Juge et garde une liste reçue, puis rend la confiance à utiliser. ``locale`` : celle du fichier, sans
+        aucune liste. La juger avec la confiance déjà réduite ferait dépendre le résultat de l'ordre d'arrivée."""
+        _, ecartees = appliquer(locale, [*self.documents("revocations"), brut], maintenant)
+        if brut in ecartees:
+            raise ecartees[brut]
+        self.accepter_revocations(verifier_revocations(brut, locale, maintenant), brut)
+        return appliquer(locale, self.documents("revocations"), maintenant)[0]
 
     def documents(self, genre: str) -> list[str]:
-        """Textes complets gardés (``droits`` ou ``revocations``), à revérifier au démarrage."""
+        """Textes complets gardés (``droits``, ``attributions`` ou ``revocations``), à revérifier au démarrage."""
         with self._verrou:
             return [ligne[0] for ligne in self._base.execute(
                 "SELECT brut FROM documents WHERE document LIKE ? ORDER BY document", (f"{genre}/%",))]

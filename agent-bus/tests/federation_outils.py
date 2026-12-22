@@ -35,9 +35,11 @@ class Autorite:
         self.pem = pem(self.cert)
 
     def emettre(self, cn, *, cle=None, ca=False, eku=ExtendedKeyUsageOID.CLIENT_AUTH, debut=DEBUT,
-                duree=timedelta(days=365), critique_inconnue=False, noms=None, groupes=(),
+                duree=timedelta(days=365), critique_inconnue=False, noms=None, groupes=None,
                 signature=True, hachage=None):
         cle = cle or ec.generate_private_key(ec.SECP256R1())
+        if groupes is None:
+            groupes = ["principal"] if cn.startswith(("agent-", "telephone-")) else []
         sujet = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, n) for n in (noms or [cn])]
                           + [x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, g) for g in groupes])
         c = (x509.CertificateBuilder().subject_name(sujet).issuer_name(self.nom)

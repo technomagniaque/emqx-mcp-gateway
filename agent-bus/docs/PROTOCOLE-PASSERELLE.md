@@ -39,7 +39,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   Tout autre CN est refusé. L'invitation fixe le type ; ni l'appareil ni son CSR ne le choisissent.
 - **Nom qualifié** : `<organisation>/<CN>`. Un CN seul ne dit pas quelle autorité l'a donné ; dès qu'un nom sert à décider, il
   est qualifié. Les deux clés d'un téléphone désignent le même membre, `<organisation>/telephone-<machine>`.
-- **Groupe d'un téléphone** : prouvé par **une seule** valeur `OU` dans ses deux certificats, `principal` ou le nom de la machine d'un
+- **Groupe d'un téléphone ou d'un agent** : prouvé par **une seule** valeur `OU` dans ses certificats, `principal` ou le nom de la machine d'un
   sous-contrôleur de son organisation. Absent, double ou mal écrit : certificat refusé (`groupe_invalide`). Dans les droits, un groupe est
   **qualifié** : `<organisation>/<groupe>`. `principal` est un nom réservé : aucun sous-contrôleur ne le porte.
 - Les noms de groupes et de sous-contrôleurs suivent la même règle que les zones : identifiant neutre à suffixe aléatoire, nom affiché
@@ -73,13 +73,25 @@ organisation, jamais par une inscription dans une autre zone. Un agent, lui, par
 invitation avec de nouvelles clés.
 
 **Listes de révocation** : `{"corps","cert_pem","sig"}`, `corps` =
-`{"v":1,"organisation","version","emis","revoques":["<SHA-256 hex>"]}` ; signature ECDSA-SHA256 (DER) de
-`agentbus-revocations-v1\n` + `corps`, par `controleur-<zone>` (zone gérée par l'organisation) ou `admin-<organisation>`.
+`{"v":1,"organisation","mandat","version","emis","revoques":["<SHA-256 hex>"],"groupes":["<sous-contrôleur>"]}` ; signature
+ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
 
-- Chaque signataire a **sa** liste. Elles s'additionnent, et s'ajoutent à `certificats_revoques` sans rien en retirer.
-- Une liste n'agit que sur les certificats de **sa** organisation.
-- La liste d'un contrôleur n'a aucun effet sur `admin-<organisation>` : un contrôleur volé ne peut pas écarter le secours.
-- Si un contrôleur est révoqué, sa liste ne vaut plus rien : la liste de secours doit reprendre ses entrées.
+| Signataire | Effet de sa liste |
+|---|---|
+| `admin-<organisation>` (secours) | tout certificat de l'organisation ; `groupes` admis |
+| `controleur-<zone>` | de même, sauf le secours : un contrôleur volé ne peut pas écarter ce qui sert à le révoquer |
+| `souscontroleur-<nom>` | seulement les téléphones et agents dont le certificat nomme **son** groupe ; ni lui-même, ni un contrôleur ; `groupes` doit être vide |
+
+- `groupes` : sous-contrôleurs révoqués. Le sous-contrôleur nommé **et tout son groupe** sont refusés aussitôt, partout, zones
+  partenaires comprises (`groupe_revoque`). Une empreinte seule ne dirait pas quel groupe couper : pour révoquer un sous-contrôleur,
+  l'outil écrit toujours les deux. `principal` y est interdit.
+- Chaque signataire a **sa** liste. Elles s'additionnent, et s'ajoutent à `certificats_revoques` sans rien en retirer. Une liste n'agit
+  que sur les certificats de **sa** organisation.
+- **Un seul résultat, quel que soit l'ordre d'arrivée** : à chaque nouvelle liste, on repart du fichier local et on applique le secours,
+  puis les contrôleurs, puis les sous-contrôleurs. La liste d'un signataire révoqué par un rang **supérieur** cesse aussitôt d'agir. Deux
+  contrôleurs qui se révoquent l'un l'autre restent révoqués tous les deux ; seul le secours tranche.
+- Révoquer un appareil invalide son **certificat** ; son identifiant redevient libre et peut être redonné, par exemple à un téléphone de
+  remplacement. Un seul certificat actif par identifiant.
 - Version croissante, conservée avec le texte au redémarrage. Avertissement si une organisation n'a rien republié depuis
   **30 jours** : une passerelle retient peut-être une nouvelle liste.
 - Un certificat expiré peut quitter la liste.
@@ -99,7 +111,7 @@ la passerelle et à ces deux zones.
   "signatures": [ {"role": "autorite", "organisation": "...", "cert_pem": "...", "sig": "<b64>"} ] }
 ```
 
-`corps` : `{"v":1,"zone":"zone-a","avec":"zone-b","version":3,"emis":"…Z","sortie":[règle…],"entree":[règle…]}`. Règle :
+`corps` : `{"v":1,"zone":"zone-a","avec":"zone-b","mandats":{"organisation-a":1},"version":3,"emis":"…Z","sortie":[règle…],"entree":[règle…]}`. Règle :
 
 ```json
 { "types": ["agent"], "auteurs": ["organisation-a/agent-serveur-a"], "groupes": [], "donnees": true, "ordres": false,
@@ -110,9 +122,9 @@ la passerelle et à ces deux zones.
 |---|---|---|
 | `types` | `agent`, `controleur`, `souscontroleur`, `telephone` ; pas de `*`, il faut les nommer | rien n'est permis |
 | `auteurs` | noms qualifiés de clients (sans `-ordres`), ou `*` ; s'ajoute à `types` | rien n'est permis |
-| `groupes` | groupes qualifiés de **tout téléphone de l'échange**, auteur ou destinataire, ou `*` ; la règle doit les nommer tous | rien pour les téléphones |
+| `groupes` | groupes qualifiés de **tout téléphone ou agent de l'échange**, auteur ou destinataire, ou `*` ; la règle doit les nommer tous | rien pour les téléphones et les agents |
 | `sujets` | `*`, un sujet exact, ou `préfixe/*` (qui ne couvre pas `préfixe` seul) | rien n'est permis |
-| `destinataires` | `*`, `claude@*`, `claude@serveur-b`… Un motif avec instance n'accepte pas une adresse sans instance | rien n'est permis |
+| `destinataires` | `*`, `claude@*`, `claude@serveur-b`… Un motif avec instance n'accepte pas une adresse sans instance. `@mon-groupe`, en droits internes seulement : les membres du groupe de l'auteur et leur sous-contrôleur (rien pour le groupe `principal`) | rien n'est permis |
 | `signataires_ordres` | noms qualifiés de **contrôleurs** ; dans un document interne, aussi de sous-contrôleurs | aucun ordre, sauf d'un téléphone à son contrôleur |
 
 - **Refus par défaut.** Une règle est jugée **en entier** : on ne combine jamais des morceaux de deux règles. Le refus annoncé est
@@ -124,26 +136,47 @@ la passerelle et à ces deux zones.
   vérifiée ; elle ne remplace jamais une signature `autorite`.
 - La passerelle applique les deux documents (`sortie` de l'origine, `entree` de la destination) et refuse si l'un manque. Le
   connecteur d'origine applique `sortie`, celui de destination `entree` : aucun ne peut accorder le droit de l'autre.
-- `version` ne fait que croître ; un même numéro avec un autre texte est refusé. Elle ne dépasse **jamais `emis` en secondes**
-  (époque Unix) : sinon un contrôleur volé publierait le plus grand numéro possible, et plus aucun document honnête ne serait
-  accepté après sa révocation. Même règle pour les listes de révocation.
+- `version` ne fait que croître ; un même numéro avec un autre texte est refusé.
+- **Mandats** : `mandats` donne, pour **exactement** les organisations de la zone, le mandat de leur contrôleur (à partir de 1 ; il augmentera
+  quand un autre contrôleur prendra le relais, § 12). Le dernier mandat vu est retenu par zone **et** organisation, tous documents
+  confondus : un document **nouveau** signé sous un mandat plus petit est refusé (`mandat_depasse`), même s'il n'avait jamais été vu. Un
+  document **déjà accepté** reste en vigueur, redémarrage compris. Un mandat plus grand repart avec sa propre suite de versions.
+- Une liste de révocation porte un seul `mandat`. Celle d'un contrôleur suit le mandat de sa zone ; celles du secours et d'un
+  sous-contrôleur, qui n'exercent aucun mandat, ne sont comparées qu'à elles-mêmes.
+- Version et mandat ne dépassent **jamais `emis` en secondes** (époque Unix) : sinon un contrôleur volé publierait le plus grand numéro
+  possible, et plus aucun document honnête ne serait accepté après sa révocation. `emis` ne dépasse pas l'heure locale de plus de 120 s.
 - Signature : ECDSA-SHA256 (DER) de `agentbus-droits-v1\n` + `corps` (UTF-8).
 
 **Droits internes** : même document, avec `avec` égal à `zone`. Tout s'écrit dans `sortie` ; `entree` doit être vide. Il règle ce que les
 téléphones et les sous-contrôleurs peuvent faire **dans** la zone. Refus par défaut ; mêmes signatures : un sous-contrôleur ne signe rien.
 
-**Groupes et héritage** : un téléphone n'a jamais plus de droits que le sous-contrôleur de son groupe.
+**Attributions** : un document par sous-contrôleur, signé **comme les droits de la zone**, jamais par lui.
+`corps` = `{"v":1,"zone","souscontroleur":"<organisation>/<nom>","mandats","version","emis","telephones":["<id>"],"agents":["<id>"]}`,
+préfixe de signature `agentbus-attributions-v1\n`, 1 Mio et 10 000 identifiants au plus.
+
+- L'identifiant **est** le nom de machine du certificat : `telephone-<id>`, `agent-<id>`. L'outil du contrôleur principal le crée, avec un
+  suffixe aléatoire. Il est unique dans la zone, tous groupes et types confondus ; un doublon est refusé (`identifiant_en_double`).
+- Document absent ou listes vides : le sous-contrôleur n'a aucun membre. Le groupe `principal` n'a pas d'attribution.
+- **À chaque message**, la passerelle et le connecteur de la zone d'origine vérifient que l'identifiant est encore confié au groupe écrit dans
+  le certificat (`identifiant_non_attribue`). Le retirer de la liste coupe donc son porteur aussitôt. Même contrôle pour un téléphone
+  destinataire. Un certificat `principal` dont l'identifiant est attribué à un sous-contrôleur est refusé aussi.
+- Passer un identifiant d'un groupe à l'autre se fait en deux temps : retiré du premier, puis ajouté au second.
+- Ce document ne sort pas de la zone et de sa passerelle : une zone partenaire ne fait pas ce contrôle.
+
+**Groupes et héritage** : un téléphone ou un agent n'a jamais plus de droits que le sous-contrôleur de son groupe.
 
 1. La demande telle quelle doit être permise par une règle.
-2. Si l'auteur est un téléphone du groupe G, le même message **écrit par `souscontroleur-G`** doit l'être aussi.
-3. Si le destinataire est un téléphone du groupe G, le même message **adressé à la machine G** (même `kind`, sans instance) doit l'être aussi.
+2. Si l'auteur est du groupe G, le même message **écrit par `souscontroleur-G`** doit l'être aussi.
+3. Si le destinataire est du groupe G, le même message **adressé à la machine G** doit l'être aussi. Seule la machine est comparée : le
+   sous-contrôleur peut faire tourner un autre programme (`kind`) que le téléphone.
 
 - Chaque point demande une règle **entière**. Un échec des points 2 ou 3 donne `heritage_refuse`.
-- Groupe `principal` : point 1 seulement. Entre un téléphone et **son** sous-contrôleur, dans leur zone : point 1 seulement.
+- Groupe `principal` : point 1 seulement. Entre un membre et **son** sous-contrôleur, dans leur zone : point 1 seulement.
 - Une zone ne juge que **ses** groupes : le groupe d'un auteur étranger n'est pas comparé à `groupes`. L'héritage de l'auteur (point 2)
   vaut par contre des deux côtés, `sortie` et `entree`.
-- Le groupe d'un auteur vient de son certificat ; celui d'un destinataire, de la table des membres de la passerelle. Le connecteur ne
-  connaît pas ce dernier : pour un envoi vers un téléphone, c'est la passerelle qui juge.
+- Le groupe d'un auteur vient de son certificat. Celui d'un destinataire vient des attributions ou, pour un téléphone, de la table des
+  membres de la passerelle.
+- *Limite* : un agent destinataire qui n'est dans aucune attribution n'est pas jugé par `groupes`, seulement par `destinataires`.
 
 **Ordres** :
 
@@ -338,6 +371,7 @@ Ajouter une zone ne demande **aucun** changement aux zones qui n'échangent pas 
 | `confiance.json` de la passerelle | toutes ses zones et organisations | 1 Mio, soit de l'ordre de 1 000 organisations | la taille du fichier, à découper alors par organisation |
 | Listes de révocation | certificats révoqués **et non expirés** | 10 000 par liste | la durée de 90 jours borne la liste |
 | Anti-rejeu | messages des 12 dernières minutes | aucune | **l'écriture sur disque à chaque message** : sans doute la première limite |
+| Attributions | téléphones et agents des sous-contrôleurs | 1 Mio et 10 000 identifiants par sous-contrôleur | rien |
 | Présence | membres (une seule lectrice, la passerelle) | aucune | rien |
 | Invitations | invitations **actives** | 810 000 identifiants | rien, avec une durée courte |
 | ACL Mosquitto | rien : motif `%u`, une ligne pour tous | aucune | rien |
@@ -352,3 +386,26 @@ zones et 10 000 appareils inscrits sur une passerelle.
 (champ `maintenant`). Chaque section donne des cas valides et des cas hostiles, avec le **code** de refus attendu. Une réécriture
 dans un autre langage doit donner le même verdict **et le même code**. `octets_signes` donne les valeurs intermédiaires, pour
 trouver où deux réalisations divergent.
+
+## 12. Relais du contrôleur principal — PRÉVU, NON CODÉ
+
+Seule la réserve de format existe : `mandats` et `mandat`, et une fonction unique (`Confiance.signe_pour`) qui dit qui signe pour une zone sous
+un mandat. **En v1, un sous-contrôleur est toujours refusé.**
+
+- **Document de succession**, signé d'avance par le contrôleur **principal seul** (ni secours, ni arbitre, ni successeur) : un successeur
+  `primaire` et, au besoin, un `secondaire`, avec leurs adresses ; délai d'absence ; pouvoirs ; durée maximale d'un acte ; passerelle
+  arbitre ; réserve d'identifiants que le successeur peut attribuer. Sans lui, aucun relais.
+- **Arbitre** : une passerelle de l'organisation reçoit les signes de vie signés du principal. Après le délai, elle signe un **acte de
+  relais** : empreinte du document de succession, successeur, nouveau mandat, début et fin, empreintes des documents en vigueur (qui restent
+  acceptés). Elle le renouvelle tant que le principal est absent. Un successeur ne se proclame jamais lui-même. Primaire absent : le
+  secondaire. Les trois absents : les droits signés restent en vigueur et rien ne peut changer.
+- **Vérification chez un partenaire** : il exige les **deux** pièces. Il accepte si le successeur est nommé dans le document, si l'acte ne
+  dépasse pas la durée prévue et si le mandat est plus grand. Les pouvoirs se lisent dans le document, **jamais dans l'acte** : l'arbitre
+  n'est cru que sur l'absence du principal.
+- **Retour** : la seule signature du principal, sous un mandat plus grand, met fin à l'intérim, sans dépendre de l'arbitre.
+- **Pouvoirs de l'intérim** (à confirmer) : ordres, attribution depuis la réserve, révocation d'appareils, et un **document de coupures** qui
+  ne sait que retirer des droits. Jamais ouvrir un droit, révoquer le principal, changer la succession ni régler une passerelle.
+- **Transfert définitif** : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
+- Zone gérée à deux : une succession par organisation, sans effet sur l'autre. Chaque relais et chaque retour : journal, avis aux zones
+  partenaires, alerte aux téléphones du groupe principal.
+- L'installateur avertit si l'arbitre partage la machine ou le courant du principal : ils tomberaient ensemble, sans relais possible.
