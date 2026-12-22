@@ -203,7 +203,7 @@ class MainActivity : AppCompatActivity() {
         refreshFederation()
         refreshAssistant()
         restaurerEtatInvitation(savedInstanceState)
-        traiterIntentInvitation(intent)
+        traiterIntentInvitation(intent, estRecreation = savedInstanceState != null)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -215,7 +215,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        traiterIntentInvitation(intent)
+        traiterIntentInvitation(intent, estRecreation = false)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -226,14 +226,19 @@ class MainActivity : AppCompatActivity() {
     private fun restaurerEtatInvitation(savedInstanceState: Bundle?) {
         if (savedInstanceState == null) return
         val cles = listOf(
-            ControleurInvitation.CLE_EMPREINTES,
+            ControleurInvitation.CLE_DERNIERE_EMPREINTE,
             ControleurInvitation.CLE_APERCU_TITRE,
             ControleurInvitation.CLE_APERCU_RESUME,
             ControleurInvitation.CLE_APERCU_AVERTISSEMENT,
         )
         controleurInvitation.restaurerEtat(cles.associateWith { savedInstanceState.getString(it) })
         controleurInvitation.apercuEnAttente()?.let { apercu ->
-            afficherApercuInvitation(apercu)
+            joinButton.isEnabled = false
+            simpleStatus.text = buildString {
+                append(apercu.titre).append('\n').append(apercu.resume)
+                apercu.avertissement?.let { append("\n\n").append(it) }
+                append("\n\n").append(ControleurInvitation.MESSAGE_ROUVRIR_APRES_ROTATION)
+            }
         }
     }
 
@@ -247,16 +252,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun traiterIntentInvitation(intent: Intent?) {
+    private fun traiterIntentInvitation(intent: Intent?, estRecreation: Boolean) {
         if (intent == null) return
         val uri = intent.data
         if (uri != null && uri.scheme?.equals(InvitationProxy.SCHEME, ignoreCase = true) == true) {
-            afficherResultatOuverture(controleurInvitation.ouvrirDepuisIntent(uri.toString(), Instant.now()))
+            afficherResultatOuverture(
+                controleurInvitation.ouvrirDepuisIntent(uri.toString(), Instant.now(), estRecreation = estRecreation)
+            )
             return
         }
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val partage = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
-            afficherResultatOuverture(controleurInvitation.ouvrirDepuisIntent(partage, Instant.now()))
+            afficherResultatOuverture(
+                controleurInvitation.ouvrirDepuisIntent(partage, Instant.now(), estRecreation = estRecreation)
+            )
         }
     }
 

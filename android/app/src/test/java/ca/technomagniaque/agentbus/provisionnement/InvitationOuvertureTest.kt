@@ -2,6 +2,7 @@ package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.federation.CheminLien
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,16 +110,12 @@ class InvitationOuvertureTest {
     }
 
     @Test
-    fun invitationIntentTraiteeUneSeuleFoisYComprisApresRotationEtSansSecretSauvegarde() {
+    fun recreationRotationDedupliqueeSansSecretSauvegardeEtRejoindreDesactive() {
         val lien = invitationValide()
         val ctrl1 = ControleurInvitation(Clock.fixed(maintenant, ZoneOffset.UTC))
 
-        val premiere = ctrl1.ouvrirDepuisIntent(lien, maintenant)
+        val premiere = ctrl1.ouvrirDepuisIntent(lien, maintenant, estRecreation = false)
         assertTrue("première ouverture doit afficher le résumé : $premiere", premiere is ResultatOuvertureInvitation.ApercuPret)
-
-        // Deuxième livraison dans la même instance : ignorée.
-        val doublon = ctrl1.ouvrirDepuisIntent(lien, maintenant)
-        assertTrue("A15 : une invitation ne doit être traitée qu'une seule fois : $doublon", doublon is ResultatOuvertureInvitation.DejaTraitee)
 
         // Sauvegarde d'état lors d'une rotation : aucun secret ni lien brut ni code.
         val sauvegarde = ctrl1.etatASauvegarder()
@@ -126,29 +123,55 @@ class InvitationOuvertureTest {
         assertFalse("A15 : le code ne doit pas être sauvegardé", contenuSauvegarde.contains("ABCD"))
         assertFalse("A15 : le lien brut ne doit pas être sauvegardé", contenuSauvegarde.contains("agentbus://"))
 
-        // Recréation de l'activité après rotation avec le même intent.
+        // Recréation de l'activité après rotation avec le même intent : dédupliquée.
         val ctrl2 = ControleurInvitation(Clock.fixed(maintenant, ZoneOffset.UTC))
         ctrl2.restaurerEtat(sauvegarde)
-        val apresRotation = ctrl2.ouvrirDepuisIntent(lien, maintenant)
+        val apresRotation = ctrl2.ouvrirDepuisIntent(lien, maintenant, estRecreation = true)
         assertTrue("A15 : après rotation, le même intent ne doit pas être retraité : $apresRotation", apresRotation is ResultatOuvertureInvitation.DejaTraitee)
-        assertTrue("le résumé non secret reste affiché après rotation", ctrl2.aInvitationEnAttente())
-        assertTrue(ctrl2.confirmerRejoindre() is ResultatRejoindreInvitation.IndisponibleLot4b)
+        // A18 : après rotation, l'invitation secrète n'est plus en mémoire -> Rejoindre désactivé
+        assertFalse("A18 : après rotation, aucune invitation ne reste en mémoire", ctrl2.aInvitationEnAttente())
+        val joinApresRotation = ctrl2.confirmerRejoindre()
+        assertTrue("A18 : Rejoindre après rotation doit demander de rouvrir le lien : $joinApresRotation", joinApresRotation is ResultatRejoindreInvitation.AucuneInvitation)
+        assertTrue((joinApresRotation as ResultatRejoindreInvitation.AucuneInvitation).message.contains("rouvrir", ignoreCase = true))
 
-        // Un autre lien différent est bien traité une fois.
-        val autreLien = InvitationProxy.creer(
-            serviceInscriptionUrl = "https://join.apart.example:8443",
-            proxyHost = "gw.apart.example",
+        // Un nouvel appui explicite sur le même lien (estRecreation = false) le traite à nouveau.
+        val reouverture = ctrl2.ouvrirDepuisIntent(lien, maintenant, estRecreation = false)
+        assertTrue("un nouvel appui sur un lien doit le traiter : $reouverture", reouverture is ResultatOuvertureInvitation.ApercuPret)
+        assertTrue(ctrl2.aInvitationEnAttente())
+    }
+
+    @Test
+    fun reouvertureLienApresAutreLienAfficheToujoursLeNouveauLienEtRotationDesactiveRejoindre() {
+        val lienA = invitationValide()
+        val lienB = InvitationProxy.creer(
+            serviceInscriptionUrl = "https://join.zone-b.example:8443",
+            proxyHost = "gw.zone-b.example",
             proxyPort = 8883,
             cheminLien = CheminLien.WAN_SANS_VPN,
-            caSha256 = "a".repeat(64),
+            caSha256 = "b".repeat(64),
             codeCourt = "WXYZ-2345-6789-ABCD",
             expire = maintenant.plus(Duration.ofHours(2)),
-            zoneId = "apart-lab",
-            nomZone = "Apart-Lab",
-            organisationId = "org-etienne",
-            nomOrganisation = "Étienne",
+            zoneId = "zone-b",
+            nomZone = "Zone B",
+            organisationId = "org-b",
+            nomOrganisation = "Org B",
         ).versLienProfond()
-        val nouvelle = ctrl2.ouvrirDepuisIntent(autreLien, maintenant)
-        assertTrue("un nouveau lien distinct doit être traité : $nouvelle", nouvelle is ResultatOuvertureInvitation.ApercuPret)
+
+        val ctrl1 = ControleurInvitation(Clock.fixed(maintenant, ZoneOffset.UTC))
+        assertTrue(ctrl1.ouvrirDepuisIntent(lienA, maintenant) is ResultatOuvertureInvitation.ApercuPret)
+        assertTrue(ctrl1.ouvrirDepuisIntent(lienB, maintenant) is ResultatOuvertureInvitation.ApercuPret)
+
+        // A18 : rouvrir A après B doit afficher A (jamais garder B en silence)
+        val reouvertureA = ctrl1.ouvrirDepuisIntent(lienA, maintenant)
+        assertTrue("A18 : rouvrir le lien A après B doit afficher A, reçu : $reouvertureA", reouvertureA is ResultatOuvertureInvitation.ApercuPret)
+        assertEquals("apart-lab", (reouvertureA as ResultatOuvertureInvitation.ApercuPret).invitation.zoneId)
+
+        // A18 : après rotation, le lien secret n'est plus en mémoire -> Rejoindre désactivé, demande de rouvrir le lien
+        val sauvegarde = ctrl1.etatASauvegarder()
+        val ctrl2 = ControleurInvitation(Clock.fixed(maintenant, ZoneOffset.UTC))
+        ctrl2.restaurerEtat(sauvegarde)
+        assertFalse("A18 : après rotation, aucune invitation ne reste en mémoire pour Rejoindre", ctrl2.aInvitationEnAttente())
+        val joinApresRotation = ctrl2.confirmerRejoindre()
+        assertTrue("A18 : confirmerRejoindre après rotation doit demander de rouvrir le lien : $joinApresRotation", joinApresRotation is ResultatRejoindreInvitation.AucuneInvitation)
     }
 }

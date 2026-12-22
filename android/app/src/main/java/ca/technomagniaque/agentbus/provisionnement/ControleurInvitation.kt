@@ -21,32 +21,45 @@ sealed class ResultatRejoindreInvitation {
 }
 
 /**
- * Contrôleur d'ouverture d'invitation (lot 4a — A1 & A15).
+ * Contrôleur d'ouverture d'invitation (lots 4a / 4c — A1, A15, A18).
  *
  * - Ouvrir un lien `agentbus://` (ou un partage texte) ne fait **qu'afficher un résumé** :
- *   aucune écriture (broker, empreinte d'AC, zone) et aucune reconnexion ne peuvent se produire
- *   avant l'appui explicite sur « Rejoindre » **et** la réussite de l'inscription réelle (lot 4b).
- * - Une invitation reçue par `Intent` est traitée **une seule fois** (rotation incluse) grâce
- *   à une empreinte SHA-256 non secrète conservée dans l'état d'instance (jamais le lien ni le code).
+ *   aucune écriture ni aucune reconnexion ne peuvent se produire avant l'appui explicite sur
+ *   « Rejoindre » **et** la réussite de l'inscription réelle (lot 4b).
+ * - Seule la **recréation** de l'activité (`estRecreation = true`, ex. rotation) déduplique
+ *   l'`Intent` déjà affiché grâce à son empreinte SHA-256 non secrète. Un nouvel appui sur un
+ *   lien (`estRecreation = false`) affiche toujours ce lien ou son refus.
+ * - Après rotation, l'invitation secrète n'est plus en mémoire : « Rejoindre » reste désactivé
+ *   et demande de rouvrir le lien.
  */
 class ControleurInvitation(
     private val clock: Clock = Clock.systemUTC(),
 ) {
     private var invitationEnAttente: InvitationProxy? = null
     private var apercuCourant: ApercuInvitationHumain? = null
-    private val empreintesTraitees = ArrayDeque<String>()
+    private var derniereEmpreinteIntent: String? = null
 
-    fun aInvitationEnAttente(): Boolean = apercuCourant != null
+    fun aInvitationEnAttente(): Boolean = invitationEnAttente != null
 
     fun apercuEnAttente(): ApercuInvitationHumain? = apercuCourant
 
-    /** Traite un `Intent` entrant une seule fois (déduplication par SHA-256, y compris après rotation). */
-    fun ouvrirDepuisIntent(entree: String, now: Instant = clock.instant()): ResultatOuvertureInvitation {
+    /**
+     * Traite un `Intent` entrant.
+     *
+     * Si [estRecreation] est `true` (ex. rotation de l'écran) et que l'empreinte SHA-256 correspond
+     * à celle du dernier `Intent` traité, retourne [ResultatOuvertureInvitation.DejaTraitee].
+     * Un nouvel appui explicite sur un lien (`estRecreation = false`) est toujours traité.
+     */
+    fun ouvrirDepuisIntent(
+        entree: String,
+        now: Instant = clock.instant(),
+        estRecreation: Boolean = false,
+    ): ResultatOuvertureInvitation {
         val empreinte = sha256Hex(entree.trim())
-        if (empreinte in empreintesTraitees) {
+        if (estRecreation && empreinte == derniereEmpreinteIntent) {
             return ResultatOuvertureInvitation.DejaTraitee
         }
-        enregistrerEmpreinte(empreinte)
+        derniereEmpreinteIntent = empreinte
         return ouvrirLien(entree, now)
     }
 
@@ -70,19 +83,20 @@ class ControleurInvitation(
     }
 
     fun confirmerRejoindre(): ResultatRejoindreInvitation {
-        if (apercuCourant == null) {
-            return ResultatRejoindreInvitation.AucuneInvitation(
+        if (invitationEnAttente == null) {
+            val message = if (apercuCourant != null) {
+                MESSAGE_ROUVRIR_APRES_ROTATION
+            } else {
                 "Ouvrez ou collez d'abord un lien d'invitation valide."
-            )
+            }
+            return ResultatRejoindreInvitation.AucuneInvitation(message)
         }
         return ResultatRejoindreInvitation.IndisponibleLot4b(MESSAGE_INSCRIPTION_INDISPONIBLE)
     }
 
     /** État non secret à sauvegarder lors d'une rotation d'écran (ne contient jamais le lien ni le code). */
     fun etatASauvegarder(): Map<String, String> = buildMap {
-        if (empreintesTraitees.isNotEmpty()) {
-            put(CLE_EMPREINTES, empreintesTraitees.joinToString(","))
-        }
+        derniereEmpreinteIntent?.let { put(CLE_DERNIERE_EMPREINTE, it) }
         apercuCourant?.let { apercu ->
             put(CLE_APERCU_TITRE, apercu.titre)
             put(CLE_APERCU_RESUME, apercu.resume)
@@ -91,14 +105,7 @@ class ControleurInvitation(
     }
 
     fun restaurerEtat(etat: Map<String, String?>) {
-        empreintesTraitees.clear()
-        etat[CLE_EMPREINTES]
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            ?.takeLast(MAX_EMPREINTES)
-            ?.forEach { empreintesTraitees.addLast(it) }
-
+        derniereEmpreinteIntent = etat[CLE_DERNIERE_EMPREINTE]?.trim()?.takeIf { it.isNotEmpty() }
         val titre = etat[CLE_APERCU_TITRE]
         val resume = etat[CLE_APERCU_RESUME]
         apercuCourant = if (!titre.isNullOrEmpty() && !resume.isNullOrEmpty()) {
@@ -106,23 +113,19 @@ class ControleurInvitation(
         } else {
             null
         }
-        // Le code et l'invitation brute ne sont jamais restaurés depuis savedInstanceState.
+        // Le code et l'invitation brute ne sont jamais conservés après rotation.
         invitationEnAttente = null
     }
 
-    private fun enregistrerEmpreinte(empreinte: String) {
-        if (empreintesTraitees.size >= MAX_EMPREINTES) {
-            empreintesTraitees.removeFirst()
-        }
-        empreintesTraitees.addLast(empreinte)
-    }
-
     companion object {
-        const val MAX_EMPREINTES = 32
-        const val CLE_EMPREINTES = "agentbus.invitations_traitees_sha256"
+        const val CLE_DERNIERE_EMPREINTE = "agentbus.derniere_invitation_sha256"
         const val CLE_APERCU_TITRE = "agentbus.apercu_titre"
         const val CLE_APERCU_RESUME = "agentbus.apercu_resume"
         const val CLE_APERCU_AVERTISSEMENT = "agentbus.apercu_avertissement"
+
+        const val MESSAGE_ROUVRIR_APRES_ROTATION =
+            "L'écran a été recréé : le lien secret n'est plus en mémoire. " +
+                "Veuillez rouvrir le lien ou scanner à nouveau le QR code pour activer « Rejoindre »."
 
         const val MESSAGE_INSCRIPTION_INDISPONIBLE =
             "L'inscription réelle n'est pas encore disponible dans cette version (lot 4b). " +
