@@ -335,7 +335,7 @@ class MainActivity : AppCompatActivity() {
         }
         agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
         inbox.text = if (s.inbox.isEmpty()) "(vide)" else s.inbox.joinToString("\n\n") { m ->
-            val sig = if (m.signed) " [signé]" else ""
+            val sig = m.etiquetteSignature()
             val zone = m.resumeZone()?.let { " $it" } ?: ""
             "${m.receivedAt}  de ${m.from}$sig$zone\n${m.text}"
         }

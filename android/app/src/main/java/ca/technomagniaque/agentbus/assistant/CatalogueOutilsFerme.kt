@@ -130,7 +130,7 @@ class CatalogueOutilsFerme(
         if (msgs.isEmpty()) return ResultatOutil.SuccesLecture("Boîte de réception vide.")
         val texte = msgs.joinToString("\n") { m ->
             val zone = m.resumeZone()?.let { " $it" } ?: ""
-            val sig = if (m.signed) " [signé]" else ""
+            val sig = m.etiquetteSignature()
             "${m.receivedAt} de ${m.from}$sig$zone : ${m.text}"
         }
         return ResultatOutil.SuccesLecture(texte)

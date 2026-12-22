@@ -58,7 +58,9 @@ class AddressingTest {
         val m = BusProtocol.parseIncoming(me, "agents/msg/pixel11pro/agent/*/agent-agy-cli", raw.toByteArray())!!
         assertEquals("salut", m.text)
         assertEquals("agent-agy-cli", m.senderAccount)
-        assertTrue(m.signed)
+        assertTrue(m.signaturePresente)
+        assertFalse(m.signatureVerifiee)
+        assertEquals(" [signature non vérifiée]", m.etiquetteSignature())
         val propre = """{"id":"q2","from":"agent@pixel11pro/a1b2c3","text":"écho"}"""
         assertEquals(null, BusProtocol.parseIncoming(me, "agents/msg/*/*/*/anonymous", propre.toByteArray()))
     }

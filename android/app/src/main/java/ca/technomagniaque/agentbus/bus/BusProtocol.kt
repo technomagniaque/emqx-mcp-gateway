@@ -16,11 +16,19 @@ data class BusMessage(
     val data: Any?,
     val sentAt: String?,
     val senderAccount: String,
-    val signed: Boolean,
+    val signaturePresente: Boolean = false,
+    val signatureVerifiee: Boolean = false,
     val receivedAt: String,
     val traceZone: TraceZone? = null,
     val provenanceNonVerifiee: String? = null,
 ) {
+    /** Libellé d'état de signature : jamais « [signé] » sans vérification cryptographique (lot 4d). */
+    fun etiquetteSignature(): String = when {
+        signatureVerifiee -> " [signature vérifiée]"
+        signaturePresente -> " [signature non vérifiée]"
+        else -> ""
+    }
+
     /** Libellé de zone pour l'affichage (`null` uniquement si aucune trace fédérée n'était présente). */
     fun resumeZone(): String? = when {
         provenanceNonVerifiee != null -> "[provenance non vérifiée : $provenanceNonVerifiee]"
@@ -115,7 +123,8 @@ object BusProtocol {
             data = msgData,
             sentAt = data["sent_at"] as? String,
             senderAccount = Addressing.senderAccountFromTopic(topic),
-            signed = data["signature"] is Map<*, *>,
+            signaturePresente = data["signature"] is Map<*, *>,
+            signatureVerifiee = false,
             receivedAt = OrderSignature.isoUtc(now),
             traceZone = (provenance as? ProvenanceZone.Trace)?.trace,
             provenanceNonVerifiee = (provenance as? ProvenanceZone.NonVerifiee)?.raison,

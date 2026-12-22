@@ -1,7 +1,9 @@
 package ca.technomagniaque.agentbus.assistant
 
+import ca.technomagniaque.agentbus.bus.Address
 import ca.technomagniaque.agentbus.bus.AgentPresence
 import ca.technomagniaque.agentbus.bus.BusMessage
+import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.federation.AncreOrganisation
 import ca.technomagniaque.agentbus.federation.CheminLien
 import ca.technomagniaque.agentbus.federation.ConfigurationFederation
@@ -39,7 +41,7 @@ class AssistantToolsTest {
                 data = null,
                 sentAt = "2026-12-22T21:00:00+00:00",
                 senderAccount = "agent-ffjd-coord",
-                signed = true,
+                signaturePresente = true,
                 receivedAt = "2026-12-22T21:00:01+00:00",
                 traceZone = TraceZone(
                     zoneOrigine = "ffjd",
@@ -268,5 +270,18 @@ class AssistantToolsTest {
 
         val ecriture = adaptateur.lireSupervision("host.delete")
         assertEquals("REFUSE", ecriture.statut)
+    }
+
+    @Test
+    fun lireMessagesNafficheJamaisSigneSansVerificationCryptographique() {
+        val me = Address("agent", "tel-test", "inst1")
+        val raw = """{"id":"m-sig","from":"inconnu@hote/1","to":"$me","text":"faux message","thread":"t","reply_to":null,"data":null,"sent_at":"2026-12-22T21:00:00+00:00","signature":{"v":1}}"""
+        val msg = BusProtocol.parseIncoming(me, "agents/msg/tel-test/agent/inst1/autre", raw.toByteArray(Charsets.UTF_8))
+        assertNotNull(msg)
+        val pont = FauxPontBus().apply { messagesSimules = listOf(msg!!) }
+        val catalogue = CatalogueOutilsFerme(pont, ::federationTest)
+        val res = catalogue.executer(CatalogueOutilsFerme.OUTIL_LIRE_MESSAGES, mapOf("limite" to "5")) as ResultatOutil.SuccesLecture
+        assertFalse("A19 : ne doit pas afficher [signé] sans vérification : ${res.contenu}", res.contenu.contains("[signé]"))
+        assertTrue("A19 : doit signaler la signature non vérifiée : ${res.contenu}", res.contenu.contains("[signature non vérifiée]"))
     }
 }
