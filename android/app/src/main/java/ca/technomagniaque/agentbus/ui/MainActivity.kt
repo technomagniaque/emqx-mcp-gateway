@@ -43,10 +43,13 @@ import ca.technomagniaque.agentbus.mqtt.BusState
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
 import ca.technomagniaque.agentbus.mqtt.NetworkEndpoints
 import ca.technomagniaque.agentbus.provisionnement.AssistantConfigurationSimple
+import ca.technomagniaque.agentbus.provisionnement.ControleurInvitation
 import ca.technomagniaque.agentbus.provisionnement.InvitationProxy
 import ca.technomagniaque.agentbus.provisionnement.ProvisionnementManager
 import ca.technomagniaque.agentbus.provisionnement.ProvisionnementStore
 import ca.technomagniaque.agentbus.provisionnement.QrInscription
+import ca.technomagniaque.agentbus.provisionnement.ResultatOuvertureInvitation
+import ca.technomagniaque.agentbus.provisionnement.ResultatRejoindreInvitation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,8 +79,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aiStatus: TextView
     private lateinit var simpleStatus: TextView
     private lateinit var simpleInviteInput: EditText
+    private lateinit var joinButton: Button
     private lateinit var advancedContainer: LinearLayout
     private lateinit var toggleAdvancedButton: Button
+    private val controleurInvitation = ControleurInvitation()
     private val premierPlan = GestionnairePremierPlan()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,11 +111,16 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         val verifierInvitation = Button(this).apply {
-            text = "Rejoindre une zone (1 clic, sans adb)"
+            text = "Afficher le résumé de l'invitation"
             setOnClickListener { onAnalyserInvitationSimple() }
         }
+        joinButton = Button(this).apply {
+            text = "Rejoindre"
+            isEnabled = false
+            setOnClickListener { onConfirmerRejoindre() }
+        }
         root.addView(label("Démarrage rapide (Google Play, sans adb)"))
-        root.addView(simpleStatus); root.addView(simpleInviteInput); root.addView(verifierInvitation)
+        root.addView(simpleStatus); root.addView(simpleInviteInput); root.addView(verifierInvitation); root.addView(joinButton)
         root.addView(label("Agents en ligne")); root.addView(agents)
         root.addView(label("Envoyer un message")); root.addView(to); root.addView(text); root.addView(send)
         orderTo = EditText(this).apply {
@@ -228,28 +238,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun analyserEtAfficherInvitation(entree: String) {
-        try {
-            val inv = InvitationProxy.analyserEntreeUtilisateur(entree)
-            if (inv.estExpiree(Instant.now())) {
-                simpleStatus.text = "Ce lien d'invitation a expiré (${inv.expire}). Demandez un nouveau QR code à l'administrateur."
-                return toast("invitation expirée")
+        when (val res = controleurInvitation.ouvrirLien(entree, Instant.now())) {
+            is ResultatOuvertureInvitation.ApercuPret -> {
+                joinButton.isEnabled = true
+                simpleStatus.text = buildString {
+                    append(res.apercu.titre).append('\n').append(res.apercu.resume)
+                    res.apercu.avertissement?.let { append("\n\n").append(it) }
+                    append("\n\nAucune modification enregistrée (broker, empreinte d'AC, zone) et aucune reconnexion lancée. ")
+                    append("Appuyez sur « Rejoindre » lorsque vous souhaitez continuer.")
+                }
+                toast("Résumé affiché — aucune modification enregistrée")
             }
-            val apercu = AssistantConfigurationSimple.preparerApercuHumain(inv)
-            ProvisionnementStore(this).enregistrerMetadonneesQr(inv.versQrInscription())
-            val ep = NetworkEndpoints(this).saveEndpoint(inv.proxyHost, inv.proxyPort)
-            brokerHost.setText(ep.host)
-            brokerPort.setText(ep.port.toString())
-            simpleStatus.text = buildString {
-                append(apercu.titre).append('\n').append(apercu.resume)
-                apercu.avertissement?.let { append("\n\n").append(it) }
-                append("\n\nPoint d'accès mTLS pré-configuré (${ep.label}) ; échange réseau d'inscription activé dès l'étape C.")
+            is ResultatOuvertureInvitation.Expiree -> {
+                joinButton.isEnabled = false
+                simpleStatus.text = res.message
+                toast("invitation expirée")
             }
-            refreshProvisionnement()
-            BusService.reselect()
-            toast("Invitation prête pour « ${inv.nomZone} » (code masqué et non conservé)")
-        } catch (e: Exception) {
-            simpleStatus.text = "Invitation refusée : ${e.message}"
-            toast("invitation invalide : ${e.message}")
+            is ResultatOuvertureInvitation.Refusee -> {
+                joinButton.isEnabled = false
+                simpleStatus.text = "Invitation refusée : ${res.raison}"
+                toast("invitation invalide : ${res.raison}")
+            }
+        }
+    }
+
+    private fun onConfirmerRejoindre() {
+        when (val res = controleurInvitation.confirmerRejoindre()) {
+            is ResultatRejoindreInvitation.IndisponibleLot4b -> {
+                simpleStatus.text = res.message
+                toast("Inscription pas encore disponible (lot 4b) — aucune modification")
+            }
+            is ResultatRejoindreInvitation.AucuneInvitation -> {
+                joinButton.isEnabled = false
+                simpleStatus.text = res.message
+                toast(res.message)
+            }
         }
     }
 
