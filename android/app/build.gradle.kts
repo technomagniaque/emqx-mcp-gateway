@@ -1,4 +1,4 @@
-import ca.technomagniaque.agentbus.build.ControleProduitNeutre
+import ca.technomagniaque.agentbus.verification.ControleProduitNeutre
 
 plugins {
     id("com.android.application")

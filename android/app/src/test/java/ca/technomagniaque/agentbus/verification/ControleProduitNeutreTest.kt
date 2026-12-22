@@ -1,6 +1,5 @@
 package ca.technomagniaque.agentbus.verification
 
-import ca.technomagniaque.agentbus.build.ControleProduitNeutre
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
