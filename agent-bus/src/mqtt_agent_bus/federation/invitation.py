@@ -1,0 +1,120 @@
+"""Code d'invitation, lien et preuves mutuelles (§ 7). Le secret ne circule jamais."""
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import re
+import secrets
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import lecture as l
+from .erreurs import ErreurFederation
+
+ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
+ITERATIONS = 600_000
+PREFIXE_LIEN = "agentbus://join?d="
+MAX_LIEN = 2048
+_CODE_RE = re.compile(f"[{ALPHABET}]{{16}}")
+_HOTE_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[[0-9a-f:.]+\]")
+_BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def nouveau_code() -> str:
+    return "".join(secrets.choice(ALPHABET) for _ in range(16))
+
+
+def normaliser_code(saisie: Any) -> str:
+    """Tolère minuscules, espaces et tirets d'une saisie à la main ; rien d'autre."""
+    code = re.sub(r"[ -]", "", saisie).upper() if isinstance(saisie, str) and len(saisie) <= 64 else ""
+    if not _CODE_RE.fullmatch(code):
+        raise ErreurFederation("requete_invalide", "code d'invitation invalide (16 caractères attendus)")
+    return code
+
+
+def afficher_code(code: str) -> str:
+    return "-".join(code[i:i + 4] for i in range(0, 16, 4))
+
+
+def deriver_cle(code: str) -> tuple[str, bytes]:
+    """(identifiant public, K). Le serveur ne garde que K."""
+    identifiant, secret = code[:4], code[4:]
+    return identifiant, hashlib.pbkdf2_hmac("sha256", secret.encode(), f"agentbus-invitation-v1:{identifiant}".encode(),
+                                            ITERATIONS, 32)
+
+
+def _preuve(cle: bytes, prefixe: bytes, corps: str) -> bytes:
+    return hmac.new(cle, prefixe + corps.encode("utf-8"), hashlib.sha256).digest()
+
+
+def preuve_serveur(cle: bytes, corps: str) -> bytes:
+    return _preuve(cle, b"agentbus-serveur-v1\n", corps)
+
+
+def preuve_appareil(cle: bytes, corps: str) -> bytes:
+    return _preuve(cle, b"agentbus-appareil-v1\n", corps)
+
+
+def preuve_valide(attendue: bytes, recue: bytes) -> bool:
+    return hmac.compare_digest(attendue, recue)
+
+
+@dataclass(frozen=True)
+class Lien:
+    serveur: str
+    code: str
+    empreinte_ac: str | None
+
+
+def valider_serveur(valeur: Any, nom: str = "s") -> str:
+    """``https://hôte[:port]`` seulement : ni chemin, ni identifiants, ni paramètre."""
+    refus = ErreurFederation("requete_invalide", f"{nom} : adresse https://hôte:port attendue")
+    if not isinstance(valeur, str) or len(valeur) > 300 or not valeur.startswith("https://"):
+        raise refus
+    try:
+        u = urlsplit(valeur)
+        port = u.port
+    except ValueError as exc:
+        raise refus from exc
+    hote, _, suffixe = (u.netloc.rpartition(":") if port is not None else (u.netloc, "", ""))
+    if valeur != f"https://{u.netloc}" or not _HOTE_RE.fullmatch(hote) or port == 0 or (port and suffixe != str(port)):
+        raise refus
+    return valeur
+
+
+def _code_exact(valeur: Any, nom: str) -> str:
+    if not isinstance(valeur, str) or not _CODE_RE.fullmatch(valeur):
+        raise ErreurFederation("requete_invalide", f"{nom} : code invalide")
+    return valeur
+
+
+def creer_lien(serveur: str, code: str, empreinte_ac: str | None = None) -> str:
+    objet = {"v": 2, "s": valider_serveur(serveur), "c": _code_exact(code, "c")}
+    if empreinte_ac:
+        objet["a"] = l.empreinte_sha256(empreinte_ac, "a")
+    return PREFIXE_LIEN + base64.urlsafe_b64encode(l.ecrire_json(objet).encode()).decode().rstrip("=")
+
+
+def _version_2(valeur: Any, nom: str) -> int:
+    if isinstance(valeur, bool) or valeur != 2 or not isinstance(valeur, int):
+        raise ErreurFederation("version_inconnue", f"{nom} : version 2 attendue")
+    return valeur
+
+
+def lire_lien(lien: str) -> Lien:
+    if not isinstance(lien, str) or len(lien) > MAX_LIEN or not lien.startswith(PREFIXE_LIEN):
+        raise ErreurFederation("requete_invalide", "ce n'est pas un lien d'invitation")
+    charge = lien[len(PREFIXE_LIEN):]
+    try:
+        if not _BASE64URL_RE.fullmatch(charge):
+            raise ValueError
+        octets = base64.urlsafe_b64decode(charge + "=" * (-len(charge) % 4))
+    except (ValueError, binascii.Error) as exc:
+        raise ErreurFederation("requete_invalide", "lien d'invitation abîmé") from exc
+    objet = l.lire_objet(octets, MAX_LIEN)
+    c = l.lire_champs({"a": None, **objet}, {"v": _version_2, "s": valider_serveur, "c": _code_exact,
+                                              "a": l.facultatif(l.empreinte_sha256)}, "lien")
+    return Lien(c["s"], c["c"], c["a"])

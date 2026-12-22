@@ -1,0 +1,139 @@
+"""Vecteurs partagés avec l'application Android : chaque cas valide passe, chaque cas hostile est refusé
+**pour la raison annoncée**."""
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+
+import pytest
+
+from mqtt_agent_bus.federation import droits as d
+from mqtt_agent_bus.federation import enveloppe as e
+from mqtt_agent_bus.federation import invitation as i
+from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation.confiance import Confiance
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
+from mqtt_agent_bus.federation.etat import Etat
+from mqtt_agent_bus.federation.revocations import verifier_revocations
+
+V = json.loads((Path(__file__).parent / "vecteurs" / "federation-v1.json").read_text(encoding="utf-8"))
+MAINTENANT = l.date_utc(V["maintenant"], "maintenant")
+
+
+def cas(section):
+    return pytest.mark.parametrize("c", section, ids=[c["nom"] for c in section])
+
+
+def juger(attendu, action):
+    """Renvoie le résultat d'un cas valide, ou contrôle le code du refus."""
+    if attendu["valide"]:
+        return action()
+    with pytest.raises(ErreurFederation) as refus:
+        action()
+    assert refus.value.code == attendu["code"], refus.value
+    return None
+
+
+def confiance(nom="complete"):
+    return Confiance.lire(V["confiances"][nom])
+
+
+@cas(V["lecture_json"])
+def test_lecture_json(c):
+    juger(c["attendu"], lambda: l.lire_objet(c["texte"], 4096))
+
+
+@cas(V["confiances_refusees"])
+def test_confiance_refusee(c):
+    juger(c["attendu"], lambda: Confiance.lire(c["texte"]))
+
+
+@cas(V["droits"])
+def test_document_de_droits(c):
+    juger(c["attendu"], lambda: d.verifier_droits(c["document"], confiance(), MAINTENANT))
+
+
+@cas(V["revocations"])
+def test_liste_de_revocation(c):
+    liste = juger(c["attendu"], lambda: verifier_revocations(c["document"], confiance(), MAINTENANT))
+    if liste:
+        assert liste.silencieuse(MAINTENANT) is c["silencieuse"]
+
+
+def _verifier(c, conf):
+    a = {"maintenant": l.date_utc(c["maintenant"], "maintenant")}
+    if c["passage"] == "depot":
+        return e.verifier_depot(c["enveloppe"], conf, zone=c["zone"], appareil=c["appareil"], **a)
+    a |= {"moi": c["moi"], "deposant": c["deposant"]}
+    if c["passage"] == "remise":
+        return e.verifier_remise(c["enveloppe"], conf, zone=c["zone"], **a)
+    return e.verifier(c["enveloppe"], conf, **a)
+
+
+@cas(V["enveloppes"])
+def test_enveloppe(c):
+    conf = confiance(c["confiance"])
+    if c["revocations"]:
+        document = next(r["document"] for r in V["revocations"] if r["nom"] == c["revocations"])
+        liste = verifier_revocations(document, conf, MAINTENANT)
+        conf = conf.avec_revocations(liste.organisation, liste.signataire, liste.revoques)
+    etat = Etat(":memory:")
+    for cle in c["deja_vus"]:
+        etat._base.execute("INSERT INTO vus VALUES (?, ?)", (cle, 2**40))
+
+    def tout():
+        verifiee = _verifier(c, conf)
+        etat.marquer(e.Passage(c["passage"]), verifiee.message, MAINTENANT)
+        return verifiee
+    verifiee = juger(c["attendu"], tout)
+    if verifiee:
+        assert (verifiee.auteur is not None) is c["attendu"].get("origine_verifiee", True)
+        assert verifiee.message.texte.startswith("Bonjour, « ça » marche ? 🙂\n")
+
+
+@cas(V["autorisations"])
+def test_autorisation(c):
+    conf = confiance()
+    zone = json.loads(json.loads(c["enveloppe"])["corps"])["zone_origine"]
+    env = e.verifier_depot(c["enveloppe"], conf, zone=zone, maintenant=MAINTENANT)
+
+    def document(nom):
+        return None if nom == "absent" else d.verifier_droits(V["documents_droits"][nom], conf, MAINTENANT)
+
+    def tout():
+        if c["sortie"]:
+            d.autoriser_sortie(document(c["sortie"]), env)
+        if c["entree"]:
+            d.autoriser_entree(document(c["entree"]), env)
+        return True
+    juger(c["attendu"], tout)
+
+
+def test_octets_signes():
+    o = V["octets_signes"]
+    sig = base64.b64decode(o["signature_origine"])
+    assert e.octets_message(o["corps"]) == base64.b64decode(o["octets_message_b64"])
+    assert e.octets_saut(o["corps"], sig, o["saut"]) == base64.b64decode(o["octets_saut_b64"])
+
+
+def test_preuves_d_invitation():
+    n = V["invitation"]
+    identifiant, cle = i.deriver_cle(n["code"])
+    assert (identifiant, cle.hex()) == (n["identifiant"], n["cle_hex"])
+    assert i.preuve_serveur(cle, n["corps"]) == base64.b64decode(n["preuve_serveur"])
+    assert i.preuve_appareil(cle, n["corps"]) == base64.b64decode(n["preuve_appareil"])
+    assert n["preuve_serveur"] != n["preuve_appareil"]
+
+
+@cas(V["invitation"]["saisies"])
+def test_saisie_du_code(c):
+    code = juger(c["attendu"], lambda: i.normaliser_code(c["saisie"]))
+    assert code == c["attendu"].get("code") if c["attendu"]["valide"] else code is None
+
+
+@cas(V["invitation"]["liens"])
+def test_lien_d_invitation(c):
+    lien = juger(c["attendu"], lambda: i.lire_lien(c["lien"]))
+    if lien:
+        assert lien.code == V["invitation"]["code"]

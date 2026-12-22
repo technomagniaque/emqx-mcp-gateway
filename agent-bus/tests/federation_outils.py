@@ -1,0 +1,59 @@
+"""Outils d'essai : autorités et certificats jetables, à dates fixes."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from mqtt_agent_bus.federation.certificats import Signataire
+
+MAINTENANT = datetime(2026, 12, 22, 15, 0, 0, tzinfo=timezone.utc)
+DEBUT = MAINTENANT - timedelta(days=21)
+
+
+def pem(cert) -> str:
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def pem_cle(cle) -> str:
+    return cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()
+
+
+class Autorite:
+    def __init__(self, nom: str, courbe=None, *, cle=None):
+        self.cle = cle or ec.generate_private_key(courbe or ec.SECP384R1())
+        self.nom = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, nom)])
+        self.cert = (x509.CertificateBuilder().subject_name(self.nom).issuer_name(self.nom)
+                     .public_key(self.cle.public_key()).serial_number(x509.random_serial_number())
+                     .not_valid_before(DEBUT).not_valid_after(DEBUT + timedelta(days=3650))
+                     .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                     .sign(self.cle, hashes.SHA384()))
+        self.pem = pem(self.cert)
+
+    def emettre(self, cn, *, cle=None, ca=False, eku=ExtendedKeyUsageOID.CLIENT_AUTH, debut=DEBUT,
+                duree=timedelta(days=365), critique_inconnue=False, noms=None,
+                signature=True, hachage=None):
+        cle = cle or ec.generate_private_key(ec.SECP256R1())
+        sujet = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, n) for n in (noms or [cn])])
+        c = (x509.CertificateBuilder().subject_name(sujet).issuer_name(self.nom)
+             .public_key(cle.public_key()).serial_number(x509.random_serial_number())
+             .not_valid_before(debut).not_valid_after(debut + duree)
+             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+        if eku is not None:
+            c = c.add_extension(x509.ExtendedKeyUsage([eku]), critical=False)
+        if not signature:
+            c = c.add_extension(x509.KeyUsage(False, False, False, False, True, False, False, False, False), critical=True)
+        if critique_inconnue:
+            c = c.add_extension(x509.UnrecognizedExtension(x509.ObjectIdentifier("1.3.6.1.4.1.99999.1"), b"\x05\x00"),
+                                critical=True)
+        return pem(c.sign(self.cle, hachage or hashes.SHA384())), cle
+
+    def signataire(self, cn, **kw) -> Signataire:
+        cert, cle = self.emettre(cn, **kw)
+        s = Signataire(cert, pem_cle(cle))
+        s.cle_pem = pem_cle(cle)
+        return s
