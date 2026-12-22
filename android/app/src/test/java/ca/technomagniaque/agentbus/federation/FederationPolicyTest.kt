@@ -96,6 +96,7 @@ class FederationPolicyTest {
                 autoriserOrdres = true,
                 approbationsOrigine = setOf("org-etienne"),
                 approbationsDestination = setOf("org-etienne"), // manque org-ami !
+                sujetsAutorises = setOf("*"),
             ),
             // apart-lab -> raye : aucune règle -> refus par défaut
         ),
@@ -180,6 +181,7 @@ class FederationPolicyTest {
             autoriserOrdres = false,
             approbationsOrigine = setOf("org-etienne"),
             approbationsDestination = setOf("org-atelier"),
+            sujetsAutorises = setOf("*"),
         )
         val etendue = base.ajouterZone(nouvelleZone, nouvelleOrg).ajouterRegle(regle)
 
@@ -420,6 +422,37 @@ class FederationPolicyTest {
         val dataOrdre = payload["data"] as Map<*, *>
         val fedOrdre = dataOrdre["federation"] as Map<*, *>
         assertFalse("A8 : buildPourZone ne doit plus émettre signature_origine_conservee", fedOrdre.containsKey("signature_origine_conservee"))
+    }
+
+    @Test
+    fun regleListeSujetsVideRefuseToutEtEtoileExpliciteAutorise() {
+        val vide = RegleTraversee(
+            zoneOrigine = "apart-lab",
+            zoneDestination = "ffjd",
+            autoriserDonnees = true,
+            sujetsAutorises = emptySet(),
+        )
+        assertFalse("A10 : liste de sujets vide = rien n'est permis", vide.sujetCorrespond("questions/etat"))
+        assertFalse("A10 : liste vide + sujet vide refusé", vide.sujetCorrespond(""))
+        assertFalse("A10 : liste vide + sujet null refusé", vide.sujetCorrespond(null))
+
+        val etoile = vide.copy(sujetsAutorises = setOf("*"))
+        assertTrue("A10 : '*' explicite autorise tout sujet non vide", etoile.sujetCorrespond("questions/etat"))
+        assertFalse("A10 : sujet vide refusé même avec '*'", etoile.sujetCorrespond(""))
+
+        val cfgVide = configQuatreZones().ajouterRegle(
+            RegleTraversee(
+                zoneOrigine = "apart-lab",
+                zoneDestination = "ffjd",
+                autoriserDonnees = true,
+                approbationsOrigine = setOf("org-etienne"),
+                approbationsDestination = setOf("org-famille"),
+                sujetsAutorises = emptySet(),
+            ),
+        )
+        val resVide = PolitiqueFederation(cfgVide)
+            .evaluerTraversee("apart-lab", "ffjd", estOrdre = false, sujet = "supervision/zabbix")
+        assertTrue("A10 : politique avec sujetsAutorises vide doit refuser : $resVide", resVide is DecisionTraversee.Refusee)
     }
 
 }

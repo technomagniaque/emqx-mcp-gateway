@@ -138,7 +138,7 @@ data class RegleTraversee(
     }
 
     fun sujetCorrespond(sujet: String?): Boolean {
-        if (sujetsAutorises.isEmpty()) return true
+        if (sujetsAutorises.isEmpty()) return false
         val s = sujet?.trim().orEmpty()
         if (s.isEmpty()) return false
         return sujetsAutorises.any { motif ->
