@@ -30,26 +30,26 @@ class ControleProduitNeutreTest {
     fun detecteMotAccentueEnUtf8SansTenirCompteDesMajuscules() {
         val zip = creerZip(
             mapOf(
-                "classes.dex" to "prefixe \u00e9tienne suffixe".toByteArray(Charsets.UTF_8),
-                "assets/info.txt" to "AUTRE \u00c9TIENNE FIN".toByteArray(Charsets.UTF_8),
+                "classes.dex" to "prefixe \u00e9l\u00e8ve suffixe".toByteArray(Charsets.UTF_8),
+                "assets/info.txt" to "AUTRE \u00c9L\u00c8VE FIN".toByteArray(Charsets.UTF_8),
             )
         )
-        val trouves = ControleProduitNeutre.verifierArchive(zip, listOf("étienne"))
-        assertTrue("A22 : 'étienne' en UTF-8 doit être détecté dans classes.dex, reçu : $trouves", trouves.containsKey("classes.dex"))
-        assertTrue("A22 : 'ÉTIENNE' en UTF-8 doit être détecté (insensible aux majuscules), reçu : $trouves", trouves.containsKey("assets/info.txt"))
+        val trouves = ControleProduitNeutre.verifierArchive(zip, listOf("élève"))
+        assertTrue("A22 : mot accentué en UTF-8 doit être détecté dans classes.dex, reçu : $trouves", trouves.containsKey("classes.dex"))
+        assertTrue("A22 : mot accentué en majuscules UTF-8 doit être détecté, reçu : $trouves", trouves.containsKey("assets/info.txt"))
     }
 
     @Test
     fun detecteTexteUtf16LeEtBeMemeDecaleDUnOctet() {
-        val decaleLe = byteArrayOf(0x5a) + "hfd092be1bq".toByteArray(Charsets.UTF_16LE)
-        val decaleBe = byteArrayOf(0x5a) + "ÉTIENNE".toByteArray(Charsets.UTF_16BE)
+        val decaleLe = byteArrayOf(0x5a) + "serveur.example".toByteArray(Charsets.UTF_16LE)
+        val decaleBe = byteArrayOf(0x5a) + "ÉLÈVE".toByteArray(Charsets.UTF_16BE)
         val zip = creerZip(
             mapOf(
                 "res/raw/le.bin" to decaleLe,
                 "res/raw/be.bin" to decaleBe,
             )
         )
-        val trouves = ControleProduitNeutre.verifierArchive(zip, listOf("hfd092be1bq", "étienne"))
+        val trouves = ControleProduitNeutre.verifierArchive(zip, listOf("serveur.example", "élève"))
         assertTrue("A22 : UTF-16LE décalé d'un octet doit être détecté, reçu : $trouves", trouves.containsKey("res/raw/le.bin"))
         assertTrue("A22 : UTF-16BE décalé d'un octet (insensible casse) doit être détecté, reçu : $trouves", trouves.containsKey("res/raw/be.bin"))
     }
@@ -59,7 +59,7 @@ class ControleProduitNeutreTest {
         val zipPropre = creerZip(mapOf("classes.dex" to "contenu neutre produit".toByteArray(Charsets.UTF_8)))
         val motsFile = File.createTempFile("mots-neutre-", ".txt").apply {
             deleteOnExit()
-            writeText("# commentaire\nétienne\nhomelab\n", Charsets.UTF_8)
+            writeText("# commentaire\nélève\nexemple-interdit\n", Charsets.UTF_8)
         }
         assertTrue(
             ControleProduitNeutre.verifierOuAvertir(
