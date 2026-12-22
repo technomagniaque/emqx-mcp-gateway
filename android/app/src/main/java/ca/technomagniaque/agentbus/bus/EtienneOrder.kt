@@ -103,7 +103,6 @@ object EtienneOrder {
                 "zone_destination" to zoneCible,
                 "chemin" to emptyList<Any>(),
                 "max_sauts" to TraceZone.MAX_SAUTS_DEFAUT,
-                "signature_origine_conservee" to true,
             ),
         )
         val (_, payload) = BusProtocol.buildMessage(me, to, text, thread = THREAD, data = data, now = now, id = id)

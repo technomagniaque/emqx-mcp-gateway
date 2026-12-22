@@ -201,10 +201,9 @@ class FederationPolicyTest {
             zoneOrigine = "apart-lab",
             zoneDestination = "ffjd",
             chemin = listOf(
-                SautPasserelle("apart-lab", "gw-apart-wan", "org-etienne", "2026-12-22T21:00:00Z", attestationPresente = true),
+                SautPasserelle("apart-lab", "gw-apart-wan", "org-etienne", "2026-12-22T21:00:00Z"),
             ),
             maxSauts = 4,
-            signatureOrigineConservee = true,
         )
         assertTrue(traceOk.interZone)
         assertNull(traceOk.verifierCheminPourDestination("ffjd", "gw-ffjd-vpn"))
@@ -274,7 +273,10 @@ class FederationPolicyTest {
         val trace = TraceZone.extraireDepuisData(payload["data"])
         assertNotNull(trace)
         assertEquals("apart-lab", trace!!.zoneDestination)
-        assertTrue(trace.signatureOrigineConservee)
+        val fedPayload = (payload["data"] as Map<*, *>)["federation"] as Map<*, *>
+        assertFalse(fedPayload.containsKey("signature_origine_conservee"))
+        assertFalse(trace.provenanceVerifiee)
+        assertTrue(trace.resumeCourt().contains("provenance non vérifiée"))
     }
 
     @Test
@@ -383,6 +385,41 @@ class FederationPolicyTest {
         }
         assertTrue("A2 : conflit '$cas' doit être refusé", refuse)
         assertEquals("A2 : '$cas' ne doit rien modifier", avant, base.toJson())
+    }
+
+    @Test
+    fun traceIgnoreBooleensExpediteurEtAfficheProvenanceNonVerifiee() {
+        val dataForgee = mapOf(
+            "federation" to mapOf(
+                "zone_origine" to "ffjd",
+                "zone_destination" to "apart-lab",
+                "signature_origine_conservee" to true,
+                "chemin" to listOf(
+                    mapOf(
+                        "zone" to "ffjd",
+                        "passerelle" to "gw-ffjd",
+                        "organisation" to "org-famille",
+                        "attestation_presente" to true,
+                    ),
+                ),
+            ),
+        )
+        val trace = TraceZone.extraireDepuisData(dataForgee)
+        assertNotNull(trace)
+        assertFalse("A8 : signature_origine_conservee doit être retiré", trace!!.toMap().containsKey("signature_origine_conservee"))
+        assertFalse("A8 : attestation_presente doit être retiré", trace.chemin.single().toMap().containsKey("attestation_presente"))
+        assertFalse("A8 : ne doit jamais afficher 'sig. origine' sans vérification", trace.resumeCourt().contains("sig. origine"))
+        assertTrue("A8 : doit afficher 'provenance non vérifiée'", trace.resumeCourt().contains("provenance non vérifiée"))
+
+        // EtienneOrder.buildPourZone ne doit plus émettre signature_origine_conservee
+        val pki = TestPki()
+        val issued = pki.client("agent-pixel11pro-ordres")
+        val me = Address("agent", "pixel11pro", "inst1")
+        val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(issued.keyPair.private) }
+        val payload = EtienneOrder.buildPourZone(me, "claude@agy-cli", "Test", "apart-lab", configQuatreZones(), issued.certificate, sig)
+        val dataOrdre = payload["data"] as Map<*, *>
+        val fedOrdre = dataOrdre["federation"] as Map<*, *>
+        assertFalse("A8 : buildPourZone ne doit plus émettre signature_origine_conservee", fedOrdre.containsKey("signature_origine_conservee"))
     }
 
 }

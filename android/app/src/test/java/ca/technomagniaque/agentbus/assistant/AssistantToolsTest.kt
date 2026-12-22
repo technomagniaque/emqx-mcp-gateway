@@ -44,7 +44,7 @@ class AssistantToolsTest {
                 traceZone = TraceZone(
                     zoneOrigine = "ffjd",
                     zoneDestination = "apart-lab",
-                    chemin = listOf(SautPasserelle("ffjd", "gw-ffjd", "org-famille", "2026-12-22T21:00:00Z", true)),
+                    chemin = listOf(SautPasserelle("ffjd", "gw-ffjd", "org-famille", "2026-12-22T21:00:00Z")),
                 ),
             )
         )

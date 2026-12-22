@@ -2,13 +2,12 @@ package ca.technomagniaque.agentbus.federation
 
 import java.math.BigInteger
 
-/** Attestation d'un saut de passerelle dans le chemin inter-zones d'un message. */
+/** Saut de passerelle déclaré dans le chemin inter-zones d'un message (aucun booléen d'attestation fourni par l'expéditeur). */
 data class SautPasserelle(
     val zone: String,
     val passerelle: String,
     val organisation: String,
     val horodatage: String? = null,
-    val attestationPresente: Boolean = false,
 ) {
     init {
         IdentifiantsFederation.validerSlug(zone, "zone")
@@ -21,22 +20,22 @@ data class SautPasserelle(
         "passerelle" to passerelle,
         "organisation" to organisation,
         "horodatage" to horodatage,
-        "attestation_presente" to attestationPresente,
     )
 }
 
 /**
  * Trace de fédération portée par un message : permet à l'agent (et à l'utilisateur) de savoir
  * immédiatement si un message vient d'une autre zone ou en traverse une, avec prévention des
- * boucles et plafond de sauts. La signature d'origine est toujours distincte des attestations
- * de passage des passerelles.
+ * boucles et plafond de sauts. Aucun indicateur de vérification fourni par l'expéditeur n'est
+ * accepté : [provenanceVerifiee] reste `false` tant que l'application n'a pas vérifié elle-même
+ * l'enveloppe cryptographique (lot 4d).
  */
 data class TraceZone(
     val zoneOrigine: String,
     val zoneDestination: String,
     val chemin: List<SautPasserelle> = emptyList(),
     val maxSauts: Int = MAX_SAUTS_DEFAUT,
-    val signatureOrigineConservee: Boolean = false,
+    val provenanceVerifiee: Boolean = false,
 ) {
     init {
         IdentifiantsFederation.validerSlug(zoneOrigine, "zoneOrigine")
@@ -70,8 +69,8 @@ data class TraceZone(
     fun resumeCourt(): String {
         val base = if (interZone) "inter-zone $zoneOrigine -> $zoneDestination" else "zone $zoneOrigine"
         val sauts = if (chemin.isEmpty()) "" else ", ${chemin.size} saut(s)"
-        val sig = if (signatureOrigineConservee) ", sig. origine" else ""
-        return "[$base$sauts$sig]"
+        val etat = if (provenanceVerifiee) "" else ", provenance non vérifiée"
+        return "[$base$sauts$etat]"
     }
 
     fun toMap(): Map<String, Any?> = linkedMapOf(
@@ -79,7 +78,6 @@ data class TraceZone(
         "zone_destination" to zoneDestination,
         "chemin" to chemin.map { it.toMap() },
         "max_sauts" to maxSauts,
-        "signature_origine_conservee" to signatureOrigineConservee,
     )
 
     companion object {
@@ -106,7 +104,6 @@ data class TraceZone(
                         passerelle = (hop["passerelle"] as? String)?.trim() ?: return@mapNotNull null,
                         organisation = (hop["organisation"] as? String)?.trim() ?: return@mapNotNull null,
                         horodatage = hop["horodatage"] as? String,
-                        attestationPresente = (hop["attestation_presente"] as? Boolean) ?: false,
                     )
                 }
                 TraceZone(
@@ -114,7 +111,7 @@ data class TraceZone(
                     zoneDestination = dest,
                     chemin = chemin,
                     maxSauts = maxSauts,
-                    signatureOrigineConservee = (fed["signature_origine_conservee"] as? Boolean) ?: false,
+                    provenanceVerifiee = false,
                 )
             } catch (_: Exception) {
                 null
