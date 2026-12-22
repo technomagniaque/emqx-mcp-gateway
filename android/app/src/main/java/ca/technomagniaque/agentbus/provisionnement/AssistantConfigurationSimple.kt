@@ -61,7 +61,6 @@ class AssistantConfigurationSimple(
         }
 
         val endpoint = EndpointSelector.uniqueEndpoint(invitation.proxyHost, invitation.proxyPort)
-        enregistrerEndpoint(endpoint)
 
         val nouvelleOrg = AncreOrganisation(
             organisationId = invitation.organisationId,
@@ -85,17 +84,25 @@ class AssistantConfigurationSimple(
             passerelles = listOf(passerelle),
         )
 
-        val existante = chargerFederation()
-        val miseAJour = if (existante == null) {
-            ConfigurationFederation(
-                zoneLocale = invitation.zoneId,
-                organisations = listOf(nouvelleOrg),
-                zones = listOf(nouvelleZone),
-                regles = emptyList(),
+        val miseAJour = try {
+            val existante = chargerFederation()
+            if (existante == null) {
+                ConfigurationFederation(
+                    zoneLocale = invitation.zoneId,
+                    organisations = listOf(nouvelleOrg),
+                    zones = listOf(nouvelleZone),
+                    regles = emptyList(),
+                )
+            } else {
+                existante.ajouterZone(nouvelleZone, nouvelleOrg)
+            }
+        } catch (e: IllegalArgumentException) {
+            return ResultatConfigurationSimple.EchecSimple(
+                messageHumain = "Impossible d'ajouter « ${invitation.nomZone} » : cette zone ou son organisation existe déjà avec des informations différentes. Aucune configuration n'a été modifiée.",
+                detailTechnique = e.message ?: "conflit de fédération",
             )
-        } else {
-            existante.ajouterZone(nouvelleZone, nouvelleOrg)
         }
+        enregistrerEndpoint(endpoint)
         enregistrerFederation(miseAJour)
 
         return ResultatConfigurationSimple.ConnectePret(

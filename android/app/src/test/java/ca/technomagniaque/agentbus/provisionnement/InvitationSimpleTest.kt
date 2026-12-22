@@ -273,4 +273,50 @@ class InvitationSimpleTest {
         assertEquals(GouvernanceZone.ORGANISATION_UNIQUE, federation!!.zone("raye")!!.gouvernance)
         assertTrue("aucune traversée ouverte sans accord explicite", federation!!.regles.isEmpty())
     }
+
+    @Test
+    fun assistantRefuseZoneConflictuelleSansEcrireEndpointNiFederation() {
+        val pki1 = TestPki("Apart-Lab CA")
+        val pki2 = TestPki("Apart-Lab Pirate CA")
+        val ca1 = QrInscription.sha256Certificat(pki1.caCert)
+        val ca2 = QrInscription.sha256Certificat(pki2.caCert)
+
+        val federationExistante = ConfigurationFederation.localeParDefaut(
+            zoneId = "apart-lab",
+            nomZone = "Apart-Lab",
+            organisationId = "org-etienne",
+            nomOrganisation = "Étienne",
+            caSha256 = ca1,
+            brokerEndpoint = EndpointSelector.uniqueEndpoint("gw.apart.example", 8883),
+        )
+        val invConflit = creerInvitationExemple(ca2) // même zoneId et orgId, autre AC !
+
+        val cles = FauxFournisseurClesEnMemoire()
+        val fauxService = FauxServiceInscription(
+            pki = pki2,
+            clock = Clock.fixed(maintenant, ZoneOffset.UTC),
+        ).apply { ajouterCode(invConflit.versQrInscription().code, expireFutur) }
+        val manager = ProvisionnementManager(
+            service = fauxService,
+            cles = cles,
+            planificateur = planifCapture(mutableListOf()),
+            clock = Clock.fixed(maintenant, ZoneOffset.UTC),
+        )
+
+        var endpointEcrit = false
+        var federationEcrite = false
+        val assistant = AssistantConfigurationSimple(
+            provisionnement = manager,
+            enregistrerEndpoint = { endpointEcrit = true },
+            chargerFederation = { federationExistante },
+            enregistrerFederation = { federationEcrite = true },
+            clock = Clock.fixed(maintenant, ZoneOffset.UTC),
+        )
+
+        val res = assistant.rejoindreAvecInvitation(invConflit)
+        assertTrue("A2 : conflit via assistant doit échouer : $res", res is ResultatConfigurationSimple.EchecSimple)
+        assertFalse("A2 : aucun endpoint ne doit être écrit en cas de conflit", endpointEcrit)
+        assertFalse("A2 : aucune fédération ne doit être écrite en cas de conflit", federationEcrite)
+    }
+
 }

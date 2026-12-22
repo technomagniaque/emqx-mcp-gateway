@@ -276,4 +276,113 @@ class FederationPolicyTest {
         assertEquals("apart-lab", trace!!.zoneDestination)
         assertTrue(trace.signatureOrigineConservee)
     }
+
+    @Test
+    fun ajouterZoneRefuseZoneOuOrganisationDejaConnueEtDifferenteSansRienModifier() {
+        val base = configQuatreZones()
+
+        // 1. Zone homelab déjà connue (conjointe, 2 orgs) -> tentative de rétrogradation en org unique
+        val homelabEcrasee = ZoneConfiguration(
+            zoneId = "homelab",
+            nom = "Homelab partagé",
+            organisations = listOf("org-etienne"),
+            gouvernance = GouvernanceZone.ORGANISATION_UNIQUE,
+            criticite = NiveauCriticite.STANDARD,
+            coordinateurHost = "homelab-coord",
+            passerelles = listOf(
+                PasserelleEndpoint("gw-homelab-wan", EndpointSelector.uniqueEndpoint("gw.homelab.example", 8883), CheminLien.WAN_SANS_VPN, "org-etienne"),
+            ),
+        )
+        assertRefuseSansModification(base, "gouvernance/organisations homelab") { base.ajouterZone(homelabEcrasee) }
+
+        // 2. Zone raye déjà connue (PRODUCTION_CRITIQUE) -> tentative de baisse de criticité
+        val rayeBaissee = base.zone("raye")!!.copy(criticite = NiveauCriticite.STANDARD)
+        assertRefuseSansModification(base, "criticité raye") { base.ajouterZone(rayeBaissee) }
+
+        // 3. Zone ffjd déjà connue -> tentative de changement de coordinateur
+        val ffjdAutreCoord = base.zone("ffjd")!!.copy(coordinateurHost = "coord-pirate")
+        assertRefuseSansModification(base, "coordinateur ffjd") { base.ajouterZone(ffjdAutreCoord) }
+
+        // 4. Nouvelle zone avec organisation déjà connue mais AC différente
+        val orgAmiFausseCa = AncreOrganisation("org-ami", "Ami (raye/homelab)", caNouvelle)
+        val nouvelleZoneAvecFausseCa = ZoneConfiguration(
+            zoneId = "atelier-nord",
+            nom = "Atelier Nord",
+            organisations = listOf("org-ami"),
+            gouvernance = GouvernanceZone.ORGANISATION_UNIQUE,
+            criticite = NiveauCriticite.STANDARD,
+            coordinateurHost = "atelier-coord",
+            passerelles = listOf(
+                PasserelleEndpoint("gw-atelier", EndpointSelector.uniqueEndpoint("gw.atelier.example", 8883), CheminLien.WAN_SANS_VPN, "org-ami"),
+            ),
+        )
+        assertRefuseSansModification(base, "AC org-ami") { base.ajouterZone(nouvelleZoneAvecFausseCa, orgAmiFausseCa) }
+
+        // 5. Organisation déjà révoquée -> tentative de réactivation silencieuse
+        val baseRevoquee = base.copy(
+            organisations = base.organisations.map { if (it.organisationId == "org-famille") it.copy(revoquee = true) else it },
+        )
+        val orgFamilleNonRevoquee = AncreOrganisation("org-famille", "Famille (ffjd)", caFfjd, revoquee = false)
+        val zoneBis = nouvelleZoneAvecFausseCa.copy(
+            organisations = listOf("org-famille"),
+            passerelles = listOf(
+                PasserelleEndpoint("gw-bis", EndpointSelector.uniqueEndpoint("gw.bis.example", 8883), CheminLien.WAN_SANS_VPN, "org-famille"),
+            ),
+        )
+        assertRefuseSansModification(baseRevoquee, "révocation org-famille") {
+            baseRevoquee.ajouterZone(zoneBis, orgFamilleNonRevoquee)
+        }
+
+        // 6. Zone déjà connue -> tentative de changement de nom ou passerelle
+        assertRefuseSansModification(base, "nom ffjd") { base.ajouterZone(base.zone("ffjd")!!.copy(nom = "Autre nom")) }
+        assertRefuseSansModification(base, "passerelle ffjd") {
+            base.ajouterZone(
+                base.zone("ffjd")!!.copy(
+                    passerelles = listOf(
+                        PasserelleEndpoint("gw-pirate", EndpointSelector.uniqueEndpoint("gw.pirate.example", 8883), CheminLien.WAN_SANS_VPN, "org-famille"),
+                    ),
+                )
+            )
+        }
+
+        // 7. Organisation déjà connue -> tentative de changement de nom
+        assertRefuseSansModification(base, "nom org-ami") {
+            base.ajouterZone(nouvelleZoneAvecFausseCa, AncreOrganisation("org-ami", "Nom usurpé", caAmi))
+        }
+
+        // 8. Cas autorisés : nouvelle zone avec org déjà connue identique (insensible à la casse SHA-256)
+        val orgEtienneIdentique = AncreOrganisation("org-etienne", "Étienne", caApart.uppercase())
+        val nouvelleZoneMemeOrg = ZoneConfiguration(
+            zoneId = "annexe",
+            nom = "Annexe",
+            organisations = listOf("org-etienne"),
+            gouvernance = GouvernanceZone.ORGANISATION_UNIQUE,
+            criticite = NiveauCriticite.STANDARD,
+            coordinateurHost = "annexe-coord",
+            passerelles = listOf(
+                PasserelleEndpoint("gw-annexe", EndpointSelector.uniqueEndpoint("gw.annexe.example", 8883), CheminLien.WAN_SANS_VPN, "org-etienne"),
+            ),
+        )
+        val etendue = base.ajouterZone(nouvelleZoneMemeOrg, orgEtienneIdentique)
+        assertEquals(base.zones.size + 1, etendue.zones.size)
+        assertEquals(base.organisations.size, etendue.organisations.size)
+        assertEquals(caApart, etendue.organisation("org-etienne")!!.caSha256)
+
+        // 9. Zone déjà connue strictement identique -> inchangée
+        val inchangee = base.ajouterZone(base.zone("ffjd")!!, base.organisation("org-famille"))
+        assertEquals(base.toJson(), inchangee.toJson())
+    }
+
+    private fun assertRefuseSansModification(base: ConfigurationFederation, cas: String, action: () -> ConfigurationFederation) {
+        val avant = base.toJson()
+        var refuse = false
+        try {
+            action()
+        } catch (_: IllegalArgumentException) {
+            refuse = true
+        }
+        assertTrue("A2 : conflit '$cas' doit être refusé", refuse)
+        assertEquals("A2 : '$cas' ne doit rien modifier", avant, base.toJson())
+    }
+
 }

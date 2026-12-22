@@ -190,14 +190,51 @@ data class ConfigurationFederation(
 
     fun organisation(orgId: String): AncreOrganisation? = organisations.firstOrNull { it.organisationId == orgId }
 
-    /** Ajoute une nouvelle zone (et optionnellement son organisation) sans modifier le code. */
+    /**
+     * Ajoute une nouvelle zone (et optionnellement son organisation) sans jamais modifier
+     * une zone ou une organisation déjà connue : tout écart est refusé explicitement.
+     */
     fun ajouterZone(nouvelleZone: ZoneConfiguration, nouvelleOrganisation: AncreOrganisation? = null): ConfigurationFederation {
-        val orgs = if (nouvelleOrganisation != null && organisations.none { it.organisationId == nouvelleOrganisation.organisationId }) {
-            organisations + nouvelleOrganisation
+        val orgs = if (nouvelleOrganisation != null) {
+            val orgExistante = organisation(nouvelleOrganisation.organisationId)
+            if (orgExistante != null) {
+                val ecartsOrg = buildList {
+                    if (!orgExistante.caSha256.equals(nouvelleOrganisation.caSha256, ignoreCase = true)) add("empreinte d'AC")
+                    if (orgExistante.revoquee != nouvelleOrganisation.revoquee) add("statut de révocation")
+                    if (orgExistante.nom != nouvelleOrganisation.nom) add("nom")
+                }
+                if (ecartsOrg.isNotEmpty()) {
+                    throw IllegalArgumentException(
+                        "conflit : l'organisation '${orgExistante.organisationId}' est déjà connue avec des informations différentes (${ecartsOrg.joinToString(", ")}) ; aucune modification effectuée"
+                    )
+                }
+                organisations
+            } else {
+                organisations + nouvelleOrganisation
+            }
         } else {
             organisations
         }
-        return copy(organisations = orgs, zones = zones.filterNot { it.zoneId == nouvelleZone.zoneId } + nouvelleZone)
+
+        val zoneExistante = zone(nouvelleZone.zoneId)
+        if (zoneExistante != null) {
+            val ecartsZone = buildList {
+                if (zoneExistante.nom != nouvelleZone.nom) add("nom")
+                if (zoneExistante.organisations != nouvelleZone.organisations) add("organisations")
+                if (zoneExistante.gouvernance != nouvelleZone.gouvernance) add("gouvernance")
+                if (zoneExistante.criticite != nouvelleZone.criticite) add("criticité")
+                if (zoneExistante.coordinateurHost != nouvelleZone.coordinateurHost) add("coordinateur")
+                if (zoneExistante.passerelles != nouvelleZone.passerelles) add("passerelles")
+            }
+            if (ecartsZone.isNotEmpty()) {
+                throw IllegalArgumentException(
+                    "conflit : la zone '${zoneExistante.zoneId}' est déjà connue avec des informations différentes (${ecartsZone.joinToString(", ")}) ; aucune modification effectuée"
+                )
+            }
+            return if (orgs === organisations) this else copy(organisations = orgs)
+        }
+
+        return copy(organisations = orgs, zones = zones + nouvelleZone)
     }
 
     /** Ajoute ou remplace une règle de traversée entre deux zones. */
