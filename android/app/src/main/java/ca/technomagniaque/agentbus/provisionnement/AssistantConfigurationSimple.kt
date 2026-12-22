@@ -2,6 +2,7 @@ package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.federation.AncreOrganisation
 import ca.technomagniaque.agentbus.federation.ConfigurationFederation
+import ca.technomagniaque.agentbus.federation.FederationIllisibleException
 import ca.technomagniaque.agentbus.federation.GouvernanceZone
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
 import ca.technomagniaque.agentbus.federation.PasserelleEndpoint
@@ -96,6 +97,11 @@ class AssistantConfigurationSimple(
             } else {
                 existante.ajouterZone(nouvelleZone, nouvelleOrg)
             }
+        } catch (e: FederationIllisibleException) {
+            return ResultatConfigurationSimple.EchecSimple(
+                messageHumain = "La configuration de fédération locale est illisible et a été conservée telle quelle. Aucune modification n'a été effectuée.",
+                detailTechnique = e.message ?: "fédération illisible",
+            )
         } catch (e: IllegalArgumentException) {
             return ResultatConfigurationSimple.EchecSimple(
                 messageHumain = "Impossible d'ajouter « ${invitation.nomZone} » : cette zone ou son organisation existe déjà avec des informations différentes. Aucune configuration n'a été modifiée.",

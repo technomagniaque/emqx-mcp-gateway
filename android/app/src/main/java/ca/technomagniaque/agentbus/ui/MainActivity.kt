@@ -37,6 +37,7 @@ import ca.technomagniaque.agentbus.bus.BusMessage
 import ca.technomagniaque.agentbus.bus.EtienneOrder
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.federation.ConfigurationFederation
+import ca.technomagniaque.agentbus.federation.FederationIllisibleException
 import ca.technomagniaque.agentbus.federation.FederationStore
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
@@ -575,17 +576,24 @@ class MainActivity : AppCompatActivity() {
     private fun refreshFederation(extra: String? = null) {
         lifecycleScope.launch {
             val desc = withContext(Dispatchers.IO) {
-                val cfg = chargerFederation()
-                buildString {
-                    extra?.let { append(it).append('\n') }
-                    append("zone locale : ").append(cfg.zoneLocale)
-                    append(" | zones : ").append(cfg.zones.size)
-                    append(" | organisations : ").append(cfg.organisations.size)
-                    append(" | règles : ").append(cfg.regles.size)
-                    cfg.zones.forEach { z ->
-                        val liens = z.passerelles.map { it.chemin.name }.distinct().joinToString("+")
-                        append("\n• ").append(z.zoneId).append(" (").append(z.criticite).append(", ").append(z.gouvernance)
-                            .append(", ").append(liens).append(')')
+                try {
+                    val cfg = chargerFederation()
+                    buildString {
+                        extra?.let { append(it).append('\n') }
+                        append("zone locale : ").append(cfg.zoneLocale)
+                        append(" | zones : ").append(cfg.zones.size)
+                        append(" | organisations : ").append(cfg.organisations.size)
+                        append(" | règles : ").append(cfg.regles.size)
+                        cfg.zones.forEach { z ->
+                            val liens = z.passerelles.map { it.chemin.name }.distinct().joinToString("+")
+                            append("\n• ").append(z.zoneId).append(" (").append(z.criticite).append(", ").append(z.gouvernance)
+                                .append(", ").append(liens).append(')')
+                        }
+                    }
+                } catch (e: FederationIllisibleException) {
+                    buildString {
+                        extra?.let { append(it).append('\n') }
+                        append("ERREUR fédération : ").append(e.message)
                     }
                 }
             }
@@ -637,10 +645,14 @@ class MainActivity : AppCompatActivity() {
                     },
                     configurationFederation = ::chargerFederation,
                 )
-                when (val r = catalogue.executer(CatalogueOutilsFerme.OUTIL_LISTER_ZONES, emptyMap())) {
-                    is ResultatOutil.SuccesLecture -> "Catalogue E6 OK :\n${r.contenu}"
-                    is ResultatOutil.Refuse -> "Refus : ${r.raison}"
-                    is ResultatOutil.ConfirmationBiometriqueRequise -> "Biométrie requise"
+                try {
+                    when (val r = catalogue.executer(CatalogueOutilsFerme.OUTIL_LISTER_ZONES, emptyMap())) {
+                        is ResultatOutil.SuccesLecture -> "Catalogue E6 OK :\n${r.contenu}"
+                        is ResultatOutil.Refuse -> "Refus : ${r.raison}"
+                        is ResultatOutil.ConfirmationBiometriqueRequise -> "Biométrie requise"
+                    }
+                } catch (e: FederationIllisibleException) {
+                    "ERREUR fédération : ${e.message}"
                 }
             }
             refreshAssistant(resultat)
