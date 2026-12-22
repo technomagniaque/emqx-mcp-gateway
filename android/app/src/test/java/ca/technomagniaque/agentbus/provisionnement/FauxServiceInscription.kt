@@ -1,6 +1,7 @@
 package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
+import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.tls.TestPki
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.style.BCStyle
@@ -54,6 +55,8 @@ class FauxServiceInscription(
     }
 
     var panne: PanneHostile = PanneHostile.AUCUNE
+    var exigerStrongBox: Boolean = false
+    val niveauxRecus = linkedMapOf<String, NiveauMaterielCle>()
     var appelsDefi: Int = 0
         private set
     var appelsInscrire: Int = 0
@@ -106,7 +109,15 @@ class FauxServiceInscription(
         }
 
         val pubs = linkedMapOf<String, PublicKey>()
+        niveauxRecus.clear()
         for (cle in requete.cles) {
+            niveauxRecus[cle.alias] = cle.niveauMateriel
+            if (exigerStrongBox && cle.niveauMateriel != NiveauMaterielCle.STRONGBOX) {
+                return ResultatInscription.Refus(
+                    "STRONGBOX_REQUIS",
+                    "la zone exige StrongBox pour ${cle.alias} (reçu ${cle.niveauMateriel.valeurProtocole})",
+                )
+            }
             if (!attestationValide(cle.attestationPem)) {
                 return ResultatInscription.Refus("ATTESTATION_INVALIDE", "attestation absente ou invalide pour ${cle.alias}")
             }

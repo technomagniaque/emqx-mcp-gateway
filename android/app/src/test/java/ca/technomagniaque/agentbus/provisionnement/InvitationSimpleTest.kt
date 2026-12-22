@@ -2,6 +2,7 @@ package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.crypto.Pkcs10CsrBuilder
 import ca.technomagniaque.agentbus.federation.CheminLien
 import ca.technomagniaque.agentbus.federation.MaZone
@@ -37,10 +38,12 @@ class InvitationSimpleTest {
         override fun estInvalidee(alias: String): Boolean = false
         override fun aliasOrdresCourant(): String = KeyAliases.ordresAlias(identiteMachine, 1)
         override fun prochaineGenerationOrdres(): String = KeyAliases.ordresAlias(identiteMachine, 2)
-        override fun assurerCleStrongBox(alias: String, defi: ByteArray) {
+        override fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle {
             cles.getOrPut(alias) { TestPki.ecKeyPair() }
+            return NiveauMaterielCle.STRONGBOX
         }
-        override fun estStrongBox(alias: String): Boolean = true
+        override fun niveauMateriel(alias: String): NiveauMaterielCle? =
+            if (cles.containsKey(alias)) NiveauMaterielCle.STRONGBOX else null
         override fun construireCsrPem(alias: String): String {
             val kp = cles.getValue(alias)
             val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(kp.private) }

@@ -2,6 +2,7 @@ package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import java.security.PublicKey
 import java.security.cert.X509Certificate
 import java.time.Clock
@@ -16,8 +17,8 @@ interface FournisseurClesInscription {
     fun estInvalidee(alias: String): Boolean
     fun aliasOrdresCourant(): String
     fun prochaineGenerationOrdres(): String
-    fun assurerCleStrongBox(alias: String, defi: ByteArray)
-    fun estStrongBox(alias: String): Boolean
+    fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle
+    fun niveauMateriel(alias: String): NiveauMaterielCle?
     fun construireCsrPem(alias: String): String
     fun chaineAttestationPem(alias: String): String
     fun clePublique(alias: String): PublicKey
@@ -45,10 +46,12 @@ enum class StatutCle {
 data class EtatCleProvisionnement(
     val alias: String,
     val statut: StatutCle,
-    val strongBox: Boolean,
+    val niveauMateriel: NiveauMaterielCle?,
     val valideJusquAu: Instant? = null,
     val renouvelerDes: Instant? = null,
-)
+) {
+    val strongBox: Boolean get() = niveauMateriel == NiveauMaterielCle.STRONGBOX
+}
 
 data class ProvisionnementState(
     val phase: PhaseProvisionnement = PhaseProvisionnement.NON_INSCRIT,
@@ -112,7 +115,7 @@ class ProvisionnementManager(
             is ResultatInscription.ErreurReseau -> return erreur("réseau (inscription) : ${r.message}", qr.caSha256, now)
         }
 
-        return validerEtImporter(cibles, reponse, qr.caSha256, now, "inscription terminée")
+        return validerEtImporter(cibles.keys.toList(), reponse, qr.caSha256, now, "inscription terminée")
     }
 
     fun verifierEtRenouvelerSiNecessaire(caEmpreinteEpinglee: String): ProvisionnementState {
@@ -199,18 +202,21 @@ class ProvisionnementManager(
         return etat.derniereErreur
     }
 
-    private fun preparerCles(defi: ByteArray): List<String> {
+    private fun preparerCles(defi: ByteArray): Map<String, NiveauMaterielCle> {
         val ordresBase = cles.aliasOrdresCourant()
         val ordresCible = if (cles.existe(ordresBase) && cles.estInvalidee(ordresBase)) {
             cles.prochaineGenerationOrdres()
         } else {
             ordresBase
         }
-        val cibles = listOf(aliasTls, ordresCible)
-        for (alias in cibles) {
-            cles.assurerCleStrongBox(alias, defi)
-            check(cles.estStrongBox(alias)) { "clé $alias hors StrongBox (refusé)" }
+        val cibles = linkedMapOf<String, NiveauMaterielCle>()
+        for (alias in listOf(aliasTls, ordresCible)) {
+            val niveau = cles.assurerCleMaterielle(alias, defi)
+            val confirme = cles.niveauMateriel(alias)
+                ?: throw IllegalStateException("clé $alias non matérielle (niveau logiciel refusé)")
+            check(confirme == niveau) { "niveau matériel incohérent pour $alias" }
             verifierEcdsa(alias)
+            cibles[alias] = confirme
         }
         return cibles
     }
@@ -220,14 +226,16 @@ class ProvisionnementManager(
         require(pub.algorithm == "EC") { "clé ECDSA requise pour $alias (reçu ${pub.algorithm}, pas de RSA)" }
     }
 
-    private fun construireDemandes(aliases: List<String>): List<DemandeCle> = aliases.map { alias ->
-        DemandeCle(
-            alias = alias,
-            cn = KeyAliases.commonName(identite, alias),
-            csrPem = cles.construireCsrPem(alias),
-            attestationPem = cles.chaineAttestationPem(alias),
-        )
-    }
+    private fun construireDemandes(cibles: Map<String, NiveauMaterielCle>): List<DemandeCle> =
+        cibles.entries.map { (alias, niveau) ->
+            DemandeCle(
+                alias = alias,
+                cn = KeyAliases.commonName(identite, alias),
+                csrPem = cles.construireCsrPem(alias),
+                attestationPem = cles.chaineAttestationPem(alias),
+                niveauMateriel = niveau,
+            )
+        }
 
     private fun validerEtImporter(
         aliases: List<String>,
@@ -292,14 +300,15 @@ class ProvisionnementManager(
 
     private fun collecterEtatsCles(aliases: List<String>, now: Instant): Map<String, EtatCleProvisionnement> =
         aliases.associateWith { alias ->
-            if (!cles.existe(alias)) {
-                EtatCleProvisionnement(alias, StatutCle.ABSENTE, strongBox = false)
+            val niveau = cles.niveauMateriel(alias)
+            if (!cles.existe(alias) || niveau == null) {
+                EtatCleProvisionnement(alias, StatutCle.ABSENTE, niveauMateriel = null)
             } else if (KeyAliases.isOrdres(identite, alias) && cles.estInvalidee(alias)) {
-                EtatCleProvisionnement(alias, StatutCle.INVALIDEE, strongBox = cles.estStrongBox(alias))
+                EtatCleProvisionnement(alias, StatutCle.INVALIDEE, niveauMateriel = niveau)
             } else {
                 val cert = cles.certificatActuel(alias)
                 if (cert == null) {
-                    EtatCleProvisionnement(alias, StatutCle.NON_CERTIFIEE, strongBox = cles.estStrongBox(alias))
+                    EtatCleProvisionnement(alias, StatutCle.NON_CERTIFIEE, niveauMateriel = niveau)
                 } else {
                     val expire = cert.notAfter.toInstant()
                     val renouvelerDes = expire.minus(margeRenouvellement)
@@ -308,7 +317,7 @@ class ProvisionnementManager(
                         !now.isBefore(renouvelerDes) -> StatutCle.A_RENOUVELER
                         else -> StatutCle.VALIDE
                     }
-                    EtatCleProvisionnement(alias, statut, cles.estStrongBox(alias), expire, renouvelerDes)
+                    EtatCleProvisionnement(alias, statut, niveau, expire, renouvelerDes)
                 }
             }
         }

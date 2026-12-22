@@ -3,6 +3,7 @@ package ca.technomagniaque.agentbus.provisionnement
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
+import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.crypto.Pkcs10CsrBuilder
 import java.security.PublicKey
 import java.security.Signature
@@ -22,8 +23,10 @@ class AndroidFournisseurCles(
     override fun estInvalidee(alias: String): Boolean = km.estInvalidee(alias)
     override fun aliasOrdresCourant(): String = km.ordresAlias(identiteMachine)
     override fun prochaineGenerationOrdres(): String = km.prochaineGenerationOrdres(identiteMachine)
-    override fun assurerCleStrongBox(alias: String, defi: ByteArray) = km.ensureKey(identiteMachine, alias, defi)
-    override fun estStrongBox(alias: String): Boolean = km.isStrongBox(alias)
+    override fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle =
+        km.ensureKey(identiteMachine, alias, defi)
+    override fun niveauMateriel(alias: String): NiveauMaterielCle? =
+        if (!km.exists(alias)) null else runCatching { km.niveauMateriel(alias) }.getOrNull()
 
     override fun construireCsrPem(alias: String): String {
         val sig = if (KeyAliases.isOrdres(identiteMachine, alias)) {

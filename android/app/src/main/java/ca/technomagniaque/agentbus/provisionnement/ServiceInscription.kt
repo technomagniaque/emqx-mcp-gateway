@@ -1,5 +1,6 @@
 package ca.technomagniaque.agentbus.provisionnement
 
+import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import java.time.Instant
 
 /** Défi anti-rejeu fourni par le service d'inscription pour lier l'attestation de clé StrongBox. */
@@ -13,12 +14,13 @@ data class DefiInscription(val defi: ByteArray, val expire: Instant) {
     override fun hashCode(): Int = 31 * defi.contentHashCode() + expire.hashCode()
 }
 
-/** Demande d'émission pour une clé matérielle (attestation Android + CSR PKCS#10 existante). */
+/** Demande d'émission pour une clé matérielle (attestation Android, CSR PKCS#10 et niveau matériel obtenu). */
 data class DemandeCle(
     val alias: String,
     val cn: String,
     val csrPem: String,
     val attestationPem: String,
+    val niveauMateriel: NiveauMaterielCle,
 )
 
 /** Inscription initiale atomique avec un seul code à usage unique pour l'ensemble des clés. */

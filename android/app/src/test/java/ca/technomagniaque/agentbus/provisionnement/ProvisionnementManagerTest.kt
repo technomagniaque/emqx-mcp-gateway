@@ -2,6 +2,7 @@ package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.crypto.Pkcs10CsrBuilder
 import ca.technomagniaque.agentbus.tls.TestPki
 import org.junit.Assert.assertEquals
@@ -43,6 +44,8 @@ class ProvisionnementManagerTest {
         val chaines = linkedMapOf<String, Array<X509Certificate>>()
         val invalidees = mutableSetOf<String>()
         var forcerNonStrongBox = false
+        var forcerTeeSansStrongBox = false
+        var forcerCleLogicielle = false
         var forcerRsa: String? = null
 
         override fun existe(alias: String): Boolean = cles.containsKey(alias)
@@ -59,8 +62,8 @@ class ProvisionnementManagerTest {
                 (KeyAliases.generationOrdres(identiteMachine, aliasOrdresCourant()) ?: 1) + 1,
             )
 
-        override fun assurerCleStrongBox(alias: String, defi: ByteArray) {
-            if (forcerNonStrongBox) throw IllegalStateException("StrongBox indisponible (simulation)")
+        override fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle {
+            if (forcerNonStrongBox) throw IllegalStateException("ni StrongBox ni TEE matériel disponible (simulation)")
             if (!cles.containsKey(alias)) {
                 val kp = if (forcerRsa == alias) {
                     KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
@@ -70,9 +73,19 @@ class ProvisionnementManagerTest {
                 cles[alias] = kp
                 defis[alias] = defi.copyOf()
             }
+            return when {
+                forcerCleLogicielle -> throw IllegalStateException("clé logicielle refusée (simulation)")
+                forcerTeeSansStrongBox -> NiveauMaterielCle.TEE_MATERIEL
+                else -> NiveauMaterielCle.STRONGBOX
+            }
         }
 
-        override fun estStrongBox(alias: String): Boolean = !forcerNonStrongBox && cles.containsKey(alias)
+        override fun niveauMateriel(alias: String): NiveauMaterielCle? = when {
+            !cles.containsKey(alias) -> null
+            forcerNonStrongBox || forcerCleLogicielle -> null
+            forcerTeeSansStrongBox -> NiveauMaterielCle.TEE_MATERIEL
+            else -> NiveauMaterielCle.STRONGBOX
+        }
 
         override fun construireCsrPem(alias: String): String {
             val kp = cles.getValue(alias)
@@ -284,5 +297,48 @@ class ProvisionnementManagerTest {
         assertEquals(PhaseProvisionnement.ERREUR, etat.phase)
         assertEquals(serieInitiale, cles.certificatActuel(aliasTls)!!.serialNumber)
         assertTrue(etat.derniereErreur.orEmpty().contains("simulation"))
+    }
+
+    @Test
+    fun inscrireAvecQrBasculeVersTeeMaterielSiStrongBoxIndisponible() {
+        val res = setup().also { it.cles.forcerTeeSansStrongBox = true }
+
+        val etat = res.manager.inscrireAvecQr(res.qr)
+
+        assertEquals(
+            "A14 : un appareil sans StrongBox mais avec TEE matériel doit pouvoir s'inscrire (erreur : ${etat.derniereErreur})",
+            PhaseProvisionnement.INSCRIT,
+            etat.phase,
+        )
+        assertEquals(1, res.service.appelsInscrire)
+        assertEquals(NiveauMaterielCle.TEE_MATERIEL, res.service.niveauxRecus[aliasTls])
+        assertEquals(NiveauMaterielCle.TEE_MATERIEL, etat.cles[aliasTls]?.niveauMateriel)
+        assertFalse(etat.cles[aliasTls]!!.strongBox)
+    }
+
+    @Test
+    fun zoneExigeantStrongBoxRefuseTeeMaterielEnvoyeALInscription() {
+        val (_, service, cles, _, manager, qr) = setup()
+        cles.forcerTeeSansStrongBox = true
+        service.exigerStrongBox = true
+
+        val etat = manager.inscrireAvecQr(qr)
+
+        assertEquals(PhaseProvisionnement.ERREUR, etat.phase)
+        assertEquals(1, service.appelsInscrire)
+        assertEquals(NiveauMaterielCle.TEE_MATERIEL, service.niveauxRecus[aliasTls])
+        assertTrue(etat.derniereErreur.orEmpty().contains("STRONGBOX_REQUIS"))
+    }
+
+    @Test
+    fun refuseCleLogicielleSansContacterService() {
+        val (_, service, cles, _, manager, qr) = setup()
+        cles.forcerCleLogicielle = true
+
+        val etat = manager.inscrireAvecQr(qr)
+
+        assertEquals(PhaseProvisionnement.ERREUR, etat.phase)
+        assertEquals(0, service.appelsInscrire)
+        assertTrue(etat.derniereErreur.orEmpty().contains("logicielle"))
     }
 }
