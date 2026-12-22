@@ -32,7 +32,6 @@ import ca.technomagniaque.agentbus.bus.AgentPresence
 import ca.technomagniaque.agentbus.bus.BusMessage
 import ca.technomagniaque.agentbus.bus.OrdreSigne
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
-import ca.technomagniaque.agentbus.crypto.SecretStore
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MaZoneStore
 import ca.technomagniaque.agentbus.federation.ZoneIllisibleException
@@ -60,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var simpleStatus: TextView
     private lateinit var simpleInviteInput: EditText
     private lateinit var joinButton: Button
+    private lateinit var resetCorruptedZoneButton: Button
 
     private lateinit var zoneHeader: TextView
     private lateinit var status: TextView
@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     private val controleurInvitation = ControleurInvitation()
     private val premierPlan = GestionnairePremierPlan()
     private var zoneCourante: MaZone? = null
+    private var zoneIllisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,11 +100,17 @@ class MainActivity : AppCompatActivity() {
             isEnabled = false
             setOnClickListener { onConfirmerRejoindre() }
         }
+        resetCorruptedZoneButton = Button(this).apply {
+            text = "Effacer et recommencer"
+            visibility = View.GONE
+            setOnClickListener { onDemanderEffacerZoneIllisible() }
+        }
         joinSection.addView(label("Rejoindre une zone"))
         joinSection.addView(simpleStatus)
         joinSection.addView(simpleInviteInput)
         joinSection.addView(verifierInvitation)
         joinSection.addView(joinButton)
+        joinSection.addView(resetCorruptedZoneButton)
 
         zoneSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         zoneHeader = TextView(this).apply { textSize = 15f }
@@ -156,13 +163,20 @@ class MainActivity : AppCompatActivity() {
             null to (e.message ?: "configuration de zone illisible")
         }
         zoneCourante = zone
+        zoneIllisible = erreur != null
         if (zone == null) {
             joinSection.visibility = View.VISIBLE
             zoneSection.visibility = View.GONE
             if (erreur != null) {
-                simpleStatus.text = "ERREUR : $erreur\nLe fichier a été conservé tel quel."
+                joinButton.isEnabled = false
+                resetCorruptedZoneButton.visibility = View.VISIBLE
+                simpleStatus.text = "ERREUR : $erreur\nLe fichier a été conservé tel quel. " +
+                    "Appuyez sur « Effacer et recommencer » pour supprimer la configuration endommagée et toutes les clés de l'application."
+            } else {
+                resetCorruptedZoneButton.visibility = View.GONE
             }
         } else {
+            resetCorruptedZoneButton.visibility = View.GONE
             joinSection.visibility = View.GONE
             zoneSection.visibility = View.VISIBLE
             zoneHeader.text = "${zone.nomZone} (${zone.nomOrganisation})\n" +
@@ -226,6 +240,11 @@ class MainActivity : AppCompatActivity() {
             else -> null
         } ?: return
 
+        if (zoneIllisible && !estRecreation) {
+            joinButton.isEnabled = false
+            toast("La zone enregistrée est illisible. Appuyez d'abord sur « Effacer et recommencer ».")
+            return
+        }
         if (zoneCourante != null && !estRecreation) {
             toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
             return
@@ -244,6 +263,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun analyserEtAfficherInvitation(entree: String) {
+        if (zoneIllisible) {
+            joinButton.isEnabled = false
+            toast("La zone enregistrée est illisible. Appuyez d'abord sur « Effacer et recommencer ».")
+            return
+        }
         if (zoneCourante != null) {
             toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
             return
@@ -294,29 +318,50 @@ class MainActivity : AppCompatActivity() {
                     "Vous devrez recevoir une nouvelle invitation pour rejoindre une zone."
             )
             .setNegativeButton("Annuler", null)
-            .setPositiveButton("Quitter cette zone") { _, _ -> executerQuitterZone() }
+            .setPositiveButton("Quitter cette zone") { _, _ ->
+                executerReinitialisationZone(
+                    messageStatut = "Zone quittée : clés et réglages effacés. Scannez une invitation pour rejoindre une zone.",
+                    messageToast = "Zone quittée et clés effacées",
+                )
+            }
             .show()
     }
 
-    private fun executerQuitterZone() {
+    private fun onDemanderEffacerZoneIllisible() {
+        AlertDialog.Builder(this)
+            .setTitle("Effacer et recommencer ?")
+            .setMessage(
+                "La configuration enregistrée est illisible. Cette action efface la configuration endommagée, " +
+                    "toutes les clés de l'application dans l'Android Keystore et les réglages locaux."
+            )
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Effacer et recommencer") { _, _ ->
+                executerReinitialisationZone(
+                    messageStatut = "Configuration endommagée et clés effacées. Scannez une invitation pour rejoindre une zone.",
+                    messageToast = "Configuration et clés effacées",
+                )
+            }
+            .show()
+    }
+
+    private fun executerReinitialisationZone(messageStatut: String, messageToast: String) {
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
-                BusService.stop(this@MainActivity)
-                MaZoneStore(this@MainActivity).quitterZone(
+                MaZoneStore(this@MainActivity).reinitialiserZone(
                     confirmationExplicite = true,
-                    effacerCles = { z ->
-                        z?.let { KeystoreManager().supprimerClesZone(it.identiteMachine) }
-                    },
+                    attendreArretService = { BusService.stopAndWait(this@MainActivity) },
+                    remettreEtatAZero = { BusService.reinitialiserEtat() },
+                    effacerToutesLesCles = { KeystoreManager().supprimerToutesLesCles() },
                     effacerReglages = {
-                        SecretStore(this@MainActivity).clearAll()
+                        getSharedPreferences("agentbus-secrets", MODE_PRIVATE).edit().clear().commit()
                         BusService.effacerInstance(this@MainActivity)
                     },
                 )
             }
-            simpleStatus.text = "Zone quittée : clés et réglages effacés. Scannez une invitation pour rejoindre une zone."
+            simpleStatus.text = messageStatut
             joinButton.isEnabled = false
             actualiserEtatZone()
-            toast("Zone quittée et clés effacées")
+            toast(messageToast)
         }
     }
 
@@ -397,7 +442,7 @@ class MainActivity : AppCompatActivity() {
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Confirmer l'ordre")
             .setSubtitle("Signer l'ordre pour $dest")
-            .setDescription(body.take(200))
+            .setDescription(OrdreSigne.descriptionConfirmation(body))
             .setAllowedAuthenticators(BIOMETRIC_STRONG)
             .setNegativeButtonText("Annuler")
             .build()

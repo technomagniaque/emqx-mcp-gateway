@@ -52,4 +52,14 @@ object OrdreSigne {
         payload["signature"] = OrderSignature.signer(payload, cert, signature, now)
         return payload
     }
+
+    /** Description affichée dans la demande d'empreinte ; signale toute coupure avec la longueur totale (A25). */
+    fun descriptionConfirmation(texteOrdre: String, limite: Int = 200): String {
+        require(limite >= 1) { "limite invalide : $limite" }
+        return if (texteOrdre.length <= limite) {
+            texteOrdre
+        } else {
+            "${texteOrdre.take(limite)}… [texte coupé — ${texteOrdre.length} caractères au total]"
+        }
+    }
 }

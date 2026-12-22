@@ -10,6 +10,7 @@ import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.ProviderException
 import java.security.PublicKey
 import java.security.Signature
 import java.security.cert.X509Certificate
@@ -52,18 +53,25 @@ object KeyAliases {
     }
 }
 
+/** Niveau matériel garanti d'une clé dans l'Android Keystore (jamais logiciel). */
+enum class NiveauMaterielCle(val valeurProtocole: String, val libelle: String) {
+    STRONGBOX("strongbox", "StrongBox matériel"),
+    TEE_MATERIEL("tee", "TEE matériel"),
+}
+
 /**
- * Gestion des clés ECDSA P-256 non exportables dans l'Android Keystore (StrongBox par défaut).
+ * Gestion des clés ECDSA P-256 non exportables dans l'Android Keystore (StrongBox d'abord,
+ * repli TEE matériel ; une clé logicielle est systématiquement refusée et effacée, A14).
  *
  * - Clé TLS (`<identite>-tls`) : mTLS vers la passerelle (`DIGEST_NONE` + `DIGEST_SHA256`, sans
  *   authentification par usage).
  * - Clé d'ordres (`<identite>-ordres`, générations `-2`, `-3`…) : authentification biométrique
  *   forte à chaque signature (`BIOMETRIC_STRONG`, invalidée si une biométrie est ajoutée).
- * - Suppression ciblée uniquement via [supprimerClesZone] lors de l'action confirmée « Quitter cette zone ».
+ * - Suppression ciblée via [supprimerClesZone] ou globale via [supprimerToutesLesCles].
  */
 class KeystoreManager {
 
-    class StrongBoxRequiredException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+    class CleMaterielleRequiseException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
     companion object {
         private const val PROVIDER = "AndroidKeyStore"
@@ -94,35 +102,58 @@ class KeystoreManager {
         true
     }
 
-    fun ensureKey(identiteMachine: String, alias: String, attestationChallenge: ByteArray? = null) {
-        if (exists(alias)) return
+    fun ensureKey(identiteMachine: String, alias: String, attestationChallenge: ByteArray? = null): NiveauMaterielCle {
+        if (exists(alias)) return niveauMateriel(alias)
         val estTls = alias == KeyAliases.tlsAlias(identiteMachine)
         val estOrdres = KeyAliases.isOrdres(identiteMachine, alias)
         require(estTls || estOrdres) { "alias inconnu pour $identiteMachine : $alias" }
 
-        val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setIsStrongBoxBacked(true)
-        if (attestationChallenge != null) builder.setAttestationChallenge(attestationChallenge)
-        if (estTls) {
-            builder
-                .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
-                .setUserAuthenticationRequired(false)
-        } else {
-            builder
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .setUserAuthenticationRequired(true)
-                .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
-                .setInvalidatedByBiometricEnrollment(true)
+        fun buildSpec(strongBox: Boolean): KeyGenParameterSpec {
+            val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setIsStrongBoxBacked(strongBox)
+            if (attestationChallenge != null) builder.setAttestationChallenge(attestationChallenge)
+            if (estTls) {
+                builder
+                    .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
+                    .setUserAuthenticationRequired(false)
+            } else {
+                builder
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setUserAuthenticationRequired(true)
+                    .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+                    .setInvalidatedByBiometricEnrollment(true)
+            }
+            return builder.build()
         }
+
         val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, PROVIDER)
         try {
-            kpg.initialize(builder.build())
+            kpg.initialize(buildSpec(strongBox = true))
             kpg.generateKeyPair()
-        } catch (e: StrongBoxUnavailableException) {
-            throw StrongBoxRequiredException("StrongBox indisponible : clé $alias NON créée", e)
+        } catch (e: Exception) {
+            if (e is StrongBoxUnavailableException || e is ProviderException) {
+                if (exists(alias)) keyStore.deleteEntry(alias)
+                try {
+                    kpg.initialize(buildSpec(strongBox = false))
+                    kpg.generateKeyPair()
+                } catch (teeErr: Exception) {
+                    if (exists(alias)) keyStore.deleteEntry(alias)
+                    throw CleMaterielleRequiseException(
+                        "Ni StrongBox ni TEE matériel disponible pour $alias",
+                        teeErr,
+                    )
+                }
+            } else {
+                throw e
+            }
         }
-        check(isStrongBox(alias)) { "la clé $alias n'est pas dans StrongBox" }
+        return try {
+            niveauMateriel(alias)
+        } catch (e: CleMaterielleRequiseException) {
+            if (exists(alias)) keyStore.deleteEntry(alias)
+            throw e
+        }
     }
 
     fun certificateChain(alias: String): List<X509Certificate> =
@@ -142,11 +173,13 @@ class KeystoreManager {
     fun signature(alias: String): Signature =
         Signature.getInstance("SHA256withECDSA").apply { initSign(privateKey(alias)) }
 
-    fun isStrongBox(alias: String): Boolean {
-        val key = privateKey(alias)
-        val info = KeyFactory.getInstance(key.algorithm, PROVIDER).getKeySpec(key, KeyInfo::class.java)
-        return info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+    fun niveauMateriel(alias: String): NiveauMaterielCle = when (keyInfo(alias).securityLevel) {
+        KeyProperties.SECURITY_LEVEL_STRONGBOX -> NiveauMaterielCle.STRONGBOX
+        KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> NiveauMaterielCle.TEE_MATERIEL
+        else -> throw CleMaterielleRequiseException("clé logicielle ou niveau matériel non garanti refusé pour $alias")
     }
+
+    fun isStrongBox(alias: String): Boolean = niveauMateriel(alias) == NiveauMaterielCle.STRONGBOX
 
     fun importerChaine(alias: String, chaine: Array<X509Certificate>) {
         val key = privateKey(alias)
@@ -171,6 +204,13 @@ class KeystoreManager {
         val cibles = (listOf(KeyAliases.tlsAlias(identiteMachine)) + ordresPresentes(identiteMachine)).distinct()
         for (alias in cibles) {
             if (exists(alias)) keyStore.deleteEntry(alias)
+        }
+    }
+
+    /** Efface toutes les clés de l'application dans l'Android Keystore (y compris si la zone est illisible, A20). */
+    fun supprimerToutesLesCles() {
+        for (alias in keyStore.aliases().toList()) {
+            keyStore.deleteEntry(alias)
         }
     }
 }

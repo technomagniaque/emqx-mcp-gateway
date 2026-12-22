@@ -310,13 +310,18 @@ class BusClient(
     }
 
     fun disconnect() {
+        disconnectAndWait(0L)
+    }
+
+    fun disconnectAndWait(timeoutMs: Long = 3_000L): Boolean {
         stopped = true
         exec.execute {
             retry?.cancel(false)
             closeCurrent(graceful = true)
-            update { it.copy(connection = "déconnecté", endpoint = "", tls = "") }
+            update { BusState() }
         }
         exec.shutdown()
+        return if (timeoutMs > 0L) exec.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS) else true
     }
 
     private fun onPublish(p: Mqtt5Publish) {

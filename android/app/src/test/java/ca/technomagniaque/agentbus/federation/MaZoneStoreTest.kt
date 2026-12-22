@@ -194,4 +194,95 @@ class MaZoneStoreTest {
         assertEquals(corrompu, prefs.contenuBrut("ma_zone_json_v1"))
         assertEquals(0, prefs.ecritures)
     }
+
+    @Test
+    fun zoneIllisiblePermetDeQuitterEnEffacantToutesLesClesSansBloquer() {
+        val corrompu = "{corrompu"
+        val prefs = FakeSharedPreferences(mapOf("ma_zone_json_v1" to corrompu))
+        val store = MaZoneStore(contexteAvecPrefs(prefs))
+        val clesRestantes = mutableSetOf("tel-x-tls", "tel-x-ordres", "agentbus-secrets")
+        var etatActif = true
+        var reglagesActifs = true
+
+        // Sans confirmation explicite : refusé, fichier corrompu et clés intacts
+        var refuse = false
+        try {
+            store.reinitialiserZone(
+                confirmationExplicite = false,
+                attendreArretService = { true },
+                remettreEtatAZero = { etatActif = false },
+                effacerToutesLesCles = { clesRestantes.clear() },
+                effacerReglages = { reglagesActifs = false },
+            )
+        } catch (_: IllegalArgumentException) {
+            refuse = true
+        }
+        assertTrue(refuse)
+        assertEquals(corrompu, prefs.contenuBrut("ma_zone_json_v1"))
+        assertEquals(3, clesRestantes.size)
+
+        // Avec confirmation (« Effacer et recommencer », A20) : toutes les clés effacées, app prête à réinscrire
+        store.reinitialiserZone(
+            confirmationExplicite = true,
+            attendreArretService = { true },
+            remettreEtatAZero = { etatActif = false },
+            effacerToutesLesCles = { clesRestantes.clear() },
+            effacerReglages = { reglagesActifs = false },
+        )
+        assertFalse(etatActif)
+        assertFalse(reglagesActifs)
+        assertTrue("A20 : toutes les clés du Keystore doivent être effacées même si la zone était illisible, restantes : $clesRestantes", clesRestantes.isEmpty())
+        assertNull(store.charger())
+
+        val nouvelle = creerZoneExemple("zone-reprise", "Zone Reprise")
+        store.enregistrerNouvelleZone(nouvelle)
+        assertEquals(nouvelle, store.charger())
+    }
+
+    @Test
+    fun reinitialisationAttendArretReelRemetEtatAZeroPuisEffaceDansLOrdreStrict() {
+        val prefs = FakeSharedPreferences()
+        val store = MaZoneStore(contexteAvecPrefs(prefs))
+        store.enregistrerNouvelleZone(creerZoneExemple("zone-a", "Zone A"))
+        val etapes = mutableListOf<String>()
+
+        // Si l'arrêt du service échoue, rien n'est remis à zéro ni effacé
+        var echecArret = false
+        try {
+            store.reinitialiserZone(
+                confirmationExplicite = true,
+                attendreArretService = {
+                    etapes += "ARRET_ECHOUE"
+                    false
+                },
+                remettreEtatAZero = { etapes += "ETAT" },
+                effacerToutesLesCles = { etapes += "CLES" },
+                effacerReglages = { etapes += "REGLAGES" },
+            )
+        } catch (_: IllegalStateException) {
+            echecArret = true
+        }
+        assertTrue(echecArret)
+        assertEquals(listOf("ARRET_ECHOUE"), etapes)
+        assertNotNull(store.charger())
+
+        // Quand l'arrêt réussit : ordre strict ARRET -> REMISE_A_ZERO -> CLES -> REGLAGES -> prefs effacées
+        etapes.clear()
+        store.reinitialiserZone(
+            confirmationExplicite = true,
+            attendreArretService = {
+                assertNotNull("la config ne doit pas être effacée avant l'arrêt du service", prefs.contenuBrut("ma_zone_json_v1"))
+                etapes += "ARRET_OK"
+                true
+            },
+            remettreEtatAZero = {
+                assertNotNull("la config ne doit pas être effacée avant la remise à zéro", prefs.contenuBrut("ma_zone_json_v1"))
+                etapes += "REMISE_A_ZERO"
+            },
+            effacerToutesLesCles = { etapes += "EFFACER_CLES" },
+            effacerReglages = { etapes += "EFFACER_REGLAGES" },
+        )
+        assertEquals(listOf("ARRET_OK", "REMISE_A_ZERO", "EFFACER_CLES", "EFFACER_REGLAGES"), etapes)
+        assertNull(store.charger())
+    }
 }

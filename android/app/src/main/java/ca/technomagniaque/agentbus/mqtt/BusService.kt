@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Service de premier plan (`remoteMessaging`) qui maintient la connexion MQTT de la zone inscrite.
@@ -39,6 +41,8 @@ class BusService : Service() {
         val state: StateFlow<BusState> = _state.asStateFlow()
 
         @Volatile private var client: BusClient? = null
+        @Volatile private var actif = false
+        @Volatile private var latchArret: CountDownLatch? = null
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, BusService::class.java))
@@ -46,6 +50,20 @@ class BusService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, BusService::class.java))
+        }
+
+        /** Attend l'arrêt réel du service (onDestroy), puis remet l'état en mémoire à zéro (A21). */
+        fun stopAndWait(context: Context, timeoutMs: Long = 5_000L): Boolean {
+            val latch = latchArret
+            val etaitActif = actif
+            context.stopService(Intent(context, BusService::class.java))
+            val arrete = if (etaitActif && latch != null) latch.await(timeoutMs, TimeUnit.MILLISECONDS) else true
+            if (arrete) reinitialiserEtat()
+            return arrete
+        }
+
+        fun reinitialiserEtat() {
+            _state.value = etatSurArret(_state.value)
         }
 
         fun send(to: String, text: String): Boolean {
@@ -69,6 +87,9 @@ class BusService : Service() {
         fun effacerInstance(context: Context) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         }
+
+        /** Remet l'état à zéro à l'arrêt du service (messages et agents compris, A21). */
+        internal fun etatSurArret(@Suppress("UNUSED_PARAMETER") courant: BusState): BusState = BusState()
 
         fun instanceId(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -100,6 +121,10 @@ class BusService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!actif || latchArret == null || latchArret?.count == 0L) {
+            latchArret = CountDownLatch(1)
+        }
+        actif = true
         startForeground(
             NOTIF_ID,
             notification(getString(R.string.notif_connecting)),
@@ -162,9 +187,11 @@ class BusService : Service() {
         handler.removeCallbacks(refresh)
         unwatchNetwork?.invoke()
         unwatchNetwork = null
-        client?.disconnect()
+        client?.disconnectAndWait(3_000L)
         client = null
-        _state.value = _state.value.copy(connection = "déconnecté")
+        _state.value = etatSurArret(_state.value)
+        actif = false
+        latchArret?.countDown()
         super.onDestroy()
     }
 }

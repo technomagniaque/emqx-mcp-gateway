@@ -85,6 +85,29 @@ class MaZoneStore(context: Context) {
         }
     }
 
+    /**
+     * Orchestration sûre de « Quitter cette zone » et « Effacer et recommencer » (A20, A21) :
+     * 1. attend l'arrêt réel du service ;
+     * 2. remet l'état en mémoire à zéro (messages et agents compris) ;
+     * 3. efface toutes les clés et réglages puis supprime la configuration de zone (même illisible).
+     */
+    fun reinitialiserZone(
+        confirmationExplicite: Boolean,
+        attendreArretService: () -> Boolean,
+        remettreEtatAZero: () -> Unit,
+        effacerToutesLesCles: () -> Unit,
+        effacerReglages: () -> Unit = {},
+    ) {
+        require(confirmationExplicite) { "confirmation explicite requise pour réinitialiser la zone" }
+        check(attendreArretService()) { "le service de connexion ne s'est pas arrêté à temps" }
+        remettreEtatAZero()
+        effacerToutesLesCles()
+        effacerReglages()
+        check(prefs.edit().clear().commit()) {
+            "effacement de la configuration de zone impossible"
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "agentbus_ma_zone"
         private const val KEY_ZONE_JSON = "ma_zone_json_v1"

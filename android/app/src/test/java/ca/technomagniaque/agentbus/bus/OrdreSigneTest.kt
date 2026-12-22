@@ -87,4 +87,15 @@ class OrdreSigneTest {
             OrdreSigne.build(me, "controleur@coord-exemple", "   ", zone, cleOrdres.certificate, signer(cleOrdres), now)
         }
     }
+
+    @Test
+    fun demandeEmpreinteIndiqueCoupureEtLongueurTotaleSiOrdreDepasseLimite() {
+        val court = "Vérifier l'état des sauvegardes"
+        assertEquals(court, OrdreSigne.descriptionConfirmation(court, limite = 200))
+
+        val longOrdre = "a".repeat(250)
+        val desc = OrdreSigne.descriptionConfirmation(longOrdre, limite = 200)
+        assertTrue("A25 : la description doit indiquer que l'ordre est coupé : $desc", desc.contains("coup", ignoreCase = true))
+        assertTrue("A25 : la description doit indiquer la longueur totale (250) : $desc", desc.contains("250"))
+    }
 }
