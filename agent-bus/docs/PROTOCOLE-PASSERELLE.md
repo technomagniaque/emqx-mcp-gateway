@@ -46,7 +46,9 @@ gestionnaires (une pour `ffjd`, deux pour `homelab`), chacune avec son certifica
 `corps` : `{"v":1,"zone":"raye","version":3,"emis":"…Z","sortie":[règle…],"entree":[règle…]}` ; règle :
 `{"zone":"apart-lab","donnees":true,"ordres":false,"sujets":["questions/*"],"signataires_ordres":[],"destinataires":["claude@*"]}`.
 
-- **Refus par défaut** ; `sujets` vide = **rien** n'est permis (`"*"` pour tout permettre, explicitement).
+- **Refus par défaut** ; `sujets` ou `destinataires` vide ou absent = **rien** n'est permis (`"*"` pour tout permettre, explicitement).
+- La passerelle applique **aussi** les deux documents (`sortie` de l'origine, `entree` de la destination) et refuse si l'un
+  manque : comme ils sont signés, elle peut les vérifier mais pas les fabriquer.
 - Un **ordre** exige `ordres: true` **et** le CN de l'auteur dans `signataires_ordres` **et** l'adresse du
   coordinateur de la zone de destination.
 - L'accord des deux côtés découle de la structure : le connecteur d'origine applique `sortie`, celui de destination
@@ -75,7 +77,13 @@ gestionnaires (une pour `ffjd`, deux pour `homelab`), chacune avec son certifica
   raccourci au milieu, ni attribué à un autre message.
 - Le premier saut est le connecteur de la zone d'origine (il atteste la permission de sortie).
 - Refus : passerelle déjà présente dans le chemin (boucle), plus de **8** sauts, message expiré, durée de vie de
-  plus de 10 minutes, `id` déjà vu, enveloppe de plus de 128 Kio.
+  plus de 10 minutes, `id` déjà vu (mémoire conservée au redémarrage), enveloppe de plus de **60 Kio**, destinataire
+  avec joker (`*`), CN de l'auteur qui ne correspond pas à la machine de `de` (`agent-<machine>` ou `agent-<machine>-ordres`),
+  organisation qui ne gère pas la zone d'origine, premier saut qui n'est pas `connecteur-<zone_origine>`.
+- L'identité mTLS du membre qui dépose l'enveloppe doit être celle du **dernier saut**, et `suivant` doit désigner celui
+  qui la reçoit.
+- **Avis de refus** : la passerelle répond sur `descente` au connecteur d'origine
+  `{"v":1,"avis":{"id","code","raison"}}` ; le connecteur le transmet à l'agent, qui sait donc pourquoi rien n'est arrivé.
 - Aucun champ du genre « signature vérifiée » n'est transporté : **chacun vérifie lui-même**.
 
 ## 5. Sujets MQTT sur la passerelle
@@ -141,3 +149,29 @@ utilisée ou brûlée : on ne distingue pas), `preuve_invalide`, `attestation_re
 
 Une adresse externe privée ou `100.64.0.0/10` (NAT d'opérateur) est signalée clairement : la redirection ne peut pas
 marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) quand le routeur le permet.
+
+## 9. Conception de la partie Python (`agent-bus/src/mqtt_agent_bus/federation/`)
+
+- **Identité propre du connecteur (sécurité)** : le connecteur se connecte au serveur MQTT de sa zone avec **son**
+  certificat, jamais avec celui de la machine qui l'héberge. Sur le CT 100, le certificat de la machine est celui du
+  **coordinateur** : un message venu d'une autre zone deviendrait un ordre. Le programme refuse de démarrer si le CN
+  utilisé dans la zone figure parmi les coordinateurs ou les signataires d'ordres.
+- **Réutiliser** `MachineHub` (connexion, signature, vérification, présence) avec la configuration du connecteur, plutôt
+  qu'un nouveau client. L'agent dépose l'enveloppe qu'il a signée par son hub dans le champ `text` d'un message ordinaire
+  adressé au connecteur (`data` est limité à 16 Kio).
+- **Outils des agents** : `agent_send` reçoit `zone` et `sujet` (facultatifs) ; `agent_reply` à un message d'une autre zone
+  repart automatiquement vers elle ; `agent_inbox` montre un bloc `zone` calculé par le hub (`inter_zone`, `verifiee`,
+  `raison`…), vérifié seulement si le message est signé par un connecteur déclaré (`MQTT_AGENT_BUS_CONNECTEURS`).
+  Aucun changement de comportement pour les échanges dans une même zone.
+- **Existant éprouvé** : Mosquitto (paquet Debian) pour le serveur MQTT de la passerelle, `upnpc` (paquet `miniupnpc`) pour
+  UPnP, SQLite pour l'anti-rejeu et les invitations, `cryptography` pour les certificats, vérification d'attestation reprise
+  de `apart-lab/vms/agy-cli/homelab-ca/attestation_android.py`.
+- **Défaut trouvé dans ce vérificateur, à corriger dans la reprise et dans l'original** : une clé attestée peut signer un
+  faux certificat ajouté en tête de chaîne, avec une fausse description. Il faut refuser toute chaîne où l'extension
+  d'attestation apparaît ailleurs que dans la feuille, et exiger `BasicConstraints` AC pour les émetteurs quand elle existe.
+- **AC de la passerelle** : créée à l'installation, ou intermédiaire « appareils » signée par l'AC de l'organisation
+  (décision d'Étienne du 2026-12-19) ; certificats courts (90 jours) renouvelés seuls.
+- **Durcissement** : utilisateur dédié sans droits, unités systemd fermées, fichiers secrets `0600`, limites de débit par
+  adresse et par membre, double pile IPv4 et IPv6, journal d'audit sans texte de message ni code.
+- **Installation** : un script idempotent pour Debian 13 (VPS, VM ou conteneur), modes `upnp`, `statique`, `direct`,
+  `--simuler`, `--verifier`, `--retour` (sans suppression de données). Jamais lancé sur une machine réelle dans ce lot.
