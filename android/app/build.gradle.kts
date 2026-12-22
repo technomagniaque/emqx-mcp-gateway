@@ -1,4 +1,4 @@
-import java.util.zip.ZipFile
+import ca.technomagniaque.agentbus.build.ControleProduitNeutre
 
 plugins {
     id("com.android.application")
@@ -98,66 +98,57 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
-}
 
-val motsInterditsProduitNeutre = listOf(
-    "hfd092be1bq",
-    "mynetname.net",
-    "192.168.0.20",
-    "homelab_ca",
-    "homelab",
-    "pixel11pro",
-    "pixel 11 pro",
-    "agy-cli",
-    "apart-lab",
-    "etienne",
-    "étienne",
-    "ordres-etienne",
-    "ordre_etienne",
-)
-
-fun verifierArchiveProduitNeutre(archive: File, label: String) {
-    if (!archive.isFile) {
-        throw GradleException("A17 : archive $label introuvable pour vérification : ${archive.absolutePath}")
-    }
-    val trouves = linkedMapOf<String, MutableSet<String>>()
-    ZipFile(archive).use { zip ->
-        val entries = zip.entries()
-        while (entries.hasMoreElements()) {
-            val entry = entries.nextElement()
-            val name = entry.name
-            if (entry.isDirectory || name.startsWith("META-INF/") || name.startsWith("BUNDLE-METADATA/")) continue
-            val bytes = zip.getInputStream(entry).use { it.readBytes() }
-            val u8 = String(bytes, Charsets.ISO_8859_1).lowercase()
-            val u16 = String(bytes, Charsets.UTF_16LE).lowercase()
-            for (token in motsInterditsProduitNeutre) {
-                if (token in u8 || token in u16 || token in name.lowercase()) {
-                    trouves.getOrPut(name) { linkedSetOf() }.add(token)
-                }
-            }
+    sourceSets {
+        getByName("test") {
+            java.srcDir("../buildSrc/src/main/kotlin")
         }
     }
-    if (trouves.isNotEmpty()) {
-        val detail = trouves.entries.joinToString("\n") { (f, toks) -> "  - $f : ${toks.joinToString(", ")}" }
-        throw GradleException("A17 : traces du homelab/Pixel interdites détectées dans $label :\n$detail")
-    }
+}
+
+val publicationSigneeRelease = !System.getenv("AGENTBUS_RELEASE_SIGNING_STORE_FILE").isNullOrBlank()
+val cheminMotsInterditsEnv: String? = System.getenv(ControleProduitNeutre.ENV_MOTS_INTERDITS_FILE)
+
+fun executerControleNeutre(archive: File, label: String, publicationSignee: Boolean) {
+    ControleProduitNeutre.verifierOuAvertir(
+        archive = archive,
+        label = label,
+        cheminFichierMots = cheminMotsInterditsEnv,
+        estConstructionPublicationSignee = publicationSignee,
+        logAvertissement = { msg -> logger.warn(msg) },
+    )
 }
 
 val verifierProduitNeutreDebug by tasks.registering {
     doLast {
-        verifierArchiveProduitNeutre(
+        executerControleNeutre(
             layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile,
             "APK debug",
+            publicationSignee = false,
         )
     }
 }
 
 val verifierProduitNeutreRelease by tasks.registering {
     doLast {
-        verifierArchiveProduitNeutre(
+        executerControleNeutre(
             layout.buildDirectory.file("outputs/bundle/release/app-release.aab").get().asFile,
             "AAB release",
+            publicationSignee = publicationSigneeRelease,
         )
+    }
+}
+
+val verifierProduitNeutreReleaseApk by tasks.registering {
+    doLast {
+        val signes = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile
+        val nonSigne = layout.buildDirectory.file("outputs/apk/release/app-release-unsigned.apk").get().asFile
+        val cible = when {
+            signes.isFile -> signes
+            nonSigne.isFile -> nonSigne
+            else -> throw GradleException("A22 : APK release introuvable (${signes.absolutePath} ou ${nonSigne.absolutePath})")
+        }
+        executerControleNeutre(cible, "APK release", publicationSignee = publicationSigneeRelease)
     }
 }
 
@@ -167,6 +158,10 @@ tasks.matching { it.name == "assembleDebug" }.configureEach {
 
 tasks.matching { it.name == "bundleRelease" }.configureEach {
     finalizedBy(verifierProduitNeutreRelease)
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    finalizedBy(verifierProduitNeutreReleaseApk)
 }
 
 dependencies {

@@ -18,9 +18,8 @@ chmod 0700 "${STATE_DIR}"
 echo "[1/4] Construction de l'image Docker ${IMAGE_NAME}..."
 docker build -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
 
-# Clé de signature de l'APK : celle du dépôt pve (chiffrée GPG, décision d'Étienne du 2026-12-13), pour que
-# l'app garde le même signataire d'une machine à l'autre (`adb install -r` sans désinstaller, et empreinte
-# épinglée sur le CT 100 dans homelab-ca/android-applications.conf).
+# Clé de signature de l'APK : restaurée depuis le dépôt privé de clés chiffré GPG si présent, pour que
+# l'application conserve le même certificat signataire d'une machine de compilation à l'autre.
 PVE_CANDIDATS=("${PVE_DIR:-}" "${HOME}/Documents/pve/pve" "${HOME}/Documents/GitHub/pve")
 SIGNATURE_GPG="${AGENTBUS_SIGNATURE_GPG:-}"
 if [[ -z "${SIGNATURE_GPG}" ]]; then
@@ -54,15 +53,22 @@ elif [[ "${AGENTBUS_NOUVELLE_CLE:-0}" == "1" ]]; then
             -groupname secp256r1 \
             -sigalg SHA256withECDSA \
             -validity 3650 \
-            -dname "CN=AgentBus Debug, O=Homelab"'
+            -dname "CN=AgentBus Debug, O=AgentBus"'
     chmod 0600 "${KEYSTORE_HOST}"
-    echo "ATTENTION : nouveau signataire. Le sauvegarder (sauvegarder-cle-signature.sh) et mettre à jour" \
-         "l'empreinte épinglée sur le CT 100 (homelab-ca/android-applications.conf)." >&2
+    echo "ATTENTION : nouveau signataire. Sauvegarder la clé (sauvegarder-cle-signature.sh) et mettre à jour" \
+         "l'empreinte attendue dans la configuration de vérification." >&2
 else
     echo "ERREUR : aucune clé de signature (ni ${KEYSTORE_HOST}, ni pve/cles/android/agentbus-signature.tar.gpg)." >&2
     echo "Une nouvelle clé (AGENTBUS_NOUVELLE_CLE=1) changerait le signataire : l'app installée ne pourrait plus" >&2
     echo "être mise à jour sans désinstallation et le CT 100 refuserait ses attestations." >&2
     exit 1
+fi
+
+DOCKER_ENV_ARGS=()
+DOCKER_VOL_ARGS=()
+if [[ -n "${AGENTBUS_MOTS_INTERDITS_FILE:-}" && -f "${AGENTBUS_MOTS_INTERDITS_FILE}" ]]; then
+    DOCKER_VOL_ARGS+=(-v "${AGENTBUS_MOTS_INTERDITS_FILE}:/mots-interdits.txt:ro")
+    DOCKER_ENV_ARGS+=(-e "AGENTBUS_MOTS_INTERDITS_FILE=/mots-interdits.txt")
 fi
 
 echo "[3/4] Tests unitaires + compilation APK dans Docker..."
@@ -71,12 +77,14 @@ docker run --rm \
     -v "${SCRIPT_DIR}:/workspace" \
     -v "${CACHE_DIR}:/gradle-cache" \
     -v "${STATE_DIR}:/signing:ro" \
+    "${DOCKER_VOL_ARGS[@]}" \
     -e "HOME=/gradle-cache/home" \
     -e "ANDROID_USER_HOME=/gradle-cache/android" \
     -e "AGENTBUS_SIGNING_STORE_FILE=/signing/agentbus-debug.p12" \
     -e "AGENTBUS_SIGNING_STORE_PASSWORD_FILE=/signing/keystore.pass" \
     -e "AGENTBUS_SIGNING_KEY_ALIAS=${KEY_ALIAS}" \
     -e "AGENTBUS_SIGNING_KEY_PASSWORD_FILE=/signing/keystore.pass" \
+    "${DOCKER_ENV_ARGS[@]}" \
     "${IMAGE_NAME}" \
     gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
 
