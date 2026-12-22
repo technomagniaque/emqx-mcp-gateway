@@ -29,10 +29,10 @@ def test_missing_explicit_config_file_is_an_error(tmp_path):
 
 def test_defaults_tls_port_and_random_instance(tmp_path):
     (tmp_path / "absent.env").write_text("")
-    cfg = load_config(base_env(tmp_path, AGENT_KIND="Claude", AGENT_HOST="EtiTuxedo"))
+    cfg = load_config(base_env(tmp_path, AGENT_KIND="Claude", AGENT_HOST="Portable"))
     assert cfg.port == 8883
     assert cfg.check_hostname is True
-    assert cfg.me.kind == "claude" and cfg.me.host == "etituxedo"
+    assert cfg.me.kind == "claude" and cfg.me.host == "portable"
     assert cfg.persistent is False and len(cfg.me.instance) == 6
 
 

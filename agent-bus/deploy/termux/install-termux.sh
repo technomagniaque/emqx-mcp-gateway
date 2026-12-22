@@ -1,15 +1,15 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Pixel / Android : Gemini CLI + mqtt-agent-bus dans Termux (installé depuis F-Droid ou GitHub,
+# téléphone / Android : Gemini CLI + mqtt-agent-bus dans Termux (installé depuis F-Droid ou GitHub,
 # pas depuis le Play Store qui distribue une version obsolète).
 #
 # 1. Copier sur le téléphone : ce dépôt (dossier agent-bus), <machine>.env et la CA :
 #      adb push agent-bus /sdcard/Download/agent-bus
-#      adb push pixel11pro.env homelab-ca.crt agent-pixel11pro.crt agent-pixel11pro.key /sdcard/Download/
+#      adb push mobile1.env ac-exemple.crt agent-mobile1.crt agent-mobile1.key /sdcard/Download/
 #    (.env et .key en clair, déchiffrés sur un PC ; supprimés de /sdcard après installation)
 # 2. Dans Termux :  termux-setup-storage
 #      bash /sdcard/Download/agent-bus/deploy/termux/install-termux.sh \
-#           /sdcard/Download/pixel11pro.env /sdcard/Download/homelab-ca.crt \
-#           /sdcard/Download/agent-pixel11pro.crt /sdcard/Download/agent-pixel11pro.key
+#           /sdcard/Download/mobile1.env /sdcard/Download/ac-exemple.crt \
+#           /sdcard/Download/agent-mobile1.crt /sdcard/Download/agent-mobile1.key
 set -euo pipefail
 USAGE="usage: install-termux.sh <machine.env> <ca.crt> <client.crt> <client.key>"
 ENV_FILE="${1:?$USAGE}"

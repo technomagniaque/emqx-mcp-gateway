@@ -1263,15 +1263,18 @@ class MachineHub:
                 self._signataire = SignataireMessages(config.cert_file, config.key_file)
             except (OSError, ValueError, AuthError) as exc:
                 log.warning("signature des messages désactivée : %s", exc)
+        if not config.coordinateurs:
+            log.warning("aucun coordinateur configuré (MQTT_AGENT_BUS_COORDINATEURS) : "
+                        "aucun message ne sera reconnu comme un ordre")
         self._verificateur = VerificateurMessages(
             config.ca_file,
             config.coordinateurs,
-            config.signataires_etienne,
+            config.signataires_proprietaire,
             mon_cn=self._signataire.cn if self._signataire is not None else None,
             hote_local=self.host,
         )
-        # Ordres d'Étienne vérifiés (coordinateur seulement), gardés pour le relais : id -> (message signé, expiration)
-        self._ordres_etienne: dict[str, tuple[dict[str, Any], float]] = {}
+        # Ordres du propriétaire vérifiés (coordinateur seulement), gardés pour le relais : id -> (message signé, expiration)
+        self._ordres_proprietaire: dict[str, tuple[dict[str, Any], float]] = {}
         self.server_mux = HubMcpServerMux(
             hub_id=self.hub_id,
             publish_fn=self._raw_publish_with_expiry,
@@ -1773,7 +1776,7 @@ class MachineHub:
                 self.deliver_to_agent(st, enriched)
 
     def _suivre_ordre(self, data: dict[str, Any], ordre: dict[str, Any], claimed_from: str, sender_acc: str | None) -> None:
-        """Coordinateur : journalise les ordres d'Étienne et les signatures refusées, garde les ordres pour le relais."""
+        """Coordinateur : journalise les ordres du propriétaire et les signatures refusées, garde les ordres pour le relais."""
         if not self._verificateur.est_coordinateur or not ordre.get("signe"):
             return
         if not ordre.get("etienne") and ordre.get("raison") == "ok":
@@ -1796,19 +1799,19 @@ class MachineHub:
         if ordre.get("etienne") and msg_id:
             now = time.time()
             with self._lock:
-                self._ordres_etienne = {k: v for k, v in self._ordres_etienne.items() if v[1] > now}
+                self._ordres_proprietaire = {k: v for k, v in self._ordres_proprietaire.items() if v[1] > now}
                 # Gardé le temps de la validité de la signature (+ tolérance) : un relais tardif serait refusé
-                self._ordres_etienne[msg_id] = (dict(data), now + 720)
+                self._ordres_proprietaire[msg_id] = (dict(data), now + 720)
 
     def _preparer_relais(self, data: dict[str, Any], to: str) -> dict[str, Any]:
-        """Remplace ``relayer_ordre: <id>`` par l'ordre d'Étienne authentique gardé par le hub."""
+        """Remplace ``relayer_ordre: <id>`` par l'ordre du propriétaire authentique gardé par le hub."""
         if not self._verificateur.est_coordinateur or self._signataire is None:
             raise BusError("relayer_ordre : réservé au hub du coordinateur (certificat signataire requis)")
         ordre_id = str(data.get("relayer_ordre", ""))
         with self._lock:
-            entree = self._ordres_etienne.get(ordre_id)
+            entree = self._ordres_proprietaire.get(ordre_id)
         if entree is None or entree[1] <= time.time():
-            raise BusError(f"relayer_ordre : aucun ordre d'Étienne vérifié et encore valide pour l'id {ordre_id!r}")
+            raise BusError(f"relayer_ordre : aucun ordre du propriétaire vérifié et encore valide pour l'id {ordre_id!r}")
         original = entree[0]
         self.audit.record(
             event="ordre_etienne_relaye",

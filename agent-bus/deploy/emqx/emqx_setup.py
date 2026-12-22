@@ -16,8 +16,8 @@ Idempotent. Ce que fait le script :
 Ne modifie PAS ``no_match`` ni les comptes existants (Home Assistant, Zigbee2MQTT...).
 
 Exemple :
-  python3 emqx_setup.py --api http://192.168.0.20:18083 --login admin \\
-      --machines etituxedo,pixel11pro --mqtt-host <nom DDNS> --gpg-recipient <clé GPG> --out <dossier>
+  python3 emqx_setup.py --api http://192.0.2.20:18083 --login admin \\
+      --machines portable,mobile1 --mqtt-host <nom DDNS> --gpg-recipient <clé GPG> --out <dossier>
 """
 
 from __future__ import annotations
@@ -275,7 +275,7 @@ def _put_listener(api: Api, listener_id: str, listener: dict) -> None:
 
 def ensure_listeners(api: Api, cert_pem: str, key_pem: str, ca_pem: str, lan_port: int) -> None:
     """Listeners selon la provenance (le routeur choisit) :
-    - ssl:default 8883 (Internet) : certificat homelab-ca, mTLS obligatoire, authentification ;
+    - ssl:default 8883 (Internet) : certificat ac-exemple, mTLS obligatoire, authentification ;
     - ssl:lan <lan_port> (LAN, WireGuard) : même certificat, sans certificat client ni authentification ;
     - tcp/ws/wss par défaut (locaux) : authentification désactivée, comportement actuel conservé.
     Appelé AVANT la création de l'authentification : aucun client local n'est jamais refusé."""
@@ -292,7 +292,7 @@ def ensure_listeners(api: Api, cert_pem: str, key_pem: str, ca_pem: str, lan_por
     ssl_default = {**default.get("ssl_options", {}), **tls, "verify": "verify_peer",
                    "fail_if_no_peer_cert": True}
     _put_listener(api, "ssl:default", {**default, "enable_authn": True, "ssl_options": ssl_default})
-    print("✓ ssl:default (8883, Internet) : certificat homelab-ca, mTLS + authentification")
+    print("✓ ssl:default (8883, Internet) : certificat ac-exemple, mTLS + authentification")
 
     lan = api.call("GET", "/listeners/ssl:lan", ok_missing=True)
     lan_ssl = {**default.get("ssl_options", {}), **tls, "verify": "verify_none", "fail_if_no_peer_cert": False}
@@ -335,7 +335,7 @@ def write_env(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--api", required=True, help="URL du dashboard EMQX, ex. http://192.168.0.20:18083")
+    parser.add_argument("--api", required=True, help="URL du dashboard EMQX, ex. http://192.0.2.20:18083")
     parser.add_argument("--login", help="utilisateur du dashboard (mot de passe demandé)")
     parser.add_argument("--password-env", default="EMQX_DASHBOARD_PASSWORD",
                         help="variable d'environnement contenant le mot de passe du dashboard")
@@ -347,9 +347,9 @@ def main() -> int:
     parser.add_argument("--rotate", action="store_true", help="renouvelle les mots de passe existants")
     parser.add_argument("--create-authentication", action="store_true",
                         help="autorise la création de l'authentification par mot de passe si absente")
-    parser.add_argument("--server-cert", help="fullchain PEM du listener TLS (homelab-ca : emqx-haos.fullchain.pem)")
+    parser.add_argument("--server-cert", help="fullchain PEM du listener TLS (ac-exemple : emqx-haos.fullchain.pem)")
     parser.add_argument("--server-key", help="clé du certificat serveur (.gpg accepté, déchiffré par pinentry)")
-    parser.add_argument("--ca", help="certificat de la CA homelab (vérifie les certificats clients)")
+    parser.add_argument("--ca", help="certificat de la CA privée (vérifie les certificats clients)")
     parser.add_argument("--lan-port", type=int, default=8885, help="port du listener LAN sans authentification")
     parser.add_argument("--gpg-recipient",
                         help="chiffre les identifiants pour cette clé GPG (ex. <ID_CLE_GPG>)")

@@ -10,7 +10,7 @@ Implémente docs/architecture-export-mcp.md §4 :
 - Mode ``token`` (§4.4) : jeton haute entropie (>= 256 bits) lu depuis un fichier 0600
   (hors Git), preuve HMAC-SHA256 par requête comparée en temps constant + fenêtre 64 bits.
 - Mode ``human-approval`` (§4.3) : contrat d'approbation humaine cryptographiquement
-  signée, refus par défaut tant que l'application d'approbation (Pixel) n'est pas en place.
+  signée, refus par défaut tant que l'application d'approbation (téléphone) n'est pas en place.
 """
 
 from __future__ import annotations
@@ -379,7 +379,7 @@ def verify_hmac_proof(key: bytes, message: bytes, proof_b64: str) -> bool:
 
 
 # =========================================================================
-# Validation X.509 (certificat client signé par homelab-ca, usage clientAuth)
+# Validation X.509 (certificat client signé par l'autorité du bus, usage clientAuth)
 # =========================================================================
 def _load_ca_certs(ca_file: str) -> list[x509.Certificate]:
     pem_bytes = Path(ca_file).expanduser().read_bytes()
@@ -558,7 +558,7 @@ class HumanApprovalProvider(ABC):
 
 
 class DenyAllApprovalProvider(HumanApprovalProvider):
-    """Fournisseur par défaut (fail-closed) tant que l'application Pixel n'est pas déployée."""
+    """Fournisseur par défaut (fail-closed) tant que l'application du téléphone n'est pas déployée."""
 
     def request_approval(self, req: ApprovalRequest, timeout_s: int) -> ApprovalDecision:
         return ApprovalDecision(

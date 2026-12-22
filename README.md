@@ -1,7 +1,7 @@
 # EMQX MCP Gateway
 
 > **Fork technomagniaque — [`agent-bus/`](agent-bus/README.md)** : adaptation pour faire dialoguer
-> toutes les instances Claude Code / Gemini CLI / Antigravity (Pixel compris) entre elles et avec
+> toutes les instances Claude Code / Gemini CLI / Antigravity (téléphone compris) entre elles et avec
 > tous les périphériques MQTT, via EMQX 6 sur Home Assistant OS, **uniquement en MQTT over TLS**
 > (MCP over MQTT + MQTT classique + découverte automatique). Le plugin Erlang ci-dessous reste
 > inchangé (EMQX 5.9).

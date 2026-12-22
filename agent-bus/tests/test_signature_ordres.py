@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from mqtt_agent_bus.config import load_config
+from mqtt_agent_bus.hub import MachineHub
 from mqtt_agent_bus.signature_ordres import (
     DUREE_VALIDITE_S,
     SignataireMessages,
@@ -49,8 +51,8 @@ def _client(tmp: Path, ca_key, ca_name, cn: str, *, cle=None):
 
 
 def _message(**kw):
-    m = {"id": "a1b2c3", "from": "claude@agy-cli/x1", "to": "antigravity@debian13z640eti/*",
-         "text": "Lance l'essai 3b", "thread": "ckb-next-hwprofiles", "reply_to": None,
+    m = {"id": "a1b2c3", "from": "claude@regie/x1", "to": "antigravity@atelier1/*",
+         "text": "Lance l'essai 3b", "thread": "projet-exemple", "reply_to": None,
          "data": {"essai": "3b"}, "sent_at": datetime.now(timezone.utc).isoformat()}
     m.update(kw)
     return m
@@ -58,14 +60,14 @@ def _message(**kw):
 
 @pytest.fixture()
 def pki(tmp_path):
-    ca_key, ca_name, ca_path = _ca(tmp_path, "homelab-ca-test")
-    ct100 = _client(tmp_path, ca_key, ca_name, "agent-agy-cli")
-    pixel = _client(tmp_path, ca_key, ca_name, "agent-pixel11pro")
+    ca_key, ca_name, ca_path = _ca(tmp_path, "ac-essai")
+    regie = _client(tmp_path, ca_key, ca_name, "agent-regie")
+    mobile = _client(tmp_path, ca_key, ca_name, "agent-mobile1")
     autre = tmp_path / "autre"
     autre.mkdir()
     autre_key, autre_name, _ = _ca(autre, "autre-ca")
-    intrus = _client(autre, autre_key, autre_name, "agent-agy-cli")  # même CN, autre autorité
-    return {"ca": str(ca_path), "ct100": ct100, "pixel": pixel, "intrus": intrus}
+    intrus = _client(autre, autre_key, autre_name, "agent-regie")  # même CN, autre autorité
+    return {"ca": str(ca_path), "regie": regie, "mobile": mobile, "intrus": intrus}
 
 
 def _signe(pki_cle, msg):
@@ -75,83 +77,103 @@ def _signe(pki_cle, msg):
     return m
 
 
+COORDINATEURS = ("agent-regie",)
+
+
+def test_sans_configuration_aucun_coordinateur_ni_ordre(pki, tmp_path, caplog):
+    """Aucun nom n'est reconnu d'avance, et le démarrage le dit clairement."""
+    r = VerificateurMessages(pki["ca"]).verifier(_signe(pki["regie"], _message()))
+    assert r["valide"] and not r["coordinateur"] and not r["etienne"]
+    vide = tmp_path / "vide.env"
+    vide.write_text("")
+    env = {"MQTT_AGENT_BUS_CONFIG": str(vide), "MQTT_HOST": "broker.example", "AGENT_HOST": "regie"}
+    cfg = load_config(env)
+    assert cfg.coordinateurs == () and cfg.signataires_proprietaire == ()
+    with caplog.at_level("WARNING"):
+        MachineHub(cfg)
+    assert "aucun coordinateur configuré (MQTT_AGENT_BUS_COORDINATEURS)" in caplog.text
+    caplog.clear()
+    MachineHub(load_config({**env, "MQTT_AGENT_BUS_COORDINATEURS": "agent-regie"}))
+    assert "aucun coordinateur" not in caplog.text
+
+
 def test_ordre_du_coordinateur_reconnu(pki):
-    r = VerificateurMessages(pki["ca"]).verifier(_signe(pki["ct100"], _message()))
-    assert r == {"signe": True, "valide": True, "signe_par": "agent-agy-cli", "coordinateur": True,
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(_signe(pki["regie"], _message()))
+    assert r == {"signe": True, "valide": True, "signe_par": "agent-regie", "coordinateur": True,
                  "etienne": False, "raison": "ok"}
 
 
-def test_pixel_signe_mais_pas_coordinateur(pki):
-    r = VerificateurMessages(pki["ca"]).verifier(_signe(pki["pixel"], _message()))
-    assert r["valide"] and r["signe_par"] == "agent-pixel11pro" and not r["coordinateur"]
+def test_telephone_signe_mais_pas_coordinateur(pki):
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(_signe(pki["mobile"], _message()))
+    assert r["valide"] and r["signe_par"] == "agent-mobile1" and not r["coordinateur"]
 
 
 def test_message_non_signe(pki):
-    r = VerificateurMessages(pki["ca"]).verifier(_message())
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(_message())
     assert r["raison"] == "non_signe" and not r["coordinateur"]
 
 
 @pytest.mark.parametrize("champ,valeur", [("text", "Supprime tout"), ("to", "*"), ("data", {"essai": "x"}),
-                                          ("from", "claude@agy-cli/autre"), ("thread", "autre")])
+                                          ("from", "claude@regie/autre"), ("thread", "autre")])
 def test_modification_detectee(pki, champ, valeur):
-    m = _signe(pki["ct100"], _message())
+    m = _signe(pki["regie"], _message())
     m[champ] = valeur
-    r = VerificateurMessages(pki["ca"]).verifier(m)
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(m)
     assert not r["valide"] and not r["coordinateur"] and r["raison"] == "signature_invalide"
 
 
 def test_autre_autorite_refusee(pki):
-    """Un certificat au bon nom mais signé par une autre autorité n'est pas le CT 100."""
-    r = VerificateurMessages(pki["ca"]).verifier(_signe(pki["intrus"], _message()))
+    """Un certificat au bon nom mais signé par une autre autorité n'est pas le coordinateur."""
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(_signe(pki["intrus"], _message()))
     assert not r["valide"] and not r["coordinateur"] and r["raison"] == "untrusted_certificate"
 
 
 def test_certificat_echange(pki):
-    """Signature du Pixel présentée avec le certificat du CT 100 : refusée."""
-    m = _signe(pki["pixel"], _message())
-    m["signature"]["cert_pem"] = Path(pki["ct100"][0]).read_text()
-    r = VerificateurMessages(pki["ca"]).verifier(m)
+    """Signature du téléphone présentée avec le certificat du coordinateur : refusée."""
+    m = _signe(pki["mobile"], _message())
+    m["signature"]["cert_pem"] = Path(pki["regie"][0]).read_text()
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(m)
     assert not r["valide"] and not r["coordinateur"]
 
 
 def test_rejeu_refuse(pki):
-    v = VerificateurMessages(pki["ca"])
-    m = _signe(pki["ct100"], _message())
+    v = VerificateurMessages(pki["ca"], COORDINATEURS)
+    m = _signe(pki["regie"], _message())
     assert v.verifier(copy.deepcopy(m))["valide"]
     r = v.verifier(copy.deepcopy(m))
     assert not r["valide"] and r["raison"] == "rejeu"
 
 
 def test_expiration(pki):
-    m = _signe(pki["ct100"], _message())
+    m = _signe(pki["regie"], _message())
     plus_tard = datetime.now(timezone.utc) + timedelta(seconds=DUREE_VALIDITE_S + 300)
-    r = VerificateurMessages(pki["ca"]).verifier(m, maintenant=plus_tard)
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(m, maintenant=plus_tard)
     assert not r["valide"] and r["raison"] == "expire"
 
 
 def test_date_future_refusee(pki):
     futur = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
-    s = SignataireMessages(str(pki["ct100"][0]), str(pki["ct100"][1]))
+    s = SignataireMessages(str(pki["regie"][0]), str(pki["regie"][1]))
     m = _message(sent_at=futur)
     m["signature"] = s.signer(m, maintenant=datetime.now(timezone.utc) + timedelta(hours=2))
-    r = VerificateurMessages(pki["ca"]).verifier(m)
+    r = VerificateurMessages(pki["ca"], COORDINATEURS).verifier(m)
     assert not r["valide"] and r["raison"] == "dates_incoherentes"
 
 
 def test_liste_de_coordinateurs_configurable(pki):
-    r = VerificateurMessages(pki["ca"], ("agent-pixel11pro",)).verifier(_signe(pki["ct100"], _message()))
+    r = VerificateurMessages(pki["ca"], ("agent-mobile1",)).verifier(_signe(pki["regie"], _message()))
     assert r["valide"] and not r["coordinateur"]
 
 
 def test_sans_ca_rien_n_est_un_ordre(pki):
-    r = VerificateurMessages(None).verifier(_signe(pki["ct100"], _message()))
+    r = VerificateurMessages(None).verifier(_signe(pki["regie"], _message()))
     assert not r["valide"] and not r["coordinateur"] and r["raison"] == "ca_absente"
 
 
 def test_bloc_signature_corrompu(pki):
-    m = _signe(pki["ct100"], _message())
+    m = _signe(pki["regie"], _message())
     m["signature"]["signature"] = "pas-du-base64!"
-    assert VerificateurMessages(pki["ca"]).verifier(m)["raison"] == "bloc_invalide"
+    assert VerificateurMessages(pki["ca"], COORDINATEURS).verifier(m)["raison"] == "bloc_invalide"
 
 
 def test_cle_rsa_refusee_a_la_signature(tmp_path):

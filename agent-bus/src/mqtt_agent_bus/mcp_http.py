@@ -6,7 +6,7 @@ Supporte derrière l'interface ``SessionHandler`` (``on_message``, ``close``) :
 - Repli automatique (ou mode explicite) vers l'ancien transport HTTP+SSE (2024-11-05) ;
 - En-têtes secrets lus uniquement depuis un fichier ``0600`` (``headers_file``), jamais en
   clair dans ``gateway.json`` ni dans les logs ;
-- Vérification TLS stricte par défaut (CA configurable, ex. ``homelab-ca``) ; HTTP en clair
+- Vérification TLS stricte par défaut (CA configurable, ex. ``ac-exemple``) ; HTTP en clair
   accepté uniquement vers une adresse privée / loopback / link-local du LAN (règle du 2026-12-07) ;
 - Reconnexion SSE avec délai croissant borné, expiration des requêtes, taille bornée.
 """
@@ -46,7 +46,6 @@ HTTP_TRANSPORTS = frozenset({"http", "streamable-http", "sse"})
 DEFAULT_PLAIN_HTTP_NETWORKS: tuple[str, ...] = (
     "127.0.0.0/8",
     "::1/128",
-    "192.168.0.0/24",
 )
 
 IpNet = ipaddress.IPv4Network | ipaddress.IPv6Network

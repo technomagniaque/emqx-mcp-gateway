@@ -30,7 +30,7 @@ from mqtt_agent_bus.tools import build_agent_tools, build_endpoint_tools
 pytestmark = pytest.mark.integration
 
 EMQX_IMAGE = "emqx/emqx-enterprise:6.3.2"
-MACHINES = ("testhost", "pixel", "laptop2", "laptop3", "daemonhost", "attacker")
+MACHINES = ("testhost", "mobile", "laptop2", "laptop3", "daemonhost", "attacker")
 SETUP_SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "emqx" / "emqx_setup.py"
 
 
@@ -57,10 +57,10 @@ def _make_certs(directory: Path) -> None:
 
 
 def _make_client_cert(directory: Path, machine: str) -> None:
-    """Certificat client mTLS, mêmes extensions que « homelab-ca sign --usage client »."""
+    """Certificat client mTLS, mêmes extensions que « ac-exemple sign --usage client »."""
     name = f"agent-{machine}"
     _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", f"{name}.key", cwd=directory)
-    _openssl("req", "-new", "-key", f"{name}.key", "-subj", f"/CN={name}/O=Homelab",
+    _openssl("req", "-new", "-key", f"{name}.key", "-subj", f"/CN={name}/O=Exemple",
              "-out", f"{name}.csr", cwd=directory)
     (directory / f"{name}.ext").write_text(
         "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
@@ -232,7 +232,7 @@ def agents(broker, tmp_path):
 
 def test_presence_and_direct_broadcast_messages(agents):
     claude = agents("claude")
-    gemini = agents("gemini", host="pixel")
+    gemini = agents("gemini", host="mobile")
     assert wait_until(lambda: len(claude.call("agents_list")["agents"]) >= 2)
 
     claude.call("agent_send", to=gemini.address, text="bonjour gemini")
@@ -284,8 +284,8 @@ def test_plain_mqtt_publish_read_and_request_reply(agents):
 
 def test_mcp_over_mqtt_agent_endpoint_discovery_and_call(agents):
     caller = agents("claude")
-    target = agents("gemini", host="pixel")
-    name = f"agents/pixel/gemini/{target.config.me.instance}"
+    target = agents("gemini", host="mobile")
+    name = f"agents/mobile/gemini/{target.config.me.instance}"
     assert wait_until(lambda: any(s["server_name"] == name for s in caller.call("mcp_servers")["servers"]))
     tools = caller.call("mcp_tools", server=name)["tools"]
     assert {t["name"] for t in tools} == {"send_message", "get_status"}
@@ -462,17 +462,17 @@ def test_forged_sender_is_marked_unverified(broker, agents):
     finally:
         client.loop_stop()
         client.disconnect()
-    genuine = agents("gemini", host="pixel")
+    genuine = agents("gemini", host="mobile")
     genuine.call("agent_send", to="claude@testhost", text="vrai message")
     message = target.call("agent_inbox", wait_seconds=5)["messages"][0]
-    assert message["verified"] is True and message["sender_account"] == "agent-pixel"
+    assert message["verified"] is True and message["sender_account"] == "agent-mobile"
 
 
 def test_gateway_rejects_server_name_of_other_machine(broker, tmp_path):
     from mqtt_agent_bus.config import ConfigError
 
     config = make_config(broker, tmp_path, AGENT_KIND="gateway", AGENT_INSTANCE="gw")
-    spec = ExportedServer(name="x", server_name="tools/pixel/x", command="true")
+    spec = ExportedServer(name="x", server_name="tools/mobile/x", command="true")
     with pytest.raises(ConfigError):
         build_gateway_hosts(config, [spec])
 

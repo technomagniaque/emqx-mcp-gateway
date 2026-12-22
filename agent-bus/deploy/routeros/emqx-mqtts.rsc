@@ -3,14 +3,14 @@
 # RouterOS v7. A relire avant import :  /import file-name=emqx-mqtts.rsc
 # Retour arriere : supprimer les regles dont le commentaire commence par "mqtt-agent-bus".
 
-:local haosIp "192.168.0.20"
-:local lanNet "192.168.0.0/24"
+:local haosIp "192.0.2.20"
+:local lanNet "192.0.2.0/24"
 :local mqttsPort "8883"
 :local wanListenerPort "8883"
 :local lanListenerPort "8885"
 :local wanIf "pppoe-out1"
 
-# 1) DDNS IP Cloud (nom en <serial>.sn.mynetname.net)
+# 1) DDNS IP Cloud (nom attribue par MikroTik)
 /ip cloud set ddns-enabled=yes
 
 # 2) Redirection selon la provenance ; les clients utilisent partout <DDNS>:8883.

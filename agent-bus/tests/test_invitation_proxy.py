@@ -21,11 +21,11 @@ class TestInvitationProxy(unittest.TestCase):
             service_inscription_url="https://join.apart.example:8443",
             proxy_host="gw.apart.example",
             ca_sha256=ca,
-            zone_id="apart-lab",
-            nom_zone="Apart-Lab",
-            organisation_id="org-etienne",
-            nom_organisation="Étienne",
-            coordinateur_host="agy-cli",
+            zone_id="atelier",
+            nom_zone="Atelier",
+            organisation_id="organisation-a",
+            nom_organisation="Organisation A",
+            coordinateur_host="regie",
             duree_minutes=15,
             now=now,
         )
@@ -55,10 +55,10 @@ class TestInvitationProxy(unittest.TestCase):
                 service_inscription_url="http://join.example:8443",
                 proxy_host="gw.example",
                 ca_sha256="b" * 64,
-                zone_id="apart-lab",
-                nom_zone="Apart-Lab",
-                organisation_id="org-etienne",
-                nom_organisation="Étienne",
+                zone_id="atelier",
+                nom_zone="Atelier",
+                organisation_id="organisation-a",
+                nom_organisation="Organisation A",
             )
         with self.assertRaises(ValueError):
             analyser_lien_profond("https://evil.example/join?d=abc")

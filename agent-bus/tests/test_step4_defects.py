@@ -7,7 +7,7 @@
      catalogue change (`update_session_tools` / `broadcast_tools_list_changed`) ;
    - reconnexion transparente de `serve_via_hub` lors d'un redémarrage du hub avec émission
      automatique de `notifications/tools/list_changed`.
-2. Auto-appel du hub vers lui-même (`mcp_tools agents/agy-cli/hub` depuis le CT 100) :
+2. Auto-appel du hub vers lui-même (`mcp_tools agents/regie/hub` depuis le coordinateur) :
    - court-circuit local in-process évitant le blocage `noLocal=True` MQTT 5 / collision
      `$mcp-rpc/{hub_id}/{hub_id}/...`, tout en conservant `ExportFilter` + `AuthProvider`
      E8e + `AuditSink` pour les serveurs exportés.
@@ -38,7 +38,7 @@ from mqtt_agent_bus.mcp_core import Tool, schema
 from mqtt_agent_bus.mcp_docker import DockerConfig
 
 
-def _make_hub(tmp_path: Path, host: str = "agy-cli", **extra_env: str) -> MachineHub:
+def _make_hub(tmp_path: Path, host: str = "regie", **extra_env: str) -> MachineHub:
     cfg = load_config({
         "MQTT_HOST": "broker.test",
         "AGENT_HOST": host,
@@ -102,7 +102,7 @@ def _read_msg(reader, timeout: float = 4.0) -> dict[str, Any]:
 # 1a & 1b : Catalogue complet (device_*) + listChanged=True + notification dynamique
 # =========================================================================
 def test_defect1_full_catalog_including_devices_and_dynamic_list_changed(tmp_path: Path):
-    hub = _make_hub(tmp_path, host="agy-cli")
+    hub = _make_hub(tmp_path, host="regie")
     sock = tmp_path / "run" / "hub.sock"
     ipc = HubIpcServer(hub, socket_path=sock)
     ipc.start()
@@ -149,7 +149,7 @@ def test_defect1_full_catalog_including_devices_and_dynamic_list_changed(tmp_pat
 # =========================================================================
 def test_defect1_serve_via_hub_reconnects_after_hub_restart_and_emits_list_changed(tmp_path: Path):
     sock = tmp_path / "run" / "hub.sock"
-    hub1 = _make_hub(tmp_path, host="agy-cli")
+    hub1 = _make_hub(tmp_path, host="regie")
     ipc1 = HubIpcServer(hub1, socket_path=sock)
     ipc1.start()
 
@@ -166,7 +166,7 @@ def test_defect1_serve_via_hub_reconnects_after_hub_restart_and_emits_list_chang
         # Simuler un redémarrage du service hub (ex. après mise à jour)
         ipc1.stop()
         time.sleep(0.15)
-        hub2 = _make_hub(tmp_path, host="agy-cli")
+        hub2 = _make_hub(tmp_path, host="regie")
         ipc2 = HubIpcServer(hub2, socket_path=sock)
         ipc2.start()
 
@@ -189,15 +189,15 @@ def test_defect1_serve_via_hub_reconnects_after_hub_restart_and_emits_list_chang
 
 
 # =========================================================================
-# 2a : Auto-appel du hub vers agents/agy-cli/hub (mcp_tools + mcp_call)
+# 2a : Auto-appel du hub vers agents/regie/hub (mcp_tools + mcp_call)
 # =========================================================================
 def test_defect2_hub_self_call_mcp_tools_and_call_no_timeout(tmp_path: Path):
-    hub = _make_hub(tmp_path, host="agy-cli")
+    hub = _make_hub(tmp_path, host="regie")
     # Enregistrer dans Directory la présence du propre serveur du hub (comme sur le broker réel)
     hub.directory._on_mcp_presence(
         SimpleNamespace(
-            topic="$mcp-server/presence/hub-agy-cli/agents/agy-cli/hub",
-            payload=json.dumps({"params": {"description": "Hub CT 100"}}).encode("utf-8"),
+            topic="$mcp-server/presence/hub-regie/agents/regie/hub",
+            payload=json.dumps({"params": {"description": "Hub régie"}}).encode("utf-8"),
         )
     )
     sock = tmp_path / "run" / "hub.sock"
@@ -211,29 +211,29 @@ def test_defect2_hub_self_call_mcp_tools_and_call_no_timeout(tmp_path: Path):
         }) + "\n")
         _read_msg(reader)
 
-        # Appel mcp_tools sur agents/agy-cli/hub DEPUIS hub-agy-cli lui-même
+        # Appel mcp_tools sur agents/regie/hub DEPUIS hub-regie lui-même
         t0 = time.monotonic()
         writer.write(json.dumps({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "mcp_tools", "arguments": {"server": "agents/agy-cli/hub"}},
+            "params": {"name": "mcp_tools", "arguments": {"server": "agents/regie/hub"}},
         }) + "\n")
         resp_tools = _read_msg(reader, timeout=5.0)
         elapsed = time.monotonic() - t0
         assert elapsed < 3.0, f"l'auto-appel ne doit pas expirer ({elapsed:.2f}s)"
         assert resp_tools["result"]["isError"] is False
         sc = resp_tools["result"]["structuredContent"]
-        assert sc["server_name"] == "agents/agy-cli/hub"
+        assert sc["server_name"] == "agents/regie/hub"
         assert {x["name"] for x in sc["tools"]} == {"hub_status", "agents_list", "send_message"}
 
-        # Appel mcp_call sur agents/agy-cli/hub -> hub_status
+        # Appel mcp_call sur agents/regie/hub -> hub_status
         writer.write(json.dumps({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": {"name": "mcp_call", "arguments": {"server": "agents/agy-cli/hub", "tool": "hub_status"}},
+            "params": {"name": "mcp_call", "arguments": {"server": "agents/regie/hub", "tool": "hub_status"}},
         }) + "\n")
         resp_call = _read_msg(reader, timeout=5.0)
         assert resp_call["result"]["isError"] is False
         inner = resp_call["result"]["structuredContent"]["structuredContent"]
-        assert inner["hub_id"] == "hub-agy-cli" and inner["host"] == "agy-cli"
+        assert inner["hub_id"] == "hub-regie" and inner["host"] == "regie"
     finally:
         writer.close()
         t.join(timeout=3)
@@ -262,7 +262,7 @@ def test_defect2_hub_self_call_to_e8e_exported_server_enforces_security(tmp_path
     ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
 
     cli_key = ec.generate_private_key(ec.SECP256R1())
-    cli_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "hub-z640")])
+    cli_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "hub-atelier")])
     cli_cert = (
         x509.CertificateBuilder()
         .subject_name(cli_name).issuer_name(ca_name).public_key(cli_key.public_key())
@@ -272,42 +272,42 @@ def test_defect2_hub_self_call_to_e8e_exported_server_enforces_security(tmp_path
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
-    cert_path = tmp_path / "hub-z640.crt"
-    key_path = tmp_path / "hub-z640.key"
+    cert_path = tmp_path / "hub-atelier.crt"
+    key_path = tmp_path / "hub-atelier.key"
     cert_path.write_bytes(cli_cert.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(
         cli_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     )
     os.chmod(key_path, 0o600)
 
-    work = tmp_path / "icue-re"
+    work = tmp_path / "projet-exemple"
     work.mkdir()
     spec = ExportedServer(
         name="docker",
-        server_name="tools/z640/docker",
+        server_name="tools/atelier/docker",
         transport="docker",
         allow_write=False,
         allowed_tools=("docker_info",),
         sensitive=True,
         docker=DockerConfig(socket_path=str(tmp_path / "absent.sock"), allowed_mount_roots=(str(work),)),
-        auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-z640",)),
+        auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-atelier",)),
     )
     audit_path = tmp_path / "audit-self.jsonl"
     cfg = load_config({
         "MQTT_HOST": "broker.test",
-        "AGENT_HOST": "z640",
+        "AGENT_HOST": "atelier",
         "MQTT_CERT_FILE": str(cert_path),
         "MQTT_KEY_FILE": str(key_path),
         "MQTT_AGENT_BUS_AUDIT_LOG": str(audit_path),
     })
     hub = MachineHub(cfg, exported_servers=[spec])
     try:
-        # Appel local sur tools/z640/docker : doit négocier E8e automatiquement et renvoyer uniquement docker_info
+        # Appel local sur tools/atelier/docker : doit négocier E8e automatiquement et renvoyer uniquement docker_info
         res = hub.mcp_pool.request(
             session_id="local-1",
             local_req_id=1,
-            server_id="hub-z640",
-            server_name="tools/z640/docker",
+            server_id="hub-atelier",
+            server_name="tools/atelier/docker",
             method="tools/list",
             params={},
             timeout=5.0,
@@ -316,6 +316,6 @@ def test_defect2_hub_self_call_to_e8e_exported_server_enforces_security(tmp_path
         # Vérifier qu'auth_challenge et auth_verify ont bien eu lieu (aucun contournement E8e)
         entries = [json.loads(l) for l in audit_path.read_text(encoding="utf-8").splitlines()]
         assert any(e["event"] == "auth_challenge" and e["allowed"] for e in entries)
-        assert any(e["event"] == "auth_verify" and e["client_id"] == "hub-z640" and e["allowed"] for e in entries)
+        assert any(e["event"] == "auth_verify" and e["client_id"] == "hub-atelier" and e["allowed"] for e in entries)
     finally:
         hub.mcp_pool.close_all(notify_broker=False)

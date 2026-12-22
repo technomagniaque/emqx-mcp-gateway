@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import stat
@@ -387,12 +388,15 @@ def test_code_et_lien_aller_retour():
     assert (lien.serveur, lien.code, lien.empreinte_ac) == ("https://[2001:db8::1]:8443", code, "ab" * 32)
 
 
-def test_rien_du_homelab_dans_le_produit():
-    """Produit pour tous : aucun nom, adresse ni autorité de l'infrastructure de son auteur."""
-    interdits = re.compile(r"homelab|apart-lab|agy-cli|pixel|ffjd|etienne|étienne|technomagniaque|etituxedo|"
-                           r"192\.168\.(?:0|1|5)\.|sn\.mynetname", re.I)
-    fichiers = [*(RACINE / "src/mqtt_agent_bus/federation").rglob("*.py"),
-                *(RACINE / "deploy/passerelle").rglob("*"), *(RACINE / "tests/vecteurs").glob("*")]
-    trouves = [f"{f.name}:{n}" for f in fichiers if f.is_file()
+def test_aucune_adresse_privee_ni_nom_reel_dans_le_produit():
+    """Produit pour tous. Un dépôt public ne contient pas la liste des noms à éviter : ce serait les publier. Elle se
+    donne, si on l'a, par ``AGENTBUS_MOTIFS_INTERDITS`` (fichier, une expression par ligne)."""
+    motifs = [r"\b192\.168\.\d", r"\b10\.\d+\.\d+\.\d", r"\b172\.(?:1[6-9]|2\d|3[01])\.\d", r"\.(?:lan|local)\b"]
+    if liste := os.environ.get("AGENTBUS_MOTIFS_INTERDITS"):
+        motifs += [m for m in Path(liste).read_text(encoding="utf-8").splitlines() if m.strip()]
+    interdits = re.compile("|".join(motifs), re.I)
+    fichiers = [f for d in ("src/mqtt_agent_bus/federation", "src/mqtt_agent_bus/inscription", "deploy/passerelle",
+                            "tests/vecteurs") for f in (RACINE / d).rglob("*") if f.suffix != ".pyc" and f.is_file()]
+    trouves = [f"{f.name}:{n}" for f in fichiers
                for n, ligne in enumerate(f.read_text(encoding="utf-8").splitlines(), 1) if interdits.search(ligne)]
     assert len(fichiers) > 8 and trouves == []

@@ -46,7 +46,7 @@ def _make_docker_stream_frame(stream_type: int, data: bytes) -> bytes:
     return struct.pack(">BxxxI", stream_type, len(data)) + data
 
 
-def _make_pki(tmp_path: Path, cn: str = "hub-agy-cli") -> tuple[Path, Path, Path]:
+def _make_pki(tmp_path: Path, cn: str = "hub-regie") -> tuple[Path, Path, Path]:
     now = datetime.now(timezone.utc)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "docker-test-ca")])
@@ -100,8 +100,8 @@ def _start_fake_docker_daemon(sock_path: Path, *, inspect_map: dict[str, dict[st
             "State": {"Running": True},
             "Config": {
                 "Labels": {
-                    OWNER_LABEL_KEY: "hub-z640",
-                    SERVER_LABEL_KEY: "tools/z640/docker",
+                    OWNER_LABEL_KEY: "hub-atelier",
+                    SERVER_LABEL_KEY: "tools/atelier/docker",
                 }
             },
             "HostConfig": {"Privileged": False, "Binds": [], "Mounts": []},
@@ -119,8 +119,8 @@ def _start_fake_docker_daemon(sock_path: Path, *, inspect_map: dict[str, dict[st
             "State": {"Running": True},
             "Config": {
                 "Labels": {
-                    OWNER_LABEL_KEY: "hub-z640",
-                    SERVER_LABEL_KEY: "tools/z640/docker",
+                    OWNER_LABEL_KEY: "hub-atelier",
+                    SERVER_LABEL_KEY: "tools/atelier/docker",
                 }
             },
             "HostConfig": {"Privileged": True, "Binds": []},
@@ -131,8 +131,8 @@ def _start_fake_docker_daemon(sock_path: Path, *, inspect_map: dict[str, dict[st
             "State": {"Running": True},
             "Config": {
                 "Labels": {
-                    OWNER_LABEL_KEY: "hub-z640",
-                    SERVER_LABEL_KEY: "tools/z640/docker",
+                    OWNER_LABEL_KEY: "hub-atelier",
+                    SERVER_LABEL_KEY: "tools/atelier/docker",
                 }
             },
             "HostConfig": {"Privileged": False, "Binds": ["/var/run/docker.sock:/var/run/docker.sock"]},
@@ -248,16 +248,21 @@ def test_docker_gateway_config_forces_sensitive_e8e_and_forbids_deletions(tmp_pa
 
     base = {
         "name": "docker",
-        "server_name": "tools/z640/docker",
+        "server_name": "tools/atelier/docker",
         "transport": "docker",
         "allow_write": False,
         "allowed_tools": ["docker_info", "containers_list"],
-        "auth": {"mode": "cert-challenge", "ca_file": str(ca_path), "allowed_clients": ["hub-agy-cli"]},
+        "docker": {"allowed_mount_roots": ["~/Projets/projet-exemple"]},
+        "auth": {"mode": "cert-challenge", "ca_file": str(ca_path), "allowed_clients": ["hub-regie"]},
     }
 
     # sensitive omis => forcé à True automatiquement
     (spec,) = load_gateway_config(write_gw(base))
     assert spec.sensitive is True
+
+    # aucun dossier de montage par défaut : il se choisit
+    with pytest.raises(ConfigError, match="allowed_mount_roots"):
+        load_gateway_config(write_gw({k: v for k, v in base.items() if k != "docker"}))
 
     # sensitive: false explicitement => refusé
     with pytest.raises(ConfigError, match="sensitive=false interdit"):
@@ -292,16 +297,16 @@ def test_docker_gateway_config_forces_sensitive_e8e_and_forbids_deletions(tmp_pa
                 **base,
                 "allow_write": True,
                 "allowed_tools": ["docker_info", write_tool],
-                "docker": {"allowed_mount_roots": ["~/Projets/icue-re"], "allowed_images": []},
+                "docker": {"allowed_mount_roots": ["~/Projets/projet-exemple"], "allowed_images": []},
             }))
         # Avec allowed_images renseigné => accepté
         (spec_rw,) = load_gateway_config(write_gw({
             **base,
             "allow_write": True,
             "allowed_tools": ["docker_info", write_tool],
-            "docker": {"allowed_mount_roots": ["~/Projets/icue-re"], "allowed_images": ["icue-re*"]},
+            "docker": {"allowed_mount_roots": ["~/Projets/projet-exemple"], "allowed_images": ["projet-exemple*"]},
         }))
-        assert spec_rw.docker is not None and spec_rw.docker.allowed_images == ("icue-re*",)
+        assert spec_rw.docker is not None and spec_rw.docker.allowed_images == ("projet-exemple*",)
 
 
 def test_no_deletion_tools_exist_in_docker_catalog():
@@ -316,13 +321,13 @@ def test_docker_readonly_all_10_tools_with_e8e_on_fake_unix_socket(tmp_path: Pat
     sock_path = tmp_path / "docker.sock"
     srv, calls = _start_fake_docker_daemon(sock_path)
     try:
-        ca_path, cert_path, key_path = _make_pki(tmp_path, cn="hub-agy-cli")
-        work_root = tmp_path / "icue-re"
+        ca_path, cert_path, key_path = _make_pki(tmp_path, cn="hub-regie")
+        work_root = tmp_path / "projet-exemple"
         work_root.mkdir()
 
         spec = ExportedServer(
             name="docker",
-            server_name="tools/z640/docker",
+            server_name="tools/atelier/docker",
             transport="docker",
             allow_write=False,
             allowed_tools=tuple(sorted(DOCKER_RO_TOOLS | {"container_create"})),
@@ -331,26 +336,26 @@ def test_docker_readonly_all_10_tools_with_e8e_on_fake_unix_socket(tmp_path: Pat
                 socket_path=str(sock_path),
                 allowed_mount_roots=(str(work_root),),
             ),
-            auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-agy-cli",)),
+            auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-regie",)),
         )
         audit_path = tmp_path / "audit.jsonl"
         audit = AuditSink(audit_path)
-        auth_prov = AuthProvider(hub_id="hub-z640", server_name=spec.server_name, config=spec.auth, sensitive=True, audit_cb=audit.record)
+        auth_prov = AuthProvider(hub_id="hub-atelier", server_name=spec.server_name, config=spec.auth, sensitive=True, audit_cb=audit.record)
         sent: list[dict[str, Any]] = []
         filt = ExportFilter(
             spec=spec,
-            caller="hub-agy-cli",
-            inner_factory=lambda s: create_backend_handler(spec, "hub-agy-cli", s, hub_id="hub-z640"),
+            caller="hub-regie",
+            inner_factory=lambda s: create_backend_handler(spec, "hub-regie", s, hub_id="hub-atelier"),
             send=sent.append,
             audit=audit,
-            hub_id="hub-z640",
+            hub_id="hub-atelier",
             auth_provider=auth_prov,
         )
 
         # Négociation E8e
         cli = E8eClientAuth(cert_file=str(cert_path), key_file=str(key_path))
         lease = cli.negotiate_cert_challenge(
-            hub_id="hub-z640", server_name=spec.server_name,
+            hub_id="hub-atelier", server_name=spec.server_name,
             rpc_call=lambda m, p: auth_prov.handle_auth_method(m, 1, p),
         )
 
@@ -392,50 +397,50 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
     sock_path = tmp_path / "docker-rw.sock"
     srv, calls = _start_fake_docker_daemon(sock_path)
     try:
-        ca_path, cert_path, key_path = _make_pki(tmp_path, cn="hub-agy-cli")
-        icue_root = tmp_path / "icue-re"
-        icue_sub = icue_root / "work"
-        icue_sub.mkdir(parents=True)
-        (icue_sub / "Dockerfile").write_text("FROM debian:trixie\n", encoding="utf-8")
+        ca_path, cert_path, key_path = _make_pki(tmp_path, cn="hub-regie")
+        projet_root = tmp_path / "projet-exemple"
+        projet_sub = projet_root / "work"
+        projet_sub.mkdir(parents=True)
+        (projet_sub / "Dockerfile").write_text("FROM debian:trixie\n", encoding="utf-8")
 
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "secret.txt").write_text("secret", encoding="utf-8")
-        escape_link = icue_root / "escape"
+        escape_link = projet_root / "escape"
         escape_link.symlink_to(outside)
 
         spec = ExportedServer(
             name="docker-rw",
-            server_name="tools/z640/docker",
+            server_name="tools/atelier/docker",
             transport="docker",
             allow_write=True,
             allowed_tools=tuple(sorted(DOCKER_ALL_TOOLS)),
             sensitive=True,
             docker=DockerConfig(
                 socket_path=str(sock_path),
-                allowed_mount_roots=(str(icue_root),),
+                allowed_mount_roots=(str(projet_root),),
                 allowed_devices=(),  # vide par défaut
-                allowed_images=("debian:trixie", "ckb-next-*"),
+                allowed_images=("debian:trixie", "image-essai*"),
             ),
-            auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-agy-cli",)),
+            auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-regie",)),
         )
         audit_path = tmp_path / "audit-rw.jsonl"
         audit = AuditSink(audit_path)
-        auth_prov = AuthProvider(hub_id="hub-z640", server_name=spec.server_name, config=spec.auth, sensitive=True, audit_cb=audit.record)
+        auth_prov = AuthProvider(hub_id="hub-atelier", server_name=spec.server_name, config=spec.auth, sensitive=True, audit_cb=audit.record)
         sent: list[dict[str, Any]] = []
         filt = ExportFilter(
             spec=spec,
-            caller="hub-agy-cli",
-            inner_factory=lambda s: create_backend_handler(spec, "hub-agy-cli", s, hub_id="hub-z640"),
+            caller="hub-regie",
+            inner_factory=lambda s: create_backend_handler(spec, "hub-regie", s, hub_id="hub-atelier"),
             send=sent.append,
             audit=audit,
-            hub_id="hub-z640",
+            hub_id="hub-atelier",
             auth_provider=auth_prov,
         )
 
         cli = E8eClientAuth(cert_file=str(cert_path), key_file=str(key_path))
         lease = cli.negotiate_cert_challenge(
-            hub_id="hub-z640", server_name=spec.server_name,
+            hub_id="hub-atelier", server_name=spec.server_name,
             rpc_call=lambda m, p: auth_prov.handle_auth_method(m, 1, p),
         )
         seq = iter(range(100, 300))
@@ -452,7 +457,7 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
         forbidden_cases = [
             # Montages interdits
             {"image": "debian:trixie", "binds": [f"{outside}:/data"]},
-            {"image": "debian:trixie", "binds": [f"{icue_root}/../outside:/data"]},
+            {"image": "debian:trixie", "binds": [f"{projet_root}/../outside:/data"]},
             {"image": "debian:trixie", "binds": [f"{escape_link}:/data"]},
             {"image": "debian:trixie", "binds": ["/:/host"]},
             {"image": "debian:trixie", "binds": ["/etc:/etc-host:ro"]},
@@ -469,7 +474,7 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
             {"image": "debian:trixie", "host_config": {"AutoRemove": True}},
             # D9 : PortBindings sur 0.0.0.0 ou IP LAN interdit par défaut
             {"image": "debian:trixie", "host_config": {"PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}}},
-            {"image": "debian:trixie", "host_config": {"PortBindings": {"80/tcp": [{"HostIp": "192.168.0.67", "HostPort": "8080"}]}}},
+            {"image": "debian:trixie", "host_config": {"PortBindings": {"80/tcp": [{"HostIp": "192.0.2.67", "HostPort": "8080"}]}}},
             # Image hors allowed_images
             {"image": "alpine:latest"},
         ]
@@ -483,9 +488,9 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
         # 1. container_create : labels D7 + PortBindings HostIp vide forcé à 127.0.0.1 (D9)
         ok_create = call_tool("container_create", {
             "image": "debian:trixie",
-            "name": "icue-build",
+            "name": "projet-build",
             "cmd": ["echo", "ok"],
-            "binds": [f"{icue_sub}:/workspace:ro"],
+            "binds": [f"{projet_sub}:/workspace:ro"],
             "host_config": {
                 "Memory": 512 * 1024 * 1024,
                 "ReadonlyRootfs": True,
@@ -495,8 +500,8 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
         assert ok_create["result"]["structuredContent"]["Id"] == "new-c999"
         create_posts = [body for m, p, body in calls if m == "POST" and p.startswith("/containers/create")]
         assert create_posts[0]["Labels"] == {
-            OWNER_LABEL_KEY: "hub-z640",
-            SERVER_LABEL_KEY: "tools/z640/docker",
+            OWNER_LABEL_KEY: "hub-atelier",
+            SERVER_LABEL_KEY: "tools/atelier/docker",
         }
         assert create_posts[0]["HostConfig"]["PortBindings"]["8080/tcp"] == [
             {"HostIp": "127.0.0.1", "HostPort": "18080"}
@@ -535,11 +540,11 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
         assert call_tool("image_pull", {"image": "debian", "tag": "trixie"})["result"]["structuredContent"]["status"] == "pulled"
 
         # 6. image_build : contexte autorisé OK, contexte hors racine refusé, symlink sortant dans contexte refusé
-        assert call_tool("image_build", {"context_dir": str(outside), "tag": "ckb-next-test:1"})["error"]["code"] == ACCESS_DENIED
-        assert call_tool("image_build", {"context_dir": str(icue_sub), "tag": "ckb-next-test:1"})["result"]["structuredContent"]["status"] == "built"
+        assert call_tool("image_build", {"context_dir": str(outside), "tag": "image-essai:1"})["error"]["code"] == ACCESS_DENIED
+        assert call_tool("image_build", {"context_dir": str(projet_sub), "tag": "image-essai:1"})["result"]["structuredContent"]["status"] == "built"
 
-        (icue_sub / "badlink").symlink_to(outside / "secret.txt")
-        assert call_tool("image_build", {"context_dir": str(icue_sub), "tag": "ckb-next-test:2"})["error"]["code"] == ACCESS_DENIED
+        (projet_sub / "badlink").symlink_to(outside / "secret.txt")
+        assert call_tool("image_build", {"context_dir": str(projet_sub), "tag": "image-essai:2"})["error"]["code"] == ACCESS_DENIED
 
         # 7. Vérifier le journal d'audit (action, cible, args_sha256, décision, client_id E8e, lease_id)
         entries = [json.loads(l) for l in audit_path.read_text(encoding="utf-8").splitlines()]
@@ -548,7 +553,7 @@ def test_docker_write_tools_and_all_security_guardrails(tmp_path: Path):
         allowed_entries = [e for e in mcp_calls if e["allowed"]]
         # forbidden_cases + 4 foreign-root + 4 labeled-priv/sock + 3 pull/build refusés
         assert len(denied_entries) == len(forbidden_cases) + 4 + 4 + 3
-        assert all(e["client_id"] == "hub-agy-cli" and e["lease_id"] == lease.lease_id and e["args_sha256"] for e in mcp_calls)
+        assert all(e["client_id"] == "hub-regie" and e["lease_id"] == lease.lease_id and e["args_sha256"] for e in mcp_calls)
         assert any(e["tool"] == "container_create" and "debian:trixie" in e.get("detail", "") for e in allowed_entries)
         assert any(e["reason"] == "container_not_owned" for e in denied_entries)
     finally:

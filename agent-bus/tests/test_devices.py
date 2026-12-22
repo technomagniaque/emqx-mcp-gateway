@@ -146,7 +146,7 @@ def test_device_registry_discovers_all_protocols_and_builds_commands():
     # Appareil MQTT générique (et exclusion des espaces réservés)
     added = reg.observe_generic_messages([
         {"topic": "$SYS/broker/uptime", "payload": "100"},
-        {"topic": "agents/presence/claude/etituxedo/a", "payload": "{}"},
+        {"topic": "agents/presence/claude/portable/a", "payload": "{}"},
         {"topic": "garage/porte/etat", "payload": "fermee"},
     ])
     assert added == 1

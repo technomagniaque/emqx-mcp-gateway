@@ -1,30 +1,30 @@
 """Signature des messages d'agents et reconnaissance des ordres du coordinateur.
 
-Règle d'Étienne (2026-12-09) : le coordinateur est le CT 100 ; les autres agents n'exécutent une
+Un seul coordinateur est reconnu, désigné par la configuration ; les autres agents n'exécutent une
 demande que si elle est prouvée venir de lui. Les marques ``verified`` / ``sender_account`` ne
 suffisent pas : sur le port LAN 8885 (anonyme) elles se déduisent du topic, qu'un client anonyme
 peut choisir.
 
 - Envoi : le hub signe chaque message avec la clé ECDSA P-256 de son certificat client
-  (``MQTT_CERT_FILE`` / ``MQTT_KEY_FILE``, signé par ``homelab-ca``). La signature couvre tous les
+  (``MQTT_CERT_FILE`` / ``MQTT_KEY_FILE``, signé par l'autorité du bus). La signature couvre tous les
   champs du message et une expiration courte.
 - Réception : le hub vérifie le certificat (chaîne ``MQTT_CA_FILE``, usage clientAuth, P-256), la
   signature, la fenêtre de validité et l'absence de rejeu, puis ajoute au message un bloc
   ``ordre`` :
   ``{"signe": bool, "valide": bool, "signe_par": CN|None, "coordinateur": bool, "raison": str}``.
   ``coordinateur`` n'est vrai que si la signature est valide ET que le CN figure dans
-  ``MQTT_AGENT_BUS_COORDINATEURS`` (défaut : ``agent-agy-cli``).
+  ``MQTT_AGENT_BUS_COORDINATEURS`` (sans défaut : non réglé, aucun coordinateur n'est reconnu).
 
-Phase 3 (ordres d'Étienne depuis le Pixel, règle du 2026-12-09) :
+Phase 3 (ordres du propriétaire depuis le téléphone, règle du 2026-12-09) :
 
 - ``etienne`` : vrai seulement sur le hub d'un coordinateur, pour un message signé par une clé
-  d'Étienne (``MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE``, défaut ``agent-pixel11pro-ordres`` : clé
+  du propriétaire (``MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE``, sans défaut : clé
   StrongBox à biométrie obligatoire) et adressé à un agent de cette machine (jamais ``*``). Sur
-  tout autre hub, un ordre venu directement du Pixel n'est jamais un ordre.
+  tout autre hub, un ordre venu directement du téléphone n'est jamais un ordre.
 - Relais : le coordinateur joint l'ordre d'origine complet (``data.ordre_origine``, signature
   comprise). Le hub qui reçoit le relais revérifie lui-même l'origine : ``origine_etienne`` n'est
   vrai que si le relais vient d'un coordinateur valide ET que l'ordre d'origine porte une signature
-  d'Étienne valide, adressée à la machine du coordinateur, non expirée et jamais relayée deux fois.
+  du propriétaire valide, adressée à la machine du coordinateur, non expirée et jamais relayée deux fois.
 """
 from __future__ import annotations
 
@@ -49,8 +49,6 @@ CHAMPS_SIGNES = ("id", "from", "to", "text", "thread", "reply_to", "data", "sent
 DUREE_VALIDITE_S = 600          # expiration d'un message signé
 TOLERANCE_HORLOGE_S = 120       # écart d'horloge toléré entre machines
 MAX_IDS_VUS = 10000
-COORDINATEURS_DEFAUT = ("agent-agy-cli",)
-SIGNATAIRES_ETIENNE_DEFAUT = ("agent-pixel11pro-ordres",)
 
 
 def _iso(dt: datetime) -> str:
@@ -96,20 +94,20 @@ class SignataireMessages:
 
 
 class VerificateurMessages:
-    """Vérifie les signatures entrantes, reconnaît les ordres du coordinateur et ceux d'Étienne."""
+    """Vérifie les signatures entrantes, reconnaît les ordres du coordinateur et ceux du propriétaire."""
 
     def __init__(
         self,
         ca_file: str | None,
-        coordinateurs: tuple[str, ...] = COORDINATEURS_DEFAUT,
-        signataires_etienne: tuple[str, ...] = SIGNATAIRES_ETIENNE_DEFAUT,
+        coordinateurs: tuple[str, ...] = (),
+        signataires_proprietaire: tuple[str, ...] = (),
         *,
         mon_cn: str | None = None,
         hote_local: str = "",
     ):
         self.ca_file = ca_file
         self.coordinateurs = tuple(coordinateurs)
-        self.signataires_etienne = tuple(signataires_etienne)
+        self.signataires_proprietaire = tuple(signataires_proprietaire)
         self.hote_local = hote_local
         # Ce hub est-il celui d'un coordinateur ? (certificat de la machine dans la liste)
         self.est_coordinateur = bool(mon_cn) and mon_cn in self.coordinateurs
@@ -137,7 +135,7 @@ class VerificateurMessages:
         cert = x509.load_pem_x509_certificate(cert_pem.encode())
         cn_attrs = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
         cn = str(cn_attrs[0].value) if cn_attrs else ""
-        # Chaîne homelab-ca, usage clientAuth, P-256, CN présent dans le certificat
+        # Chaîne de l'autorité du bus, usage clientAuth, P-256, CN présent dans le certificat
         _c, cle_pub = verify_client_certificate(cert_pem, self.ca_file, cn, ())
         expires = _parse(bloc.get("expires_at", ""))
         envoye = _parse(payload.get("sent_at", ""))
@@ -168,9 +166,9 @@ class VerificateurMessages:
             cn = self._verifier_bloc(origine, now, "origine:")
         except (AuthError, InvalidSignature, ValueError, KeyError, TypeError) as exc:
             return False, self._raison(exc), None
-        if cn not in self.signataires_etienne:
+        if cn not in self.signataires_proprietaire:
             return False, "origine_pas_etienne", cn
-        # L'ordre d'Étienne était adressé à la machine du coordinateur qui le relaie
+        # L'ordre du propriétaire était adressé à la machine du coordinateur qui le relaie
         hote_relais = hote_destination(payload.get("from"))
         if not hote_relais or hote_destination(origine.get("to")) != hote_relais:
             return False, "origine_mal_adressee", cn
@@ -193,7 +191,7 @@ class VerificateurMessages:
             return res
         coordinateur = cn in self.coordinateurs
         res.update(valide=True, signe_par=cn, coordinateur=coordinateur, raison="ok")
-        if cn in self.signataires_etienne:
+        if cn in self.signataires_proprietaire:
             hote = hote_destination(payload.get("to"))
             if not self.est_coordinateur:
                 res["raison"] = "ordre_etienne_hors_coordinateur"

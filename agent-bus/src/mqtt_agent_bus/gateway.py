@@ -11,13 +11,13 @@ Fichier de configuration (JSON 0600, par défaut ~/.config/mqtt-agent-bus/gatewa
       "servers": [
         {
           "name": "git-ro",
-          "server_name": "tools/agy-cli/git-ro",
+          "server_name": "tools/regie/git-ro",
           "description": "Lecture seule",
           "command": "python3", "args": ["/chemin/server.py"],
           "allow_write": false,
           "allowed_tools": ["git_log", "git_read_file"],
           "sensitive": true,
-          "auth": {"mode": "cert-challenge", "ca_file": "~/.config/mqtt-agent-bus/ca.crt", "allowed_clients": ["hub-z640"]},
+          "auth": {"mode": "cert-challenge", "ca_file": "~/.config/mqtt-agent-bus/ca.crt", "allowed_clients": ["hub-atelier"]},
           "enabled": true
         }
       ]

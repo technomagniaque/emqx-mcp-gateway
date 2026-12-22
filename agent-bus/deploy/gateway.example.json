@@ -21,7 +21,7 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["agent-debian13z640eti", "agent-etituxedo"],
+        "allowed_clients": ["agent-atelier1", "agent-portable"],
         "lease_ttl_s": 900,
         "challenge_ttl_s": 30,
         "max_pending_per_client": 5,
@@ -32,7 +32,8 @@
       "name": "zabbix",
       "enabled": false,
       "transport": "http",
-      "url": "http://192.168.0.16:8443/mcp",
+      "url": "http://192.0.2.16:8443/mcp",
+      "plain_http_allowed_networks": ["192.0.2.0/24"],
       "headers_file": "~/.config/mqtt-agent-bus/zabbix-headers.json",
       "server_name": "tools/<AGENT_HOST>/zabbix",
       "description": "Serveur MCP Zabbix LAN via Streamable HTTP / SSE (exemple, désactivé)",
@@ -44,14 +45,15 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["agent-debian13z640eti", "agent-etituxedo", "agent-agy-cli"]
+        "allowed_clients": ["agent-atelier1", "agent-portable", "agent-regie"]
       }
     },
     {
       "name": "grafana",
       "enabled": false,
       "transport": "http",
-      "url": "http://192.168.0.16:8444/mcp",
+      "url": "http://192.0.2.16:8444/mcp",
+      "plain_http_allowed_networks": ["192.0.2.0/24"],
       "headers_file": "~/.config/mqtt-agent-bus/grafana-headers.json",
       "server_name": "tools/<AGENT_HOST>/grafana",
       "description": "Serveur MCP Grafana LAN via Streamable HTTP / SSE (exemple, désactivé)",
@@ -63,7 +65,7 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["agent-debian13z640eti", "agent-etituxedo", "agent-agy-cli"]
+        "allowed_clients": ["agent-atelier1", "agent-portable", "agent-regie"]
       }
     },
     {
@@ -89,9 +91,9 @@
       "sensitive": true,
       "docker": {
         "socket_path": "/var/run/docker.sock",
-        "allowed_mount_roots": ["~/Projets/icue-re"],
+        "allowed_mount_roots": ["~/Projets/projet-exemple"],
         "allowed_devices": [],
-        "allowed_images": ["icue-re*", "localhost/icue-re*"],
+        "allowed_images": ["projet-exemple*", "localhost/projet-exemple*"],
         "allowed_port_bind_ips": ["127.0.0.1", "::1"],
         "max_log_lines": 500,
         "max_output_bytes": 131072
@@ -99,7 +101,7 @@
       "auth": {
         "mode": "cert-challenge",
         "ca_file": "~/.config/mqtt-agent-bus/ca.crt",
-        "allowed_clients": ["agent-agy-cli", "agent-etituxedo"]
+        "allowed_clients": ["agent-regie", "agent-portable"]
       }
     }
   ]

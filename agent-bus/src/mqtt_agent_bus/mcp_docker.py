@@ -11,7 +11,7 @@ Sécurité (fail-closed) :
 - **Aucune** opération de suppression (pas de ``rm``, ``prune``, ``rmi``).
 - Garde-fous stricts sur ``container_create`` / ``image_build`` / ``image_pull`` : refus
   JSON-RPC ``-32001`` (``ACCESS_DENIED``) + audit sur tout montage hors
-  ``allowed_mount_roots`` (défaut ``~/Projets/icue-re``), ``..``, symlink sortant,
+  ``allowed_mount_roots`` (obligatoire, aucun par défaut), ``..``, symlink sortant,
   ``/``, ``/etc``, ``/var/run/docker.sock``, ``privileged``, ``pid/network/ipc=host``,
   ``cap_add``, ``security_opt`` non par défaut, ``devices`` hors ``allowed_devices`` (vide
   par défaut), ou image hors ``allowed_images``.
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 DEFAULT_DOCKER_SOCKET = "/var/run/docker.sock"
-DEFAULT_ALLOWED_MOUNT_ROOTS: tuple[str, ...] = ("~/Projets/icue-re",)
+DEFAULT_ALLOWED_MOUNT_ROOTS: tuple[str, ...] = ()        # à régler : aucun dossier par défaut
 DEFAULT_ALLOWED_PORT_BIND_IPS: tuple[str, ...] = ("127.0.0.1", "::1")
 DEFAULT_MAX_LOG_LINES = 500
 DEFAULT_MAX_OUTPUT_BYTES = 128 * 1024

@@ -57,14 +57,14 @@ from mqtt_agent_bus.mcp_mqtt import DispatcherHandler
 def _make_ca_and_client(
     tmp_path: Path,
     *,
-    cn: str = "hub-z640",
+    cn: str = "hub-atelier",
     include_client_auth: bool = True,
     expired: bool = False,
     suffix: str = "",
 ) -> tuple[Path, Path, Path, ec.EllipticCurvePrivateKey]:
     now = datetime.now(timezone.utc)
     ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"homelab-test-ca{suffix}")])
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"ac-essai{suffix}")])
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_name)
@@ -132,7 +132,7 @@ def test_h1_method_allowlist_blocks_unknown_and_unopted_methods(tmp_path: Path):
 
     spec = ExportedServer(
         name="demo",
-        server_name="tools/z640/demo",
+        server_name="tools/atelier/demo",
         command="true",
         allowed_tools=("ping_tool",),
         allow_write=False,
@@ -140,7 +140,7 @@ def test_h1_method_allowlist_blocks_unknown_and_unopted_methods(tmp_path: Path):
     audit_path = tmp_path / "audit.jsonl"
     audit = AuditSink(audit_path)
     sent: list[dict[str, Any]] = []
-    filt = ExportFilter(spec, "client-1", FakeInner, sent.append, audit, hub_id="hub-z640")
+    filt = ExportFilter(spec, "client-1", FakeInner, sent.append, audit, hub_id="hub-atelier")
 
     for idx, forbidden in enumerate(
         ("resources/list", "resources/read", "prompts/list", "prompts/get", "sampling/createMessage", "completion/complete"),
@@ -157,13 +157,13 @@ def test_h1_method_allowlist_blocks_unknown_and_unopted_methods(tmp_path: Path):
     # Opt-in explicite sur resources/*
     spec_opt = ExportedServer(
         name="demo",
-        server_name="tools/z640/demo",
+        server_name="tools/atelier/demo",
         command="true",
         allowed_tools=("ping_tool",),
         allow_write=False,
         allowed_methods=("initialize", "ping", "tools/list", "tools/call", "resources/*"),
     )
-    filt_opt = ExportFilter(spec_opt, "client-1", FakeInner, sent.append, audit, hub_id="hub-z640")
+    filt_opt = ExportFilter(spec_opt, "client-1", FakeInner, sent.append, audit, hub_id="hub-atelier")
     filt_opt.on_message({"jsonrpc": "2.0", "id": 99, "method": "resources/list", "params": {}})
     assert sent[-1]["result"] == {"ok": True}
     assert inner_seen == ["resources/list"]
@@ -178,8 +178,8 @@ def test_l3_audit_sink_size_rotation_and_0600_permissions(tmp_path: Path):
 
     for i in range(40):
         sink.record(
-            server_name="tools/z640/demo",
-            client_id="hub-z640",
+            server_name="tools/atelier/demo",
+            client_id="hub-atelier",
             tool="read_file",
             allowed=True,
             status="ok",
@@ -196,7 +196,7 @@ def test_l3_audit_sink_size_rotation_and_0600_permissions(tmp_path: Path):
     # Toutes les lignes du fichier actif sont du JSON valide
     for line in audit_path.read_text(encoding="utf-8").splitlines():
         obj = json.loads(line)
-        assert obj["event"] == "mcp_call" and obj["server_name"] == "tools/z640/demo"
+        assert obj["event"] == "mcp_call" and obj["server_name"] == "tools/atelier/demo"
 
 
 # =========================================================================
@@ -224,7 +224,7 @@ def test_l5_export_filter_reloads_catalog_on_tools_list_changed(tmp_path: Path):
 
     spec = ExportedServer(
         name="dyn",
-        server_name="tools/z640/dyn",
+        server_name="tools/atelier/dyn",
         command="true",
         allowed_tools=("tool_a", "tool_b"),
         allow_write=False,
@@ -280,18 +280,18 @@ def test_a3_replay_window_64bit():
 # 5. E8e cert-challenge + preuve par requête + isolation A5 + plafond défis
 # =========================================================================
 def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
-    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-z640")
-    _, bad_ca_cert, bad_ca_key, _ = _make_ca_and_client(tmp_path, cn="hub-z640", suffix="-rogue")
+    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-atelier")
+    _, bad_ca_cert, bad_ca_key, _ = _make_ca_and_client(tmp_path, cn="hub-atelier", suffix="-rogue")
     audit_path = tmp_path / "audit.jsonl"
     audit = AuditSink(audit_path)
 
     provider = AuthProvider(
-        hub_id="hub-ct100",
-        server_name="tools/agy-cli/git-ro",
+        hub_id="hub-regie",
+        server_name="tools/regie/git-ro",
         config=AuthConfig(
             mode="cert-challenge",
             ca_file=str(ca_path),
-            allowed_clients=("hub-z640",),
+            allowed_clients=("hub-atelier",),
             lease_ttl_s=60,
             challenge_ttl_s=30,
             max_pending_per_client=2,
@@ -303,12 +303,12 @@ def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
 
     # Un second serveur isolé (A5)
     provider_b = AuthProvider(
-        hub_id="hub-ct100",
-        server_name="tools/agy-cli/docker",
+        hub_id="hub-regie",
+        server_name="tools/regie/docker",
         config=AuthConfig(
             mode="cert-challenge",
             ca_file=str(ca_path),
-            allowed_clients=("hub-z640",),
+            allowed_clients=("hub-atelier",),
         ),
         sensitive=True,
         audit_cb=audit.record,
@@ -323,8 +323,8 @@ def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
     # Flux nominal avec E8eClientAuth
     cli = E8eClientAuth(cert_file=str(cert_path), key_file=str(key_path))
     lease = cli.negotiate_cert_challenge(
-        hub_id="hub-ct100",
-        server_name="tools/agy-cli/git-ro",
+        hub_id="hub-regie",
+        server_name="tools/regie/git-ro",
         rpc_call=lambda m, p: provider.handle_auth_method(m, 10, p),
     )
 
@@ -333,7 +333,7 @@ def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
         lease, req_id=101, method="tools/call", params={"name": "git_log", "arguments": {"n": 5}}
     )
     ctx = provider.verify_request(101, "tools/call", params_1)
-    assert ctx.client_id == "hub-z640" and ctx.lease_id == lease.lease_id
+    assert ctx.client_id == "hub-atelier" and ctx.lease_id == lease.lease_id
 
     # Rejeu exact du même paquet => counter_replay
     with pytest.raises(AuthError) as replay_err:
@@ -350,7 +350,7 @@ def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
     assert tamper_err.value.reason == "invalid_proof"
     # Le paquet légitime params_2 (même compteur) reste accepté car tampered n'a pas marqué le compteur !
     ctx2 = provider.verify_request(102, "tools/call", params_2)
-    assert ctx2.client_id == "hub-z640"
+    assert ctx2.client_id == "hub-atelier"
 
     # Isolation A5 : un bail de git-ro est refusé sur docker
     with pytest.raises(AuthError) as iso_err:
@@ -361,8 +361,8 @@ def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
     rogue_cli = E8eClientAuth(cert_file=str(bad_ca_cert), key_file=str(bad_ca_key))
     with pytest.raises(AuthError) as rogue_err:
         rogue_cli.negotiate_cert_challenge(
-            hub_id="hub-ct100",
-            server_name="tools/agy-cli/git-ro",
+            hub_id="hub-regie",
+            server_name="tools/regie/git-ro",
             rpc_call=lambda m, p: provider.handle_auth_method(m, 20, p),
         )
     assert rogue_err.value.reason == "untrusted_certificate"
@@ -373,10 +373,10 @@ def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
         )
     ).decode("ascii")
-    provider.handle_auth_method("auth/challenge", 30, {"client_id": "hub-z640", "client_ecdh_pub": ephem_pub})
-    provider.handle_auth_method("auth/challenge", 31, {"client_id": "hub-z640", "client_ecdh_pub": ephem_pub})
+    provider.handle_auth_method("auth/challenge", 30, {"client_id": "hub-atelier", "client_ecdh_pub": ephem_pub})
+    provider.handle_auth_method("auth/challenge", 31, {"client_id": "hub-atelier", "client_ecdh_pub": ephem_pub})
     with pytest.raises(AuthError) as limit_err:
-        provider.handle_auth_method("auth/challenge", 32, {"client_id": "hub-z640", "client_ecdh_pub": ephem_pub})
+        provider.handle_auth_method("auth/challenge", 32, {"client_id": "hub-atelier", "client_ecdh_pub": ephem_pub})
     assert limit_err.value.reason == "too_many_challenges"
 
     # Révocation du bail (signée par la preuve courante)
@@ -394,10 +394,10 @@ def test_e8e_cert_challenge_full_flow_and_security_checks(tmp_path: Path):
 
 
 def test_e8e_cert_rejects_expired_and_missing_client_auth_eku(tmp_path: Path):
-    ca_exp, cert_exp, key_exp, _ = _make_ca_and_client(tmp_path, cn="hub-z640", expired=True, suffix="-exp")
+    ca_exp, cert_exp, key_exp, _ = _make_ca_and_client(tmp_path, cn="hub-atelier", expired=True, suffix="-exp")
     prov_exp = AuthProvider(
         hub_id="hub-1", server_name="tools/x/s",
-        config=AuthConfig(mode="cert-challenge", ca_file=str(ca_exp), allowed_clients=("hub-z640",)),
+        config=AuthConfig(mode="cert-challenge", ca_file=str(ca_exp), allowed_clients=("hub-atelier",)),
     )
     cli_exp = E8eClientAuth(cert_file=str(cert_exp), key_file=str(key_exp))
     with pytest.raises(AuthError) as e1:
@@ -408,11 +408,11 @@ def test_e8e_cert_rejects_expired_and_missing_client_auth_eku(tmp_path: Path):
     assert e1.value.reason == "certificate_expired"
 
     ca_eku, cert_eku, key_eku, _ = _make_ca_and_client(
-        tmp_path, cn="hub-z640", include_client_auth=False, suffix="-noeku"
+        tmp_path, cn="hub-atelier", include_client_auth=False, suffix="-noeku"
     )
     prov_eku = AuthProvider(
         hub_id="hub-1", server_name="tools/x/s",
-        config=AuthConfig(mode="cert-challenge", ca_file=str(ca_eku), allowed_clients=("hub-z640",)),
+        config=AuthConfig(mode="cert-challenge", ca_file=str(ca_eku), allowed_clients=("hub-atelier",)),
     )
     cli_eku = E8eClientAuth(cert_file=str(cert_eku), key_file=str(key_eku))
     with pytest.raises(AuthError) as e2:
@@ -446,8 +446,8 @@ def test_e8e_token_mode_0600_per_client_leases_restart_and_replay(tmp_path: Path
     )
 
     # Deux clients indépendants obtiennent chacun leur propre bail et leur propre ReplayWindow (R1)
-    cli_a = E8eClientAuth(token_file=str(tok_file), client_id="hub-z640")
-    cli_b = E8eClientAuth(token_file=str(tok_file), client_id="hub-etituxedo")
+    cli_a = E8eClientAuth(token_file=str(tok_file), client_id="hub-atelier")
+    cli_b = E8eClientAuth(token_file=str(tok_file), client_id="hub-portable")
     lease_a = cli_a.negotiate_token_lease(
         hub_id="hub-1", server_name="tools/x/tok",
         rpc_call=lambda m, p: prov.handle_auth_method(m, 1, p),
@@ -463,8 +463,8 @@ def test_e8e_token_mode_0600_per_client_leases_restart_and_replay(tmp_path: Path
     pb1 = E8eClientAuth.attach_request_proof(lease_b, req_id=7, method="tools/call", params={"name": "info"})
     ctx_a = prov.verify_request(7, "tools/call", pa1)
     ctx_b = prov.verify_request(7, "tools/call", pb1)
-    assert ctx_a.auth_mode == "token" and ctx_a.client_id == "hub-z640"
-    assert ctx_b.auth_mode == "token" and ctx_b.client_id == "hub-etituxedo"
+    assert ctx_a.auth_mode == "token" and ctx_a.client_id == "hub-atelier"
+    assert ctx_b.auth_mode == "token" and ctx_b.client_id == "hub-portable"
 
     # Rejeu sur le même bail refusé
     with pytest.raises(AuthError) as rep:
@@ -477,7 +477,7 @@ def test_e8e_token_mode_0600_per_client_leases_restart_and_replay(tmp_path: Path
         rpc_call=lambda m, p: prov.handle_auth_method(m, 3, p),
     )
     pa2 = E8eClientAuth.attach_request_proof(lease_a2, req_id=8, method="tools/call", params={"name": "info"})
-    assert prov.verify_request(8, "tools/call", pa2).client_id == "hub-z640"
+    assert prov.verify_request(8, "tools/call", pa2).client_id == "hub-atelier"
 
     # Plafond par client borné (max_leases_per_client)
     prov._max_leases_per_client = 2
@@ -490,7 +490,7 @@ def test_e8e_token_mode_0600_per_client_leases_restart_and_replay(tmp_path: Path
 
 
 def test_r2_canonical_fields_reject_pipe_and_control_chars(tmp_path: Path):
-    ca_path, _, _, _ = _make_ca_and_client(tmp_path, cn="hub-z640", suffix="-r2")
+    ca_path, _, _, _ = _make_ca_and_client(tmp_path, cn="hub-atelier", suffix="-r2")
     prov = AuthProvider(
         hub_id="hub-1", server_name="tools/x/r2",
         config=AuthConfig(mode="cert-challenge", ca_file=str(ca_path)),
@@ -502,7 +502,7 @@ def test_r2_canonical_fields_reject_pipe_and_control_chars(tmp_path: Path):
 
 
 def test_r3_notifications_cancelled_requires_auth_and_session_ownership(tmp_path: Path):
-    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-z640", suffix="-r3")
+    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-atelier", suffix="-r3")
     inner_received: list[dict[str, Any]] = []
 
     class HoldInner:
@@ -528,12 +528,12 @@ def test_r3_notifications_cancelled_requires_auth_and_session_ownership(tmp_path
         allowed_tools=("slow_ro",),
         allow_write=False,
         sensitive=True,
-        auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-z640",)),
+        auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-atelier",)),
     )
     audit = AuditSink(tmp_path / "audit-r3.jsonl")
     prov = AuthProvider(hub_id="hub-1", server_name=spec.server_name, config=spec.auth, sensitive=True, audit_cb=audit.record)
     sent: list[dict[str, Any]] = []
-    filt = ExportFilter(spec, "hub-z640", HoldInner, sent.append, audit, hub_id="hub-1", auth_provider=prov)
+    filt = ExportFilter(spec, "hub-atelier", HoldInner, sent.append, audit, hub_id="hub-1", auth_provider=prov)
 
     # 1. notifications/cancelled SANS auth => bloqué
     filt.on_message({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 42}})
@@ -563,12 +563,12 @@ def test_r3_notifications_cancelled_requires_auth_and_session_ownership(tmp_path
 # 7. E8e mode human-approval (§4.3 : refus par défaut + contrat signé)
 # =========================================================================
 def test_e8e_human_approval_denies_by_default_and_verifies_signed_contract(tmp_path: Path):
-    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-z640")
+    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-atelier")
     audit_path = tmp_path / "audit.jsonl"
     prov = AuthProvider(
         hub_id="hub-1",
         server_name="tools/x/critical",
-        config=AuthConfig(mode="human-approval", ca_file=str(ca_path), allowed_clients=("hub-z640",)),
+        config=AuthConfig(mode="human-approval", ca_file=str(ca_path), allowed_clients=("hub-atelier",)),
         sensitive=True,
         audit_cb=AuditSink(audit_path).record,
     )
@@ -585,13 +585,13 @@ def test_e8e_human_approval_denies_by_default_and_verifies_signed_contract(tmp_p
 
     # Vérification du contrat cryptographique HumanApprovalProvider.verify_signed_decision
     approver_priv = ec.generate_private_key(ec.SECP256R1())
-    approval_prov = DenyAllApprovalProvider({"pixel11pro": approver_priv.public_key()})
+    approval_prov = DenyAllApprovalProvider({"mobile1": approver_priv.public_key()})
     req = ApprovalRequest(
         approval_id="apr_001",
         nonce="n_abc",
         hub_id="hub-1",
         server_name="tools/x/critical",
-        requesting_client_id="hub-z640",
+        requesting_client_id="hub-atelier",
         method="tools/call",
         tool="act",
         expires_at=(datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat().replace("+00:00", "Z"),
@@ -606,10 +606,10 @@ def test_e8e_human_approval_denies_by_default_and_verifies_signed_contract(tmp_p
         decision="approve",
     )
     sig_b64 = base64.b64encode(approver_priv.sign(msg, ec.ECDSA(hashes.SHA256()))).decode("ascii")
-    d1 = approval_prov.verify_signed_decision(req, approver_id="pixel11pro", decision="approve", signature_b64=sig_b64)
+    d1 = approval_prov.verify_signed_decision(req, approver_id="mobile1", decision="approve", signature_b64=sig_b64)
     assert d1.approved is True
     # Rejeu d'une approbation déjà consommée => refusé
-    d2 = approval_prov.verify_signed_decision(req, approver_id="pixel11pro", decision="approve", signature_b64=sig_b64)
+    d2 = approval_prov.verify_signed_decision(req, approver_id="mobile1", decision="approve", signature_b64=sig_b64)
     assert d2.approved is False and d2.reason == "approval_replay"
 
 
@@ -617,21 +617,21 @@ def test_e8e_human_approval_denies_by_default_and_verifies_signed_contract(tmp_p
 # 8. Côté client E8e dans SharedMcpClientPool + ExportFilter de bout en bout
 # =========================================================================
 def test_client_pool_auto_negotiates_e8e_cert_challenge_and_calls_tool(tmp_path: Path):
-    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-z640")
+    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-atelier")
     tools = [Tool("ping_ro", "Ping RO", schema(), lambda: {"pong": True}, read_only=True)]
     dispatcher = McpDispatcher("srv-e8e", "1.0", tools)
     spec = ExportedServer(
         name="secure-ro",
-        server_name="tools/ct100/secure-ro",
+        server_name="tools/regie/secure-ro",
         command="true",
         allowed_tools=("ping_ro",),
         allow_write=False,
         sensitive=True,
-        auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-z640",)),
+        auth=AuthConfig(mode="cert-challenge", ca_file=str(ca_path), allowed_clients=("hub-atelier",)),
     )
     audit = AuditSink(tmp_path / "audit.jsonl")
     auth_prov = AuthProvider(
-        hub_id="hub-ct100",
+        hub_id="hub-regie",
         server_name=spec.server_name,
         config=spec.auth,
         sensitive=True,
@@ -639,27 +639,27 @@ def test_client_pool_auto_negotiates_e8e_cert_challenge_and_calls_tool(tmp_path:
     )
 
     pool: SharedMcpClientPool
-    rpc_topic = "$mcp-rpc/hub-z640/hub-ct100/tools/ct100/secure-ro"
+    rpc_topic = "$mcp-rpc/hub-atelier/hub-regie/tools/regie/secure-ro"
 
     filt = ExportFilter(
         spec=spec,
-        caller="hub-z640",
+        caller="hub-atelier",
         inner_factory=lambda s: DispatcherHandler(dispatcher, s),
         send=lambda resp: threading.Timer(
             0.005, lambda: pool.handle_mqtt_message(rpc_topic, json.dumps(resp).encode("utf-8"))
         ).start(),
         audit=audit,
-        hub_id="hub-ct100",
+        hub_id="hub-regie",
         auth_provider=auth_prov,
     )
 
     def fake_pub(topic: str, payload: bytes, qos: int, retain: bool, props: list[tuple[str, str]]) -> None:
         msg = json.loads(payload.decode("utf-8"))
-        if topic in ("$mcp-server/hub-ct100/tools/ct100/secure-ro", rpc_topic):
+        if topic in ("$mcp-server/hub-regie/tools/regie/secure-ro", rpc_topic):
             threading.Thread(target=filt.on_message, args=(msg,), daemon=True).start()
 
     pool = SharedMcpClientPool(
-        hub_client_id="hub-z640",
+        hub_client_id="hub-atelier",
         publish_fn=fake_pub,
         subscribe_fn=lambda _i: None,
         unsubscribe_fn=lambda _t: None,
@@ -672,7 +672,7 @@ def test_client_pool_auto_negotiates_e8e_cert_challenge_and_calls_tool(tmp_path:
     res1 = pool.request(
         session_id="s1",
         local_req_id=1,
-        server_id="hub-ct100",
+        server_id="hub-regie",
         server_name=spec.server_name,
         method="tools/call",
         params={"name": "ping_ro", "arguments": {}},
@@ -684,7 +684,7 @@ def test_client_pool_auto_negotiates_e8e_cert_challenge_and_calls_tool(tmp_path:
     res2 = pool.request(
         session_id="s1",
         local_req_id=2,
-        server_id="hub-ct100",
+        server_id="hub-regie",
         server_name=spec.server_name,
         method="tools/list",
         params={},
@@ -699,7 +699,7 @@ def test_client_pool_auto_negotiates_e8e_cert_challenge_and_calls_tool(tmp_path:
 def test_m3_notification_routing_progress_remapping_and_list_changed_broadcast():
     published: list[tuple[str, dict[str, Any]]] = []
     pool: SharedMcpClientPool
-    rpc = "$mcp-rpc/hub-z640/srv-1/tools/remote/worker"
+    rpc = "$mcp-rpc/hub-atelier/srv-1/tools/remote/worker"
     cap = "$mcp-server/capability/srv-1/tools/remote/worker"
 
     def fake_pub(topic: str, payload: bytes, qos: int, retain: bool, props: list[tuple[str, str]]) -> None:
@@ -710,7 +710,7 @@ def test_m3_notification_routing_progress_remapping_and_list_changed_broadcast()
             threading.Timer(0.01, lambda: pool.handle_mqtt_message(rpc, json.dumps(resp).encode())).start()
 
     pool = SharedMcpClientPool(
-        hub_client_id="hub-z640",
+        hub_client_id="hub-atelier",
         publish_fn=fake_pub,
         subscribe_fn=lambda _i: None,
         unsubscribe_fn=lambda _t: None,
@@ -788,12 +788,12 @@ def test_m3_notification_routing_progress_remapping_and_list_changed_broadcast()
 def test_a1_build_gateway_hosts_wraps_with_export_filter_and_hub_stop_purges(tmp_path: Path):
     cfg = load_config({
         "MQTT_HOST": "broker.test",
-        "AGENT_HOST": "z640",
+        "AGENT_HOST": "atelier",
         "MQTT_AGENT_BUS_AUDIT_LOG": str(tmp_path / "audit.jsonl"),
     })
     spec = ExportedServer(
         name="demo",
-        server_name="tools/z640/demo",
+        server_name="tools/atelier/demo",
         command="true",
         allowed_tools=("read_it",),
         allow_write=False,
@@ -823,32 +823,32 @@ def test_a1_build_gateway_hosts_wraps_with_export_filter_and_hub_stop_purges(tmp
     hub.stop()
 
     retained_clears = {t for t, p, r in purged if r and p == b""}
-    assert "agents/presence/z640/claude/abc" in retained_clears
-    assert "$mcp-server/presence/hub-z640/agents/z640/hub" in retained_clears
-    assert "$mcp-server/presence/hub-z640/tools/z640/demo" in retained_clears
+    assert "agents/presence/atelier/claude/abc" in retained_clears
+    assert "$mcp-server/presence/hub-atelier/agents/atelier/hub" in retained_clears
+    assert "$mcp-server/presence/hub-atelier/tools/atelier/demo" in retained_clears
     assert len(waited) >= 3
 
 
 def test_e8e_cert_challenge_ecdsa_per_request_proof_mode(tmp_path: Path):
-    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-z640", suffix="-ecdsa")
+    ca_path, cert_path, key_path, _ = _make_ca_and_client(tmp_path, cn="hub-atelier", suffix="-ecdsa")
     prov = AuthProvider(
-        hub_id="hub-ct100",
-        server_name="tools/agy-cli/ecdsa-ro",
+        hub_id="hub-regie",
+        server_name="tools/regie/ecdsa-ro",
         config=AuthConfig(
             mode="cert-challenge",
             ca_file=str(ca_path),
-            allowed_clients=("hub-z640",),
+            allowed_clients=("hub-atelier",),
             per_request_proof="ecdsa",
         ),
         sensitive=True,
     )
     cli = E8eClientAuth(cert_file=str(cert_path), key_file=str(key_path))
     lease = cli.negotiate_cert_challenge(
-        hub_id="hub-ct100",
-        server_name="tools/agy-cli/ecdsa-ro",
+        hub_id="hub-regie",
+        server_name="tools/regie/ecdsa-ro",
         rpc_call=lambda m, p: prov.handle_auth_method(m, 1, p),
     )
     assert lease.proof_mode == "ecdsa"
     params = E8eClientAuth.attach_request_proof(lease, req_id=55, method="tools/list", params={})
     ctx = prov.verify_request(55, "tools/list", params)
-    assert ctx.client_id == "hub-z640" and ctx.lease_id == lease.lease_id
+    assert ctx.client_id == "hub-atelier" and ctx.lease_id == lease.lease_id

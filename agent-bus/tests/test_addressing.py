@@ -16,50 +16,50 @@ from mqtt_agent_bus.addressing import (
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        ("claude@etituxedo/daemon", ("claude", "etituxedo", "daemon")),
-        ("claude@etituxedo", ("claude", "etituxedo", "*")),
+        ("claude@portable/daemon", ("claude", "portable", "daemon")),
+        ("claude@portable", ("claude", "portable", "*")),
         ("claude", ("claude", "*", "*")),
         ("claude@*", ("claude", "*", "*")),
-        ("*@etituxedo", ("*", "etituxedo", "*")),
-        ("@etituxedo", ("*", "etituxedo", "*")),
+        ("*@portable", ("*", "portable", "*")),
+        ("@portable", ("*", "portable", "*")),
         ("*", ("*", "*", "*")),
         ("tous", ("*", "*", "*")),
-        ("Gemini@Pixel 11 Pro", ("gemini", "pixel-11-pro", "*")),
+        ("Gemini@Mobile 11 Pro", ("gemini", "mobile-11-pro", "*")),
     ],
 )
 def test_parse_address_accepts_routable_forms(raw, expected):
     assert parse_address(raw) == Address(*expected)
 
 
-@pytest.mark.parametrize("raw", ["", "  ", "claude@*/x", "*@etituxedo/x", "*@*/x"])
+@pytest.mark.parametrize("raw", ["", "  ", "claude@*/x", "*@portable/x", "*@*/x"])
 def test_parse_address_rejects_unroutable_forms(raw):
     with pytest.raises(AddressError):
         parse_address(raw)
 
 
 def reaches(me, raw):
-    topic = message_topic("agents", parse_address(raw), "agent-pixel")
+    topic = message_topic("agents", parse_address(raw), "agent-mobile")
     return any(mqtt.topic_matches_sub(f, topic) for f in inbox_topics("agents", me))
 
 
 def test_every_routable_address_reaches_matching_instance():
-    me = Address("claude", "etituxedo", "ab12")
-    for raw in ["claude@etituxedo/ab12", "claude@etituxedo", "*@etituxedo", "claude", "*"]:
+    me = Address("claude", "portable", "ab12")
+    for raw in ["claude@portable/ab12", "claude@portable", "*@portable", "claude", "*"]:
         assert reaches(me, raw)
 
 
 def test_other_hosts_and_kinds_do_not_match():
-    me = Address("claude", "etituxedo", "ab12")
-    for raw in ["gemini@etituxedo", "claude@pixel", "claude@etituxedo/zz", "*@pixel", "gemini"]:
+    me = Address("claude", "portable", "ab12")
+    for raw in ["gemini@portable", "claude@mobile", "claude@portable/zz", "*@mobile", "gemini"]:
         assert not reaches(me, raw)
 
 
 def test_sender_account_is_last_topic_level():
     from mqtt_agent_bus.addressing import account_for_host, sender_account_from_topic
 
-    topic = message_topic("agents", parse_address("*"), account_for_host("pixel"))
-    assert topic == "agents/msg/*/*/*/agent-pixel"
-    assert sender_account_from_topic(topic) == "agent-pixel"
+    topic = message_topic("agents", parse_address("*"), account_for_host("mobile"))
+    assert topic == "agents/msg/*/*/*/agent-mobile"
+    assert sender_account_from_topic(topic) == "agent-mobile"
 
 
 def test_sanitize_segment_rejects_empty():

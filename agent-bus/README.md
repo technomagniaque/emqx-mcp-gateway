@@ -1,7 +1,7 @@
 # mqtt-agent-bus — agents IA + périphériques MQTT sur un même EMQX, en MQTTS
 
 Adaptation de `emqx-mcp-gateway` pour un usage « maison » : toutes les instances
-**Claude Code, Gemini CLI et Antigravity** de toutes les machines (Pixel compris)
+**Claude Code, Gemini CLI et Antigravity** de toutes les machines (téléphone compris)
 se parlent entre elles et parlent à **tous les périphériques MQTT**, via un seul
 broker **EMQX sur Home Assistant OS** (add-on `hassio-addons/app-emqx`, EMQX 6.x).
 **Tout passe en MQTT over TLS (8883)**, il n'y a aucune option pour désactiver le TLS.
@@ -11,7 +11,7 @@ broker **EMQX sur Home Assistant OS** (add-on `hassio-addons/app-emqx`, EMQX 6.x
  Gemini CLI  ─┼─ stdio ─ mqtt-agent-bus ═ MQTTS 8883 ═ EMQX (HAOS) ─┼─ Home Assistant
  Antigravity ─┘   (MCP)   (une instance par agent)     │           └─ serveurs MCP over MQTT
                                                        └─ mqtt-agent-bus gateway (serveurs
- Pixel : Termux + Gemini CLI ─ stdio ─ mqtt-agent-bus      MCP stdio locaux publiés en MCP/MQTT)
+ téléphone : Termux + Gemini CLI ─ stdio ─ mqtt-agent-bus      MCP stdio locaux publiés en MCP/MQTT)
 ```
 
 ## Pourquoi pas le plugin Erlang tel quel ?
@@ -38,8 +38,8 @@ l'installation fonctionne partout, y compris dans Termux sur Android.
 | `bus_status` | état de la connexion |
 
 Adresses d'agents : `kind@machine/instance`, joker `*`.
-`claude@etituxedo` (tous les Claude d'etituxedo), `gemini@*` (tous les Gemini),
-`*@pixel11pro` (tout le Pixel), `*` (tout le monde).
+`claude@portable` (tous les Claude de `portable`), `gemini@*` (tous les Gemini),
+`*@mobile1` (tout le téléphone), `*` (tout le monde).
 Chaque agent est **aussi publié comme serveur MCP over MQTT** (`agents/<machine>/<kind>/<instance>`,
 outils `send_message`, `get_status`), donc joignable par n'importe quel client MCP over MQTT.
 Chaque message reçu indique si son expéditeur est **authentifié** (`verified`, voir Sécurité).
@@ -73,14 +73,14 @@ Sans `AGENT_INSTANCE`, chaque processus reçoit un identifiant aléatoire.
 
 ## Mise en place
 
-### 1. Certificat TLS du broker (CA homelab)
+### 1. Certificat TLS du broker (CA privée)
 
-Le certificat est signé par l'outil `homelab-ca` qui existe déjà sur le CT 100 (`agy-cli`),
-seul endroit où se trouve la clé de la « Homelab Root CA » :
+Le certificat est signé par votre autorité privée (commande `ac-exemple` ci-dessous, à remplacer par la
+vôtre), sur la machine `regie`, seul endroit où se trouve la clé de l'autorité :
 
 ```bash
-# sur le CT 100 (192.168.0.10)
-homelab-ca sign emqx-haos --dns <nom>.sn.mynetname.net --ip 192.168.0.20
+# sur regie
+ac-exemple sign emqx-haos --dns bus.example --ip 192.0.2.20
 ```
 
 Il produit les extensions exigées par les clients stricts (Python ≥ 3.13, Android), ce qui
@@ -96,7 +96,7 @@ env_vars:
     value: /ssl/emqx/server.key
   - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CACERTFILE
     value: /ssl/emqx/ca.crt
-  # mTLS obligatoire sur 8883 : chaque client présente un certificat signé par homelab-ca
+  # mTLS obligatoire sur 8883 : chaque client présente un certificat signé par ac-exemple
   - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__VERIFY
     value: verify_peer
   - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__FAIL_IF_NO_PEER_CERT
@@ -128,13 +128,13 @@ Le port 1883 en clair, utilisé localement par Home Assistant, Zigbee2MQTT et le
 n'est pas concerné, et il n'est pas redirigé depuis Internet. Avant d'activer le mTLS,
 vérifier qu'aucun client existant n'utilise déjà 8883 sans certificat.
 
-**Certificat client de chaque machine** (CT 100, même outil, usage `client`) :
+**Certificat client de chaque machine** (sur `regie`, même outil, usage `client`) :
 
 ```bash
-for m in etituxedo debian13z640eti agy-cli pixel11pro; do
-  homelab-ca sign "agent-$m" --usage client --dns "$m"
+for m in portable atelier1 regie mobile1; do
+  ac-exemple sign "agent-$m" --usage client --dns "$m"
   gpg --encrypt --recipient <ID_CLE_GPG> \
-      -o "agent-$m.key.gpg" "/etc/homelab-ca/certs/agent-$m/agent-$m.key"
+      -o "agent-$m.key.gpg" "/etc/ac-exemple/certs/agent-$m/agent-$m.key"
 done
 ```
 
@@ -143,7 +143,7 @@ Le `.crt` (public) et le `.key.gpg` vont dans le dossier des secrets chiffrés a
 Redémarrer l'add-on. Le nom DDNS sert **partout** (LAN, WireGuard, Internet) : c'est lui
 qui figure dans le certificat, et la vérification du nom reste active.
 
-### 2. RouterOS (192.168.0.1) : DDNS IP Cloud + redirection 8883 + hairpin
+### 2. RouterOS (192.0.2.1) : DDNS IP Cloud + redirection 8883 + hairpin
 
 `deploy/routeros/emqx-mqtts.rsc` (relire, puis `/import file-name=emqx-mqtts.rsc`).
 Variables en tête : IP de HAOS, LAN, ports, interface WAN (`pppoe-out1`). Le script
@@ -152,7 +152,7 @@ Détail :
 il active IP Cloud ; il redirige TCP/8883 arrivant de `pppoe-out1` vers HAOS:8883 et
 celui de la liste `LAN` (`bridge`, `wireguard1`, `back-to-home-vpn`) vers HAOS:8885
 (`dst-address-type=local`, ce qui couvre le hairpin) ; il ajoute la masquerade de hairpin
-pour le LAN 192.168.0.0/24 ; il met en liste noire pendant 1 h toute source qui ouvre plus
+pour le LAN 192.0.2.0/24 ; il met en liste noire pendant 1 h toute source qui ouvre plus
 de 20 connexions simultanées depuis le WAN.
 
 On utilise le hairpin plutôt qu'un DNS statique local : Android (DNS privé),
@@ -162,8 +162,8 @@ depuis le LAN, EMQX voit l'IP du routeur comme adresse source.
 ### 3. EMQX : comptes, ACL, annuaire, événements
 
 ```bash
-python3 deploy/emqx/emqx_setup.py --api http://192.168.0.20:18083 --login admin \
-    --machines etituxedo,debian13z640eti,agy-cli,pixel11pro --mqtt-host <nom>.sn.mynetname.net \
+python3 deploy/emqx/emqx_setup.py --api http://192.0.2.20:18083 --login admin \
+    --machines portable,atelier1,regie,mobile1 --mqtt-host bus.example \
     --gpg-recipient <ID_CLE_GPG> --out <dossier des secrets chiffrés>
 ```
 
@@ -197,7 +197,7 @@ placée en tête et terminée par des refus explicites, sinon EMQX retombe sur s
 
 ```bash
 C=<dossier des secrets chiffrés>
-./install.sh --env $C/<machine>.env.gpg --ca ~/homelab-ca.crt \
+./install.sh --env $C/<machine>.env.gpg --ca ~/ac-exemple.crt \
     --cert $C/agent-<machine>.crt --key $C/agent-<machine>.key.gpg
 ```
 
@@ -212,7 +212,7 @@ Chaque fichier JSON modifié est sauvegardé au préalable.
 
 Vérification : `~/.local/share/mqtt-agent-bus/venv/bin/mqtt-agent-bus check`.
 
-### 5. Pixel (Android)
+### 5. Téléphone (Android)
 
 **L'application Gemini (« Gemini Intelligence ») ne peut pas utiliser ce bus.** Ses
 connecteurs MCP personnalisés ne s'ajoutent que depuis gemini.google.com, sont réservés
@@ -220,13 +220,13 @@ aux comptes **aux États-Unis**, en anglais, et sont appelés par les serveurs d
 HTTP. Il faudrait donc exposer un point d'accès HTTP public, ce qui est contraire à la
 règle « tout en MQTTS ».
 
-La solution retenue sur le Pixel est **Gemini CLI dans Termux**, avec le même pont en
+La solution retenue sur le téléphone est **Gemini CLI dans Termux**, avec le même pont en
 MQTTS, en Wi-Fi comme en données mobiles :
 
 ```bash
 bash /sdcard/Download/agent-bus/deploy/termux/install-termux.sh \
-     /sdcard/Download/pixel11pro.env /sdcard/Download/homelab-ca.crt \
-     /sdcard/Download/agent-pixel11pro.crt /sdcard/Download/agent-pixel11pro.key
+     /sdcard/Download/mobile1.env /sdcard/Download/ac-exemple.crt \
+     /sdcard/Download/agent-mobile1.crt /sdcard/Download/agent-mobile1.key
 ```
 
 Le `.env` et la `.key` sont déchiffrés sur un PC avant le `adb push`, puis supprimés de
@@ -264,11 +264,16 @@ tous les agents ont le droit d'utiliser.
 | `AGENT_MCP_ENDPOINT` | `1` | publier l'agent comme serveur MCP over MQTT |
 | `BUS_PREFIX` | `agents` | racine des topics du bus |
 | `DISCOVERY_CLIENTS_TOPIC` | `emqx/clients` | racine de l'annuaire retenu |
+| `MQTT_AGENT_BUS_COORDINATEURS` | — | CN des certificats dont les messages signés valent un ordre, séparés par des virgules. **Vide : aucun ordre n'est reconnu**, et le démarrage l'écrit au journal |
+| `MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE` | — | CN des clés d'ordres du propriétaire (téléphone, biométrie), acceptées par le seul coordinateur |
+
+Passerelle, sans valeur par défaut non plus : `plain_http_allowed_networks` (HTTP en clair permis vers ces réseaux ; sinon
+seulement vers la machine locale) et `docker.allowed_mount_roots` (obligatoire pour un serveur `docker`).
 
 ## Sécurité
 
 * TLS 1.2 minimum, vérification de la CA et du nom partout. **Depuis Internet**, mTLS
-  obligatoire : il faut un certificat client signé par homelab-ca **et** le mot de passe
+  obligatoire : il faut un certificat client signé par votre autorité **et** le mot de passe
   du compte. **Depuis le LAN et WireGuard**, pas d'authentification MQTT : ces réseaux
   sont considérés de confiance (WireGuard authentifie déjà ses clients).
 * Port 8883 ouvert sur Internet : sans certificat, la connexion est refusée avant même

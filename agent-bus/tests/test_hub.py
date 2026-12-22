@@ -50,12 +50,12 @@ def test_shared_mcp_client_pool_multiplexing_and_id_remapping():
         published.append((topic, msg))
         # Simuler un serveur distant asynchrone sur $mcp-server/... et $mcp-rpc/...
         if msg.get("method") == "initialize":
-            rpc = "$mcp-rpc/hub-eti/srv-1/tools/remote/calc"
+            rpc = "$mcp-rpc/hub-essai/srv-1/tools/remote/calc"
             resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "calc"}}}
             threading.Timer(0.01, lambda: pool.handle_mqtt_message(rpc, json.dumps(resp).encode())).start()
 
     pool = SharedMcpClientPool(
-        hub_client_id="hub-eti",
+        hub_client_id="hub-essai",
         publish_fn=fake_pub,
         subscribe_fn=lambda items: subs.extend(items),
         unsubscribe_fn=lambda _t: None,
@@ -101,7 +101,7 @@ def test_shared_mcp_client_pool_multiplexing_and_id_remapping():
     assert calls[0]["id"] != calls[1]["id"], "les id réseau doivent être remappés de façon unique"
 
     # Répondre DANS L'ORDRE INVERSE (réponse croisée)
-    rpc = "$mcp-rpc/hub-eti/srv-1/tools/remote/calc"
+    rpc = "$mcp-rpc/hub-essai/srv-1/tools/remote/calc"
     for call_msg in reversed(calls):
         v = call_msg["params"]["arguments"]["v"]
         reply = {"jsonrpc": "2.0", "id": call_msg["id"], "result": {"echo": v}}
@@ -122,12 +122,12 @@ def test_shared_mcp_client_pool_cancel_and_session_cleanup():
         msg = json.loads(payload.decode("utf-8"))
         published.append((topic, msg))
         if msg.get("method") == "initialize":
-            rpc = "$mcp-rpc/hub-eti/srv-2/hub/ct100"
-            resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "ct100"}}}
+            rpc = "$mcp-rpc/hub-essai/srv-2/hub/regie"
+            resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "regie"}}}
             threading.Timer(0.01, lambda: pool.handle_mqtt_message(rpc, json.dumps(resp).encode())).start()
 
     pool = SharedMcpClientPool(
-        hub_client_id="hub-eti",
+        hub_client_id="hub-essai",
         publish_fn=fake_pub,
         subscribe_fn=lambda _i: None,
         unsubscribe_fn=lambda _t: None,
@@ -144,7 +144,7 @@ def test_shared_mcp_client_pool_cancel_and_session_cleanup():
                 session_id=sess,
                 local_req_id=req_id,
                 server_id="srv-2",
-                server_name="hub/ct100",
+                server_name="hub/regie",
                 method="tools/call",
                 params={"name": "slow"},
                 timeout=5.0,
@@ -214,7 +214,7 @@ def test_audit_filtered_handler_allowlist_readonly_and_audit_log(tmp_path: Path)
     dispatcher = McpDispatcher("fake-git", "1.0", tools)
     spec = ExportedServer(
         name="git-ro",
-        server_name="agy-cli/git-ro",
+        server_name="regie/git-ro",
         command="true",
         allowed_tools=("read_doc", "delete_all"),
         allow_write=False,
@@ -225,7 +225,7 @@ def test_audit_filtered_handler_allowlist_readonly_and_audit_log(tmp_path: Path)
 
     handler = AuditFilteredHandler(
         spec=spec,
-        caller="hub-pixel11pro",
+        caller="hub-mobile1",
         inner_factory=lambda s: DispatcherHandler(dispatcher, s),
         send=sent.append,
         audit=audit,
@@ -274,17 +274,17 @@ def test_directory_hub_offline_clears_exported_servers_and_agents():
             offline_hosts.append(host)
 
     d = Directory(FakeBus())  # type: ignore[arg-type]
-    online_hub = json.dumps({"params": {"description": "Hub CT 100"}}).encode()
+    online_hub = json.dumps({"params": {"description": "Hub régie"}}).encode()
     online_git = json.dumps({"params": {"description": "Git RO"}}).encode()
-    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/agents/agy-cli/hub", payload=online_hub))  # type: ignore[arg-type]
-    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/tools/agy-cli/git-ro", payload=online_git))  # type: ignore[arg-type]
+    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-regie/agents/regie/hub", payload=online_hub))  # type: ignore[arg-type]
+    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-regie/tools/regie/git-ro", payload=online_git))  # type: ignore[arg-type]
     assert len(d.list_mcp_servers()) == 2
-    assert d.resolve_mcp_server("tools/agy-cli/git-ro")["server_id"] == "hub-agy-cli"
+    assert d.resolve_mcp_server("tools/regie/git-ro")["server_id"] == "hub-regie"
 
-    # LWT du hub : payload vide sur agents/agy-cli/hub
-    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-agy-cli/agents/agy-cli/hub", payload=b""))  # type: ignore[arg-type]
+    # LWT du hub : payload vide sur agents/regie/hub
+    d._on_mcp_presence(SimpleNamespace(topic="$mcp-server/presence/hub-regie/agents/regie/hub", payload=b""))  # type: ignore[arg-type]
     assert d.list_mcp_servers() == []
-    assert offline_hosts == ["agy-cli"]
+    assert offline_hosts == ["regie"]
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +293,7 @@ def test_directory_hub_offline_clears_exported_servers_and_agents():
 def _make_offline_hub(tmp_path: Path) -> MachineHub:
     cfg = load_config({
         "MQTT_HOST": "broker.test",
-        "AGENT_HOST": "etituxedo",
+        "AGENT_HOST": "portable",
         "MQTT_AGENT_BUS_AUDIT_LOG": str(tmp_path / "audit.jsonl"),
     })
     hub = MachineHub(cfg)
@@ -313,7 +313,7 @@ def test_ipc_unix_socket_permissions_and_uid_refusal(tmp_path: Path):
         # check via socket Unix
         rep = query_hub_check(sock_path)
         assert rep["hub_mode"] is True
-        assert rep["hub_id"] == "hub-etituxedo"
+        assert rep["hub_id"] == "hub-portable"
         assert rep["mqtt_connections"] == 0  # hub.start() non appelé
     finally:
         ipc.stop()
@@ -388,7 +388,7 @@ def test_ipc_ten_concurrent_serve_relays_zero_broker_connections(tmp_path: Path)
             assert "serverInfo" in by_id[1]["result"]
             st = by_id[2]["result"]["structuredContent"]
             assert st["hub_mode"] is True
-            assert st["hub_id"] == "hub-etituxedo"
+            assert st["hub_id"] == "hub-portable"
 
         # Après fermeture des 10 relais, toutes les sessions locales sont nettoyées
         time.sleep(0.1)
@@ -406,16 +406,16 @@ def test_serve_via_hub_fails_cleanly_without_hub_never_opens_broker(tmp_path: Pa
 def test_export_strict_validation_rejects_incomplete_spec(tmp_path: Path):
     from mqtt_agent_bus.config import ConfigError
 
-    cfg = load_config({"MQTT_HOST": "broker.test", "AGENT_HOST": "etituxedo"})
+    cfg = load_config({"MQTT_HOST": "broker.test", "AGENT_HOST": "portable"})
     # M1 : allowed_tools vide refusé au démarrage du hub
-    spec_empty = ExportedServer(name="git-ro", server_name="tools/etituxedo/git-ro", command="true")
+    spec_empty = ExportedServer(name="git-ro", server_name="tools/portable/git-ro", command="true")
     with pytest.raises(ConfigError, match="allowed_tools"):
         MachineHub(cfg, exported_servers=[spec_empty])
 
     # sensitive=True avec auth.mode='none' refusé
     spec_sensitive = ExportedServer(
         name="docker",
-        server_name="tools/etituxedo/docker",
+        server_name="tools/portable/docker",
         command="true",
         allowed_tools=("docker_info",),
         allow_write=False,
@@ -427,13 +427,13 @@ def test_export_strict_validation_rejects_incomplete_spec(tmp_path: Path):
     # Spécification non sensible valide acceptée sans verrou expérimental
     spec_ok = ExportedServer(
         name="git-ro",
-        server_name="tools/etituxedo/git-ro",
+        server_name="tools/portable/git-ro",
         command="true",
         allowed_tools=("git_log",),
         allow_write=False,
     )
     hub = MachineHub(cfg, exported_servers=[spec_ok])
-    assert hub.status()["exported_servers"] == ["tools/etituxedo/git-ro"]
+    assert hub.status()["exported_servers"] == ["tools/portable/git-ro"]
 
 
 def test_ipc_bounded_readline_drains_oversized_frame_without_oom(tmp_path: Path, monkeypatch):

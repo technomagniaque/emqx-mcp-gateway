@@ -1,13 +1,13 @@
 """Adresses d'agents et topics MQTT associés.
 
-Une adresse s'écrit ``kind@host/instance`` (ex. ``claude@etituxedo/daemon``).
+Une adresse s'écrit ``kind@host/instance`` (ex. ``claude@portable/daemon``).
 Le joker ``*`` désigne « tous ». Chaque agent s'abonne à cinq topics littéraux,
 ce qui permet d'adresser :
 
 =======================  =========================================
-``claude@etituxedo/x``    une instance précise
-``claude@etituxedo``      toutes les instances Claude d'une machine
-``*@etituxedo``           tous les agents d'une machine
+``claude@portable/x``    une instance précise
+``claude@portable``      toutes les instances Claude d'une machine
+``*@portable``           tous les agents d'une machine
 ``claude`` / ``claude@*`` toutes les instances Claude, partout
 ``*`` / ``*@*``           tout le monde (diffusion)
 =======================  =========================================

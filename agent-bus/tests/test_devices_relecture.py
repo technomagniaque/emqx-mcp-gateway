@@ -49,7 +49,7 @@ def test_generic_command_allowed_under_own_prefix():
     "wled/salon/api",
     "cmnd/prise/Reset",
     "zigbee2mqtt/bridge/request/permit_join",
-    "agents/msg/etituxedo/claude/x/y",
+    "agents/msg/portable/claude/x/y",
     "$SYS/foo",
     "garage/#",
     "salon/lumiere/set",          # autre appareil

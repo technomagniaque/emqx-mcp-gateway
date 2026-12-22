@@ -2,12 +2,12 @@
 # Installe mqtt-agent-bus sur une machine (Linux, macOS, Termux/Android) et l'enregistre
 # comme serveur MCP dans Claude Code, Gemini CLI et Antigravity.
 #
-#   ./install.sh --env <dossier>/etituxedo.env.gpg --ca ~/homelab-ca.crt [--clients claude,gemini,antigravity]
+#   ./install.sh --env <dossier>/portable.env.gpg --ca ~/ac-exemple.crt [--clients claude,gemini,antigravity]
 #
 # --env : fichier produit par deploy/emqx/emqx_setup.py (MQTT_HOST, identifiants, AGENT_HOST),
 #         en clair (.env) ou chiffré GPG (.env.gpg, déchiffré ici sans fichier intermédiaire)
 # --ca  : certificat de l'autorité qui a signé le certificat TLS d'EMQX
-# --cert / --key : certificat client mTLS de la machine (homelab-ca sign agent-<machine>
+# --cert / --key : certificat client mTLS de la machine (ac-exemple sign agent-<machine>
 #         --usage client) ; la clé peut être chiffrée GPG (.key.gpg)
 # --host / --port : imposent MQTT_HOST / MQTT_PORT (nom, IPv4 ou IPv6) à la place des valeurs du --env
 # --config-only : écrit seulement config.env, ca.crt, client.crt et client.key (sauvegarde préalable,
