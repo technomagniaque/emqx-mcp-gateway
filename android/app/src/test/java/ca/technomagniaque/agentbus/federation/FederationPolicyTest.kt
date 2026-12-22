@@ -455,4 +455,66 @@ class FederationPolicyTest {
         assertTrue("A10 : politique avec sujetsAutorises vide doit refuser : $resVide", resVide is DecisionTraversee.Refusee)
     }
 
+    @Test
+    fun traceFederationMalFormeeAfficheeProvenanceNonVerifieeJamaisLocale() {
+        val me = Address("agent", "pixel11pro", "inst1")
+        val casInvalides = listOf<Pair<String, Any?>>(
+            "chaine" to "invalide",
+            "null" to null,
+            "slug invalide" to mapOf("zone_origine" to "../evil", "zone_destination" to "apart-lab"),
+            "max_sauts non entier" to mapOf("zone_origine" to "ffjd", "zone_destination" to "apart-lab", "max_sauts" to "dix"),
+            "max_sauts hors bornes" to mapOf("zone_origine" to "ffjd", "zone_destination" to "apart-lab", "max_sauts" to 99),
+            "chemin non liste" to mapOf("zone_origine" to "ffjd", "zone_destination" to "apart-lab", "chemin" to "nope"),
+            "saut mal formé" to mapOf(
+                "zone_origine" to "ffjd",
+                "zone_destination" to "apart-lab",
+                "chemin" to listOf(
+                    mapOf("zone" to "ffjd", "passerelle" to "gw-ffjd", "organisation" to "org-famille"),
+                    mapOf("zone" to "ffjd"),
+                ),
+            ),
+            "horodatage non texte" to mapOf(
+                "zone_origine" to "ffjd",
+                "zone_destination" to "apart-lab",
+                "chemin" to listOf(
+                    mapOf("zone" to "ffjd", "passerelle" to "gw-ffjd", "organisation" to "org-famille", "horodatage" to 123),
+                ),
+            ),
+        )
+        for ((nom, fed) in casInvalides) {
+            val raw = CanonicalJson.compact(
+                mapOf(
+                    "id" to "m-bad",
+                    "from" to "evil@autre/1",
+                    "to" to me.toString(),
+                    "text" to "salut",
+                    "thread" to "t1",
+                    "sent_at" to "2026-12-22T21:00:00+00:00",
+                    "data" to mapOf("federation" to fed),
+                )
+            ).toByteArray(Charsets.UTF_8)
+            val msg = BusProtocol.parseIncoming(me, "agents/msg/pixel11pro/agent/inst1/agent-autre", raw, Instant.parse("2026-12-22T21:00:01Z"))
+            assertNotNull("cas '$nom' : message non null", msg)
+            assertNull("cas '$nom' : pas de TraceZone valide fabriquée", msg!!.traceZone)
+            val resume = msg.resumeZone()
+            assertNotNull("A11 ($nom) : ne doit jamais être affiché comme local", resume)
+            assertTrue("A11 ($nom) : doit afficher 'provenance non vérifiée', reçu : $resume", resume!!.contains("provenance non vérifiée"))
+        }
+
+        // Message réellement local (sans clé 'federation') : aucun libellé inter-zone.
+        val rawLocal = CanonicalJson.compact(
+            mapOf(
+                "id" to "m-local",
+                "from" to "claude@agy-cli/1",
+                "to" to me.toString(),
+                "text" to "bonjour",
+                "thread" to "t2",
+                "sent_at" to "2026-12-22T21:00:00+00:00",
+                "data" to mapOf("note" to "locale"),
+            )
+        ).toByteArray(Charsets.UTF_8)
+        val msgLocal = BusProtocol.parseIncoming(me, "agents/msg/pixel11pro/agent/inst1/agent-agy-cli", rawLocal, Instant.parse("2026-12-22T21:00:01Z"))
+        assertNotNull(msgLocal)
+        assertNull(msgLocal!!.resumeZone())
+    }
 }

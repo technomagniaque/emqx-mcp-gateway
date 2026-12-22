@@ -24,6 +24,24 @@ data class SautPasserelle(
 }
 
 /**
+ * Résultat d'analyse de `data.federation` d'un message entrant :
+ * - `null` uniquement quand aucune clé `federation` n'est présente (message local) ;
+ * - [NonVerifiee] dès qu'une clé `federation` est présente mais mal formée (jamais affichée comme locale) ;
+ * - [Trace] quand la syntaxe est valide (la provenance reste non vérifiée tant que l'application n'a pas vérifié la signature).
+ */
+sealed class ProvenanceZone {
+    abstract fun resumeCourt(): String
+
+    data class Trace(val trace: TraceZone) : ProvenanceZone() {
+        override fun resumeCourt(): String = trace.resumeCourt()
+    }
+
+    data class NonVerifiee(val raison: String) : ProvenanceZone() {
+        override fun resumeCourt(): String = "[provenance non vérifiée : $raison]"
+    }
+}
+
+/**
  * Trace de fédération portée par un message : permet à l'agent (et à l'utilisateur) de savoir
  * immédiatement si un message vient d'une autre zone ou en traverse une, avec prévention des
  * boucles et plafond de sauts. Aucun indicateur de vérification fourni par l'expéditeur n'est
@@ -84,39 +102,75 @@ data class TraceZone(
         const val MAX_SAUTS_DEFAUT = 8
         const val MAX_SAUTS_ABSOLU = 16
 
-        /** Extrait la trace de fédération depuis `data.federation` d'un message entrant (`null` si absente ou invalide). */
-        fun extraireDepuisData(data: Any?): TraceZone? {
+        /**
+         * Extrait la provenance de fédération depuis `data.federation`.
+         * Retourne `null` uniquement si la clé `federation` est absente ; toute trace présente
+         * mais mal formée retourne [ProvenanceZone.NonVerifiee].
+         */
+        fun extraireProvenance(data: Any?): ProvenanceZone? {
             val map = data as? Map<*, *> ?: return null
-            val fed = map["federation"] as? Map<*, *> ?: return null
+            if (!map.containsKey("federation")) return null
+            val fed = map["federation"] as? Map<*, *>
+                ?: return ProvenanceZone.NonVerifiee("trace federation mal formée")
             return try {
-                val origine = (fed["zone_origine"] as? String)?.trim() ?: return null
-                val dest = (fed["zone_destination"] as? String)?.trim() ?: return null
-                val maxSauts = when (val m = fed["max_sauts"]) {
-                    is BigInteger -> m.intValueExact()
-                    is Number -> m.toInt()
-                    else -> MAX_SAUTS_DEFAUT
+                val origine = (fed["zone_origine"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return ProvenanceZone.NonVerifiee("zone_origine absente ou invalide")
+                val dest = (fed["zone_destination"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return ProvenanceZone.NonVerifiee("zone_destination absente ou invalide")
+                val maxSauts = if (!fed.containsKey("max_sauts")) {
+                    MAX_SAUTS_DEFAUT
+                } else {
+                    when (val m = fed["max_sauts"]) {
+                        is BigInteger -> m.intValueExact()
+                        is Int -> m
+                        is Long -> Math.toIntExact(m)
+                        is Short -> m.toInt()
+                        is Byte -> m.toInt()
+                        else -> return ProvenanceZone.NonVerifiee("max_sauts invalide")
+                    }
                 }
-                val cheminRaw = (fed["chemin"] as? List<*>) ?: emptyList<Any?>()
-                val chemin = cheminRaw.mapNotNull { item ->
-                    val hop = item as? Map<*, *> ?: return@mapNotNull null
-                    SautPasserelle(
-                        zone = (hop["zone"] as? String)?.trim() ?: return@mapNotNull null,
-                        passerelle = (hop["passerelle"] as? String)?.trim() ?: return@mapNotNull null,
-                        organisation = (hop["organisation"] as? String)?.trim() ?: return@mapNotNull null,
-                        horodatage = hop["horodatage"] as? String,
+                val chemin = if (!fed.containsKey("chemin")) {
+                    emptyList()
+                } else {
+                    val cheminRaw = fed["chemin"] as? List<*>
+                        ?: return ProvenanceZone.NonVerifiee("chemin invalide")
+                    cheminRaw.map { item ->
+                        val hop = item as? Map<*, *>
+                            ?: return ProvenanceZone.NonVerifiee("saut invalide dans chemin")
+                        val horo = if (!hop.containsKey("horodatage") || hop["horodatage"] == null) {
+                            null
+                        } else {
+                            hop["horodatage"] as? String
+                                ?: return ProvenanceZone.NonVerifiee("horodatage de saut invalide")
+                        }
+                        SautPasserelle(
+                            zone = (hop["zone"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: return ProvenanceZone.NonVerifiee("zone de saut invalide"),
+                            passerelle = (hop["passerelle"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: return ProvenanceZone.NonVerifiee("passerelle de saut invalide"),
+                            organisation = (hop["organisation"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: return ProvenanceZone.NonVerifiee("organisation de saut invalide"),
+                            horodatage = horo,
+                        )
+                    }
+                }
+                ProvenanceZone.Trace(
+                    TraceZone(
+                        zoneOrigine = origine,
+                        zoneDestination = dest,
+                        chemin = chemin,
+                        maxSauts = maxSauts,
+                        provenanceVerifiee = false,
                     )
-                }
-                TraceZone(
-                    zoneOrigine = origine,
-                    zoneDestination = dest,
-                    chemin = chemin,
-                    maxSauts = maxSauts,
-                    provenanceVerifiee = false,
                 )
             } catch (_: Exception) {
-                null
+                ProvenanceZone.NonVerifiee("trace federation invalide")
             }
         }
+
+        /** Extrait la trace de fédération valide depuis `data.federation` (`null` si absente ou invalide). */
+        fun extraireDepuisData(data: Any?): TraceZone? =
+            (extraireProvenance(data) as? ProvenanceZone.Trace)?.trace
     }
 }
 

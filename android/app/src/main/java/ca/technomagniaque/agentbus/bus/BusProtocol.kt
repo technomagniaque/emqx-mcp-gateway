@@ -1,5 +1,6 @@
 package ca.technomagniaque.agentbus.bus
 
+import ca.technomagniaque.agentbus.federation.ProvenanceZone
 import ca.technomagniaque.agentbus.federation.TraceZone
 import java.time.Instant
 import java.util.UUID
@@ -18,7 +19,15 @@ data class BusMessage(
     val signed: Boolean,
     val receivedAt: String,
     val traceZone: TraceZone? = null,
-)
+    val provenanceNonVerifiee: String? = null,
+) {
+    /** Libellé de zone pour l'affichage (`null` uniquement si aucune trace fédérée n'était présente). */
+    fun resumeZone(): String? = when {
+        provenanceNonVerifiee != null -> "[provenance non vérifiée : $provenanceNonVerifiee]"
+        traceZone != null -> traceZone.resumeCourt()
+        else -> null
+    }
+}
 
 /** Agent présent sur le bus (topic `agents/presence/<host>/<kind>/<instance>`, retenu). */
 data class AgentPresence(val address: String, val status: String, val description: String)
@@ -95,6 +104,7 @@ object BusProtocol {
         val from = data["from"]?.toString() ?: ""
         if (from == me.toString()) return null
         val msgData = data["data"]
+        val provenance = TraceZone.extraireProvenance(msgData)
         return BusMessage(
             id = (data["id"] as? String)?.take(64) ?: newId(),
             from = from,
@@ -107,7 +117,8 @@ object BusProtocol {
             senderAccount = Addressing.senderAccountFromTopic(topic),
             signed = data["signature"] is Map<*, *>,
             receivedAt = OrderSignature.isoUtc(now),
-            traceZone = TraceZone.extraireDepuisData(msgData),
+            traceZone = (provenance as? ProvenanceZone.Trace)?.trace,
+            provenanceNonVerifiee = (provenance as? ProvenanceZone.NonVerifiee)?.raison,
         )
     }
 

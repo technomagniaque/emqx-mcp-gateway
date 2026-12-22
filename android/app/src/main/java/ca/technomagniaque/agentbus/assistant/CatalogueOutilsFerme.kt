@@ -129,7 +129,7 @@ class CatalogueOutilsFerme(
         val msgs = pont.derniersMessages(limite)
         if (msgs.isEmpty()) return ResultatOutil.SuccesLecture("Boîte de réception vide.")
         val texte = msgs.joinToString("\n") { m ->
-            val zone = m.traceZone?.resumeCourt()?.let { " $it" } ?: ""
+            val zone = m.resumeZone()?.let { " $it" } ?: ""
             val sig = if (m.signed) " [signé]" else ""
             "${m.receivedAt} de ${m.from}$sig$zone : ${m.text}"
         }
