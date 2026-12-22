@@ -303,26 +303,41 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
 2. `POST /v1/invitation/inscrire` `{"corps":"<chaîne JSON>","preuve":"<b64>"}`, `corps` =
    `{"id","defi","appareil":{"nom"},"cles":[{"role":"tls","csr_pem","attestation_pem"},{"role":"ordres","attestation_pem"}]}`,
    `preuve` = `HMAC-SHA256(K, "agentbus-appareil-v1\n" + corps)` →
-   `{"machine":"pixel-x7k2","ca_pem","certificats":{"tls":"…","ordres":"…"},"expire"}`.
+   `{"machine":"mobile-x7k2","ca_pem","certificats":{"tls":"…","ordres":"…"},"expire"}`.
    - Clé d'ordres : **attestation seule**, sans CSR ni empreinte.
-   - La passerelle choisit le nom de la machine (jamais terminé par `-ordres`) ; l'appareil propose seulement un libellé.
+   - Le nom de la machine est **fixé par l'invitation** (jamais terminé par `-ordres`) ; l'appareil propose seulement un libellé.
+   - Le nom et les extensions de la CSR sont ignorés : elle ne sert qu'à prouver la possession de la clé. Clés dans l'ordre de `roles`,
+     toutes différentes.
+   - Réponse perdue : la **même** demande, à l'octet près, reçoit la même réponse jusqu'à l'expiration de l'invitation.
    - Code à **usage unique**, brûlé après succès, et de courte durée. Une preuve fausse ne brûle **pas** le code : l'identifiant
      public n'a que 810 000 valeurs, un inconnu pourrait sinon détruire toutes les invitations. Le secret (environ 59 bits) ne se
      devine pas en ligne ; s'y ajoutent une limite de débit par adresse (par préfixe /64 en IPv6) et globale, et une alerte au
      journal. L'identifiant est tiré sans collision parmi les invitations actives.
 3. `POST /v1/renouveler` en **mTLS** avec le certificat courant : `{"roles":["tls","ordres"]}` →
    mêmes champs que l'étape 2. Même clé publique, donc **aucune empreinte ni CSR** : le renouvellement est vraiment
-   silencieux, pour les deux clés. Refusé si l'appareil est révoqué.
+   silencieux, pour les deux clés. Refusé si l'appareil est révoqué : **un seul** de ses certificats encore valides dans la liste suffit,
+   car un voleur a pu renouveler juste avant. Certificats de 90 jours, renouvelés à partir de 45 jours avant la fin ; plus tôt, la
+   passerelle redonne ceux déjà émis.
+4. `POST /v1/invitation/creer`, sans certificat client : la demande est signée. `{"corps","cert_pem","sig"}`, `corps` =
+   `{"v":1,"id","zone","type":"telephone"|"agent","groupe","identifiant":"<nom>"|null,"proprietaire","emis","duree_s"}` ;
+   signature ECDSA-SHA256 (DER) de `agentbus-invitation-v1\n` + `corps` → `{"machine","code","expire","lien"}`.
+   - Signataire : le contrôleur de la zone ou le secours ; un sous-contrôleur pour **son** groupe seulement.
+   - Groupe d'un sous-contrôleur : l'identifiant vient de **sa** liste d'attribution, type compris. `null` : le premier libre. Groupe
+     `principal` : identifiant obligatoire, absent des listes d'attribution.
+   - Choix et réservation dans la même transaction. L'invitation expirée ou annulée, ou la révocation de l'appareil, libère l'identifiant.
+   - Durée de 5 minutes à 7 jours. Demande de plus de 10 minutes, ou déjà reçue : refusée. Tout est journalisé.
+   - Le droit d'inviter est revérifié à l'inscription : groupe révoqué ou identifiant retiré entre-temps, aucun certificat.
 
 **Qui peut inviter** : une passerelle n'inscrit des appareils que pour l'organisation qui l'exploite, sinon un hébergeur pourrait
 fabriquer des membres d'un client. Aux autres organisations, elle ne donne que des certificats de lien (limite de la v1).
-Un sous-contrôleur peut inviter dans **son** groupe seulement, selon ce que le contrôleur principal lui a accordé (étape de l'inscription).
+**Un seul service d'inscription par zone** (limite de la v1) : deux services ne partageraient pas leurs réservations d'identifiants.
 L'invitation fixe le groupe, comme le type. Elle porte un libellé de propriétaire (« téléphone de … »), donnée personnelle gardée seulement dans le registre de
 l'organisation : jamais dans le certificat, jamais transmise aux autres zones.
 
 Erreurs : `{"erreur":"<code>","message":"<français simple>"}` ; codes `invitation_inconnue` (aussi pour expirée,
 utilisée ou brûlée : on ne distingue pas), `preuve_invalide`, `attestation_refusee`, `cle_refusee`, `trop_de_demandes`,
-`appareil_revoque`, `requete_invalide`.
+`appareil_revoque`, `requete_invalide`, `aucun_identifiant_libre`, `demande_refusee`. Tout autre refus devient `requete_invalide` ;
+le détail reste au journal de la passerelle.
 
 ## 8. Exposition
 

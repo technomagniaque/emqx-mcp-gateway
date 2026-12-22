@@ -98,7 +98,7 @@ def creer_lien(serveur: str, code: str, empreinte_ac: str | None = None) -> str:
     return PREFIXE_LIEN + base64.urlsafe_b64encode(l.ecrire_json(objet).encode()).decode().rstrip("=")
 
 
-def _version_2(valeur: Any, nom: str) -> int:
+def version_2(valeur: Any, nom: str) -> int:
     if isinstance(valeur, bool) or valeur != 2 or not isinstance(valeur, int):
         raise ErreurFederation("version_inconnue", f"{nom} : version 2 attendue")
     return valeur
@@ -115,6 +115,6 @@ def lire_lien(lien: str) -> Lien:
     except (ValueError, binascii.Error) as exc:
         raise ErreurFederation("requete_invalide", "lien d'invitation abîmé") from exc
     objet = l.lire_objet(octets, MAX_LIEN)
-    c = l.lire_champs({"a": None, **objet}, {"v": _version_2, "s": valider_serveur, "c": _code_exact,
+    c = l.lire_champs({"a": None, **objet}, {"v": version_2, "s": valider_serveur, "c": _code_exact,
                                               "a": l.facultatif(l.empreinte_sha256)}, "lien")
     return Lien(c["s"], c["c"], c["a"])

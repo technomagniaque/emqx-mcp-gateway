@@ -105,11 +105,15 @@ class Attributions:
         retiré du premier, puis ajouté au second."""
         return Attributions({**self.documents, (a.zone, a.souscontroleur): a})
 
-    def _exiger(self, zone: str, machine: str, type_: Type, groupe: str) -> None:
+    def exiger(self, zone: str, machine: str, type_: Type, groupe: str) -> None:
         """Le groupe écrit dans le certificat doit être encore celui que le contrôleur principal attribue."""
         attendu = None if groupe.partition("/")[2] == PRINCIPAL else (type_, groupe)
         if self._par_machine.get((zone, machine)) != attendu:
             raise ErreurFederation("identifiant_non_attribue", "cet identifiant n'est pas, ou plus, confié à ce groupe")
+
+    def identifiants(self, zone: str, groupe: str, type_: Type) -> tuple[str, ...]:
+        a = self.documents.get((zone, groupe))
+        return () if a is None else a.telephones if type_ is Type.TELEPHONE else a.agents
 
     def controler_auteur(self, e: EnveloppeVerifiee) -> None:
         """À chaque message, dans la zone d'origine et à sa passerelle : elles seules ont ces documents."""
@@ -117,14 +121,14 @@ class Attributions:
             raise ErreurFederation("origine_non_verifiee", "la signature d'origine n'a pas été vérifiée")
         membre = e.auteur.membre
         if membre.type in DE_GROUPE:
-            self._exiger(e.message.zone_origine, membre.nom, membre.type, e.auteur.groupe or "")
+            self.exiger(e.message.zone_origine, membre.nom, membre.type, e.auteur.groupe or "")
 
     def groupe_destinataire(self, m: Message, telephone: str | None = None) -> str | None:
         """Groupe qualifié du destinataire, pour juger les droits. ``telephone`` : groupe inscrit dans la table des
         membres de la passerelle si ``vers`` est un téléphone. ``None`` : ni téléphone ni membre d'un groupe
         attribué ; seul le champ « destinataires » le juge alors."""
         if telephone is not None:
-            self._exiger(m.zone_destination, m.vers.machine, Type.TELEPHONE, telephone)
+            self.exiger(m.zone_destination, m.vers.machine, Type.TELEPHONE, telephone)
             return telephone
         attribue = self._par_machine.get((m.zone_destination, m.vers.machine))
         return attribue[1] if attribue else None

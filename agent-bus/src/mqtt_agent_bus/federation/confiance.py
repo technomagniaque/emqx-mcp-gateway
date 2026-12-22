@@ -164,6 +164,9 @@ class Confiance:
         if cert.ou in liste.groupes or any(cert.cn == f"{Type.SOUSCONTROLEUR.value}-{g}" for g in liste.groupes):
             raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
 
+    def groupe_exclu(self, organisation: str, groupe: str) -> bool:
+        return any(o == organisation and groupe in x.groupes for (o, _), x in self.listes.items())
+
     def signe_pour(self, cert: CertificatVerifie, zone: str, mandat: int) -> bool:
         """**Seul endroit** qui dit qui signe au nom de ``zone`` sous ce mandat : son contrôleur, ou le certificat
         de secours, pour leur organisation. ``mandat`` ne change rien en v1 ; il servira au relais d'un contrôleur

@@ -1,0 +1,70 @@
+"""Autorité « appareils » : émet des certificats courts, ECDSA P-256, dont elle seule choisit le contenu."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from ..federation.certificats import ILLISIBLE, controler_ac, lire_certificat
+from ..federation.erreurs import ErreurFederation
+from ..federation.membres import DE_GROUPE, lire_cn
+
+DUREE = timedelta(days=90)
+MARGE_HORLOGE = timedelta(minutes=5)      # un appareil en retard de quelques minutes accepte son certificat
+MAX_CSR = 4096
+
+
+def exiger_p256(cle: Any) -> ec.EllipticCurvePublicKey:
+    if not isinstance(cle, ec.EllipticCurvePublicKey) or not isinstance(cle.curve, ec.SECP256R1):
+        raise ErreurFederation("cle_refusee", "clé ECDSA P-256 obligatoire")
+    return cle
+
+
+def cle_de_csr(pem: Any) -> ec.EllipticCurvePublicKey:
+    """Clé d'une demande de certificat, dont la signature prouve la possession. Le nom et les extensions que
+    l'appareil y a mis sont **ignorés**."""
+    if not isinstance(pem, str) or not pem.isascii() or len(pem) > MAX_CSR:
+        raise ErreurFederation("cle_refusee", "demande de certificat absente ou trop longue")
+    try:
+        csr = x509.load_pem_x509_csr(pem.encode("ascii"))
+        cle = exiger_p256(csr.public_key())
+        valide = csr.is_signature_valid
+    except ILLISIBLE as exc:
+        raise ErreurFederation("cle_refusee", "demande de certificat illisible") from exc
+    if not valide:
+        raise ErreurFederation("cle_refusee", "l'appareil ne prouve pas qu'il possède cette clé")
+    return cle
+
+
+class AutoriteAppareils:
+    """La clé privée reste en mémoire. ``cert_pem`` est aussi l'émetteur du certificat TLS du service."""
+
+    def __init__(self, cert_pem: str, cle_pem: str | bytes):
+        self.cert_pem = cert_pem
+        self.cert = lire_certificat(cert_pem)
+        controler_ac(self.cert)
+        cle = serialization.load_pem_private_key(cle_pem.encode() if isinstance(cle_pem, str) else cle_pem, password=None)
+        if not isinstance(cle, ec.EllipticCurvePrivateKey) or cle.public_key() != self.cert.public_key():
+            raise ErreurFederation("cle_refusee", "la clé privée ne va pas avec l'autorité")
+        self._cle = cle
+
+    def emettre(self, cle: ec.EllipticCurvePublicKey, cn: str, groupe: str, maintenant: datetime) -> str:
+        if lire_cn(cn).type not in DE_GROUPE:
+            raise ValueError("ce service n'émet que des certificats de téléphones et d'agents")
+        fin = min(maintenant + DUREE, self.cert.not_valid_after_utc)
+        cert = (x509.CertificateBuilder()
+                .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn),
+                                         x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, groupe)]))
+                .issuer_name(self.cert.subject).public_key(exiger_p256(cle)).serial_number(x509.random_serial_number())
+                .not_valid_before(max(maintenant - MARGE_HORLOGE, self.cert.not_valid_before_utc)).not_valid_after(fin)
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
+                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(cle), critical=False)
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self._cle.public_key()), critical=False)
+                .sign(self._cle, hashes.SHA256()))
+        return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
