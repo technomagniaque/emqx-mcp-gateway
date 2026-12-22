@@ -1,5 +1,6 @@
 package ca.technomagniaque.agentbus.bus
 
+import ca.technomagniaque.agentbus.federation.TraceZone
 import java.time.Instant
 import java.util.UUID
 
@@ -16,6 +17,7 @@ data class BusMessage(
     val senderAccount: String,
     val signed: Boolean,
     val receivedAt: String,
+    val traceZone: TraceZone? = null,
 )
 
 /** Agent présent sur le bus (topic `agents/presence/<host>/<kind>/<instance>`, retenu). */
@@ -92,6 +94,7 @@ object BusProtocol {
         } as? Map<*, *> ?: return null
         val from = data["from"]?.toString() ?: ""
         if (from == me.toString()) return null
+        val msgData = data["data"]
         return BusMessage(
             id = (data["id"] as? String)?.take(64) ?: newId(),
             from = from,
@@ -99,11 +102,12 @@ object BusProtocol {
             text = data["text"]?.toString() ?: "",
             thread = data["thread"] as? String,
             replyTo = data["reply_to"] as? String,
-            data = data["data"],
+            data = msgData,
             sentAt = data["sent_at"] as? String,
             senderAccount = Addressing.senderAccountFromTopic(topic),
             signed = data["signature"] is Map<*, *>,
             receivedAt = OrderSignature.isoUtc(now),
+            traceZone = TraceZone.extraireDepuisData(msgData),
         )
     }
 

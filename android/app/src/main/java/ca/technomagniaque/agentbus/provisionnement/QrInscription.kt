@@ -1,6 +1,7 @@
 package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.bus.CanonicalJson
+import ca.technomagniaque.agentbus.federation.IdentifiantsFederation
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
 import java.math.BigInteger
 import java.net.URI
@@ -31,12 +32,16 @@ data class QrInscription(
     val caSha256: String,
     val code: String,
     val expire: Instant,
+    val zoneId: String? = null,
+    val organisationId: String? = null,
 ) {
     init {
         require(version == VERSION_ACTUELLE) { "version de QR non supportée : $version (attendu $VERSION_ACTUELLE)" }
         validerServiceUrl(serviceUrl)
         require(HEX64_RE.matches(caSha256)) { "empreinte SHA-256 de l'AC invalide" }
         require(CODE_RE.matches(code)) { "code d'inscription invalide (16..128 caractères [A-Za-z0-9._~-])" }
+        zoneId?.let { IdentifiantsFederation.validerSlug(it, "zone") }
+        organisationId?.let { IdentifiantsFederation.validerSlug(it, "organisation") }
     }
 
     /** Vrai dès que [now] atteint ou dépasse [expire]. */
@@ -46,19 +51,25 @@ data class QrInscription(
     fun correspondAc(ca: X509Certificate): Boolean =
         empreinteCorrespond(ca, caSha256)
 
-    /** Représentation JSON compacte canonique (v1). */
+    /** Représentation JSON compacte canonique (v1, champs `zone` / `organisation` optionnels). */
     fun toJson(): String = CanonicalJson.compact(
-        linkedMapOf(
+        linkedMapOf<String, Any?>(
             "v" to version,
             "service" to serviceUrl,
             "ca_sha256" to caSha256.lowercase(),
             "code" to code,
             "expire" to expire.toString(),
-        )
+        ).apply {
+            zoneId?.let { put("zone", it) }
+            organisationId?.let { put("organisation", it) }
+        }
     )
 
-    override fun toString(): String =
-        "QrInscription(version=$version, serviceUrl=$serviceUrl, caSha256=${caSha256.take(12)}…, code=***REMOVED***, expire=$expire)"
+    override fun toString(): String {
+        val zonePart = zoneId?.let { ", zone=$it" } ?: ""
+        val orgPart = organisationId?.let { ", organisation=$it" } ?: ""
+        return "QrInscription(version=$version, serviceUrl=$serviceUrl, caSha256=${caSha256.take(12)}…, code=***REMOVED***, expire=$expire$zonePart$orgPart)"
+    }
 
     companion object {
         const val VERSION_ACTUELLE = 1
@@ -116,7 +127,9 @@ data class QrInscription(
             } catch (e: DateTimeParseException) {
                 throw IllegalArgumentException("date 'expire' ISO-8601 UTC invalide : '$expireRaw'", e)
             }
-            return QrInscription(version, service, caHex, code, expire)
+            val zoneId = (obj["zone"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val organisationId = (obj["organisation"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            return QrInscription(version, service, caHex, code, expire, zoneId, organisationId)
         }
 
         /** Valide strictement l'URL HTTPS du service (DNS, IPv4 ou IPv6 `[...]`, pas d'identifiants ni de traversée). */

@@ -33,6 +33,13 @@ android {
     val signingKeyAlias = System.getenv("AGENTBUS_SIGNING_KEY_ALIAS") ?: "agentbus-debug"
     val signingKeyPassword = readPasswordFile(System.getenv("AGENTBUS_SIGNING_KEY_PASSWORD_FILE")) ?: signingStorePassword
 
+    // Signature de publication Google Play (AAB / upload key), toujours lue depuis des fichiers
+    // montés hors Git (clé chiffrée GPG dans pve/cles/android/, jamais de mot de passe en env).
+    val releaseStoreFile = System.getenv("AGENTBUS_RELEASE_SIGNING_STORE_FILE")
+    val releaseStorePassword = readPasswordFile(System.getenv("AGENTBUS_RELEASE_SIGNING_STORE_PASSWORD_FILE"))
+    val releaseKeyAlias = System.getenv("AGENTBUS_RELEASE_SIGNING_KEY_ALIAS") ?: "agentbus-upload"
+    val releaseKeyPassword = readPasswordFile(System.getenv("AGENTBUS_RELEASE_SIGNING_KEY_PASSWORD_FILE")) ?: releaseStorePassword
+
     signingConfigs {
         if (!signingStoreFile.isNullOrBlank() && !signingStorePassword.isNullOrBlank()) {
             getByName("debug") {
@@ -40,6 +47,15 @@ android {
                 storePassword = signingStorePassword
                 keyAlias = signingKeyAlias
                 keyPassword = signingKeyPassword
+                storeType = "PKCS12"
+            }
+        }
+        if (!releaseStoreFile.isNullOrBlank() && !releaseStorePassword.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
                 storeType = "PKCS12"
             }
         }
@@ -52,6 +68,7 @@ android {
         }
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

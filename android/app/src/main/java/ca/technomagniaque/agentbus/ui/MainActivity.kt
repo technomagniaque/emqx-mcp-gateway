@@ -24,7 +24,18 @@ import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.crypto.SecretStore
 import ca.technomagniaque.agentbus.crypto.StrongBoxDiagnostic
 import ca.technomagniaque.agentbus.R
+import ca.technomagniaque.agentbus.assistant.CapacitesAndroid
+import ca.technomagniaque.agentbus.assistant.CatalogueOutilsFerme
+import ca.technomagniaque.agentbus.assistant.GestionnairePremierPlan
+import ca.technomagniaque.agentbus.assistant.PontBusAssistant
+import ca.technomagniaque.agentbus.assistant.ResultatEnvoiQuestion
+import ca.technomagniaque.agentbus.assistant.ResultatOutil
+import ca.technomagniaque.agentbus.bus.AgentPresence
+import ca.technomagniaque.agentbus.bus.BusMessage
 import ca.technomagniaque.agentbus.bus.EtienneOrder
+import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
+import ca.technomagniaque.agentbus.federation.ConfigurationFederation
+import ca.technomagniaque.agentbus.federation.FederationStore
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
@@ -56,6 +67,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var brokerPort: EditText
     private lateinit var provStatus: TextView
     private lateinit var qrInput: EditText
+    private lateinit var fedStatus: TextView
+    private lateinit var fedInput: EditText
+    private lateinit var aiStatus: TextView
+    private val premierPlan = GestionnairePremierPlan()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,6 +127,16 @@ class MainActivity : AppCompatActivity() {
         }
         val validerQr = Button(this).apply { text = "Valider le QR d'inscription (sans adb)"; setOnClickListener { onValidateQr() } }
         root.addView(label("Provisionnement automatique (E3, sans adb)")); root.addView(provStatus); root.addView(qrInput); root.addView(validerQr)
+        fedStatus = TextView(this)
+        fedInput = EditText(this).apply {
+            hint = "Configuration JSON v1 de fédération multi-zones (extensible sans code)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val saveFed = Button(this).apply { text = "Enregistrer la fédération multi-zones"; setOnClickListener { onSaveFederation() } }
+        root.addView(label("Fédération multi-zones & droits")); root.addView(fedStatus); root.addView(fedInput); root.addView(saveFed)
+        aiStatus = TextView(this)
+        val testerOutils = Button(this).apply { text = "Vérifier capacités Android / Gemini & lister les zones"; setOnClickListener { onCheckAssistant() } }
+        root.addView(label("Assistant Gemini & AppFunctions (E6)")); root.addView(aiStatus); root.addView(testerOutils)
         root.addView(label("Internet (mTLS, phase 2 / transition E4)")); root.addView(certs); root.addView(importCerts)
         root.addView(password); root.addView(savePassword)
         val diag = Button(this).apply { text = "Diagnostic TLS / StrongBox"; setOnClickListener { onDiagnostic() } }
@@ -126,12 +151,24 @@ class MainActivity : AppCompatActivity() {
         refreshKeys()
         refreshCerts()
         refreshProvisionnement()
+        refreshFederation()
+        refreshAssistant()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 BusService.state.collect { render(it) }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        premierPlan.definirPremierPlan(true)
+    }
+
+    override fun onStop() {
+        premierPlan.definirPremierPlan(false)
+        super.onStop()
     }
 
     private fun render(s: BusState) {
@@ -145,7 +182,8 @@ class MainActivity : AppCompatActivity() {
         agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
         inbox.text = if (s.inbox.isEmpty()) "(vide)" else s.inbox.joinToString("\n\n") { m ->
             val sig = if (m.signed) " [signé]" else ""
-            "${m.receivedAt}  de ${m.from}$sig\n${m.text}"
+            val zone = m.traceZone?.resumeCourt()?.let { " $it" } ?: ""
+            "${m.receivedAt}  de ${m.from}$sig$zone\n${m.text}"
         }
     }
 
@@ -411,6 +449,86 @@ class MainActivity : AppCompatActivity() {
                 chars.fill('\u0000')
             }
             refreshCerts()
+        }
+    }
+
+    private fun chargerFederation(): ConfigurationFederation {
+        val ca = CertificateChainValidator.parsePem(resources.openRawResource(R.raw.homelab_ca).use { it.readBytes() })
+        return FederationStore(this).chargerOuDefaut(ca, NetworkEndpoints(this).configuredEndpoint())
+    }
+
+    private fun refreshFederation(extra: String? = null) {
+        lifecycleScope.launch {
+            val desc = withContext(Dispatchers.IO) {
+                val cfg = chargerFederation()
+                buildString {
+                    extra?.let { append(it).append('\n') }
+                    append("zone locale : ").append(cfg.zoneLocale)
+                    append(" | zones : ").append(cfg.zones.size)
+                    append(" | organisations : ").append(cfg.organisations.size)
+                    append(" | règles : ").append(cfg.regles.size)
+                    cfg.zones.forEach { z ->
+                        val liens = z.passerelles.map { it.chemin.name }.distinct().joinToString("+")
+                        append("\n• ").append(z.zoneId).append(" (").append(z.criticite).append(", ").append(z.gouvernance)
+                            .append(", ").append(liens).append(')')
+                    }
+                }
+            }
+            fedStatus.text = desc
+        }
+    }
+
+    private fun onSaveFederation() {
+        val raw = fedInput.text.toString().trim()
+        if (raw.isEmpty()) return toast("configuration JSON vide")
+        try {
+            val cfg = ConfigurationFederation.parse(raw)
+            FederationStore(this).enregistrer(cfg)
+            fedInput.setText("")
+            refreshFederation("Fédération enregistrée (${cfg.zones.size} zones, ${cfg.regles.size} règles)")
+            toast("fédération multi-zones enregistrée")
+        } catch (e: Exception) {
+            refreshFederation("ERREUR fédération : ${e.message}")
+            toast("fédération invalide : ${e.message}")
+        }
+    }
+
+    private fun refreshAssistant(extra: String? = null) {
+        lifecycleScope.launch {
+            val desc = withContext(Dispatchers.IO) {
+                val cap = CapacitesAndroid.detecterSurAppareil(this@MainActivity)
+                buildString {
+                    extra?.let { append(it).append('\n') }
+                    append(cap.resumeLisible())
+                    append("\nOutils fermés (E6) : ").append(CatalogueOutilsFerme.NOMS_AUTORISES.sorted().joinToString(", "))
+                }
+            }
+            aiStatus.text = desc
+        }
+    }
+
+    private fun onCheckAssistant() {
+        lifecycleScope.launch {
+            val resultat = withContext(Dispatchers.IO) {
+                val catalogue = CatalogueOutilsFerme(
+                    pont = object : PontBusAssistant {
+                        override fun agentsEnLigne(): List<AgentPresence> = BusService.state.value.agents
+                        override fun derniersMessages(limite: Int): List<BusMessage> = BusService.state.value.inbox.take(limite)
+                        override fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion =
+                            if (BusService.send(destinataire, question)) ResultatEnvoiQuestion.Envoye("local")
+                            else ResultatEnvoiQuestion.Echec("service non démarré")
+                        override fun appelerSupervisionLecture(outil: String, parametres: Map<String, String>): String =
+                            "non connecté à un serveur MCP de supervision ($outil)"
+                    },
+                    configurationFederation = ::chargerFederation,
+                )
+                when (val r = catalogue.executer(CatalogueOutilsFerme.OUTIL_LISTER_ZONES, emptyMap())) {
+                    is ResultatOutil.SuccesLecture -> "Catalogue E6 OK :\n${r.contenu}"
+                    is ResultatOutil.Refuse -> "Refus : ${r.raison}"
+                    is ResultatOutil.ConfirmationBiometriqueRequise -> "Biométrie requise"
+                }
+            }
+            refreshAssistant(resultat)
         }
     }
 
