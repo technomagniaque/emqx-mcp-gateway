@@ -42,7 +42,9 @@ class BusService : Service() {
 
         @Volatile private var client: BusClient? = null
         @Volatile private var actif = false
+        @Volatile private var arretReussi = true
         @Volatile private var latchArret: CountDownLatch? = null
+        @Volatile private var fermetureEnCours: Thread? = null
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, BusService::class.java))
@@ -52,14 +54,30 @@ class BusService : Service() {
             context.stopService(Intent(context, BusService::class.java))
         }
 
-        /** Attend l'arrêt réel du service (onDestroy), puis remet l'état en mémoire à zéro (A21). */
+        /** Attend l'arrêt réel du service (fermeture MQTT hors fil principal), puis remet l'état à zéro (A21, A29). */
         fun stopAndWait(context: Context, timeoutMs: Long = 5_000L): Boolean {
             val latch = latchArret
             val etaitActif = actif
+            val enCours = fermetureEnCours
             context.stopService(Intent(context, BusService::class.java))
-            val arrete = if (etaitActif && latch != null) latch.await(timeoutMs, TimeUnit.MILLISECONDS) else true
-            if (arrete) reinitialiserEtat()
-            return arrete
+            val acheve = when {
+                etaitActif && latch != null -> latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                enCours != null && enCours.isAlive -> {
+                    enCours.join(timeoutMs)
+                    !enCours.isAlive
+                }
+                else -> {
+                    reinitialiserEtat()
+                    return true
+                }
+            }
+            val ok = acheve && arretReussi
+            if (ok) {
+                latchArret = null
+                fermetureEnCours = null
+                reinitialiserEtat()
+            }
+            return ok
         }
 
         fun reinitialiserEtat() {
@@ -90,6 +108,30 @@ class BusService : Service() {
 
         /** Remet l'état à zéro à l'arrêt du service (messages et agents compris, A21). */
         internal fun etatSurArret(@Suppress("UNUSED_PARAMETER") courant: BusState): BusState = BusState()
+
+        /**
+         * Ferme le client MQTT hors du fil principal et n'annonce l'arrêt (`BusState()`) que s'il est réel (A29).
+         */
+        internal fun declencherDestruction(
+            courant: MutableStateFlow<BusState>,
+            fermerClient: () -> Boolean,
+            surTermine: (Boolean) -> Unit,
+        ): Thread {
+            val thread = Thread({
+                val arretReel = runCatching { fermerClient() }.getOrDefault(false)
+                if (arretReel) {
+                    courant.value = etatSurArret(courant.value)
+                } else {
+                    courant.value = courant.value.copy(
+                        lastError = "arrêt du client MQTT incomplet (dépassement du délai)"
+                    )
+                }
+                surTermine(arretReel)
+            }, "agentbus-arret")
+            thread.isDaemon = true
+            thread.start()
+            return thread
+        }
 
         fun instanceId(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -125,6 +167,7 @@ class BusService : Service() {
             latchArret = CountDownLatch(1)
         }
         actif = true
+        arretReussi = false
         startForeground(
             NOTIF_ID,
             notification(getString(R.string.notif_connecting)),
@@ -187,11 +230,19 @@ class BusService : Service() {
         handler.removeCallbacks(refresh)
         unwatchNetwork?.invoke()
         unwatchNetwork = null
-        client?.disconnectAndWait(3_000L)
+        val cible = client
         client = null
-        _state.value = etatSurArret(_state.value)
+        val latch = latchArret
         actif = false
-        latchArret?.countDown()
+        arretReussi = false
+        fermetureEnCours = declencherDestruction(
+            courant = _state,
+            fermerClient = { cible?.disconnectAndWait(3_000L) ?: true },
+            surTermine = { ok ->
+                arretReussi = ok
+                latch?.countDown()
+            },
+        )
         super.onDestroy()
     }
 }

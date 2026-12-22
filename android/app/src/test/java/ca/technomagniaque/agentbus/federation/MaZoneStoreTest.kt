@@ -285,4 +285,54 @@ class MaZoneStoreTest {
         assertEquals(listOf("ARRET_OK", "REMISE_A_ZERO", "EFFACER_CLES", "EFFACER_REGLAGES"), etapes)
         assertNull(store.charger())
     }
+
+    @Test
+    fun echecArretOuEffacementRetourneErreurClaireAvecBilanSansLeverDException() {
+        val prefs = FakeSharedPreferences()
+        val store = MaZoneStore(contexteAvecPrefs(prefs))
+        val zone = creerZoneExemple("zone-a", "Zone A")
+        store.enregistrerNouvelleZone(zone)
+
+        // 1) Échec arrêt du service : aucune exception levée, rien effacé, message clair, réessai possible
+        val echecArret = store.executerReinitialisationSure(
+            confirmationExplicite = true,
+            attendreArretService = { false },
+            remettreEtatAZero = {},
+            effacerToutesLesCles = {},
+            effacerReglages = {},
+        )
+        assertFalse("A28 : échec arrêt ne doit pas réussir", echecArret.reussi)
+        assertFalse(echecArret.serviceArrete)
+        assertFalse(echecArret.clesEffacees)
+        assertFalse(echecArret.zoneEffacee)
+        assertTrue(echecArret.message.contains("rien n'a été effacé", ignoreCase = true))
+        assertEquals(zone, store.charger())
+
+        // 2) Échec effacement réglages après clés effacées : bilan exact + possibilité de réessayer et réussir
+        val echecPartiel = store.executerReinitialisationSure(
+            confirmationExplicite = true,
+            attendreArretService = { true },
+            remettreEtatAZero = {},
+            effacerToutesLesCles = {},
+            effacerReglages = { throw IllegalStateException("disque plein") },
+        )
+        assertFalse("A28 : échec partiel doit être attrapé sans lever d'exception", echecPartiel.reussi)
+        assertTrue(echecPartiel.serviceArrete)
+        assertTrue(echecPartiel.clesEffacees)
+        assertFalse(echecPartiel.reglagesEffaces)
+        assertFalse(echecPartiel.zoneEffacee)
+        assertTrue(echecPartiel.message.contains("disque plein"))
+        assertTrue(echecPartiel.message.contains("clés effacées", ignoreCase = true))
+
+        // Nouvel essai possible qui réussit ensuite
+        val reprise = store.executerReinitialisationSure(
+            confirmationExplicite = true,
+            attendreArretService = { true },
+            remettreEtatAZero = {},
+            effacerToutesLesCles = {},
+            effacerReglages = {},
+        )
+        assertTrue(reprise.reussi)
+        assertNull(store.charger())
+    }
 }

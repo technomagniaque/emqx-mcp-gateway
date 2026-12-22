@@ -2,6 +2,17 @@ package ca.technomagniaque.agentbus.federation
 
 import android.content.Context
 
+/** Bilan structuré d'une réinitialisation complète (A28 : erreurs attrapées, détail de ce qui a été effacé). */
+data class ResultatReinitialisationZone(
+    val reussi: Boolean,
+    val message: String,
+    val serviceArrete: Boolean,
+    val etatRemisAZero: Boolean,
+    val clesEffacees: Boolean,
+    val reglagesEffaces: Boolean,
+    val zoneEffacee: Boolean,
+)
+
 /** Levée quand la configuration de la zone enregistrée est corrompue ou illisible (conservée intacte). */
 class ZoneIllisibleException(message: String, cause: Throwable? = null) :
     IllegalStateException(message, cause)
@@ -106,6 +117,141 @@ class MaZoneStore(context: Context) {
         check(prefs.edit().clear().commit()) {
             "effacement de la configuration de zone impossible"
         }
+    }
+
+    /**
+     * Exécute la réinitialisation complète sans lever d'exception technique (A28) :
+     * suit l'état exact de chaque étape et décrit ce qui a été effacé ou non en cas d'erreur.
+     */
+    fun executerReinitialisationSure(
+        confirmationExplicite: Boolean,
+        attendreArretService: () -> Boolean,
+        remettreEtatAZero: () -> Unit,
+        effacerToutesLesCles: () -> Unit,
+        effacerReglages: () -> Unit = {},
+    ): ResultatReinitialisationZone {
+        if (!confirmationExplicite) {
+            return ResultatReinitialisationZone(
+                reussi = false,
+                message = "Confirmation explicite requise : rien n'a été effacé.",
+                serviceArrete = false,
+                etatRemisAZero = false,
+                clesEffacees = false,
+                reglagesEffaces = false,
+                zoneEffacee = false,
+            )
+        }
+
+        fun bilanPartiel(
+            motif: String,
+            serviceArrete: Boolean,
+            etatRemisAZero: Boolean,
+            clesEffacees: Boolean,
+            reglagesEffaces: Boolean,
+            zoneEffacee: Boolean,
+        ): ResultatReinitialisationZone {
+            val effaces = buildList {
+                if (clesEffacees) add("clés effacées")
+                if (reglagesEffaces) add("réglages effacés")
+                if (zoneEffacee) add("zone effacée")
+            }
+            val conserves = buildList {
+                if (!clesEffacees) add("clés")
+                if (!reglagesEffaces) add("réglages")
+                if (!zoneEffacee) add("zone")
+            }
+            val resume = if (effaces.isEmpty()) {
+                "Rien n'a été effacé (${conserves.joinToString(", ")} conservés)."
+            } else {
+                "Effacement partiel — déjà effectué : ${effaces.joinToString(", ")} ; non effacé : ${conserves.joinToString(", ")}."
+            }
+            return ResultatReinitialisationZone(
+                reussi = false,
+                message = "$motif $resume Vous pouvez réessayer.",
+                serviceArrete = serviceArrete,
+                etatRemisAZero = etatRemisAZero,
+                clesEffacees = clesEffacees,
+                reglagesEffaces = reglagesEffaces,
+                zoneEffacee = zoneEffacee,
+            )
+        }
+
+        val arretOk = try {
+            attendreArretService()
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return bilanPartiel(
+                "Erreur à l'arrêt du service (${e.message ?: e::class.java.simpleName}).",
+                serviceArrete = false, etatRemisAZero = false, clesEffacees = false, reglagesEffaces = false, zoneEffacee = false,
+            )
+        }
+        if (!arretOk) {
+            return bilanPartiel(
+                "Le service de connexion ne s'est pas arrêté à temps.",
+                serviceArrete = false, etatRemisAZero = false, clesEffacees = false, reglagesEffaces = false, zoneEffacee = false,
+            )
+        }
+
+        try {
+            remettreEtatAZero()
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return bilanPartiel(
+                "Impossible de remettre l'état en mémoire à zéro (${e.message ?: e::class.java.simpleName}).",
+                serviceArrete = true, etatRemisAZero = false, clesEffacees = false, reglagesEffaces = false, zoneEffacee = false,
+            )
+        }
+
+        try {
+            effacerToutesLesCles()
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return bilanPartiel(
+                "Impossible d'effacer les clés matérielles (${e.message ?: e::class.java.simpleName}).",
+                serviceArrete = true, etatRemisAZero = true, clesEffacees = false, reglagesEffaces = false, zoneEffacee = false,
+            )
+        }
+
+        try {
+            effacerReglages()
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return bilanPartiel(
+                "Impossible d'effacer les réglages locaux (${e.message ?: e::class.java.simpleName}).",
+                serviceArrete = true, etatRemisAZero = true, clesEffacees = true, reglagesEffaces = false, zoneEffacee = false,
+            )
+        }
+
+        val zoneCommit = try {
+            prefs.edit().clear().commit()
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return bilanPartiel(
+                "Impossible d'effacer la configuration de la zone (${e.message ?: e::class.java.simpleName}).",
+                serviceArrete = true, etatRemisAZero = true, clesEffacees = true, reglagesEffaces = true, zoneEffacee = false,
+            )
+        }
+        if (!zoneCommit) {
+            return bilanPartiel(
+                "Échec de l'enregistrement lors de l'effacement de la zone.",
+                serviceArrete = true, etatRemisAZero = true, clesEffacees = true, reglagesEffaces = true, zoneEffacee = false,
+            )
+        }
+
+        return ResultatReinitialisationZone(
+            reussi = true,
+            message = "Zone, clés et réglages effacés.",
+            serviceArrete = true,
+            etatRemisAZero = true,
+            clesEffacees = true,
+            reglagesEffaces = true,
+            zoneEffacee = true,
+        )
     }
 
     companion object {

@@ -346,22 +346,50 @@ class MainActivity : AppCompatActivity() {
 
     private fun executerReinitialisationZone(messageStatut: String, messageToast: String) {
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                MaZoneStore(this@MainActivity).reinitialiserZone(
-                    confirmationExplicite = true,
-                    attendreArretService = { BusService.stopAndWait(this@MainActivity) },
-                    remettreEtatAZero = { BusService.reinitialiserEtat() },
-                    effacerToutesLesCles = { KeystoreManager().supprimerToutesLesCles() },
-                    effacerReglages = {
-                        getSharedPreferences("agentbus-secrets", MODE_PRIVATE).edit().clear().commit()
-                        BusService.effacerInstance(this@MainActivity)
-                    },
+            val res = try {
+                withContext(Dispatchers.IO) {
+                    MaZoneStore(this@MainActivity).executerReinitialisationSure(
+                        confirmationExplicite = true,
+                        attendreArretService = { BusService.stopAndWait(this@MainActivity) },
+                        remettreEtatAZero = { BusService.reinitialiserEtat() },
+                        effacerToutesLesCles = { KeystoreManager().supprimerToutesLesCles() },
+                        effacerReglages = {
+                            getSharedPreferences("agentbus-secrets", MODE_PRIVATE).edit().clear().commit()
+                            BusService.effacerInstance(this@MainActivity)
+                        },
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                ca.technomagniaque.agentbus.federation.ResultatReinitialisationZone(
+                    reussi = false,
+                    message = "Erreur inattendue pendant la réinitialisation (${t.message ?: t::class.java.simpleName}). Réessayez.",
+                    serviceArrete = false,
+                    etatRemisAZero = false,
+                    clesEffacees = false,
+                    reglagesEffaces = false,
+                    zoneEffacee = false,
                 )
             }
-            simpleStatus.text = messageStatut
-            joinButton.isEnabled = false
-            actualiserEtatZone()
-            toast(messageToast)
+            if (res.reussi) {
+                simpleStatus.text = messageStatut
+                joinButton.isEnabled = false
+                actualiserEtatZone()
+                toast(messageToast)
+            } else {
+                simpleStatus.text = "ERREUR : ${res.message}"
+                status.text = "Erreur de réinitialisation : ${res.message}"
+                actualiserEtatZone()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Réinitialisation incomplète")
+                    .setMessage(res.message)
+                    .setNegativeButton("Fermer", null)
+                    .setPositiveButton("Réessayer") { _, _ ->
+                        executerReinitialisationZone(messageStatut, messageToast)
+                    }
+                    .show()
+            }
         }
     }
 
