@@ -29,9 +29,9 @@ class CanonicalJsonTest {
     @Test
     fun hachesAttendusParLeCoordinateur() {
         val attendus = listOf(
-            "8560fb00717a15c5011ac4cc12e5c0ab0159aded2d73e28e7aabaf63de53ed71",
-            "d724e1dec650b86c9126a50fc296939978e3f7b27571fc8204a8e1dd436efd71",
-            "cf1fb000780e0ed23b8dd20833f81b8b0492d4e669b8d14bd960b67666b8e305",
+            "ded38e1784bd7ce66d5a1b39cfdf809fad0eacadd0281e15db12376ff48b43cf",
+            "616a92f4d33d0d2cd4b806b7ed28c382e5cc9ab85105cac1925d5d10583781f9",
+            "3301ff16474941f00f941e61aaedbd3fecdaae43a60c824fe85d9c90af802296",
         )
         attendus.forEachIndexed { i, h -> assertEquals(h, OrderSignature.sha256Json(obj(obj(vecteurs[i])["payload"]))) }
     }

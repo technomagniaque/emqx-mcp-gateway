@@ -19,12 +19,12 @@ class QrFederationTest {
         assertNull(sansZone.organisationId)
 
         val avecZone = QrInscription.parse(
-            """{"v":1,"service":"https://[2001:db8::42]:8443","ca_sha256":"$caHex","code":"CodeInscription_123456","expire":"2026-12-30T00:00:00Z","zone":"homelab","organisation":"org-ami"}"""
+            """{"v":1,"service":"https://[2001:db8::42]:8443","ca_sha256":"$caHex","code":"CodeInscription_123456","expire":"2026-12-30T00:00:00Z","zone":"zone-exemple","organisation":"org-ami"}"""
         )
-        assertEquals("homelab", avecZone.zoneId)
+        assertEquals("zone-exemple", avecZone.zoneId)
         assertEquals("org-ami", avecZone.organisationId)
         assertEquals(Instant.parse("2026-12-30T00:00:00Z"), avecZone.expire)
-        assertTrue(avecZone.toString().contains("zone=homelab"))
+        assertTrue(avecZone.toString().contains("zone=zone-exemple"))
         assertTrue(avecZone.toString().contains("***REMOVED***"))
 
         val relu = QrInscription.parse(avecZone.toJson())
@@ -34,7 +34,7 @@ class QrFederationTest {
     @Test(expected = IllegalArgumentException::class)
     fun qrV1RefuseZoneMalformee() {
         QrInscription.parse(
-            """{"v":1,"service":"https://inscription.example:8443","ca_sha256":"$caHex","code":"CodeInscription_123456","expire":"2026-12-30T00:00:00Z","zone":"../raye"}"""
+            """{"v":1,"service":"https://inscription.example:8443","ca_sha256":"$caHex","code":"CodeInscription_123456","expire":"2026-12-30T00:00:00Z","zone":"../zone-interdite"}"""
         )
     }
 }

@@ -46,7 +46,7 @@ Méthode : recherches Web sur la documentation officielle Google Play Console, A
   - Source : [App testing requirements for new personal developer accounts](https://support.google.com/googleplay/android-developer/answer/14151465) (consultée le 2026-12-22).
 - **Piste de test interne (*internal testing*)** :
   - Utilisable **dès que le compte développeur est vérifié et actif**, sans attendre les 14 jours ni les 12 testeurs (jusqu'à 100 testeurs par liste de courriels, déploiement quasi immédiat pour les versions suivantes ; le tout premier envoi d'une application neuve peut subir un contrôle technique initial).
-  - La piste de test interne permet donc à Étienne d'installer et de tester l'application via Play dès l'ouverture vérifiée du compte, mais **ne remplace pas** la piste de **test fermé** (12 testeurs × 14 jours) requise pour débloquer la production.
+  - La piste de test interne permet donc au développeur d'installer et de tester l'application via Play dès l'ouverture vérifiée du compte, mais **ne remplace pas** la piste de **test fermé** (12 testeurs × 14 jours) requise pour débloquer la production.
   - Sources : [Set up an open, closed, or internal test](https://support.google.com/googleplay/android-developer/answer/9845334), [App testing requirements for new personal developer accounts](https://support.google.com/googleplay/android-developer/answer/14151465) (consultées le 2026-12-22).
 
 ---
@@ -138,7 +138,7 @@ Méthode : recherches Web sur la documentation officielle Google Play Console, A
   - **Obligatoire** même si aucune donnée n'est collectée vers un serveur du développeur (il faut soumettre le formulaire et une URL de **politique de confidentialité**).
   - Ce qui doit être déclaré exactement en cohérence avec notre architecture produit neutre :
     - **Chiffrement en transit** : oui (TLS 1.3 / mTLS sur les connexions passerelle).
-    - **Collecte / partage vers les serveurs du développeur** : si l'application AgentBus ne transmet **aucune** donnée à un serveur contrôlé par l'éditeur (Étienne), et se connecte uniquement à la passerelle de la zone choisie par l'utilisateur final (données hébergées chez l'organisation utilisatrice, pas chez le développeur), il faut analyser attentivement la définition officielle « Collecte » / « Partage » (notamment pour les identifiants techniques ou journaux envoyés à des tiers / SDK, et le transfert de messages utilisateur via `remoteMessaging`).
+    - **Collecte / partage vers les serveurs du développeur** : si l'application AgentBus ne transmet **aucune** donnée à un serveur contrôlé par l'éditeur, et se connecte uniquement à la passerelle de la zone choisie par l'utilisateur final (données hébergées chez l'organisation utilisatrice, pas chez le développeur), il faut analyser attentivement la définition officielle « Collecte » / « Partage » (notamment pour les identifiants techniques ou journaux envoyés à des tiers / SDK, et le transfert de messages utilisateur via `remoteMessaging`).
     - Aucun SDK publicitaire/analytique tiers n'est inclus dans [`android/app/build.gradle.kts`](../app/build.gradle.kts) (seulement bibliothèques réseau/crypto locales) : aucun SDK tiers à déclarer en collecte.
   - Source : [Provide information for Google Play's Data safety section](https://support.google.com/googleplay/android-developer/answer/10787469) (consultée le 2026-12-22).
 

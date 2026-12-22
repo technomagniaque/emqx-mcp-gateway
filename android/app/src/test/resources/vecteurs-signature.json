@@ -2,17 +2,17 @@
  {
   "payload": {
    "id": "a1",
-   "from": "agent@pixel11pro/x1",
-   "to": "claude@agy-cli/*",
+   "from": "agent@tel-1.example/x1",
+   "to": "controleur@coord.example/*",
    "text": "Bonjour",
    "thread": "t1",
    "reply_to": null,
    "data": null,
    "sent_at": "2026-12-09T02:00:00+00:00"
   },
-  "json_canonique": "{\"data\":null,\"from\":\"agent@pixel11pro/x1\",\"id\":\"a1\",\"reply_to\":null,\"sent_at\":\"2026-12-09T02:00:00+00:00\",\"text\":\"Bonjour\",\"thread\":\"t1\",\"to\":\"claude@agy-cli/*\"}",
-  "sha256_json": "8560fb00717a15c5011ac4cc12e5c0ab0159aded2d73e28e7aabaf63de53ed71",
-  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|8560fb00717a15c5011ac4cc12e5c0ab0159aded2d73e28e7aabaf63de53ed71",
+  "json_canonique": "{\"data\":null,\"from\":\"agent@tel-1.example/x1\",\"id\":\"a1\",\"reply_to\":null,\"sent_at\":\"2026-12-09T02:00:00+00:00\",\"text\":\"Bonjour\",\"thread\":\"t1\",\"to\":\"controleur@coord.example/*\"}",
+  "sha256_json": "ded38e1784bd7ce66d5a1b39cfdf809fad0eacadd0281e15db12376ff48b43cf",
+  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|ded38e1784bd7ce66d5a1b39cfdf809fad0eacadd0281e15db12376ff48b43cf",
   "params": {
    "expires_at": "2026-12-09T02:10:00+00:00",
    "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
@@ -21,8 +21,8 @@
  {
   "payload": {
    "id": "a2",
-   "from": "agent@pixel11pro/x1",
-   "to": "claude@agy-cli/*",
+   "from": "agent@tel-1.example/x1",
+   "to": "controleur@coord.example/*",
    "text": "Été « ça » — 100 %\nligne 2\t\"cité\" \\ é",
    "thread": "fil-é",
    "reply_to": "a1",
@@ -42,9 +42,9 @@
    },
    "sent_at": "2026-12-09T02:00:01+00:00"
   },
-  "json_canonique": "{\"data\":{\"a\":[true,false,null,2.5,-3],\"z\":1,\"é\":{\"a\":\"\",\"b\":\"x\"}},\"from\":\"agent@pixel11pro/x1\",\"id\":\"a2\",\"reply_to\":\"a1\",\"sent_at\":\"2026-12-09T02:00:01+00:00\",\"text\":\"Été « ça » — 100 %\\nligne 2\\t\\\"cité\\\" \\\\ é\",\"thread\":\"fil-é\",\"to\":\"claude@agy-cli/*\"}",
-  "sha256_json": "d724e1dec650b86c9126a50fc296939978e3f7b27571fc8204a8e1dd436efd71",
-  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|d724e1dec650b86c9126a50fc296939978e3f7b27571fc8204a8e1dd436efd71",
+  "json_canonique": "{\"data\":{\"a\":[true,false,null,2.5,-3],\"z\":1,\"é\":{\"a\":\"\",\"b\":\"x\"}},\"from\":\"agent@tel-1.example/x1\",\"id\":\"a2\",\"reply_to\":\"a1\",\"sent_at\":\"2026-12-09T02:00:01+00:00\",\"text\":\"Été « ça » — 100 %\\nligne 2\\t\\\"cité\\\" \\\\ é\",\"thread\":\"fil-é\",\"to\":\"controleur@coord.example/*\"}",
+  "sha256_json": "616a92f4d33d0d2cd4b806b7ed28c382e5cc9ab85105cac1925d5d10583781f9",
+  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|616a92f4d33d0d2cd4b806b7ed28c382e5cc9ab85105cac1925d5d10583781f9",
   "params": {
    "expires_at": "2026-12-09T02:10:00+00:00",
    "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
@@ -53,7 +53,7 @@
  {
   "payload": {
    "id": "a3",
-   "from": "agent@pixel11pro/x1",
+   "from": "agent@tel-1.example/x1",
    "to": "*",
    "text": "😀 emoji",
    "thread": "t3",
@@ -66,9 +66,9 @@
    },
    "sent_at": "2026-12-09T02:00:02+00:00"
   },
-  "json_canonique": "{\"data\":{\"f\":0.1,\"n\":12345678901234,\"obj\":{},\"vide\":[]},\"from\":\"agent@pixel11pro/x1\",\"id\":\"a3\",\"reply_to\":null,\"sent_at\":\"2026-12-09T02:00:02+00:00\",\"text\":\"😀 emoji\",\"thread\":\"t3\",\"to\":\"*\"}",
-  "sha256_json": "cf1fb000780e0ed23b8dd20833f81b8b0492d4e669b8d14bd960b67666b8e305",
-  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|cf1fb000780e0ed23b8dd20833f81b8b0492d4e669b8d14bd960b67666b8e305",
+  "json_canonique": "{\"data\":{\"f\":0.1,\"n\":12345678901234,\"obj\":{},\"vide\":[]},\"from\":\"agent@tel-1.example/x1\",\"id\":\"a3\",\"reply_to\":null,\"sent_at\":\"2026-12-09T02:00:02+00:00\",\"text\":\"😀 emoji\",\"thread\":\"t3\",\"to\":\"*\"}",
+  "sha256_json": "3301ff16474941f00f941e61aaedbd3fecdaae43a60c824fe85d9c90af802296",
+  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|3301ff16474941f00f941e61aaedbd3fecdaae43a60c824fe85d9c90af802296",
   "params": {
    "expires_at": "2026-12-09T02:10:00+00:00",
    "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
@@ -77,14 +77,14 @@
  {
   "payload": {
    "id": "a4",
-   "from": "agent@pixel11pro/x1",
+   "from": "agent@tel-1.example/x1",
    "to": "*",
-   "text": "\u0001\u001f  😀",
+   "text": "\u0001\u001f   😀",
    "thread": null,
    "reply_to": null,
    "data": {
     "😀": 1,
-    "￿": 2,
+    "�": 2,
     "a": [
      1e+16,
      1e-05,
@@ -100,9 +100,9 @@
    },
    "sent_at": "2026-12-09T02:00:03+00:00"
   },
-  "json_canonique": "{\"data\":{\"a\":[1e+16,1e-05,123456789.125,-0.0,5e-324,1.7976931348623157e+308,0.30000000000000004,100.0,1000000000000000.0,-1.25e-06],\"￿\":2,\"😀\":1},\"from\":\"agent@pixel11pro/x1\",\"id\":\"a4\",\"reply_to\":null,\"sent_at\":\"2026-12-09T02:00:03+00:00\",\"text\":\"\\u0001\\u001f  😀\",\"thread\":null,\"to\":\"*\"}",
-  "sha256_json": "9aca4bb2d3b20fd0a9f3a360d504d988729e63823cb50af605bd855f7f40262a",
-  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|9aca4bb2d3b20fd0a9f3a360d504d988729e63823cb50af605bd855f7f40262a",
+  "json_canonique": "{\"data\":{\"a\":[1e+16,1e-05,123456789.125,-0.0,5e-324,1.7976931348623157e+308,0.30000000000000004,100.0,1000000000000000.0,-1.25e-06],\"�\":2,\"😀\":1},\"from\":\"agent@tel-1.example/x1\",\"id\":\"a4\",\"reply_to\":null,\"sent_at\":\"2026-12-09T02:00:03+00:00\",\"text\":\"\\u0001\\u001f   😀\",\"thread\":null,\"to\":\"*\"}",
+  "sha256_json": "23c45418bd5cddcd7c9c922daa1b5c7eb37b7cf0e6e24da84ace0a9519075eca",
+  "chaine_signee": "mqtt-agent-bus-msg-v1|0000000000000000000000000000000000000000000000000000000000000000|2026-12-09T02:10:00+00:00|23c45418bd5cddcd7c9c922daa1b5c7eb37b7cf0e6e24da84ace0a9519075eca",
   "params": {
    "expires_at": "2026-12-09T02:10:00+00:00",
    "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000"

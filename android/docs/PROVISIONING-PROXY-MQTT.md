@@ -1,6 +1,6 @@
 # Provisioning 100 % Google Play (sans `adb`) — contrat du nouveau proxy MQTT
 
-> **Statut** : proposition testable prête pour l'étape C (protocole HTTP/transport exact à figer avec Étienne et Claude).
+> **Statut** : document d'architecture produit (lots 4a–4d). Les formats définitifs de certificats et d'enveloppes sont régis par `agent-bus/docs/PROTOCOLE-PASSERELLE.md`.
 
 ## 1. Objectif utilisateur (« 1 clic, zéro jargon, zéro `adb` »)
 Un utilisateur qui télécharge **AgentBus** sur Google Play ne doit **jamais** :
@@ -17,13 +17,13 @@ Un utilisateur qui télécharge **AgentBus** sur Google Play ne doit **jamais** 
      - `v` (`1`), `service` (`https://…` inscription), `proxy_host`, `proxy_port` (`8883`), `chemin` (`WAN_SANS_VPN` ou `VPN`), `ca_sha256` (empreinte AC épinglée), `code` (à usage unique), `expire` (ISO-8601 UTC), `zone`, `nom_zone`, `organisation`, `nom_organisation`, `criticite` (`STANDARD` / `CRITIQUE` / `PRODUCTION_CRITIQUE`), `coordinateur` (optionnel).
 2. **L'utilisateur scanne le QR code avec l'appareil photo natif d'Android** (ou clique le lien envoyé par son admin).
    - Android ouvre directement **AgentBus** via l'`intent-filter` `agentbus://join` (**aucune permission `CAMERA`** demandée dans AgentBus).
-   - L'écran d'accueil affiche un résumé en français clair (nom de la zone, organisation gestionnaire, avertissement fort si zone critique/production comme `raye` ou `ffjd`) et **un seul bouton** d'activation.
+   - L'écran d'accueil affiche un résumé en français clair (nom de la zone, organisation gestionnaire, avertissement si criticité élevée) et **un seul bouton** d'inscription.
 3. **Activation automatique et transparente** (`AssistantConfigurationSimple` + `ProvisionnementManager`) :
-   - Création des clés matérielles non exportables dans l'Android Keystore (StrongBox), attestation Android + CSR ECDSA P-256 (jamais de RSA) ;
+   - Création des clés matérielles non exportables dans l'Android Keystore (StrongBox d'abord, sinon TEE matériel ; jamais logiciel), attestation Android + CSR ECDSA P-256 (jamais de RSA) ;
    - Échange avec le service d'inscription HTTPS (certificat serveur vérifié contre `ca_sha256` épinglé) ;
    - Validation atomique de la chaîne reçue (`CertificateChainValidator`) et import dans le Keystore ;
-   - Configuration automatique du broker mTLS (`EndpointSelector` double pile IPv4 + IPv6, TLS 1.3 `X25519MLKEM768`, certificat seul sans mot de passe EMQX) ;
-   - Ajout automatique de la zone et de l'ancre d'AC de son organisation dans la fédération locale, en **refus par défaut** vers les autres zones ;
+   - Configuration automatique du broker mTLS (`EndpointSelector` double pile IPv4 + IPv6, TLS 1.3 `X25519MLKEM768`, certificat seul) ;
+   - Enregistrement de l'unique zone du propriétaire (`MaZoneStore`) : une seconde zone est refusée sans rien modifier ; les droits inter-zones sont gérés exclusivement par la passerelle ;
    - Planification silencieuse du **renouvellement automatique** par mTLS avant expiration.
 
 ## 3. Repli manuel (sans caméra)
@@ -32,5 +32,4 @@ Si l'utilisateur ne peut pas scanner le QR code, l'application accepte un lien c
 ## 4. Garde-fous de sécurité
 - **Aucun `adb`** requis pour l'installation, l'enrôlement, l'ajout de zone ou le renouvellement.
 - **Zéro secret persisté ni journalisé** : le champ d'invitation est vidé immédiatement après lecture et `InvitationProxy.toString()` affiche `code=***REMOVED***`.
-- **Refus par défaut inter-zones** : rejoindre une seconde zone par lien n'ouvre aucune traversée tant que les deux organisations (et les deux admins pour une zone conjointe comme `homelab`) n'ont pas approuvé la règle.
-- **Options techniques préservées** : l'outillage avancé existant (`adb`, diagnostic, JSON, mot de passe de transition E4) reste accessible sous un bouton replié « Options avancées (technique) », sans rien supprimer.
+- **Une seule zone par téléphone** : rejoindre une autre zone exige d'abord l'action confirmée « Quitter cette zone » (ou « Effacer et recommencer » si illisible). Les échanges vers d'autres zones passent par la passerelle selon les droits signés entre organisations.

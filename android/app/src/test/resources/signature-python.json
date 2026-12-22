@@ -1,10 +1,10 @@
 {
  "payload": {
   "id": "b1",
-  "from": "claude@agy-cli/52b436",
-  "to": "agent@pixel11pro/*",
+  "from": "controleur@coord.example/52b436",
+  "to": "agent@tel-1.example/*",
   "text": "Ordre « test » — é",
-  "thread": "pixel-mqtt",
+  "thread": "bus-exemple",
   "reply_to": null,
   "data": {
    "x": [
@@ -16,9 +16,9 @@
  },
  "signature": {
   "v": 1,
-  "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBSjCB8aADAgECAgEBMAoGCCqGSM49BAMCMC8xGzAZBgNVBAMMEmFnZW50LXRl\nc3QtdmVjdGV1cjEQMA4GA1UECgwHSG9tZWxhYjAeFw0yNjEyMDkwMDAwMDBaFw0y\nNjEyMTAwMDAwMDBaMC8xGzAZBgNVBAMMEmFnZW50LXRlc3QtdmVjdGV1cjEQMA4G\nA1UECgwHSG9tZWxhYjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCwJJu6DeF/U\ni5eB0cP9SmBk9Fzd8OjBW+nGEdYmoM44ORkRo0S8S+XIdVhSlTmInSXgfj/Zc+5I\nAcxr6tUHUCYwCgYIKoZIzj0EAwIDSAAwRQIgdZlg3FJBKR89Fr3lli/RT73PjZMd\nH0VHrtlJ3acKeIQCIQDu+PG04mXRPVk1F88fS6kZFRRw7Eo+dUooN5ez2ir/mA==\n-----END CERTIFICATE-----\n",
+  "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBeTCCASCgAwIBAgIBATAKBggqhkjOPQQDAjAzMRswGQYDVQQDDBJhZ2VudC10\nZXN0LXZlY3RldXIxFDASBgNVBAoMC0V4ZW1wbGUgT3JnMB4XDTI2MTIwOTAwMDAw\nMFoXDTI2MTIxMDAwMDAwMFowMzEbMBkGA1UEAwwSYWdlbnQtdGVzdC12ZWN0ZXVy\nMRQwEgYDVQQKDAtFeGVtcGxlIE9yZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IA\nBC/xutahOBNWwIhQO4SzH4T6eOrw3bPBKmGXeUWWKXcTcYJY7EpgbH2BLGWKQQYT\nwIqvK75KtIlROZXNTw8Mj16jJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYI\nKwYBBQUHAwIwCgYIKoZIzj0EAwIDRwAwRAIgJ7R2Pb/giv623YUILfhKdIEnmnIY\nGfLO7Ma4U0j0fIwCIAFWPd9WKyC8Xxj9jVG41RTc/5/gGGbbbGFQAgTrpAZu\n-----END CERTIFICATE-----\n",
   "expires_at": "2026-12-09T00:10:00+00:00",
-  "signature": "MEQCIDIDWlS9TCE3Qw+pPjNLuERBTgrWfMxhRlHc+A1KAR/WAiBqW8OxsgzlL3nMCLj8TxQE1fZ9rhDIuMUsF+gIidhAdA=="
+  "signature": "MEUCIGwk9uK/Uei1ps8nsjmPf5clM382Q0y/A0Vs3l65NN38AiEAqe5rjy475PFItD8oXZNv/EUKDxaozG/hTc/cJSs0pqg="
  },
- "cert_sha256": "f889807b038b515cb17e22ca74aa20a0ae7210e1ee5194c41c80ec482ce3378b"
+ "cert_sha256": "41a9643dab0a885d55c963daeaf1716a4ead75411db4e822ec1693dd59f12e76"
 }

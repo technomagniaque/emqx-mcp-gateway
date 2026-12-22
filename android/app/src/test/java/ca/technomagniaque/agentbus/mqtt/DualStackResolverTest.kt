@@ -161,18 +161,18 @@ class DualStackResolverTest {
 
     @Test
     fun targetSocketAddressConserveNomSniEtOctetsIp() {
-        val ep = Endpoint("hfd092be1bq.sn.mynetname.net", 8883, mutualTls = true, label = "test")
+        val ep = Endpoint("passerelle.exemple.example", 8883, mutualTls = true, label = "test")
         val targetV6 = v6("2001:db8::7")
         val sockV6 = DualStackResolver.targetSocketAddress(ep, targetV6)
         assertEquals(8883, sockV6.port)
-        assertEquals("hfd092be1bq.sn.mynetname.net", sockV6.hostString)
+        assertEquals("passerelle.exemple.example", sockV6.hostString)
         assertEquals(targetV6.address.toList(), sockV6.address.address.toList())
         assertTrue(sockV6.address is Inet6Address)
 
         val targetV4 = v4(192, 0, 2, 7)
         val sockV4 = DualStackResolver.targetSocketAddress(ep, targetV4)
         assertEquals(8883, sockV4.port)
-        assertEquals("hfd092be1bq.sn.mynetname.net", sockV4.hostString)
+        assertEquals("passerelle.exemple.example", sockV4.hostString)
         assertEquals(targetV4.address.toList(), sockV4.address.address.toList())
         assertTrue(sockV4.address is Inet4Address)
     }

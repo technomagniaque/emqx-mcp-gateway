@@ -1,4 +1,4 @@
-# Compilation reproductible de l'application Android MQTT (Pixel 11 Pro)
+# Compilation reproductible de l'application Android AgentBus (tous appareils compatibles)
 # OpenJDK 17 + Android Command-Line Tools + Gradle — rien installé sur l'hôte.
 FROM eclipse-temurin:17-jdk-jammy
 

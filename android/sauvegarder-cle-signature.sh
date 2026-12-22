@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Chiffre la clé de signature de l'APK (agentbus-debug.p12 + keystore.pass) dans le dépôt pve, pour la
-# retrouver après la perte d'une machine (décision d'Étienne du 2026-12-13). Le chiffrement n'utilise que
-# la clé PUBLIQUE GPG d'Étienne : aucune YubiKey ni phrase de passe. Rien n'est supprimé ni committé.
+# Chiffre la clé de signature de l'APK (agentbus-debug.p12 + keystore.pass) dans un dépôt privé chiffré GPG
+# (aucune YubiKey ni phrase de passe requise pour chiffrer vers la clé publique). Rien n'est supprimé ni committé.
 #   ./sauvegarder-cle-signature.sh [dossier pve]
 set -euo pipefail
 STATE_DIR="${AGENTBUS_STATE_DIR:-${HOME}/.local/state/agentbus-android}"
@@ -23,7 +22,7 @@ tar -c -C "${STATE_DIR}" agentbus-debug.p12 keystore.pass \
     | gpg --batch --yes --trust-model always --encrypt --recipient "$GPG_ID" --output "$SORTIE"
 echo "Clé de signature chiffrée : $SORTIE (destinataire $GPG_ID)"
 gpg --list-packets "$SORTIE" 2>/dev/null | grep -m1 -E 'pubkey enc packet' || true
-echo "Empreinte SHA-256 du certificat de signature (à comparer à homelab-ca/android-applications.conf) :"
+echo "Empreinte SHA-256 du certificat de signature :"
 openssl pkcs12 -in "${STATE_DIR}/agentbus-debug.p12" -nokeys -passin "file:${STATE_DIR}/keystore.pass" 2>/dev/null \
     | openssl x509 -noout -fingerprint -sha256 | tr -d ':' | tr 'A-F' 'a-f'
 echo "À committer dans pve : git -C \"$PVE\" add cles/android && git -C \"$PVE\" commit -m 'cles: clé de signature de l APK agentbus (chiffrée)'"

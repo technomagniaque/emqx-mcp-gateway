@@ -34,7 +34,7 @@ class OrderSignatureTest {
     fun signeEtVerifieAvecUneCleP256() {
         val kp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
         val (_, payload) = BusProtocol.buildMessage(
-            Address("agent", "pixel11pro", "x1"), "claude@agy-cli", "Bonjour", now = Instant.parse("2026-12-09T02:00:00Z"), id = "z1",
+            Address("agent", "tel-1.example", "x1"), "controleur@coord.example", "Bonjour", now = Instant.parse("2026-12-09T02:00:00Z"), id = "z1",
         )
         val empreinte = "ab".repeat(32)
         val expires = OrderSignature.isoUtc(Instant.parse("2026-12-09T02:10:00Z"))

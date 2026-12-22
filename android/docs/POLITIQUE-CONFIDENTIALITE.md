@@ -1,6 +1,6 @@
 # Politique de confidentialité — AgentBus (brouillon Google Play, E5)
 
-> **Statut** : brouillon préparé le 2026-12-22, à relire et valider par Étienne avant toute publication externe.
+> **Statut** : brouillon préparé le 2026-12-22, à relire et valider par l'éditeur avant toute publication externe.
 
 ## Français
 
