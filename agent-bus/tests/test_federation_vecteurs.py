@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 
 import pytest
+from cryptography.x509.oid import NameOID
 
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation.certificats import lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
@@ -63,12 +65,10 @@ def test_liste_de_revocation(c):
 
 def _verifier(c, conf):
     a = {"maintenant": l.date_utc(c["maintenant"], "maintenant")}
-    if c["passage"] == "depot":
-        return e.verifier_depot(c["enveloppe"], conf, zone=c["zone"], appareil=c["appareil"], **a)
-    a |= {"moi": c["moi"], "deposant": c["deposant"]}
-    if c["passage"] == "remise":
-        return e.verifier_remise(c["enveloppe"], conf, zone=c["zone"], **a)
-    return e.verifier(c["enveloppe"], conf, **a)
+    if c["reception"] == "depot":
+        return e.verifier_depot(c["enveloppe"], conf, zone=c["zone"], telephone=c["telephone"], **a)
+    return e.verifier(c["enveloppe"], conf, moi=c["moi"], deposant=c["deposant"], zone=c["zone"],
+                      vers_telephone=c["vers_telephone"], **a)
 
 
 @cas(V["enveloppes"])
@@ -84,7 +84,7 @@ def test_enveloppe(c):
 
     def tout():
         verifiee = _verifier(c, conf)
-        etat.marquer(e.Passage(c["passage"]), verifiee.message, MAINTENANT)
+        etat.marquer(verifiee.message, MAINTENANT)
         return verifiee
     verifiee = juger(c["attendu"], tout)
     if verifiee:
@@ -95,8 +95,12 @@ def test_enveloppe(c):
 @cas(V["autorisations"])
 def test_autorisation(c):
     conf = confiance()
-    zone = json.loads(json.loads(c["enveloppe"])["corps"])["zone_origine"]
-    env = e.verifier_depot(c["enveloppe"], conf, zone=zone, maintenant=MAINTENANT)
+    corps = json.loads(json.loads(c["enveloppe"])["corps"])
+    auteur = lire_certificat(json.loads(c["enveloppe"])["signature"]["cert_pem"])
+    cn = auteur.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value.removesuffix("-ordres")
+    env = e.verifier_depot(c["enveloppe"], conf, zone=corps["zone_origine"], maintenant=MAINTENANT,
+                           telephone=f"{corps['organisation']}/{cn}" if cn.startswith("telephone-") else None)
+    groupe = c["groupe_destinataire"]
 
     def document(nom):
         return None if nom == "absent" else d.verifier_droits(V["documents_droits"][nom], conf, MAINTENANT)
@@ -105,7 +109,9 @@ def test_autorisation(c):
         if c["sortie"]:
             d.autoriser_sortie(document(c["sortie"]), env)
         if c["entree"]:
-            d.autoriser_entree(document(c["entree"]), env)
+            d.autoriser_entree(document(c["entree"]), env, groupe_destinataire=groupe)
+        if c["interne"]:
+            d.autoriser_interne(document(c["interne"]), env, groupe_destinataire=groupe)
         return True
     juger(c["attendu"], tout)
 

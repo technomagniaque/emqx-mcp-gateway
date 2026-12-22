@@ -8,25 +8,27 @@ from . import lecture as l
 from .erreurs import ErreurFederation
 
 SUFFIXE_ORDRES = "-ordres"
+PRINCIPAL = "principal"          # groupe des téléphones rattachés au contrôleur de la zone
 
 
 class Type(Enum):
     AGENT = "agent"                  # agent IA
     CONTROLEUR = "controleur"        # contrôleur de zone : signe les droits et les ordres entre zones
+    SOUSCONTROLEUR = "souscontroleur"  # dirige un groupe dans sa zone ; ne signe jamais de droits
     TELEPHONE = "telephone"
     CONNECTEUR = "connecteur"        # pièces techniques : n'écrivent jamais de message
     PASSERELLE = "passerelle"
     ADMIN = "admin"                  # certificat de secours d'une organisation, gardé hors ligne
 
 
-CLIENTS = (Type.AGENT, Type.CONTROLEUR, Type.TELEPHONE)
-APPAREILS = (Type.AGENT, Type.TELEPHONE)          # peuvent être reliés directement à la passerelle
+CLIENTS = (Type.AGENT, Type.CONTROLEUR, Type.SOUSCONTROLEUR, Type.TELEPHONE)
+_MACHINES = (Type.AGENT, Type.SOUSCONTROLEUR, Type.TELEPHONE)      # leur nom est celui de leur machine
 RELAIS = (Type.CONNECTEUR, Type.PASSERELLE)
 
 
 @dataclass(frozen=True)
 class Membre:
-    """``nom`` : machine (agent, téléphone), zone (contrôleur, connecteur), passerelle ou organisation."""
+    """``nom`` : machine (agent, sous-contrôleur, téléphone), zone (contrôleur, connecteur), passerelle ou organisation."""
 
     type: Type
     nom: str
@@ -48,7 +50,9 @@ def lire_cn(cn: str, permis: tuple[Type, ...] = tuple(Type)) -> Membre:
         nom = nom[:-len(SUFFIXE_ORDRES)]
     if type_ is Type.TELEPHONE and nom.endswith(SUFFIXE_ORDRES):
         raise ErreurFederation("type_inconnu", "nom de téléphone réservé")
-    if type_ in APPAREILS:
+    if type_ is Type.SOUSCONTROLEUR and nom == PRINCIPAL:
+        raise ErreurFederation("type_inconnu", "« principal » désigne le contrôleur de la zone")
+    if type_ in _MACHINES:
         l.machine(nom, "machine")
     else:
         l.identifiant(nom, "membre")

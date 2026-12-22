@@ -25,6 +25,7 @@ from mqtt_agent_bus.federation.certificats import Signataire, empreinte, lire_ce
 
 SORTIE = Path(__file__).with_name("federation-v1.json")
 A, B, C = "organisation-a", "organisation-b", "organisation-c"
+G = f"{A}/serveur-g"             # groupe du sous-contrôleur de zone-a
 OK = {"valide": True}
 
 
@@ -50,8 +51,13 @@ class Atelier:
         a, b, c = (self.ac[o] for o in (A, B, C))
         self.id: dict[str, tuple[str, Signataire]] = {
             "serveur_a": (A, a.signataire("agent-serveur-a")),
-            "telephone_a": (A, self.appareils_a.signataire("telephone-mobile-a")),
-            "telephone_a_ordres": (A, self.appareils_a.signataire("telephone-mobile-a-ordres")),
+            "telephone_a": (A, self.appareils_a.signataire("telephone-mobile-a", groupes=["principal"])),
+            "telephone_a_ordres": (A, self.appareils_a.signataire("telephone-mobile-a-ordres", groupes=["principal"])),
+            "tablette_a": (A, self.appareils_a.signataire("telephone-tablette-a", groupes=["principal"])),
+            "souscontroleur_g": (A, a.signataire("souscontroleur-serveur-g")),
+            "telephone_g": (A, self.appareils_a.signataire("telephone-mobile-g", groupes=["serveur-g"])),
+            "telephone_g_ordres": (A, self.appareils_a.signataire("telephone-mobile-g-ordres", groupes=["serveur-g"])),
+            "telephone_b": (B, b.signataire("telephone-mobile-b", groupes=["principal"])),
             "serveur_b": (B, b.signataire("agent-serveur-b")),
             "serveur_ab_de_a": (A, a.signataire("agent-serveur-ab")),
             "serveur_ab_de_b": (B, b.signataire("agent-serveur-ab")),
@@ -69,6 +75,7 @@ class Atelier:
             "admin_b": (B, b.signataire("admin-organisation-b", duree=timedelta(days=730))),
             "connecteur_a_emis_par_b": (B, b.signataire("connecteur-zone-a")),
             "agent_revoque": (A, a.signataire("agent-vole")),
+            "souscontroleur_principal": (A, a.signataire("souscontroleur-principal")),
             "type_inconnu": (A, a.signataire("robot-x")),
             "serveur_c": (C, c.signataire("agent-serveur-c")),
         }
@@ -130,21 +137,16 @@ class Enveloppes:
         o, s = self.at.id[qui]
         return e.ajouter_saut(env, s, organisation or o, self.at.nom(suivant), MAINTENANT + timedelta(seconds=decalage))
 
-    def remise(self, env: str, suivant: str = "telephone_a", par: str = "connecteur_a") -> str:
-        o, s = self.at.id[par]
-        env = e.commencer_remise(env, s, o, self.at.nom("passerelle_1"), MAINTENANT)
-        return self.saut(env, "passerelle_1", suivant)
-
-    def ajouter(self, nom, env, attendu, *, passage="transit", moi="passerelle_1", deposant="connecteur_a",
-                zone=None, appareil=None, confiance="complete", maintenant=0, vus=(), revocations=None) -> None:
-        cas = {"nom": nom, "passage": passage, "enveloppe": env, "confiance": confiance,
+    def ajouter(self, nom, env, attendu, *, reception="chemin", moi="passerelle_1", deposant="connecteur_a",
+                zone=None, telephone=None, vers_telephone=False, confiance="complete", maintenant=0, vus=(),
+                revocations=None) -> None:
+        cas = {"nom": nom, "reception": reception, "enveloppe": env, "confiance": confiance,
                "maintenant": quand(maintenant), "deja_vus": list(vus), "revocations": revocations, "attendu": attendu}
-        if passage == "depot":
-            cas |= {"zone": zone or "zone-a", "appareil": self.at.nom(appareil) if appareil else None}
+        if reception == "depot":
+            cas |= {"zone": zone or "zone-a", "telephone": self.at.nom(telephone) if telephone else None}
         else:
-            cas |= {"moi": self.at.nom(moi), "deposant": self.at.nom(deposant)}
-            if passage == "remise":
-                cas["zone"] = zone or "zone-a"
+            cas |= {"moi": self.at.nom(moi), "deposant": self.at.nom(deposant), "zone": zone,
+                    "vers_telephone": vers_telephone}
         self.cas.append(cas)
 
 
@@ -162,9 +164,8 @@ def cas_transit(v: Enveloppes) -> None:
                                       "connecteur_a", "passerelle_1"), OK)
     v.ajouter("transit_dans_la_tolerance_d_horloge", simple, OK, maintenant=295 + 120)
 
-    v.ajouter("rejeu", simple, refus("rejeu"), vus=[f"transit/{A}/zone-a/message-0001"])
-    v.ajouter("meme_id_d_une_autre_organisation", simple, OK, vus=[f"transit/{B}/zone-a/message-0001"])
-    v.ajouter("meme_message_deja_vu_au_depot", simple, OK, vus=[f"depot/{A}/zone-a/message-0001"])
+    v.ajouter("rejeu", simple, refus("rejeu"), vus=[f"{A}/zone-a/message-0001"])
+    v.ajouter("meme_id_d_une_autre_organisation", simple, OK, vus=[f"{B}/zone-a/message-0001"])
     v.ajouter("expire", simple, refus("expire"), maintenant=295 + 121)
     v.ajouter("chemin_vide", v.signe(), refus("premier_saut_invalide"))
     v.ajouter("mauvais_deposant", simple, refus("deposant_incoherent"), deposant="passerelle_2")
@@ -234,6 +235,8 @@ def cas_transit(v: Enveloppes) -> None:
     hostile("organisation_hors_zone", "organisation_hors_zone", "serveur_b", organisation=B, de="claude@serveur-b/x")
     hostile("premier_saut_d_une_autre_zone", "premier_saut_invalide", par="connecteur_b")
     hostile("premier_saut_passerelle", "premier_saut_invalide", par="passerelle_2")
+    v.ajouter("premier_saut_passerelle_de_la_meme_organisation", v.saut(v.signe(), "passerelle_1", "passerelle_2"),
+              refus("premier_saut_invalide"), moi="passerelle_2", deposant="passerelle_1")
     hostile("connecteur_emis_par_une_autre_organisation", "organisation_hors_zone", par="connecteur_a_emis_par_b")
     hostile("duree_de_vie_trop_longue", "duree_excessive", emis=quand(-5), expire=quand(596))
     hostile("expiration_avant_emission", "dates_incoherentes", emis=quand(-5), expire=quand(-6))
@@ -251,8 +254,17 @@ def cas_transit(v: Enveloppes) -> None:
               deposant="passerelle_2")
     v.ajouter("agent_qui_se_dit_connecteur", saut_usurpe(v, "serveur_a", "connecteur-zone-a"),
               refus("chemin_incoherent"))
-    v.ajouter("transit_vers_un_appareil", v.saut(simple, "passerelle_1", "telephone_a"), refus("chemin_incoherent"),
-              moi="telephone_a", deposant="passerelle_1")
+    v.ajouter("pour_une_autre_zone_que_celle_du_connecteur", v.saut(v.signe(zone_destination="zone-ab",
+              vers="claude@serveur-ab"), "connecteur_a", "connecteur_b"), refus("zone_non_representee"),
+              moi="connecteur_b")
+    v.ajouter("recu_par_un_agent", v.saut(simple, "passerelle_1", "connecteur_b"), refus("type_inconnu"),
+              moi="serveur_b", deposant="passerelle_1")
+    hostile("souscontroleur_qui_ordonne_a_une_autre_zone", "signataire_refuse", "souscontroleur_g", nature="ordre",
+            de="claude@serveur-g/x")
+    hostile("souscontroleur_d_une_autre_machine", "auteur_incoherent", "souscontroleur_g")
+    hostile("souscontroleur_nomme_principal", "type_inconnu", "souscontroleur_principal", de="claude@principal/x")
+    v.ajouter("transit_d_un_souscontroleur", v.saut(v.signe("souscontroleur_g", de="claude@serveur-g/x"),
+                                                    "connecteur_a", "passerelle_1"), OK)
     hostile("id_trop_court", "champ_invalide", id="court")
     hostile("id_numerique", "champ_invalide", id=12345678)
     hostile("texte_numerique", "champ_invalide", texte=1)
@@ -295,6 +307,9 @@ def cas_transit(v: Enveloppes) -> None:
     certificat("certificat_sans_droit_de_signer", "certificat_invalide", at.ac[A], signature=False)
     certificat("certificat_a_hachage_faible", "certificat_non_reconnu", at.ac[A], hachage=hashes.SHA224())
     certificat("certificat_a_deux_noms", "certificat_invalide", at.ac[A], noms=["agent-serveur-a", "agent-serveur-b"])
+    for nom, groupes in (("telephone_sans_groupe", []), ("telephone_a_deux_groupes", ["principal", "serveur-g"]),
+                         ("telephone_au_groupe_mal_ecrit", ["Serveur G"])):
+        certificat(nom, "groupe_invalide", at.appareils_a, "telephone-mobile-a", groupes=groupes)
     certificat("certificat_rsa", "cle_refusee", at.ac[A], cle=rsa.generate_private_key(65537, 2048))
     certificat("certificat_p384", "cle_refusee", at.ac[A], cle=ec.generate_private_key(ec.SECP384R1()))
 
@@ -329,97 +344,171 @@ class Signature:
         return self.cle.sign(message, ec.ECDSA(hashes.SHA256()))
 
 
-def _remise_forcee(v: Enveloppes, env: str) -> str:
-    """Ce que ferait un connecteur malveillant : ``commencer_remise`` refuse un ordre."""
-    objet = json.loads(env)
-    objet["chemin"] = []
-    return v.saut(v.saut(l.ecrire_json(objet), "connecteur_a", "passerelle_1"), "passerelle_1", "telephone_a")
-
-
-def cas_appareils(v: Enveloppes) -> None:
+def cas_telephones(v: Enveloppes) -> None:
     tel = {"de": "agent@mobile-a/app"}
-    vers_sa_zone = v.signe("telephone_a", zone_destination="zone-a", vers="claude@serveur-a", **tel)
-    v.ajouter("depot_appareil_vers_sa_zone", vers_sa_zone, OK, passage="depot", appareil="telephone_a")
-    v.ajouter("depot_appareil_vers_une_autre_zone", v.signe("telephone_a", **tel), OK, passage="depot",
-              appareil="telephone_a")
-    v.ajouter("depot_ordre_signe_par_la_cle_d_ordres", v.signe(
-        "telephone_a_ordres", nature="ordre", zone_destination="zone-a", vers="claude@serveur-a", **tel), OK,
-        passage="depot", appareil="telephone_a")
-    v.ajouter("depot_ordre_signe_par_la_cle_de_transport", v.signe(
-        "telephone_a", nature="ordre", zone_destination="zone-a", vers="claude@serveur-a", **tel),
-        refus("signataire_refuse"), passage="depot", appareil="telephone_a")
-    v.ajouter("depot_ordre_vers_un_autre_que_le_controleur", v.signe(
-        "telephone_a_ordres", nature="ordre", zone_destination="zone-a", vers="claude@serveur-x", **tel),
-        refus("pas_controleur"), passage="depot", appareil="telephone_a")
-    v.ajouter("depot_ordre_d_un_telephone_vers_une_autre_zone", v.signe(
-        "telephone_a_ordres", nature="ordre", **tel), refus("signataire_refuse"), passage="depot",
-        appareil="telephone_a")
-    v.ajouter("depot_d_un_agent_a_son_connecteur", v.signe(), OK, passage="depot")
-    v.ajouter("depot_par_un_autre_appareil", v.signe(), refus("deposant_incoherent"), passage="depot",
-              appareil="telephone_a")
-    v.ajouter("depot_au_nom_d_une_autre_zone", v.signe("telephone_a", zone_origine="zone-ab", **tel),
-              refus("zone_non_representee"), passage="depot", appareil="telephone_a")
-    v.ajouter("depot_d_une_organisation_qui_ne_gere_pas_la_zone", v.signe(
-        "serveur_c", organisation=C, de="claude@serveur-c/x"), refus("organisation_hors_zone"), passage="depot",
-        appareil="serveur_c")
-    v.ajouter("depot_avec_un_chemin", v.saut(v.signe("telephone_a", **tel), "connecteur_a", "passerelle_1"),
-              refus("chemin_incoherent"), passage="depot", appareil="telephone_a")
+    ici = {**tel, "zone_destination": "zone-a", "vers": "claude@serveur-a"}
+    tel_g = {"de": "agent@mobile-g/app", "zone_destination": "zone-a", "vers": "claude@serveur-g"}
+    sc = {"de": "claude@serveur-g/x", "zone_destination": "zone-a", "vers": "claude@serveur-x"}
 
-    d_ici = v.signe(zone_destination="zone-a", vers="agent@mobile-a")
-    au_tel = {"passage": "remise", "moi": "telephone_a", "deposant": "passerelle_1"}
-    v.ajouter("remise_depuis_la_zone", v.remise(d_ici), OK, **au_tel)
-    v.ajouter("remise_vue_par_la_passerelle", e.commencer_remise(
-        d_ici, v.at.s("connecteur_a"), A, v.at.nom("passerelle_1"), MAINTENANT), OK, passage="remise")
-    de_b = {"zone_origine": "zone-b", "organisation": B, "zone_destination": "zone-a", "de": "claude@serveur-b/y",
-            "vers": "agent@mobile-a"}
-    recu = v.saut(v.saut(v.signe("serveur_b", **de_b), "connecteur_b", "passerelle_1"), "passerelle_1", "connecteur_a")
-    v.ajouter("remise_d_une_autre_zone_avec_origine_verifiee", v.remise(recu), OK, **au_tel)
-    v.ajouter("remise_d_une_origine_inconnue_du_telephone", v.remise(recu), {**OK, "origine_verifiee": False},
+    def depot(nom, code=None, qui="serveur_a", par=None, zone=None, **remplace):
+        v.ajouter(nom, v.signe(qui, **remplace), refus(code) if code else OK, reception="depot", telephone=par,
+                  zone=zone)
+    a, a_ordres, g_ordres = "telephone_a", "telephone_a_ordres", "telephone_g_ordres"
+    depot("depot_telephone_vers_sa_zone", None, a, a, **ici)
+    depot("depot_telephone_vers_une_autre_zone", None, a, a, **tel)
+    depot("depot_ordre_a_son_controleur", None, a_ordres, a, nature="ordre", **ici)
+    depot("depot_ordre_a_son_souscontroleur", None, g_ordres, "telephone_g", nature="ordre", **tel_g)
+    depot("depot_ordre_a_un_autre_controleur_que_le_sien", "pas_controleur", g_ordres, "telephone_g", nature="ordre",
+          **{**tel_g, "vers": "claude@serveur-a"})
+    depot("depot_ordre_a_un_souscontroleur_dont_il_ne_depend_pas", "pas_controleur", a_ordres, a, nature="ordre",
+          **{**ici, "vers": "claude@serveur-g"})
+    depot("depot_ordre_a_un_agent", "pas_controleur", a_ordres, a, nature="ordre", **{**ici, "vers": "claude@serveur-x"})
+    depot("depot_ordre_signe_par_la_cle_de_transport", "signataire_refuse", a, a, nature="ordre", **ici)
+    depot("depot_ordre_d_un_telephone_vers_une_autre_zone", "signataire_refuse", a_ordres, a, nature="ordre", **tel)
+    depot("depot_ordre_d_un_souscontroleur_dans_sa_zone", None, "souscontroleur_g", nature="ordre", **sc)
+    depot("depot_ordre_d_un_agent_dans_sa_zone", "signataire_refuse", nature="ordre", zone_destination="zone-a",
+          vers="claude@serveur-x")
+    # Dans une zone à deux, « son contrôleur » est celui de son organisation.
+    ab = {"de": "agent@mobile-a/app", "zone_origine": "zone-ab", "zone_destination": "zone-ab", "nature": "ordre"}
+    depot("depot_ordre_a_son_controleur_dans_une_zone_a_deux", None, a_ordres, a, "zone-ab", vers="claude@serveur-ab", **ab)
+    depot("depot_ordre_au_controleur_de_l_autre_organisation", "pas_controleur", a_ordres, a, "zone-ab",
+          vers="codex@serveur-ab", **ab)
+    depot("depot_d_un_agent_a_son_connecteur")
+    depot("depot_d_un_agent_par_un_telephone", "deposant_incoherent", par=a)
+    depot("depot_d_un_telephone_par_un_autre", "deposant_incoherent", a, "tablette_a", **tel)
+    depot("depot_d_un_telephone_au_connecteur", "deposant_incoherent", a, **tel)
+    depot("depot_au_nom_d_une_autre_zone", "zone_non_representee", a, a, zone_origine="zone-ab", **tel)
+    depot("depot_d_une_organisation_qui_ne_gere_pas_la_zone", "organisation_hors_zone", "serveur_c", organisation=C,
+          de="claude@serveur-c/x")
+    v.ajouter("depot_avec_un_chemin", v.saut(v.signe(a, **tel), "passerelle_1", "connecteur_b"),
+              refus("chemin_incoherent"), reception="depot", telephone=a)
+
+    # Du téléphone vers une zone : sa passerelle fait le premier saut.
+    def monte(nom, env, moi, code=None, par="passerelle_1", **kw):
+        v.ajouter(nom, v.saut(env, par, moi), refus(code) if code else OK, moi=moi, deposant=par, **kw)
+    monte("telephone_vers_une_autre_zone", v.signe(a, **tel), "connecteur_b")
+    monte("telephone_vers_sa_zone", v.signe(a, **ici), "connecteur_a")
+    monte("ordre_d_un_telephone_vers_sa_zone", v.signe(a_ordres, nature="ordre", **ici), "connecteur_a")
+    monte("premiere_etape_par_la_passerelle_d_une_autre_organisation", v.signe(a, **tel), "connecteur_b",
+          "premier_saut_invalide", "passerelle_2")
+    monte("premiere_etape_d_un_telephone_par_un_connecteur", v.signe(a, **tel), "passerelle_1",
+          "premier_saut_invalide", "connecteur_a")
+    monte("agent_vers_sa_propre_zone", v.signe(zone_destination="zone-a", vers="claude@serveur-x"), "connecteur_a",
+          "zone_identique")
+
+    # Vers un téléphone : il n'écoute que la passerelle de son organisation.
+    au_tel = {"moi": a, "deposant": "passerelle_1", "zone": "zone-a"}
+    vers_tel = {"zone_destination": "zone-a", "vers": "agent@mobile-a"}
+    d_ici = v.saut(v.signe(**vers_tel), "connecteur_a", "passerelle_1")
+    v.ajouter("de_la_zone_vers_un_telephone_vu_par_la_passerelle", d_ici, OK, vers_telephone=True)
+    v.ajouter("dans_une_meme_zone_sans_telephone", d_ici, refus("zone_identique"))
+    v.ajouter("de_la_zone_vers_un_telephone", v.saut(d_ici, "passerelle_1", a), OK, **au_tel)
+    v.ajouter("d_un_telephone_a_un_autre", v.saut(v.signe("tablette_a", **{**vers_tel, "de": "agent@tablette-a/app"}),
+                                                  "passerelle_1", a), OK, **au_tel)
+    de_b = {"zone_origine": "zone-b", "organisation": B, "de": "claude@serveur-b/y", **vers_tel}
+    chez_1 = v.saut(v.signe("serveur_b", **de_b), "connecteur_b", "passerelle_1")
+    recu = v.saut(chez_1, "passerelle_1", a)
+    inconnue = {**OK, "origine_verifiee": False}
+    v.ajouter("d_une_autre_zone_origine_verifiee", recu, OK, **au_tel)
+    v.ajouter("d_une_autre_zone_origine_inconnue", recu, inconnue, confiance="telephone_a", **au_tel)
+    v.ajouter("d_une_autre_zone_dont_seule_la_zone_est_inconnue", recu, inconnue, confiance="sans_zone_b", **au_tel)
+    v.ajouter("origine_inconnue_d_une_passerelle", chez_1, refus("zone_inconnue"), confiance="telephone_a",
+              vers_telephone=True)
+    tel_b = v.saut(v.saut(v.signe("telephone_b", **{**de_b, "de": "agent@mobile-b/app"}), "passerelle_2",
+                          "passerelle_1"), "passerelle_1", a)
+    v.ajouter("d_un_telephone_d_une_autre_zone", tel_b, OK, **au_tel)
+    v.ajouter("d_un_telephone_d_une_autre_zone_origine_inconnue", tel_b, inconnue, confiance="telephone_a", **au_tel)
+
+    def modifie(env, f):
+        objet = json.loads(env)
+        f(objet)
+        return l.ecrire_json(objet)
+
+    def bonsoir(o):
+        o["corps"] = o["corps"].replace("Bonjour", "Bonsoir")
+    v.ajouter("vers_un_telephone_modifie_origine_inconnue", modifie(recu, bonsoir), refus("signature_invalide"),
               confiance="telephone_a", **au_tel)
-    faux = json.loads(recu)
-    faux["corps"] = faux["corps"].replace("Bonjour", "Bonsoir")
-    v.ajouter("remise_d_une_fausse_signature_d_organisation_connue", v.remise(l.ecrire_json(faux)),
-              refus("signature_invalide"), **au_tel)
-    v.ajouter("remise_d_une_fausse_signature_dont_la_zone_est_inconnue", v.remise(l.ecrire_json(faux)),
-              refus("signature_invalide"), confiance="sans_zone_b", **au_tel)
-    v.ajouter("remise_dont_seule_la_zone_est_inconnue", v.remise(recu), {**OK, "origine_verifiee": False},
-              confiance="sans_zone_b", **au_tel)
-    ordre = v.saut(v.saut(v.signe("serveur_b", **{**de_b, "nature": "ordre"}), "connecteur_b", "passerelle_1"),
-                   "passerelle_1", "connecteur_a")
-    v.ajouter("remise_d_un_ordre", _remise_forcee(v, ordre), refus("pas_controleur"), **au_tel)
-    falsifie = json.loads(v.remise(recu))
-    falsifie["corps"] = falsifie["corps"].replace("Bonjour", "Bonsoir")
-    v.ajouter("remise_modifiee_d_origine_inconnue", l.ecrire_json(falsifie), refus("signature_invalide"),
+    v.ajouter("vers_un_telephone_premier_saut_retire", modifie(recu, lambda o: o["chemin"].pop(0)),
+              refus("signature_invalide"), confiance="telephone_a", **au_tel)
+    # Le connecteur atteste le faux : seule la signature d'origine peut le trahir.
+    faux = v.saut(v.saut(modifie(v.signe("serveur_b", **de_b), bonsoir), "connecteur_b", "passerelle_1"),
+                  "passerelle_1", a)
+    v.ajouter("fausse_signature_d_une_organisation_connue", faux, refus("signature_invalide"), **au_tel)
+    v.ajouter("fausse_signature_dont_la_zone_est_inconnue", faux, refus("signature_invalide"), confiance="sans_zone_b",
+              **au_tel)
+    v.ajouter("premier_saut_d_une_autre_zone_origine_inconnue", v.saut(v.saut(
+        v.signe("serveur_b", **de_b), "connecteur_ab", "passerelle_1"), "passerelle_1", a),
+        refus("premier_saut_invalide"), confiance="telephone_a", **au_tel)
+    v.ajouter("premiere_etape_par_une_passerelle_etrangere_origine_inconnue", v.saut(
+        v.signe("telephone_b", **{**de_b, "de": "agent@mobile-b/app"}), "passerelle_1", a),
+        refus("premier_saut_invalide"), confiance="telephone_a", **au_tel)
+    ordre = v.saut(v.signe("controleur_b", **{**de_b, "nature": "ordre", "de": "claude@serveur-b/y"}), "connecteur_b",
+                   "passerelle_1")
+    v.ajouter("ordre_a_un_telephone", v.saut(ordre, "passerelle_1", a), refus("pas_controleur"),
               confiance="telephone_a", **au_tel)
-    v.ajouter("remise_d_une_origine_inconnue_de_la_passerelle", e.commencer_remise(
-        recu, v.at.s("connecteur_a"), A, v.at.nom("passerelle_1"), MAINTENANT), {**OK, "origine_verifiee": False},
-        passage="remise", confiance="telephone_a")
-    o, s = v.at.id["connecteur_a"]
-    par_b = v.saut(e.commencer_remise(recu, s, o, v.at.nom("passerelle_2"), MAINTENANT), "passerelle_2", "telephone_a")
-    v.ajouter("remise_par_la_passerelle_d_une_organisation_inconnue", par_b, refus("organisation_inconnue"),
+    v.ajouter("ordre_a_un_telephone_vu_par_la_passerelle", v.saut(v.signe(
+        "souscontroleur_g", nature="ordre", **{**vers_tel, "de": "claude@serveur-g/x"}), "connecteur_a",
+        "passerelle_1"), refus("pas_controleur"), vers_telephone=True)
+    par_b = v.saut(v.saut(v.signe("serveur_b", **de_b), "connecteur_b", "passerelle_2"), "passerelle_2", a)
+    v.ajouter("remis_par_la_passerelle_d_une_autre_organisation", par_b, refus("chemin_incoherent"),
+              **{**au_tel, "deposant": "passerelle_2"})
+    v.ajouter("remis_par_la_passerelle_d_une_organisation_inconnue", par_b, refus("organisation_inconnue"),
               confiance="telephone_a", **{**au_tel, "deposant": "passerelle_2"})
-    v.ajouter("remise_par_le_connecteur_d_une_autre_zone", v.remise(recu, par="connecteur_b"),
-              refus("premier_saut_invalide"), **au_tel)
-    v.ajouter("remise_a_un_autre_appareil", v.remise(v.signe(zone_destination="zone-a", vers="agent@tablette-a")),
-              refus("mauvais_destinataire"), **au_tel)
-    v.ajouter("remise_pour_une_autre_zone", v.remise(v.signe(vers="agent@mobile-a")),
-              refus("zone_non_representee"), **au_tel)
-    direct = v.saut(d_ici, "connecteur_a", "telephone_a")
-    v.ajouter("remise_sans_passerelle", direct, refus("chemin_incoherent"), passage="remise", moi="telephone_a",
-              deposant="connecteur_a")
-    transit = v.saut(v.saut(v.signe("serveur_b", **de_b), "connecteur_b", "passerelle_1"), "passerelle_1",
-                     "telephone_a")
-    v.ajouter("transit_directement_vers_un_appareil", transit, refus("premier_saut_invalide"), **au_tel)
+    v.ajouter("remis_par_un_connecteur", v.saut(v.signe(**vers_tel), "connecteur_a", a), refus("chemin_incoherent"),
+              **{**au_tel, "deposant": "connecteur_a"})
+    v.ajouter("remis_a_un_autre_telephone", v.saut(v.saut(v.signe(**{**vers_tel, "vers": "agent@tablette-a"}),
+              "connecteur_a", "passerelle_1"), "passerelle_1", a), refus("mauvais_destinataire"), **au_tel)
+    v.ajouter("remis_a_un_telephone_d_une_autre_zone", v.saut(v.saut(v.signe(vers="agent@mobile-a"),
+              "connecteur_a", "passerelle_1"), "passerelle_1", a), refus("zone_non_representee"), **au_tel)
 
 
 def regle(**remplace) -> dict:
-    return {"types": ["agent", "controleur", "telephone"], "auteurs": ["*"], "donnees": True, "ordres": False, "sujets": ["questions/*"], "signataires_ordres": [],
+    return {"types": ["agent", "controleur", "souscontroleur", "telephone"], "auteurs": ["*"], "groupes": ["*"],
+            "donnees": True, "ordres": False, "sujets": ["questions/*"], "signataires_ordres": [],
             "destinataires": ["claude@*"], **remplace}
 
 
 def corps_droits(zone="zone-a", avec="zone-b", version=3, sortie=(), entree=(), **plus) -> str:
     return l.ecrire_json({"v": 1, "zone": zone, "avec": avec, "version": version, "emis": quand(-3600),
                           "sortie": list(sortie), "entree": list(entree), **plus})
+
+
+def corps_interne(*regles, **plus) -> str:
+    return corps_droits(avec="zone-a", sortie=regles, **plus)
+
+
+def documents_groupes() -> dict[str, str]:
+    chef = f"{A}/souscontroleur-serveur-g"
+    tel, sc = {"types": ["telephone"]}, {"types": ["souscontroleur"], "auteurs": [chef], "groupes": []}
+    ordres = {"ordres": True}
+    return {
+        "interne_groupe_g": corps_interne(regle(**tel, groupes=[G]), regle(**sc)),
+        "interne_groupe_g_sans_son_souscontroleur": corps_interne(regle(**tel, groupes=[G])),
+        "interne_souscontroleur_limite": corps_interne(regle(**tel, groupes=["*"]),
+                                                       regle(**sc, destinataires=["claude@serveur-x"])),
+        "interne_groupe_principal": corps_interne(regle(**tel, groupes=[f"{A}/principal"])),
+        "interne_groupe_de_meme_nom_de_b": corps_interne(regle(**tel, groupes=[f"{B}/serveur-g"]), regle(**sc)),
+        "interne_sans_groupe": corps_interne(regle(**tel, groupes=[])),
+        "interne_ordres_des_telephones": corps_interne(regle(**tel, **ordres)),
+        "interne_ordres_du_souscontroleur": corps_interne(regle(
+            **sc, **ordres, signataires_ordres=[chef], destinataires=["claude@serveur-x"])),
+        "interne_souscontroleur_sans_ordre": corps_interne(regle(**sc, **ordres)),
+        "interne_vers_telephones_g": corps_interne(
+            regle(types=["agent"], groupes=[G], destinataires=["agent@mobile-g", "agent@serveur-g"])),
+        "interne_vers_telephones_g_pas_leur_souscontroleur": corps_interne(
+            regle(types=["agent"], groupes=[G], destinataires=["agent@mobile-g"])),
+        "interne_du_souscontroleur_a_ses_telephones": corps_interne(
+            regle(types=["souscontroleur"], groupes=[G], destinataires=["agent@mobile-g"])),
+        "interne_entre_telephones": corps_interne(regle(**tel, groupes=[f"{A}/principal", G],
+                                                        destinataires=["*"]), regle(**{**sc, "groupes": ["*"]},
+                                                                                    destinataires=["*"])),
+        "interne_entre_telephones_un_seul_groupe": corps_interne(regle(**tel, groupes=[G], destinataires=["*"])),
+        "a_vers_b_telephones_seulement": corps_droits(sortie=[regle(**tel)]),
+        "b_depuis_a_groupes_vides": corps_droits("zone-b", "zone-a", entree=[regle(groupes=[])]),
+        "b_depuis_a_telephones_seulement": corps_droits("zone-b", "zone-a", entree=[regle(**tel)]),
+        "b_depuis_a_vers_telephones": corps_droits("zone-b", "zone-a", entree=[
+            regle(groupes=[f"{B}/principal"], destinataires=["agent@mobile-b"])]),
+    }
 
 
 def documents_droits(at: Atelier) -> tuple[list[dict], dict[str, str]]:
@@ -457,7 +546,18 @@ def documents_droits(at: Atelier) -> tuple[list[dict], dict[str, str]]:
         ("corps_modifie", signer(base, "admin_a").replace("questions/*", "questions-*"[:9] + "/x"),
          refus("signature_invalide")),
         ("zone_inconnue", signer(corps_droits("zone-z"), "admin_a"), refus("zone_inconnue")),
-        ("avec_soi_meme", signer(corps_droits(avec="zone-a"), "admin_a"), refus("zone_identique")),
+        ("interne", signer(corps_interne(regle()), "controleur_a"), OK),
+        ("interne_ordres_d_un_souscontroleur", signer(corps_interne(regle(
+            ordres=True, signataires_ordres=[f"{A}/souscontroleur-serveur-g"])), "controleur_a"), OK),
+        ("interne_signe_par_un_souscontroleur", signer(corps_interne(regle()), "souscontroleur_g"),
+         refus("droits_non_signes")),
+        ("signe_par_un_souscontroleur", signer(base, "souscontroleur_g"), refus("droits_non_signes")),
+        ("interne_avec_une_entree", signer(corps_interne(entree=[regle()]), "controleur_a"), refus("champ_invalide")),
+        ("ordres_d_un_souscontroleur_a_une_autre_zone", signer(corps_droits(sortie=[regle(
+            ordres=True, signataires_ordres=[f"{A}/souscontroleur-serveur-g"])]), "controleur_a"),
+         refus("champ_invalide")),
+        ("groupe_sans_organisation", signer(corps_interne(regle(groupes=["serveur-g"])), "controleur_a"),
+         refus("champ_invalide")),
         ("du_futur", signer(corps_droits(emis=quand(121)), "admin_a"), refus("dates_incoherentes")),
         ("role_inconnu", signer(base, "admin_a").replace('"autorite"', '"temoin"'), refus("champ_invalide")),
         ("regle_en_texte", signer(corps_droits(sortie=["tout"]), "admin_a"), refus("champ_invalide")),
@@ -493,10 +593,76 @@ def documents_droits(at: Atelier) -> tuple[list[dict], dict[str, str]]:
             ordres=True, signataires_ordres=[f"{A}/controleur-zone-ab"])]),
         "a_vers_b_agents": corps_droits(sortie=[regle(types=["agent"])]),
         "a_vers_b_ordres_seulement": corps_droits(sortie=[regle(**{**ordres, "donnees": False})]),
+        **documents_groupes(),
         "a_vers_b_sans_type": corps_droits(sortie=[regle(types=[])]),
     }
     return ([{"nom": n, "document": doc, "attendu": a} for n, doc, a in cas],
             {n: signer(t, "controleur_b" if t.startswith('{"v":1,"zone":"zone-b"') else "controleur_a") for n, t in documents.items()})
+
+
+TEL_G = {"qui": "telephone_g", "de": "agent@mobile-g/app"}
+
+
+def cas_groupes_entre_zones() -> list[tuple]:
+    return [
+        ("telephone_et_son_souscontroleur_permis_des_deux_cotes", TEL_G, "a_vers_b", "b_depuis_a", None, None, None),
+        ("telephone_permis_mais_pas_son_souscontroleur", TEL_G, "a_vers_b_telephones_seulement", None,
+         "heritage_refuse", None, None),
+        ("telephone_permis_a_l_entree_mais_pas_son_souscontroleur", TEL_G, None, "b_depuis_a_telephones_seulement",
+         "heritage_refuse", None, None),
+        ("groupe_d_un_auteur_etranger_pas_juge_a_l_entree", TEL_G, None, "b_depuis_a_groupes_vides", None, None, None),
+        ("machine_du_meme_nom_que_le_souscontroleur_dans_une_autre_zone", {**TEL_G, "vers": "claude@serveur-g"},
+         "a_vers_b_telephones_seulement", None, "heritage_refuse", None, None),
+        ("vers_un_telephone_d_une_autre_zone", {"vers": "agent@mobile-b"}, None, "b_depuis_a_vers_telephones", None,
+         None, f"{B}/principal"),
+        ("vers_un_telephone_d_un_groupe_non_permis", {"vers": "agent@mobile-b"}, None, "b_depuis_a_vers_telephones",
+         "groupe_refuse", None, f"{B}/serveur-h"),
+    ]
+
+
+def cas_internes() -> list[tuple]:
+    ici = {"zone_destination": "zone-a", "vers": "claude@serveur-x"}
+    g, tel = {**TEL_G, **ici}, {**ici, "qui": "telephone_a", "de": "agent@mobile-a/app"}
+    sc = {**ici, "qui": "souscontroleur_g", "de": "claude@serveur-g/x"}
+    vers_g = {**ici, "vers": "agent@mobile-g"}
+    return [
+        ("groupe_permis", g, "interne_groupe_g", None, None),
+        ("groupe_principal_permis", tel, "interne_groupe_principal", None, None),
+        ("groupe_non_permis", g, "interne_groupe_principal", None, "groupe_refuse"),
+        ("groupes_vides", tel, "interne_sans_groupe", None, "groupe_refuse"),
+        ("groupe_de_meme_nom_d_une_autre_organisation", g, "interne_groupe_de_meme_nom_de_b", None, "groupe_refuse"),
+        ("groupe_permis_mais_pas_son_souscontroleur", g, "interne_groupe_g_sans_son_souscontroleur", None,
+         "heritage_refuse"),
+        ("destinataire_permis_au_groupe_mais_pas_au_souscontroleur", {**g, "vers": "claude@serveur-y"},
+         "interne_souscontroleur_limite", None, "heritage_refuse"),
+        ("telephone_vers_son_souscontroleur", {**g, "vers": "claude@serveur-g"},
+         "interne_groupe_g_sans_son_souscontroleur", None, None),
+        ("ordre_d_un_telephone_a_son_souscontroleur", {**g, "qui": "telephone_g_ordres", "nature": "ordre",
+         "vers": "claude@serveur-g"}, "interne_ordres_des_telephones", None, None),
+        ("ordre_d_un_telephone_au_controleur", {**tel, "qui": "telephone_a_ordres", "nature": "ordre",
+         "vers": "claude@serveur-a"}, "interne_ordres_des_telephones", None, None),
+        ("ordre_d_un_telephone_sans_droit_d_ordre", {**tel, "qui": "telephone_a_ordres", "nature": "ordre",
+         "vers": "claude@serveur-a"}, "interne_groupe_principal", None, "ordres_interdits"),
+        ("ordre_du_souscontroleur_a_un_agent_permis", {**sc, "nature": "ordre"}, "interne_ordres_du_souscontroleur",
+         None, None),
+        ("ordre_du_souscontroleur_a_un_agent_non_permis", {**sc, "nature": "ordre", "vers": "claude@serveur-y"},
+         "interne_ordres_du_souscontroleur", None, "destinataire_refuse"),
+        ("ordre_du_souscontroleur_non_nomme", {**sc, "nature": "ordre"}, "interne_souscontroleur_sans_ordre", None,
+         "signataire_refuse"),
+        ("vers_un_telephone_du_groupe", vers_g, "interne_vers_telephones_g", G, None),
+        ("vers_un_telephone_d_un_autre_groupe", vers_g, "interne_vers_telephones_g", f"{A}/principal",
+         "groupe_refuse"),
+        ("vers_un_telephone_mais_pas_son_souscontroleur", vers_g, "interne_vers_telephones_g_pas_leur_souscontroleur",
+         G, "heritage_refuse"),
+        ("du_souscontroleur_a_son_telephone", {**sc, "vers": "agent@mobile-g"},
+         "interne_du_souscontroleur_a_ses_telephones", G, None),
+        ("entre_deux_telephones", {**tel, "vers": "agent@mobile-g"}, "interne_entre_telephones", G, None),
+        ("entre_deux_telephones_dont_un_groupe_non_permis", {**tel, "vers": "agent@mobile-g"},
+         "interne_entre_telephones_un_seul_groupe", G, "groupe_refuse"),
+        ("interne_sans_document", tel, "absent", None, "droits_absents"),
+        ("interne_document_d_un_autre_couple", tel, "a_vers_b", None, "droits_absents"),
+        ("interne_pour_un_message_vers_une_autre_zone", {}, "interne_groupe_g", None, "zone_non_representee"),
+    ]
 
 
 def autorisations(at: Atelier) -> list[dict]:
@@ -539,12 +705,14 @@ def autorisations(at: Atelier) -> list[dict]:
           "zone_origine": "zone-ab", "zone_destination": "zone-a"}, None, "a_depuis_ab_ordres_de_a", None),
     ]
     sorties = []
-    for nom, remplace, sortie, entree, code in cas:
+    internes = [(n, r, None, None, c, interne, g) for n, r, interne, g, c in cas_internes()]
+    for nom, remplace, sortie, entree, code, interne, groupe in [
+            *((*c, None, None) for c in cas), *cas_groupes_entre_zones(), *internes]:
         remplace = dict(remplace)
         qui = remplace.pop("qui", "serveur_a")
         # « null » : ce côté n'est pas vérifié ; « absent » : il l'est, et le document manque.
         sorties.append({"nom": nom, "enveloppe": enveloppe_brute(at.s(qui), l.ecrire_json(corps(**remplace))),
-                        "sortie": "absent" if nom == "sans_document" else sortie, "entree": entree,
+                        "sortie": "absent" if nom == "sans_document" else sortie, "entree": entree, "interne": interne, "groupe_destinataire": groupe,
                         "attendu": refus(code) if code else OK})
     return sorties
 
@@ -567,6 +735,7 @@ def listes_revocation(at: Atelier) -> list[dict]:
         ("vide", liste(revoques=()), False, OK),
         ("d_une_autre_organisation", liste("admin_b", B), False, OK),
         ("pas_republiee_depuis_31_jours", liste(emis=-31 * 86400), True, OK),
+        ("signee_par_un_souscontroleur", liste("souscontroleur_g"), None, refus("revocations_non_signees")),
         ("signee_par_un_agent", liste("serveur_a"), None, refus("revocations_non_signees")),
         ("au_nom_d_une_autre_organisation", liste("admin_b", A), None, refus("certificat_non_reconnu")),
         ("modifiee", valide.replace(vole, "0" * 64), None, refus("signature_invalide")),
@@ -631,6 +800,8 @@ def lectures() -> list[dict]:
         ("paire_unicode", '{"a":"\\ud83d\\ude42"}', None),
         ("seize_niveaux", '{"a":' + "[" * 15 + "]" * 15 + "}", None),
         ("crochets_dans_une_chaine", '{"a":"' + "[" * 100 + '\\"{"}', None),
+        ("crochets_apres_un_guillemet_echappe", '{"a":"\\"' + "[" * 20 + '"}', None),
+        ("caractere_nul_dans_une_liste", '{"a":["\\u0000"]}', "json_invalide"),
         ("dix_sept_niveaux", '{"a":' + "[" * 16 + "]" * 16 + "}", "json_invalide"),
         ("entier_trop_grand", '{"a":9223372036854775808}', "json_invalide"),
         ("cle_en_double", '{"a":1,"a":1}', "cle_en_double"),
@@ -700,7 +871,7 @@ def construire() -> dict:
     at = Atelier()
     v = Enveloppes(at)
     cas_transit(v)
-    cas_appareils(v)
+    cas_telephones(v)
     droits, documents = documents_droits(at)
     valides, refusees = confiances(at)
     return {

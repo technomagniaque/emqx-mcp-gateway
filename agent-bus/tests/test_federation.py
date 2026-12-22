@@ -16,6 +16,7 @@ from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import revocations as r
+from mqtt_agent_bus.federation.adresses import lire_adresse
 from mqtt_agent_bus.federation.certificats import Signataire
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
@@ -49,12 +50,11 @@ def test_anti_rejeu_survit_au_redemarrage(tmp_path):
     message = verifier(c["enveloppe"], c).message
     base = tmp_path / "etat.sqlite"
     etat = Etat(base)
-    etat.marquer(e.Passage.TRANSIT, message, MAINTENANT)
+    etat.marquer(message, MAINTENANT)
     etat.fermer()
     assert stat.S_IMODE(base.stat().st_mode) == 0o600
     etat = Etat(base)
-    assert code_de(lambda: etat.marquer(e.Passage.TRANSIT, message, MAINTENANT)) == "rejeu"
-    etat.marquer(e.Passage.REMISE, message, MAINTENANT)
+    assert code_de(lambda: etat.marquer(message, MAINTENANT)) == "rejeu"
 
 
 def test_rejeu_impossible_jusqu_a_la_derniere_seconde_acceptee():
@@ -62,16 +62,17 @@ def test_rejeu_impossible_jusqu_a_la_derniere_seconde_acceptee():
     c = cas("transit_un_saut")
     message = verifier(c["enveloppe"], c).message
     etat = Etat(":memory:")
-    etat.marquer(e.Passage.TRANSIT, message, MAINTENANT)
+    etat.marquer(message, MAINTENANT)
     limite = message.expire + e.TOLERANCE_HORLOGE
     e.verifier(c["enveloppe"], confiance(), moi=c["moi"], deposant=c["deposant"], maintenant=limite)
-    assert code_de(lambda: etat.marquer(e.Passage.TRANSIT, message, limite)) == "rejeu"
+    assert code_de(lambda: etat.marquer(message, limite)) == "rejeu"
 
 
 def _droits(version, sujets=("*",)):
     texte = l.ecrire_json({"v": 1, "zone": "zone-a", "avec": "zone-b", "version": version,
                            "emis": l.ecrire_date(MAINTENANT), "entree": [], "sortie": [
-                               {"types": ["agent"], "auteurs": ["*"], "donnees": True, "ordres": False, "sujets": list(sujets), "destinataires": ["*"]}]})
+                               {"types": ["agent"], "auteurs": ["*"], "donnees": True, "ordres": False,
+                                "sujets": list(sujets), "destinataires": ["*"]}]})
     brut = d.signer_droits(texte, [("organisation-a", signataire("controleur_a"))])
     return d.verifier_droits(brut, confiance(), MAINTENANT), brut
 
@@ -125,6 +126,20 @@ def test_listes_de_revocation_s_additionnent():
 def test_cn_hors_liste_refuse(cn):
     with pytest.raises(ErreurFederation):
         lire_cn(cn)
+
+
+def test_longueur_des_noms():
+    """Une machine a 64 caractères au plus (limite des adresses) ; une zone ou une passerelle, 48."""
+    assert lire_cn("telephone-" + "x" * 64).nom == "x" * 64
+    for cn in ("telephone-" + "x" * 65, "connecteur-" + "x" * 49):
+        assert code_de(lambda cn=cn: lire_cn(cn)) == "champ_invalide"
+
+
+def test_adresse_incomplete_refusee():
+    """Contrôle doublé, gardé exprès : sans le test de forme de ``_lire``, ``_segment`` refuserait la partie
+    vide (test par mutation : c'est le seul contrôle dont la suppression ne se voit pas)."""
+    for texte in ("claude", "claude@", "@serveur-b", "claude@serveur-b/"):
+        assert code_de(lambda texte=texte: lire_adresse(texte, "vers")) == "champ_invalide"
 
 
 def test_les_deux_cles_d_un_telephone_sont_le_meme_membre():
@@ -196,13 +211,14 @@ def test_neuvieme_saut_refuse_a_l_ecriture():
 
 
 def test_origine_non_verifiee_n_a_aucun_droit():
-    c = cas("remise_d_une_origine_inconnue_du_telephone")
-    v = e.verifier_remise(c["enveloppe"], confiance(c["confiance"]), zone="zone-a", moi=c["moi"],
+    c = cas("d_une_autre_zone_origine_inconnue")
+    v = e.verifier(c["enveloppe"], confiance(c["confiance"]), zone="zone-a", moi=c["moi"],
                           deposant=c["deposant"], maintenant=MAINTENANT)
     conf = confiance()
     droits = d.verifier_droits(V["documents_droits"]["b_depuis_a"], conf, MAINTENANT)
     inverse = replace(droits, zone="zone-a", avec="zone-b")
-    assert v.auteur is None and code_de(lambda: d.autoriser_entree(inverse, v)) == "origine_non_verifiee"
+    assert v.auteur is None and code_de(lambda: d.autoriser_entree(
+        inverse, v, groupe_destinataire=None)) == "origine_non_verifiee"
 
 
 def test_creer_refuse_une_diffusion():

@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .droits import Droits
-from .enveloppe import Message, Passage
+from .enveloppe import Message
 from .erreurs import ErreurFederation
 from .revocations import Revocations
 
@@ -37,12 +37,12 @@ class Etat:
         with self._verrou:
             self._base.close()
 
-    def marquer(self, passage: Passage, message: Message, maintenant: datetime) -> None:
-        """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce passage a déjà eu lieu."""
+    def marquer(self, message: Message, maintenant: datetime) -> None:
+        """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce message est déjà passé ici."""
         with self._verrou:
             self._base.execute("DELETE FROM vus WHERE fin < ?", (int(maintenant.timestamp()),))
             ajoute = self._base.execute("INSERT OR IGNORE INTO vus (cle, fin) VALUES (?, ?)",
-                                        (f"{passage.value}/{message.cle_rejeu}", int(message.fin_rejeu.timestamp()))).rowcount
+                                        (message.cle_rejeu, int(message.fin_rejeu.timestamp()))).rowcount
         if not ajoute:
             raise ErreurFederation("rejeu", "message déjà reçu")
 

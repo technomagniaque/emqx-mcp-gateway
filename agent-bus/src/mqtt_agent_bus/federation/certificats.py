@@ -12,8 +12,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from . import lecture as l
 from .erreurs import ErreurFederation
-from .membres import Membre, lire_cn
+from .membres import Membre, Type, lire_cn
 
 MAX_CERT_PEM = 8192
 MAX_SIGNATURE = 80                # une signature ECDSA P-256 en DER fait au plus 72 octets
@@ -31,6 +32,12 @@ class CertificatVerifie:
     empreinte: str
     fin: datetime
     cle: ec.EllipticCurvePublicKey
+    ou: str | None = None         # groupe d'un téléphone, sans son organisation
+
+    @property
+    def groupe(self) -> str | None:
+        """Groupe qualifié ``<organisation>/<groupe>`` d'un téléphone ; ``None`` pour les autres membres."""
+        return f"{self.organisation}/{self.ou}" if self.ou else None
 
     @property
     def nom(self) -> str:
@@ -110,6 +117,19 @@ def _controler_feuille(cert: x509.Certificate) -> tuple[str, ec.EllipticCurvePub
     return noms[0].value, cle
 
 
+def _groupe(cert: x509.Certificate, cn: str) -> str | None:
+    """Groupe d'un téléphone : une seule valeur ``OU``, écrite par l'organisation à l'inscription."""
+    if not cn.startswith(f"{Type.TELEPHONE.value}-"):
+        return None
+    valeurs = cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
+    try:
+        if len(valeurs) == 1:
+            return l.machine(valeurs[0].value, "groupe")
+    except ErreurFederation:
+        pass
+    raise ErreurFederation("groupe_invalide", "un téléphone appartient à un groupe, et à un seul")
+
+
 def emis_par(cert: x509.Certificate, ac: x509.Certificate) -> bool:
     """Premier contrôle d'un certificat reçu : son contenu n'est analysé que si une ancre épinglée l'a signé."""
     try:
@@ -136,7 +156,7 @@ def verifier_feuille(pem: str, organisation: str, ancres: tuple[x509.Certificate
         raise ErreurFederation("certificat_revoque", "certificat révoqué")
     if not valide_a(cert, maintenant) or not any(valide_a(ac, maintenant) for ac in emetteurs):
         raise ErreurFederation("certificat_expire", "certificat expiré ou pas encore valide")
-    return CertificatVerifie(cn, organisation, marque, cert.not_valid_after_utc, cle)
+    return CertificatVerifie(cn, organisation, marque, cert.not_valid_after_utc, cle, _groupe(cert, cn))
 
 
 def verifier_signature(cle: ec.EllipticCurvePublicKey, signature: bytes, message: bytes) -> None:

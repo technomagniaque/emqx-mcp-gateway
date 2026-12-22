@@ -5,7 +5,6 @@ import base64
 import hashlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from enum import Enum
 from typing import Any
 
 from . import lecture as l
@@ -13,7 +12,7 @@ from .adresses import Adresse, lire_adresse
 from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, CertificatVerifie, Signataire, verifier_signature
 from .confiance import Confiance
 from .erreurs import ErreurFederation
-from .membres import APPAREILS, CLIENTS, RELAIS, Membre, Type, lire_cn, nom_de_membre
+from .membres import CLIENTS, PRINCIPAL, RELAIS, Type, lire_cn, nom_de_membre
 
 MAX_ENVELOPPE = 60 * 1024
 MAX_SAUTS = 8
@@ -40,7 +39,8 @@ def _cn_relais(valeur: Any, nom: str) -> str:
 
 
 _SCHEMA_SAUT: dict[str, l.Validateur] = {
-    "passerelle": _cn_relais, "organisation": l.identifiant, "suivant": nom_de_membre((*RELAIS, *APPAREILS)), "horodatage": l.date_utc}
+    "passerelle": _cn_relais, "organisation": l.identifiant,
+    "suivant": nom_de_membre((*RELAIS, Type.TELEPHONE)), "horodatage": l.date_utc}
 
 
 @dataclass(frozen=True)
@@ -82,18 +82,10 @@ class Saut:
         return f"{self.organisation}/{self.passerelle}"
 
 
-class Passage(Enum):
-    """Un même message a droit à un seul passage de chaque sorte (anti-rejeu)."""
-
-    DEPOT = "depot"          # d'un agent ou d'un appareil vers le connecteur de sa zone
-    TRANSIT = "transit"      # d'une zone à l'autre
-    REMISE = "remise"        # du connecteur vers un appareil de sa zone
-
-
 @dataclass(frozen=True)
 class EnveloppeVerifiee:
-    """``auteur`` vaut ``None`` seulement dans une remise dont l'origine est inconnue ici : le message n'est
-    alors attesté que par le connecteur de la zone de l'appareil."""
+    """``auteur`` vaut ``None`` seulement chez un téléphone qui ne connaît pas l'origine : le message n'est
+    alors attesté que par sa passerelle."""
 
     message: Message
     auteur: CertificatVerifie | None
@@ -181,19 +173,6 @@ def ajouter_saut(brut: str | bytes, signataire: Signataire, organisation: str, s
     return _ecrire(replace(b, chemin=(*b.chemin, _SautBrut(saut, signataire.cert_pem, sig))))
 
 
-def _refuser_ordre_a_un_appareil(m: Message) -> None:
-    if m.nature == "ordre":
-        raise ErreurFederation("pas_controleur", "un ordre va seulement au contrôleur de la zone")
-
-
-def commencer_remise(brut: str | bytes, signataire: Signataire, organisation: str, suivant: str,
-                     maintenant: datetime) -> str:
-    """Nouveau chemin vers un appareil de la zone ; corps et signature d'origine intacts."""
-    b = _lire(brut)
-    _refuser_ordre_a_un_appareil(lire_corps(b.corps))
-    return ajouter_saut(_ecrire(replace(b, chemin=())), signataire, organisation, suivant, maintenant)
-
-
 def _verifier_dates(m: Message, maintenant: datetime) -> None:
     if m.expire <= m.emis or m.emis > maintenant + TOLERANCE_HORLOGE:
         raise ErreurFederation("dates_incoherentes", "dates d'envoi et d'expiration incohérentes")
@@ -222,34 +201,44 @@ def _verifier_signature_auteur(b: _Brute, m: Message, confiance: Confiance,
     if not coherent:
         raise ErreurFederation("auteur_incoherent", "le certificat n'est pas celui de l'auteur annoncé")
     if m.nature == "ordre":
-        _verifier_ordre(m, membre, confiance)
+        _verifier_ordre(m, auteur, confiance)
     return auteur
 
 
-def _verifier_ordre(m: Message, membre: Membre, confiance: Confiance) -> None:
-    """Entre zones, seul un contrôleur ordonne ; un téléphone n'ordonne qu'au contrôleur de **sa** zone."""
-    if m.zone_origine == m.zone_destination:
-        permis = membre.type is Type.TELEPHONE and membre.cle_ordres
+def _verifier_ordre(m: Message, auteur: CertificatVerifie, confiance: Confiance) -> None:
+    """Qui peut donner un ordre, et à qui. Les droits signés disent ensuite si cet ordre-là est permis."""
+    membre, zone = auteur.membre, confiance.zone(m.zone_destination)
+    if m.zone_origine != m.zone_destination:
+        permis, destinataire = membre.type is Type.CONTROLEUR, zone.est_controleur(m.vers)
+    elif membre.type is Type.TELEPHONE:
+        # Seulement au contrôleur dont il dépend : celui de son organisation, ou le sous-contrôleur du groupe.
+        permis = membre.cle_ordres
+        destinataire = (zone.est_controleur(m.vers, m.organisation) if auteur.ou == PRINCIPAL
+                        else m.vers.machine == auteur.ou)
     else:
-        permis = membre.type is Type.CONTROLEUR
+        permis, destinataire = membre.type in (Type.CONTROLEUR, Type.SOUSCONTROLEUR), True
     if not permis:
         raise ErreurFederation("signataire_refuse", "cet auteur ne peut pas donner cet ordre")
-    if not confiance.zone(m.zone_destination).est_controleur(m.vers):
-        raise ErreurFederation("pas_controleur", "un ordre va seulement au contrôleur de la zone")
+    if not destinataire:
+        raise ErreurFederation("pas_controleur", "un ordre va seulement au contrôleur concerné")
 
 
-def _verifier_sauts(b: _Brute, m: Message, confiance: Confiance, maintenant: datetime) -> tuple[Saut, ...]:
-    """Signatures, dates et continuité du chemin ; sa forme dépend du passage et se vérifie après."""
+def _verifier_sauts(b: _Brute, m: Message, confiance: Confiance, maintenant: datetime,
+                    chez_un_telephone: bool) -> tuple[Saut, ...]:
+    """Signatures, dates et continuité du chemin. Un téléphone ne connaît pas toutes les organisations du
+    chemin : il s'en remet au dernier saut, celui de sa passerelle, qui signe la suite des précédents."""
     if not b.chemin:
         raise ErreurFederation("premier_saut_invalide", "chemin vide")
     sauts: list[Saut] = []
     precedente = b.sig
-    for i, s in enumerate(b.chemin):
-        saut = Saut(**l.lire_champs(l.lire_objet(s.texte, 1024), _SCHEMA_SAUT, f"saut {i + 1}"))
-        cert = confiance.verifier(s.cert_pem, saut.organisation, maintenant)
-        if cert.cn != saut.passerelle:
-            raise ErreurFederation("chemin_incoherent", "un saut est signé par un autre membre")
-        verifier_signature(cert.cle, s.sig, octets_saut(b.corps, precedente, s.texte))
+    for i, s in enumerate(b.chemin, 1):
+        saut = Saut(**l.lire_champs(l.lire_objet(s.texte, 1024), _SCHEMA_SAUT, f"saut {i}"))
+        inconnue = saut.organisation not in confiance.organisations
+        if not (chez_un_telephone and inconnue and i < len(b.chemin)):
+            cert = confiance.verifier(s.cert_pem, saut.organisation, maintenant)
+            if cert.cn != saut.passerelle:
+                raise ErreurFederation("chemin_incoherent", "un saut est signé par un autre membre")
+            verifier_signature(cert.cle, s.sig, octets_saut(b.corps, precedente, s.texte))
         if not m.emis - TOLERANCE_HORLOGE <= saut.horodatage <= maintenant + TOLERANCE_HORLOGE:
             raise ErreurFederation("dates_incoherentes", "heure de passage incohérente")
         sauts.append(saut)
@@ -257,12 +246,25 @@ def _verifier_sauts(b: _Brute, m: Message, confiance: Confiance, maintenant: dat
     return tuple(sauts)
 
 
-def _verifier_forme(sauts: tuple[Saut, ...], zone: str, confiance: Confiance, moi: str, deposant: str) -> None:
-    """Le connecteur de ``zone``, puis seulement des passerelles, jusqu'à moi."""
-    if sauts[0].passerelle != f"connecteur-{zone}":
-        raise ErreurFederation("premier_saut_invalide", f"le premier saut n'est pas le connecteur de {zone}")
-    # Une autre organisation connue pourrait émettre un certificat au nom de ce connecteur.
-    confiance.exiger_gestion(sauts[0].organisation, zone)
+def _verifier_premier_saut(premier: Saut, m: Message, auteur: CertificatVerifie | None, confiance: Confiance) -> None:
+    """Connecteur de la zone d'origine ; pour un téléphone, une passerelle de **son** organisation."""
+    par_passerelle = premier.passerelle.startswith("passerelle-")
+    if auteur is not None and par_passerelle != (auteur.membre.type is Type.TELEPHONE):
+        raise ErreurFederation("premier_saut_invalide", "le premier saut ne convient pas à ce type d'auteur")
+    if par_passerelle:
+        # Elle seule a vu le téléphone et appliqué ses droits : celle d'une autre organisation ne compte pas.
+        if premier.organisation != m.organisation:
+            raise ErreurFederation("premier_saut_invalide", "passerelle d'une autre organisation que l'auteur")
+        return
+    if premier.passerelle != f"connecteur-{m.zone_origine}":
+        raise ErreurFederation("premier_saut_invalide", f"le premier saut n'est pas le connecteur de {m.zone_origine}")
+    if m.zone_origine in confiance.zones:
+        # Une autre organisation connue pourrait émettre un certificat au nom de ce connecteur.
+        confiance.exiger_gestion(premier.organisation, m.zone_origine)
+
+
+def _verifier_forme(sauts: tuple[Saut, ...], moi: str, deposant: str) -> None:
+    """Après le premier saut, seulement des passerelles, chacune une seule fois, jusqu'à moi."""
     if any(not s.passerelle.startswith("passerelle-") for s in sauts[1:]):
         raise ErreurFederation("chemin_incoherent", "seule une passerelle peut relayer")
     noms = [s.nom for s in sauts]
@@ -277,11 +279,11 @@ def _verifier_forme(sauts: tuple[Saut, ...], zone: str, confiance: Confiance, mo
 
 
 def verifier_depot(brut: str | bytes, confiance: Confiance, *, zone: str, maintenant: datetime,
-                   appareil: str | None = None) -> EnveloppeVerifiee:
-    """Enveloppe sans aucun saut, d'un agent ou d'un appareil vers le connecteur de **sa** zone.
+                   telephone: str | None = None) -> EnveloppeVerifiee:
+    """Enveloppe sans aucun saut, reçue directement de son auteur, membre de ``zone``.
 
-    ``appareil`` : nom qualifié prouvé par mTLS, quand c'est la passerelle qui reçoit le dépôt d'un appareil.
-    La destination n'est pas jugée ici : c'est le connecteur de la zone qui décide.
+    Un téléphone dépose à sa passerelle : ``telephone`` est son nom qualifié, prouvé par mTLS. Les autres
+    clients déposent dans leur zone, sans ``telephone``. La destination est jugée par les droits.
     """
     b = _lire(brut)
     if b.chemin:
@@ -291,29 +293,46 @@ def verifier_depot(brut: str | bytes, confiance: Confiance, *, zone: str, mainte
         raise ErreurFederation("zone_non_representee", "l'auteur n'appartient pas à cette zone")
     auteur = _verifier_auteur(b, m, confiance, maintenant)
     _verifier_dates(m, maintenant)
-    if appareil is not None and appareil != f"{m.organisation}/{auteur.membre.cn}":
-        raise ErreurFederation("deposant_incoherent", "déposé par un autre appareil que l'auteur")
+    attendu = f"{m.organisation}/{auteur.membre.cn}" if auteur.membre.type is Type.TELEPHONE else None
+    if telephone != attendu:
+        raise ErreurFederation("deposant_incoherent", "un téléphone dépose ses propres messages, à sa passerelle")
     return EnveloppeVerifiee(m, auteur, ())
 
 
-def verifier(brut: str | bytes, confiance: Confiance, *, moi: str, deposant: str,
-             maintenant: datetime) -> EnveloppeVerifiee:
-    """Passage d'une zone à l'autre. Vérifie tout sauf les droits (``droits.py``) et le rejeu (``etat.py``).
+def verifier(brut: str | bytes, confiance: Confiance, *, moi: str, deposant: str, maintenant: datetime,
+             zone: str | None = None, vers_telephone: bool = False) -> EnveloppeVerifiee:
+    """Enveloppe déjà en chemin, reçue par une passerelle, un connecteur ou un téléphone. Vérifie tout sauf
+    les droits (``droits.py``) et le rejeu (``etat.py``).
 
-    ``moi`` : nom qualifié (``<organisation>/<CN>``) de celui qui reçoit. ``deposant`` : nom qualifié du
-    membre prouvé par la connexion mTLS.
+    ``moi``, ``deposant`` : noms qualifiés de celui qui reçoit et du membre prouvé par la connexion mTLS.
+    ``zone`` : zone du téléphone qui reçoit (un connecteur la porte dans son nom, une passerelle n'en a pas).
+    ``vers_telephone`` : chez une passerelle, vrai si sa table des membres dit que ``vers`` est un téléphone.
     """
     b = _lire(brut)
     m = lire_corps(b.corps)
-    if m.zone_origine == m.zone_destination:
-        raise ErreurFederation("zone_identique", "les deux zones sont la même")
+    mon_organisation, _, mon_cn = moi.partition("/")
+    recepteur = lire_cn(mon_cn, (*RELAIS, Type.TELEPHONE))
+    chez_un_telephone = recepteur.type is Type.TELEPHONE
+    if recepteur.type is not Type.PASSERELLE:
+        vers_telephone = chez_un_telephone
+        if m.zone_destination != (zone if chez_un_telephone else recepteur.nom):
+            raise ErreurFederation("zone_non_representee", "ce message n'est pas pour cette zone")
+    if vers_telephone and m.nature == "ordre":
+        raise ErreurFederation("pas_controleur", "un téléphone ne reçoit jamais d'ordre")
     confiance.zone(m.zone_destination)
-    auteur = _verifier_auteur(b, m, confiance, maintenant)
+    auteur = (_auteur_si_connu if chez_un_telephone else _verifier_auteur)(b, m, confiance, maintenant)
     _verifier_dates(m, maintenant)
-    sauts = _verifier_sauts(b, m, confiance, maintenant)
-    if lire_cn(moi.partition("/")[2]).type not in RELAIS:
-        raise ErreurFederation("chemin_incoherent", "un appareil ne reçoit que des remises de sa zone")
-    _verifier_forme(sauts, m.zone_origine, confiance, moi, deposant)
+    if (m.zone_origine == m.zone_destination and not vers_telephone
+            and not (auteur and auteur.membre.type is Type.TELEPHONE)):
+        raise ErreurFederation("zone_identique", "seuls les échanges d'un téléphone passent ici dans une même zone")
+    sauts = _verifier_sauts(b, m, confiance, maintenant, chez_un_telephone)
+    _verifier_premier_saut(sauts[0], m, auteur, confiance)
+    _verifier_forme(sauts, moi, deposant)
+    if chez_un_telephone:
+        if not sauts[-1].nom.startswith(f"{mon_organisation}/passerelle-"):
+            raise ErreurFederation("chemin_incoherent", "un téléphone n'écoute que les passerelles de son organisation")
+        if recepteur.nom != m.vers.machine:
+            raise ErreurFederation("mauvais_destinataire", "ce message est destiné à un autre téléphone")
     return EnveloppeVerifiee(m, auteur, sauts)
 
 
@@ -325,29 +344,3 @@ def _auteur_si_connu(b: _Brute, m: Message, confiance: Confiance, maintenant: da
         # Zone inconnue : on ne peut pas dire qui la gère, mais une fausse signature reste un refus.
         _verifier_signature_auteur(b, m, confiance, maintenant)
     return None
-
-
-def verifier_remise(brut: str | bytes, confiance: Confiance, *, zone: str, moi: str, deposant: str,
-                    maintenant: datetime) -> EnveloppeVerifiee:
-    """Du connecteur de ``zone`` vers un appareil de cette zone : reçue par la passerelle, puis par l'appareil.
-
-    Le connecteur a vérifié l'origine et commencé un nouveau chemin (``commencer_remise``) : connecteur, puis
-    une seule passerelle. Ni l'appareil ni cette passerelle ne connaissent forcément l'organisation d'origine :
-    ils s'en remettent alors à l'attestation du connecteur (``auteur`` vaut ``None``). Jamais pour un ordre.
-    """
-    b = _lire(brut)
-    m = lire_corps(b.corps)
-    _refuser_ordre_a_un_appareil(m)
-    if m.zone_destination != zone:
-        raise ErreurFederation("zone_non_representee", "ce message n'est pas pour cette zone")
-    auteur = _auteur_si_connu(b, m, confiance, maintenant)
-    _verifier_dates(m, maintenant)
-    sauts = _verifier_sauts(b, m, confiance, maintenant)
-    recepteur = lire_cn(moi.partition("/")[2])
-    appareil = recepteur if recepteur.type in APPAREILS else None
-    if len(sauts) != (2 if appareil else 1):
-        raise ErreurFederation("chemin_incoherent", "une remise passe par le connecteur puis une seule passerelle")
-    _verifier_forme(sauts, zone, confiance, moi, deposant)
-    if appareil and appareil.nom != m.vers.machine:
-        raise ErreurFederation("mauvais_destinataire", "ce message est destiné à un autre appareil")
-    return EnveloppeVerifiee(m, auteur, sauts)

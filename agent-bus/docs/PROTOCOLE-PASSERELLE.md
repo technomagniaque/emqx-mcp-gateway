@@ -30,7 +30,8 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 | CN | Type | Rôle |
 |---|---|---|
 | `agent-<machine>` | agent | agent IA |
-| `controleur-<zone>` | contrôleur | signe les droits de sa zone et les ordres entre zones |
+| `controleur-<zone>` | contrôleur (« principal ») | signe les droits de sa zone et les ordres entre zones |
+| `souscontroleur-<machine>` | sous-contrôleur | dirige un **groupe** dans sa zone ; ne signe jamais de droits, ne règle jamais une passerelle, ne donne aucun ordre à une autre zone |
 | `telephone-<machine>`, `telephone-<machine>-ordres` | téléphone | clé de transport ; clé d'ordres, qui exige le propriétaire à chaque usage |
 | `connecteur-<zone>`, `passerelle-<id>` | pièces techniques | n'écrivent jamais de message |
 | `admin-<organisation>` | secours | gardé **hors ligne** : signe droits et révocations si un contrôleur est perdu ou volé |
@@ -38,6 +39,11 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   Tout autre CN est refusé. L'invitation fixe le type ; ni l'appareil ni son CSR ne le choisissent.
 - **Nom qualifié** : `<organisation>/<CN>`. Un CN seul ne dit pas quelle autorité l'a donné ; dès qu'un nom sert à décider, il
   est qualifié. Les deux clés d'un téléphone désignent le même membre, `<organisation>/telephone-<machine>`.
+- **Groupe d'un téléphone** : prouvé par **une seule** valeur `OU` dans ses deux certificats, `principal` ou le nom de la machine d'un
+  sous-contrôleur de son organisation. Absent, double ou mal écrit : certificat refusé (`groupe_invalide`). Dans les droits, un groupe est
+  **qualifié** : `<organisation>/<groupe>`. `principal` est un nom réservé : aucun sous-contrôleur ne le porte.
+- Les noms de groupes et de sous-contrôleurs suivent la même règle que les zones : identifiant neutre à suffixe aléatoire, nom affiché
+  gardé dans la zone. **Jamais un nom de personne** : les zones partenaires voient ces identifiants dans les documents de droits.
 - **Noms de zone et d'organisation** : uniques dans la fédération, opaques pour le vérificateur, 48 caractères au plus
   (`[a-z0-9._-]`). L'installateur ajoute un suffixe aléatoire (`maison-x7k2m9qd`) et garde un nom affiché à part ; un nom de
   domaine que l'on possède convient aussi. Une passerelle refuse un nom déjà pris par d'autres organisations.
@@ -62,8 +68,8 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 signé par `controleur-<zone>` doit venir de cette adresse.
 
 **Appareils (téléphones)** : un appareil appartient à **une** zone et à **une** organisation, celle de son propriétaire, même dans
-une zone gérée à deux. Seule cette organisation l'invite, le renouvelle et le révoque. Il joint les autres zones uniquement par
-le connecteur de sa zone, jamais par une inscription chez elles. Changer de propriétaire ou de zone : révocation, puis nouvelle
+une zone gérée à deux. Seule cette organisation l'invite, le renouvelle et le révoque. Il parle uniquement à une passerelle de son
+organisation, jamais par une inscription dans une autre zone. Un agent, lui, parle au serveur MQTT de sa zone. Changer de propriétaire ou de zone : révocation, puis nouvelle
 invitation avec de nouvelles clés.
 
 **Listes de révocation** : `{"corps","cert_pem","sig"}`, `corps` =
@@ -96,17 +102,18 @@ la passerelle et à ces deux zones.
 `corps` : `{"v":1,"zone":"zone-a","avec":"zone-b","version":3,"emis":"…Z","sortie":[règle…],"entree":[règle…]}`. Règle :
 
 ```json
-{ "types": ["agent"], "auteurs": ["organisation-a/agent-serveur-a"], "donnees": true, "ordres": false,
+{ "types": ["agent"], "auteurs": ["organisation-a/agent-serveur-a"], "groupes": [], "donnees": true, "ordres": false,
   "sujets": ["questions/*"], "signataires_ordres": [], "destinataires": ["claude@*"] }
 ```
 
 | Champ | Sens | Vide ou absent |
 |---|---|---|
-| `types` | `agent`, `controleur`, `telephone` ; pas de `*`, il faut les nommer | rien n'est permis |
+| `types` | `agent`, `controleur`, `souscontroleur`, `telephone` ; pas de `*`, il faut les nommer | rien n'est permis |
 | `auteurs` | noms qualifiés de clients (sans `-ordres`), ou `*` ; s'ajoute à `types` | rien n'est permis |
+| `groupes` | groupes qualifiés de **tout téléphone de l'échange**, auteur ou destinataire, ou `*` ; la règle doit les nommer tous | rien pour les téléphones |
 | `sujets` | `*`, un sujet exact, ou `préfixe/*` (qui ne couvre pas `préfixe` seul) | rien n'est permis |
 | `destinataires` | `*`, `claude@*`, `claude@serveur-b`… Un motif avec instance n'accepte pas une adresse sans instance | rien n'est permis |
-| `signataires_ordres` | noms qualifiés de **contrôleurs** seulement | aucun ordre |
+| `signataires_ordres` | noms qualifiés de **contrôleurs** ; dans un document interne, aussi de sous-contrôleurs | aucun ordre, sauf d'un téléphone à son contrôleur |
 
 - **Refus par défaut.** Une règle est jugée **en entier** : on ne combine jamais des morceaux de deux règles. Le refus annoncé est
   celui de la première règle.
@@ -122,15 +129,33 @@ la passerelle et à ces deux zones.
   accepté après sa révocation. Même règle pour les listes de révocation.
 - Signature : ECDSA-SHA256 (DER) de `agentbus-droits-v1\n` + `corps` (UTF-8).
 
+**Droits internes** : même document, avec `avec` égal à `zone`. Tout s'écrit dans `sortie` ; `entree` doit être vide. Il règle ce que les
+téléphones et les sous-contrôleurs peuvent faire **dans** la zone. Refus par défaut ; mêmes signatures : un sous-contrôleur ne signe rien.
+
+**Groupes et héritage** : un téléphone n'a jamais plus de droits que le sous-contrôleur de son groupe.
+
+1. La demande telle quelle doit être permise par une règle.
+2. Si l'auteur est un téléphone du groupe G, le même message **écrit par `souscontroleur-G`** doit l'être aussi.
+3. Si le destinataire est un téléphone du groupe G, le même message **adressé à la machine G** (même `kind`, sans instance) doit l'être aussi.
+
+- Chaque point demande une règle **entière**. Un échec des points 2 ou 3 donne `heritage_refuse`.
+- Groupe `principal` : point 1 seulement. Entre un téléphone et **son** sous-contrôleur, dans leur zone : point 1 seulement.
+- Une zone ne juge que **ses** groupes : le groupe d'un auteur étranger n'est pas comparé à `groupes`. L'héritage de l'auteur (point 2)
+  vaut par contre des deux côtés, `sortie` et `entree`.
+- Le groupe d'un auteur vient de son certificat ; celui d'un destinataire, de la table des membres de la passerelle. Le connecteur ne
+  connaît pas ce dernier : pour un envoi vers un téléphone, c'est la passerelle qui juge.
+
 **Ordres** :
 
 | Qui | Vers | Conditions |
 |---|---|---|
 | contrôleur d'une zone | contrôleur d'une **autre** zone | `ordres: true` et `signataires_ordres`, des deux côtés |
-| téléphone, avec sa clé `-ordres` | contrôleur de **sa** zone | celui-ci décide de relayer, sous sa propre signature |
+| contrôleur ou sous-contrôleur | client de **sa** zone, sauf téléphone | `ordres: true` et `signataires_ordres` dans le document interne |
+| téléphone, avec sa clé `-ordres` | **son** contrôleur seulement : celui de son organisation (groupe `principal`), ou la machine de son sous-contrôleur | `ordres: true` pour son groupe dans le document interne ; `signataires_ordres` n'est pas consulté |
 | agent | personne | un agent ne signe jamais d'ordre dans une enveloppe |
 
-Un ordre n'est **jamais** remis à un appareil.
+Un ordre n'est **jamais** remis à un téléphone. Avant d'accepter l'ordre d'un sous-contrôleur, le hub de l'agent vérifie **lui-même**
+l'enveloppe et le document interne signé (exigence de l'étape du relais).
 
 ## 4. Enveloppe d'un message entre zones
 
@@ -163,30 +188,35 @@ Un ordre n'est **jamais** remis à un appareil.
 - adresse `kind@machine[/instance]`, en minuscules ; sans instance : toutes les instances de ce `kind` sur cette machine ;
   `*`, `all`, `tous`, `everyone` et `broadcast` sont refusés.
 
-**Trois passages**, chacun avec sa forme de chemin. L'anti-rejeu les distingue : un message a droit à un seul passage de chaque sorte.
+**Chemins** : la forme dépend de l'auteur et du destinataire.
 
-| Passage | De → vers | Chemin | Règle propre |
+| De | Vers | Chemin complet | Droits appliqués |
 |---|---|---|---|
-| **dépôt** | agent ou appareil → connecteur de **sa** zone | `[]` | la zone d'origine est celle du déposant ; pour un appareil, l'identité mTLS est celle de l'auteur |
-| **transit** | zone → autre zone | `connecteur-<zone_origine>`, puis des passerelles | l'origine est toujours vérifiée ; les droits s'appliquent |
-| **remise** | connecteur → appareil de **sa** zone | **nouveau** chemin de deux sauts : connecteur, puis une passerelle | le dernier `suivant` est l'appareil ; `vers` le désigne |
+| agent, contrôleur | autre zone | `connecteur-<origine>` → passerelle(s) → `connecteur-<destination>` | `sortie` : connecteur d'origine et passerelle ; `entree` : passerelle et connecteur de destination |
+| téléphone | autre zone | **sa** passerelle → … → `connecteur-<destination>` | `sortie` et `entree` : passerelle, puis de nouveau connecteur de destination |
+| téléphone | sa zone | sa passerelle → `connecteur-<zone>` | document interne : passerelle et connecteur |
+| agent, contrôleur | téléphone de sa zone | `connecteur-<zone>` → passerelle → téléphone | document interne : passerelle |
+| autre zone | téléphone | `connecteur-<origine>` ou passerelle du téléphone d'origine → … → **sa** passerelle → téléphone | `sortie` et `entree` : passerelle |
+| téléphone | téléphone de sa zone | sa passerelle → téléphone | document interne : passerelle |
 
-- La passerelle transmet un dépôt au connecteur de la zone **sans y ajouter de saut et sans juger de la destination** : la zone
-  décide. Le connecteur livre sur place, ou applique `sortie` et ajoute le premier saut.
-- `zone_origine` = `zone_destination` n'est admis que pour un dépôt ou une remise.
-- Avant une remise, le connecteur a vérifié l'origine, appliqué `entree` et noté l'ancien chemin dans son journal.
-- Pendant une remise, l'appareil et la passerelle ne connaissent pas forcément l'organisation d'origine. Ils vérifient tout ce
-  qu'ils connaissent (fausse signature d'une organisation connue, organisation révoquée : refus) et s'en remettent sinon à
-  l'attestation du connecteur, dont la signature couvre le corps. L'appareil affiche alors « **attesté par ta zone, signature
-  d'origine non vérifiée** ».
-- *Limite connue et acceptée* : le connecteur d'une zone pourrait inventer un message d'une autre zone à destination de ses
-  propres téléphones, jamais un ordre. Il appartient à la même zone qu'eux.
+- **Dépôt** : l'auteur remet l'enveloppe avec `chemin: []`. Un téléphone la dépose à sa passerelle, son identité mTLS étant celle de
+  l'auteur ; les autres clients la déposent à leur connecteur.
+- **Premier saut** : `connecteur-<zone_origine>`, d'une organisation qui gère cette zone. Si l'auteur est un téléphone, c'est
+  obligatoirement une passerelle de la **même organisation** que lui, et jamais un connecteur. Ensuite, seulement des passerelles.
+- **Un connecteur refuse** un message dont `zone_destination` n'est pas sa zone.
+- `zone_origine` = `zone_destination` n'est admis en chemin que si l'auteur ou le destinataire est un téléphone.
+- **Chez le téléphone** : le dernier saut est une passerelle de **son** organisation, `zone_destination` est sa zone, `vers` le désigne. Il
+  vérifie tout ce qu'il connaît (fausse signature d'une organisation connue, organisation révoquée : refus). Si l'origine lui est inconnue,
+  il s'en remet à sa passerelle, dont la signature couvre le corps et la suite des sauts ; il affiche alors « **attesté par ta
+  passerelle, signature d'origine non vérifiée** ».
+- *Limite connue et acceptée* : la passerelle de son organisation pourrait inventer un message d'une autre zone vers ce téléphone, jamais
+  un ordre.
 
 **Refus communs** : passerelle déjà présente dans le chemin (nom qualifié), plus de **8** sauts, message expiré (tolérance
 d'horloge : **120 s**), durée de vie de plus de 10 minutes, enveloppe de plus de **60 Kio**, auteur qui ne correspond pas au
 certificat, organisation qui ne gère pas la zone d'origine **ou celle du premier saut**, identité mTLS du déposant différente du
-dernier saut, `suivant` qui n'est pas celui qui reçoit, et rejeu. Clé d'anti-rejeu : passage, organisation, zone d'origine et
-`id` ; elle est gardée jusqu'à `expire` + 120 s, redémarrage compris.
+dernier saut, `suivant` qui n'est pas celui qui reçoit, et rejeu. Clé d'anti-rejeu : organisation, zone d'origine et
+`id`, un seul passage par récepteur ; elle est gardée jusqu'à `expire` + 120 s, redémarrage compris.
 
 **Avis de refus** : la passerelle répond sur `descente` au connecteur d'origine
 `{"v":1,"avis":{"id","code","raison"}}` ; le connecteur le transmet à l'auteur, qui sait donc pourquoi rien n'est arrivé.
@@ -253,7 +283,8 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
 
 **Qui peut inviter** : une passerelle n'inscrit des appareils que pour l'organisation qui l'exploite, sinon un hébergeur pourrait
 fabriquer des membres d'un client. Aux autres organisations, elle ne donne que des certificats de lien (limite de la v1).
-L'invitation porte un libellé de propriétaire (« téléphone de … »), donnée personnelle gardée seulement dans le registre de
+Un sous-contrôleur peut inviter dans **son** groupe seulement, selon ce que le contrôleur principal lui a accordé (étape de l'inscription).
+L'invitation fixe le groupe, comme le type. Elle porte un libellé de propriétaire (« téléphone de … »), donnée personnelle gardée seulement dans le registre de
 l'organisation : jamais dans le certificat, jamais transmise aux autres zones.
 
 Erreurs : `{"erreur":"<code>","message":"<français simple>"}` ; codes `invitation_inconnue` (aussi pour expirée,
