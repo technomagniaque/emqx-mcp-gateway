@@ -1,17 +1,18 @@
 package ca.technomagniaque.agentbus.provisionnement
 
-import ca.technomagniaque.agentbus.federation.AncreOrganisation
-import ca.technomagniaque.agentbus.federation.ConfigurationFederation
-import ca.technomagniaque.agentbus.federation.FederationIllisibleException
-import ca.technomagniaque.agentbus.federation.GouvernanceZone
+import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.federation.AccesPasserelle
+import ca.technomagniaque.agentbus.federation.CheminLien
+import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
-import ca.technomagniaque.agentbus.federation.PasserelleEndpoint
-import ca.technomagniaque.agentbus.federation.ZoneConfiguration
-import ca.technomagniaque.agentbus.mqtt.Endpoint
-import ca.technomagniaque.agentbus.mqtt.EndpointSelector
+import ca.technomagniaque.agentbus.federation.RattachementGroupe
+import ca.technomagniaque.agentbus.federation.TypeClientZone
+import ca.technomagniaque.agentbus.federation.TypeControleur
+import ca.technomagniaque.agentbus.federation.ZoneDejaJointeException
+import ca.technomagniaque.agentbus.federation.ZoneIllisibleException
 import java.time.Clock
 
-/** Résumé en français simple (sans jargon) montré à l'utilisateur avant d'appuyer sur « Activer ». */
+/** Résumé en français simple montré à l'utilisateur avant d'appuyer sur « Rejoindre ». */
 data class ApercuInvitationHumain(
     val titre: String,
     val resume: String,
@@ -32,19 +33,26 @@ sealed class ResultatConfigurationSimple {
 }
 
 /**
- * Orchestrateur « 1 clic, zéro `adb`, zéro jargon » : à partir d'une [InvitationProxy],
- * inscrit automatiquement les clés matérielles + certificats, configure le proxy mTLS
- * (double pile IPv4 + IPv6, TLS 1.3 post-quantique) et enregistre la zone + son organisation
- * dans la fédération (en **refus par défaut** vers les autres zones).
+ * Orchestrateur neutre d'inscription dans l'unique zone du propriétaire ([MaZone]) :
+ * - refuse toute seconde invitation tant qu'une zone est déjà jointe (A6) ;
+ * - refuse sans rien modifier si la configuration existante est illisible (A13) ;
+ * - enregistre identité, AC, points d'accès et rattachement contrôleur/groupe reçus à l'inscription (A5).
  */
 class AssistantConfigurationSimple(
     private val provisionnement: ProvisionnementManager,
-    private val enregistrerEndpoint: (Endpoint) -> Unit,
-    private val chargerFederation: () -> ConfigurationFederation?,
-    private val enregistrerFederation: (ConfigurationFederation) -> Unit,
+    private val identiteMachine: String,
+    private val verifierAjoutZone: () -> Unit,
+    private val enregistrerNouvelleZone: (MaZone) -> Unit,
     private val clock: Clock = Clock.systemUTC(),
 ) {
-    fun rejoindreAvecInvitation(invitation: InvitationProxy): ResultatConfigurationSimple {
+    fun rejoindreAvecInvitation(
+        invitation: InvitationProxy,
+        groupe: RattachementGroupe = RattachementGroupe(
+            groupeId = "principal",
+            typeControleur = TypeControleur.PRINCIPAL,
+            controleurAdresse = "controleur@${invitation.coordinateurHost ?: "coord-${invitation.zoneId}"}",
+        ),
+    ): ResultatConfigurationSimple {
         val now = clock.instant()
         if (invitation.estExpiree(now)) {
             return ResultatConfigurationSimple.EchecSimple(
@@ -53,74 +61,71 @@ class AssistantConfigurationSimple(
             )
         }
 
+        try {
+            verifierAjoutZone()
+        } catch (e: ZoneDejaJointeException) {
+            return ResultatConfigurationSimple.EchecSimple(
+                messageHumain = e.message ?: "Une zone est déjà configurée sur ce téléphone. Quittez-la d'abord pour en rejoindre une autre.",
+                detailTechnique = e.message ?: "zone déjà jointe",
+            )
+        } catch (e: ZoneIllisibleException) {
+            return ResultatConfigurationSimple.EchecSimple(
+                messageHumain = "La configuration de zone locale est illisible et a été conservée telle quelle. Aucune modification n'a été effectuée.",
+                detailTechnique = e.message ?: "zone illisible",
+            )
+        }
+
         val etat = provisionnement.inscrireAvecQr(invitation.versQrInscription())
-        if (etat.phase != PhaseProvisionnement.INSCRIT) {
+        val caPem = etat.caPem
+        if (etat.phase != PhaseProvisionnement.INSCRIT || caPem == null) {
             return ResultatConfigurationSimple.EchecSimple(
                 messageHumain = "Impossible d'activer cet appareil pour « ${invitation.nomZone} ». Vérifiez votre connexion ou demandez un nouveau code.",
                 detailTechnique = etat.derniereErreur ?: etat.message,
             )
         }
 
-        val endpoint = EndpointSelector.uniqueEndpoint(invitation.proxyHost, invitation.proxyPort)
-
-        val nouvelleOrg = AncreOrganisation(
-            organisationId = invitation.organisationId,
-            nom = invitation.nomOrganisation,
-            caSha256 = invitation.caSha256,
-        )
-        val passerelle = PasserelleEndpoint(
-            passerelleId = "gw-${invitation.zoneId}-${invitation.cheminLien.name.lowercase()}",
-            endpoint = endpoint,
+        val acces = AccesPasserelle(
+            host = invitation.proxyHost,
+            port = invitation.proxyPort,
             chemin = invitation.cheminLien,
-            organisationId = invitation.organisationId,
             priorite = 1,
         )
-        val nouvelleZone = ZoneConfiguration(
+        val zone = MaZone(
             zoneId = invitation.zoneId,
-            nom = invitation.nomZone,
-            organisations = listOf(invitation.organisationId),
-            gouvernance = GouvernanceZone.ORGANISATION_UNIQUE,
+            nomZone = invitation.nomZone,
+            organisationId = invitation.organisationId,
+            nomOrganisation = invitation.nomOrganisation,
+            caPem = caPem,
+            caSha256 = invitation.caSha256,
+            identiteMachine = identiteMachine,
+            typeClient = TypeClientZone.TELEPHONE,
+            groupe = groupe,
             criticite = invitation.criticite,
-            coordinateurHost = invitation.coordinateurHost,
-            passerelles = listOf(passerelle),
+            acces = listOf(acces),
+            aliasCleTls = KeyAliases.tlsAlias(identiteMachine),
+            aliasCleOrdres = KeyAliases.ordresAlias(identiteMachine, 1),
+            inscritLe = now.toString(),
         )
 
-        val miseAJour = try {
-            val existante = chargerFederation()
-            if (existante == null) {
-                ConfigurationFederation(
-                    zoneLocale = invitation.zoneId,
-                    organisations = listOf(nouvelleOrg),
-                    zones = listOf(nouvelleZone),
-                    regles = emptyList(),
-                )
-            } else {
-                existante.ajouterZone(nouvelleZone, nouvelleOrg)
-            }
-        } catch (e: FederationIllisibleException) {
+        try {
+            enregistrerNouvelleZone(zone)
+        } catch (e: Exception) {
             return ResultatConfigurationSimple.EchecSimple(
-                messageHumain = "La configuration de fédération locale est illisible et a été conservée telle quelle. Aucune modification n'a été effectuée.",
-                detailTechnique = e.message ?: "fédération illisible",
-            )
-        } catch (e: IllegalArgumentException) {
-            return ResultatConfigurationSimple.EchecSimple(
-                messageHumain = "Impossible d'ajouter « ${invitation.nomZone} » : cette zone ou son organisation existe déjà avec des informations différentes. Aucune configuration n'a été modifiée.",
-                detailTechnique = e.message ?: "conflit de fédération",
+                messageHumain = e.message ?: "Impossible d'enregistrer la zone.",
+                detailTechnique = e.message ?: "erreur d'enregistrement",
             )
         }
-        enregistrerEndpoint(endpoint)
-        enregistrerFederation(miseAJour)
 
         return ResultatConfigurationSimple.ConnectePret(
             nomZone = invitation.nomZone,
-            pointAcces = endpoint.label,
+            pointAcces = acces.endpoint.label,
             messageHumain = "Appareil activé et sécurisé pour « ${invitation.nomZone} » (${invitation.nomOrganisation}). Les certificats se renouvelleront automatiquement.",
         )
     }
 
     companion object {
         fun preparerApercuHumain(invitation: InvitationProxy): ApercuInvitationHumain {
-            val lien = if (invitation.cheminLien == ca.technomagniaque.agentbus.federation.CheminLien.VPN) "via VPN" else "via Internet sécurisé"
+            val lien = if (invitation.cheminLien == CheminLien.VPN) "via VPN" else "via Internet sécurisé"
             val avertissement = when (invitation.criticite) {
                 NiveauCriticite.PRODUCTION_CRITIQUE ->
                     "Non vérifié : ce lien annonce une zone de PRODUCTION (« ${invitation.nomOrganisation} »). Ce niveau devra être confirmé par la passerelle après preuve ; aucun accès inter-zone n'est ouvert sans accord explicite."

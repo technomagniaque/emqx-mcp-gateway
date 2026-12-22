@@ -1,6 +1,6 @@
 package ca.technomagniaque.agentbus.provisionnement
 
-import ca.technomagniaque.agentbus.crypto.EnrolementFormat
+import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.crypto.Pkcs10CsrBuilder
 import ca.technomagniaque.agentbus.tls.TestPki
@@ -21,12 +21,6 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 
-/**
- * Tests JVM complets de l'orchestration d'inscription sans `adb` (E3) :
- * - inscription initiale bout-en-bout via QR code + StrongBox + attestation + CSR PKCS#10 + AC épinglée ;
- * - refus des entrées et réponses hostiles (code expiré/réutilisé, mauvaise AC, AC non-CA, mauvaise clé, CN, expiré, réseau) ;
- * - renouvellement automatique avec horloge injectable et rotation d'une clé d'ordres invalidée.
- */
 class ProvisionnementManagerTest {
 
     private class HorlogeMutable(var instant: Instant) : Clock() {
@@ -42,8 +36,8 @@ class ProvisionnementManagerTest {
         override fun annuler(alias: String) { planifies.remove(alias) }
     }
 
-    private class FauxFournisseurCles : FournisseurClesInscription {
-        private val pkiAttest = TestPki("Faux StrongBox Attestation Root")
+    private class FauxFournisseurCles(override val identiteMachine: String = "telephone-test") : FournisseurClesInscription {
+        private val pkiAttest = TestPki("Faux StrongBox Attestation Root", "Attest")
         val cles = linkedMapOf<String, KeyPair>()
         val defis = linkedMapOf<String, ByteArray>()
         val chaines = linkedMapOf<String, Array<X509Certificate>>()
@@ -55,11 +49,15 @@ class ProvisionnementManagerTest {
         override fun estInvalidee(alias: String): Boolean = invalidees.contains(alias)
 
         override fun aliasOrdresCourant(): String =
-            cles.keys.filter { KeyAliases.isOrdres(it) }.maxByOrNull { KeyAliases.generationOrdres(it) ?: 0 }
-                ?: KeyAliases.ORDRES
+            cles.keys.filter { KeyAliases.isOrdres(identiteMachine, it) }
+                .maxByOrNull { KeyAliases.generationOrdres(identiteMachine, it) ?: 0 }
+                ?: KeyAliases.ordresAlias(identiteMachine, 1)
 
         override fun prochaineGenerationOrdres(): String =
-            KeyAliases.ordresGeneration((KeyAliases.generationOrdres(aliasOrdresCourant()) ?: 1) + 1)
+            KeyAliases.ordresAlias(
+                identiteMachine,
+                (KeyAliases.generationOrdres(identiteMachine, aliasOrdresCourant()) ?: 1) + 1,
+            )
 
         override fun assurerCleStrongBox(alias: String, defi: ByteArray) {
             if (forcerNonStrongBox) throw IllegalStateException("StrongBox indisponible (simulation)")
@@ -79,17 +77,16 @@ class ProvisionnementManagerTest {
         override fun construireCsrPem(alias: String): String {
             val kp = cles.getValue(alias)
             val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(kp.private) }
-            val der = Pkcs10CsrBuilder.buildDer(KeyAliases.commonName(alias), kp.public, sig)
+            val der = Pkcs10CsrBuilder.buildDer(KeyAliases.commonName(identiteMachine, alias), kp.public, sig)
             return Pkcs10CsrBuilder.toPem(der)
         }
 
         override fun chaineAttestationPem(alias: String): String {
-            val cert = pkiAttest.client(KeyAliases.commonName(alias)).certificate
-            return EnrolementFormat.toPem(listOf(cert, pkiAttest.caCert))
+            val cert = pkiAttest.client(KeyAliases.commonName(identiteMachine, alias)).certificate
+            return CertificateChainValidator.toPem(listOf(cert, pkiAttest.caCert))
         }
 
         override fun clePublique(alias: String): PublicKey = cles.getValue(alias).public
-
         override fun certificatActuel(alias: String): X509Certificate? = chaines[alias]?.firstOrNull()
 
         override fun estCertifiee(alias: String, ca: X509Certificate): Boolean {
@@ -102,7 +99,9 @@ class ProvisionnementManagerTest {
         }
     }
 
-    // Ancré à Instant.now() pour rester dans la fenêtre de validité 24 h de TestPki.caCert.
+    private val identite = "telephone-test"
+    private val aliasTls = KeyAliases.tlsAlias(identite)
+    private val aliasOrdres = KeyAliases.ordresAlias(identite, 1)
     private val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
     private val codeUnique = "ENROL-UNIQUE-2026-XYZ-0001"
 
@@ -113,7 +112,7 @@ class ProvisionnementManagerTest {
         val horloge = HorlogeMutable(now)
         val service = FauxServiceInscription(clock = horloge, validiteCertificat = validite)
         service.ajouterCode(codeUnique, now.plus(Duration.ofHours(1)))
-        val cles = FauxFournisseurCles()
+        val cles = FauxFournisseurCles(identite)
         val planif = FauxPlanificateur()
         val manager = ProvisionnementManager(
             service = service,
@@ -150,20 +149,19 @@ class ProvisionnementManagerTest {
         assertEquals(PhaseProvisionnement.INSCRIT, etat.phase)
         assertNull(etat.derniereErreur)
         assertEquals(qr.caSha256, etat.caEmpreinteEpinglee)
-        assertTrue(cles.estCertifiee(KeyAliases.TLS, service.pki.caCert))
-        assertTrue(cles.estCertifiee(KeyAliases.ORDRES, service.pki.caCert))
-        assertTrue("défi >= 16 octets transmis à TLS", cles.defis.getValue(KeyAliases.TLS).size >= 16)
-        assertTrue("défi >= 16 octets transmis à ordres", cles.defis.getValue(KeyAliases.ORDRES).size >= 16)
-        assertEquals(now.plus(Duration.ofHours(9)), planif.planifies[KeyAliases.TLS])
-        assertEquals(now.plus(Duration.ofHours(9)), planif.planifies[KeyAliases.ORDRES])
-        assertFalse("le code ne doit jamais fuiter dans l'état", etat.toString().contains(codeUnique))
-        assertFalse("le code ne doit jamais fuiter dans le message", etat.message.contains(codeUnique))
+        assertNotNull(etat.caPem)
+        assertTrue(cles.estCertifiee(aliasTls, service.pki.caCert))
+        assertTrue(cles.estCertifiee(aliasOrdres, service.pki.caCert))
+        assertTrue(cles.defis.getValue(aliasTls).size >= 16)
+        assertTrue(cles.defis.getValue(aliasOrdres).size >= 16)
+        assertEquals(now.plus(Duration.ofHours(9)), planif.planifies[aliasTls])
+        assertEquals(now.plus(Duration.ofHours(9)), planif.planifies[aliasOrdres])
+        assertFalse(etat.toString().contains(codeUnique))
+        assertFalse(etat.message.contains(codeUnique))
 
-        // Seconde tentative avec le même QR code à usage unique : refusée.
         val etat2 = manager.inscrireAvecQr(qr)
         assertEquals(PhaseProvisionnement.ERREUR, etat2.phase)
-        assertTrue("CODE_DEJA_UTILISE attendu, reçu ${etat2.derniereErreur}",
-            etat2.derniereErreur.orEmpty().contains("CODE_DEJA_UTILISE"))
+        assertTrue(etat2.derniereErreur.orEmpty().contains("CODE_DEJA_UTILISE"))
     }
 
     @Test
@@ -174,7 +172,7 @@ class ProvisionnementManagerTest {
         val etat = manager.inscrireAvecQr(qr)
 
         assertEquals(PhaseProvisionnement.ERREUR, etat.phase)
-        assertEquals("aucun appel réseau attendu pour un QR expiré", 0, service.appelsDefi)
+        assertEquals(0, service.appelsDefi)
         assertEquals(0, service.appelsInscrire)
         assertTrue(etat.derniereErreur.orEmpty().contains("expiré"))
     }
@@ -199,21 +197,21 @@ class ProvisionnementManagerTest {
             assertEquals("panne $panne devrait échouer", PhaseProvisionnement.ERREUR, etat.phase)
             assertTrue("panne $panne : '$attendu' attendu dans '${etat.derniereErreur}'",
                 etat.derniereErreur.orEmpty().contains(attendu))
-            assertTrue("panne $panne : aucune chaîne importée", cles.chaines.isEmpty())
-            assertTrue("panne $panne : aucun renouvellement planifié", planif.planifies.isEmpty())
+            assertTrue(cles.chaines.isEmpty())
+            assertTrue(planif.planifies.isEmpty())
         }
     }
 
     @Test
     fun refuseCleRsaSansContacterService() {
         val (_, service, cles, _, manager, qr) = setup()
-        cles.forcerRsa = KeyAliases.TLS
+        cles.forcerRsa = aliasTls
 
         val etat = manager.inscrireAvecQr(qr)
 
         assertEquals(PhaseProvisionnement.ERREUR, etat.phase)
         assertEquals(0, service.appelsInscrire)
-        assertTrue("refus RSA attendu, reçu : ${etat.derniereErreur}", etat.derniereErreur.orEmpty().contains("ECDSA"))
+        assertTrue(etat.derniereErreur.orEmpty().contains("ECDSA"))
     }
 
     @Test
@@ -223,27 +221,24 @@ class ProvisionnementManagerTest {
             marge = Duration.ofHours(3),
         )
         assertEquals(PhaseProvisionnement.INSCRIT, manager.inscrireAvecQr(qr).phase)
-        val serieInitiale = cles.certificatActuel(KeyAliases.TLS)!!.serialNumber
+        val serieInitiale = cles.certificatActuel(aliasTls)!!.serialNumber
 
-        // 4 heures plus tard (reste 8 h > marge 3 h) : aucun renouvellement.
         horloge.avancer(Duration.ofHours(4))
         val etatTot = manager.verifierEtRenouvelerSiNecessaire(qr.caSha256)
         assertEquals(PhaseProvisionnement.INSCRIT, etatTot.phase)
         assertEquals(0, service.appelsRenouveler)
-        assertEquals(serieInitiale, cles.certificatActuel(KeyAliases.TLS)!!.serialNumber)
+        assertEquals(serieInitiale, cles.certificatActuel(aliasTls)!!.serialNumber)
 
-        // 6 heures plus tard (total 10 h, reste 2 h <= marge 3 h) : renouvellement déclenché !
         horloge.avancer(Duration.ofHours(6))
         val etatRenouvele = manager.verifierEtRenouvelerSiNecessaire(qr.caSha256)
         assertEquals("erreur inattendue : ${etatRenouvele.derniereErreur}", PhaseProvisionnement.INSCRIT, etatRenouvele.phase)
         assertEquals(2, service.appelsRenouveler)
-        val nouvelleSerie = cles.certificatActuel(KeyAliases.TLS)!!.serialNumber
-        assertFalse("le certificat doit avoir été renouvelé", serieInitiale == nouvelleSerie)
-        assertEquals(horloge.instant.plus(Duration.ofHours(9)), planif.planifies[KeyAliases.TLS])
+        assertFalse(serieInitiale == cles.certificatActuel(aliasTls)!!.serialNumber)
+        assertEquals(horloge.instant.plus(Duration.ofHours(9)), planif.planifies[aliasTls])
     }
 
     @Test
-    fun certificatDejaExpireDemandeUnNouveauQrSansTenterMtls() {
+    fun certificatDejaExpireDemandeNouvelleInvitationSansTenterMtls() {
         val (horloge, service, _, _, manager, qr) = setup(validite = Duration.ofHours(12))
         assertEquals(PhaseProvisionnement.INSCRIT, manager.inscrireAvecQr(qr).phase)
 
@@ -252,15 +247,14 @@ class ProvisionnementManagerTest {
 
         assertEquals(PhaseProvisionnement.REINSCRIPTION_REQUISE, etat.phase)
         assertEquals(0, service.appelsRenouveler)
-        assertEquals(StatutCle.EXPIRE, etat.cles[KeyAliases.TLS]?.statut)
+        assertEquals(StatutCle.EXPIRE, etat.cles[aliasTls]?.statut)
     }
 
     @Test
     fun rotationCleOrdresInvalideeGardeLAncienneCle() {
         val (_, service, cles, _, manager, qr) = setup()
         assertEquals(PhaseProvisionnement.INSCRIT, manager.inscrireAvecQr(qr).phase)
-        // Simule l'ajout d'une biométrie qui invalide agent-pixel11pro-ordres.
-        cles.invalidees += KeyAliases.ORDRES
+        cles.invalidees += aliasOrdres
         val code2 = "ENROL-UNIQUE-2026-ROT-0002"
         service.ajouterCode(code2, now.plus(Duration.ofHours(1)))
         val qr2 = qr.copy(code = code2)
@@ -268,9 +262,9 @@ class ProvisionnementManagerTest {
         val etat = manager.inscrireAvecQr(qr2)
 
         assertEquals(PhaseProvisionnement.INSCRIT, etat.phase)
-        assertTrue("l'ancienne clé doit être conservée", cles.existe(KeyAliases.ORDRES))
-        val gen2 = KeyAliases.ordresGeneration(2)
-        assertTrue("nouvelle génération $gen2 attendue", cles.estCertifiee(gen2, service.pki.caCert))
+        assertTrue(cles.existe(aliasOrdres))
+        val gen2 = KeyAliases.ordresAlias(identite, 2)
+        assertTrue(cles.estCertifiee(gen2, service.pki.caCert))
         assertNotNull(etat.cles[gen2])
     }
 
@@ -281,14 +275,14 @@ class ProvisionnementManagerTest {
             marge = Duration.ofHours(3),
         )
         assertEquals(PhaseProvisionnement.INSCRIT, manager.inscrireAvecQr(qr).phase)
-        val serieInitiale = cles.certificatActuel(KeyAliases.TLS)!!.serialNumber
+        val serieInitiale = cles.certificatActuel(aliasTls)!!.serialNumber
 
         horloge.avancer(Duration.ofHours(10))
         service.panne = FauxServiceInscription.PanneHostile.ERREUR_RESEAU
         val etat = manager.verifierEtRenouvelerSiNecessaire(qr.caSha256)
 
         assertEquals(PhaseProvisionnement.ERREUR, etat.phase)
-        assertEquals(serieInitiale, cles.certificatActuel(KeyAliases.TLS)!!.serialNumber)
+        assertEquals(serieInitiale, cles.certificatActuel(aliasTls)!!.serialNumber)
         assertTrue(etat.derniereErreur.orEmpty().contains("simulation"))
     }
 }

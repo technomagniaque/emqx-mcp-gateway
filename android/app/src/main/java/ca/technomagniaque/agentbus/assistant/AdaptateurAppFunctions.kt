@@ -73,12 +73,12 @@ class AdaptateurAppFunctions(private val catalogue: CatalogueOutilsFerme) {
         convertir(catalogue.executer(CatalogueOutilsFerme.OUTIL_LIRE_SUPERVISION, mapOf("outil" to outil)))
 
     /**
-     * Prépare un ordre pour un coordinateur autorisé. N'envoie jamais l'ordre automatiquement :
+     * Prépare un ordre pour le contrôleur attribué au téléphone. N'envoie jamais l'ordre automatiquement :
      * exige l'ouverture de la fenêtre biométrique dans l'application (puis validation du plan).
      *
-     * @param destinataire Coordinateur cible (ex. `claude@agy-cli`).
+     * @param destinataire Contrôleur cible (ex. `controleur@exemple-coord`).
      * @param texte Texte exact de l'ordre à soumettre à l'empreinte.
-     * @param zoneCible Zone cible (défaut : zone locale).
+     * @param zoneCible Zone cible (défaut : ma zone).
      */
     suspend fun preparerOrdreBiometrique(
         destinataire: String,

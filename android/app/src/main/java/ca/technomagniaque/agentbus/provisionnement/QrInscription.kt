@@ -1,7 +1,7 @@
 package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.bus.CanonicalJson
-import ca.technomagniaque.agentbus.federation.IdentifiantsFederation
+import ca.technomagniaque.agentbus.federation.IdentifiantsZone
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
 import java.math.BigInteger
 import java.net.URI
@@ -23,7 +23,7 @@ import java.time.format.DateTimeParseException
  * }
  * ```
  *
- * Le protocole réseau derrière `service` n'est **pas** fixé à ce stade (étape C avec Étienne).
+ * Le protocole réseau derrière `service` reste défini côté passerelle.
  * [toString] masque systématiquement [code] pour éviter toute fuite dans les journaux.
  */
 data class QrInscription(
@@ -40,8 +40,8 @@ data class QrInscription(
         validerServiceUrl(serviceUrl)
         require(HEX64_RE.matches(caSha256)) { "empreinte SHA-256 de l'AC invalide" }
         require(CODE_RE.matches(code)) { "code d'inscription invalide (16..128 caractères [A-Za-z0-9._~-])" }
-        zoneId?.let { IdentifiantsFederation.validerSlug(it, "zone") }
-        organisationId?.let { IdentifiantsFederation.validerSlug(it, "organisation") }
+        zoneId?.let { IdentifiantsZone.validerSlug(it, "zone") }
+        organisationId?.let { IdentifiantsZone.validerSlug(it, "organisation") }
     }
 
     /** Vrai dès que [now] atteint ou dépasse [expire]. */

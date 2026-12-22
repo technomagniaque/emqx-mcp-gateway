@@ -3,9 +3,9 @@ package ca.technomagniaque.agentbus.assistant
 import ca.technomagniaque.agentbus.bus.Addressing
 import ca.technomagniaque.agentbus.bus.AgentPresence
 import ca.technomagniaque.agentbus.bus.BusMessage
-import ca.technomagniaque.agentbus.federation.ConfigurationFederation
-import ca.technomagniaque.agentbus.federation.DecisionTraversee
-import ca.technomagniaque.agentbus.federation.PolitiqueFederation
+import ca.technomagniaque.agentbus.bus.OrdreSigne
+import ca.technomagniaque.agentbus.federation.MaZone
+import ca.technomagniaque.agentbus.federation.NiveauCriticite
 
 sealed class ResultatEnvoiQuestion {
     data class Envoye(val id: String) : ResultatEnvoiQuestion()
@@ -21,9 +21,8 @@ interface PontBusAssistant {
 }
 
 /**
- * Demande de confirmation biométrique produite par l'outil d'action : aucun outil IA (ni Gemini Nano,
- * ni l'assistant système via AppFunctions) ne peut signer ni envoyer d'ordre sans l'empreinte/visage
- * de l'utilisateur et la validation du plan (décision du 2026-12-13).
+ * Demande de confirmation biométrique produite par l'outil d'action : aucun outil IA ne peut
+ * signer ni envoyer d'ordre sans l'empreinte de l'utilisateur et vers son seul contrôleur.
  */
 data class DemandeConfirmationBiometrique(
     val destinataire: String,
@@ -43,16 +42,14 @@ sealed class ResultatOutil {
 }
 
 /**
- * Liste strictement fermée d'outils partagée entre l'écran Assistant local (Gemini Nano) et
- * les AppFunctions (assistant Gemini du téléphone via Connected Apps, E6) :
- * - 5 outils de **lecture / donnée** sans empreinte (`lister_agents`, `lister_zones`,
- *   `lire_messages`, `interroger_agent`, `lire_supervision` en liste blanche `*.get`) ;
- * - 1 outil d'**action** (`preparer_ordre_biometrique`) qui ne signe ni n'exécute jamais seul,
- *   valide la politique de fédération et renvoie une [DemandeConfirmationBiometrique].
+ * Liste strictement fermée d'outils partagée entre l'assistant local et AppFunctions :
+ * - 5 outils de lecture / donnée ;
+ * - 1 outil d'action (`preparer_ordre_biometrique`) qui vérifie uniquement que l'ordre vise
+ *   le contrôleur du téléphone dans sa zone (les droits inter-zones appartiennent à la passerelle).
  */
 class CatalogueOutilsFerme(
     private val pont: PontBusAssistant,
-    private val configurationFederation: () -> ConfigurationFederation,
+    private val maZone: () -> MaZone?,
 ) {
     companion object {
         const val OUTIL_LISTER_AGENTS = "lister_agents"
@@ -89,7 +86,6 @@ class CatalogueOutilsFerme(
                 destinataire = arguments["destinataire"].orEmpty(),
                 question = arguments["question"].orEmpty(),
                 zoneCible = arguments["zone"],
-                sujet = arguments["sujet"] ?: "questions/assistant",
             )
             OUTIL_LIRE_SUPERVISION -> lireSupervision(
                 outil = arguments["outil"].orEmpty(),
@@ -115,12 +111,11 @@ class CatalogueOutilsFerme(
     }
 
     private fun listerZones(): ResultatOutil {
-        val cfg = configurationFederation()
-        val texte = cfg.zones.joinToString("\n") { z ->
-            val locale = if (z.zoneId == cfg.zoneLocale) " (locale)" else ""
-            val chemins = z.passerelles.map { it.chemin.name }.distinct().joinToString("+")
-            "${z.zoneId}$locale | ${z.nom} | ${z.gouvernance} | ${z.criticite} | orgs=${z.organisations.joinToString(",")} | liens=$chemins"
-        }
+        val z = maZone() ?: return ResultatOutil.SuccesLecture("Aucune zone configurée : rejoignez d'abord une zone.")
+        val chemins = z.acces.map { it.chemin.name }.distinct().joinToString("+")
+        val texte = "${z.zoneId} (ma zone) | ${z.nomZone} | ${z.criticite} | org=${z.organisationId} | " +
+            "groupe=${z.groupe.groupeId} (${z.groupe.typeControleur}: ${z.groupe.controleurAdresse}) | " +
+            "liens=$chemins | droits inter-zones gérés par la passerelle"
         return ResultatOutil.SuccesLecture(texte)
     }
 
@@ -136,7 +131,8 @@ class CatalogueOutilsFerme(
         return ResultatOutil.SuccesLecture(texte)
     }
 
-    private fun interrogerAgent(destinataire: String, question: String, zoneCible: String?, sujet: String): ResultatOutil {
+    private fun interrogerAgent(destinataire: String, question: String, zoneCible: String?): ResultatOutil {
+        val z = maZone() ?: return ResultatOutil.Refuse("aucune zone configurée")
         val dest = destinataire.trim()
         val q = question.trim()
         if (dest.isEmpty() || q.isEmpty()) return ResultatOutil.Refuse("destinataire et question obligatoires")
@@ -146,15 +142,10 @@ class CatalogueOutilsFerme(
         } catch (e: IllegalArgumentException) {
             return ResultatOutil.Refuse("adresse invalide : ${e.message}")
         }
-        val cfg = configurationFederation()
-        val cibleZone = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: cfg.zoneLocale
-        when (val d = PolitiqueFederation(cfg).evaluerTraversee(cfg.zoneLocale, cibleZone, estOrdre = false, sujet = sujet)) {
-            is DecisionTraversee.Refusee -> return ResultatOutil.Refuse("traversée refusée : ${d.raison}")
-            is DecisionTraversee.Autorisee -> Unit
-        }
+        val cibleZone = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId
         return when (val r = pont.envoyerQuestionDonnee(dest, q, cibleZone)) {
             is ResultatEnvoiQuestion.Envoye -> ResultatOutil.SuccesLecture("Question envoyée en donnée (id=${r.id}) vers $dest (zone $cibleZone).")
-            is ResultatEnvoiQuestion.Echec -> ResultatOutil.Refuse("envoi impossible : ${r.raison}")
+            is ResultatEnvoiQuestion.Echec -> ResultatOutil.Refuse("envoi refusé : ${r.raison}")
         }
     }
 
@@ -167,45 +158,37 @@ class CatalogueOutilsFerme(
     }
 
     private fun preparerOrdre(destinataire: String, texte: String, zoneCible: String?): ResultatOutil {
+        val z = maZone() ?: return ResultatOutil.Refuse("aucune zone configurée")
         val dest = destinataire.trim()
         val body = texte.trim()
         if (dest.isEmpty() || body.isEmpty()) return ResultatOutil.Refuse("destinataire et texte d'ordre obligatoires")
         if (body.length > MAX_LONGUEUR_TEXTE) return ResultatOutil.Refuse("ordre trop long (> $MAX_LONGUEUR_TEXTE caractères)")
 
-        val adresse = try {
-            Addressing.parseAddress(dest)
+        val cibleZone = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId
+        if (cibleZone != z.zoneId) {
+            return ResultatOutil.Refuse("un téléphone ne donne d'ordre qu'à son contrôleur dans sa propre zone (${z.zoneId})")
+        }
+        try {
+            OrdreSigne.checkDestination(dest, z)
         } catch (e: IllegalArgumentException) {
-            return ResultatOutil.Refuse("adresse invalide : ${e.message}")
+            return ResultatOutil.Refuse(e.message ?: "destination refusée")
         }
 
-        val cfg = configurationFederation()
-        val cibleZone = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: cfg.zoneLocale
-        val decision = PolitiqueFederation(cfg).evaluerTraversee(
-            zoneOrigineId = cfg.zoneLocale,
-            zoneDestinationId = cibleZone,
-            estOrdre = true,
-            sujet = "ordres-etienne",
-        )
-        val autorisee = when (decision) {
-            is DecisionTraversee.Refusee -> return ResultatOutil.Refuse("ordre refusé par la fédération : ${decision.raison}")
-            is DecisionTraversee.Autorisee -> decision
-        }
-
-        val coordAttendu = autorisee.zoneDestination.coordinateurHost
-            ?: return ResultatOutil.Refuse("aucun coordinateur défini pour la zone '$cibleZone'")
-        if (adresse.host != coordAttendu) {
-            return ResultatOutil.Refuse("un ordre pour la zone '$cibleZone' doit viser son coordinateur '$coordAttendu', pas '${adresse.host}'")
+        val avertissement = when (z.criticite) {
+            NiveauCriticite.PRODUCTION_CRITIQUE -> "ZONE PRODUCTION CRITIQUE (${z.nomZone})"
+            NiveauCriticite.CRITIQUE -> "ZONE CRITIQUE (${z.nomZone})"
+            NiveauCriticite.STANDARD -> null
         }
 
         return ResultatOutil.ConfirmationBiometriqueRequise(
             DemandeConfirmationBiometrique(
                 destinataire = dest,
                 texteExact = body,
-                zoneOrigine = cfg.zoneLocale,
-                zoneCible = cibleZone,
-                estInterZone = autorisee.estInterZone,
-                organisationsCible = autorisee.zoneDestination.organisations,
-                avertissementCriticite = autorisee.avertissementCriticite,
+                zoneOrigine = z.zoneId,
+                zoneCible = z.zoneId,
+                estInterZone = false,
+                organisationsCible = listOf(z.organisationId),
+                avertissementCriticite = avertissement,
                 exigePlanPuisSecondeEmpreinte = true,
             )
         )
@@ -218,11 +201,6 @@ sealed class ExecutionPremierPlan<out T> {
     data class FilePleine(val message: String) : ExecutionPremierPlan<Nothing>()
 }
 
-/**
- * Garde-fou contre `BACKGROUND_USE_BLOCKED` (ML Kit GenAI / Gemini Nano exige le premier plan) :
- * si l'app n'est pas visible, la demande est mise dans une file bornée et un message clair est renvoyé
- * (jamais d'appel IA en arrière-plan, jamais de plantage).
- */
 class GestionnairePremierPlan(private val capaciteMax: Int = CAPACITE_DEFAUT) {
     init {
         require(capaciteMax in 1..100) { "capacité de file hors bornes : $capaciteMax" }

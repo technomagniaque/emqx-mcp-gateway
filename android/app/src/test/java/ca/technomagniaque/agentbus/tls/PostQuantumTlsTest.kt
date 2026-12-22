@@ -16,16 +16,12 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import javax.security.auth.x500.X500Principal
 
-/**
- * Poignée de main TLS 1.3 mTLS post-quantique de bout en bout, **par HiveMQ** (contexte injecté),
- * contre un faux broker Bouncy Castle. La clé client est opaque et ne signe qu'en `NONEwithECDSA`
- * ([FakeStrongBox]) : c'est la situation de la clé StrongBox `agent-pixel11pro-tls`.
- */
 class PostQuantumTlsTest {
 
-    private val pki = TestPki()
+    private val pki = TestPki("Zone Test CA", "Zone Test")
     private val serverCert = pki.server("localhost")
-    private val client = pki.client("agent-pixel11pro")
+    private val identite = "telephone-test"
+    private val client = pki.client(identite)
     private val handshakes = CopyOnWriteArrayList<TlsHandshakeInfo>()
     private val rejections = CopyOnWriteArrayList<String>()
     private val brokers = mutableListOf<FakeTlsBroker>()
@@ -36,27 +32,26 @@ class PostQuantumTlsTest {
     private fun broker(groups: Array<String>, server: TestPki.Issued = serverCert, needClientAuth: Boolean = true) =
         FakeTlsBroker(pki, server, groups, needClientAuth).also { brokers += it }
 
-    private fun access(password: ByteArray? = "mot-de-passe-de-test".toByteArray()) = InternetAccess(
+    private fun access() = InternetAccess(
         identity = ClientIdentity(
-            alias = "agent-pixel11pro-tls",
+            alias = "$identite-tls",
             privateKey = { FakeStrongBox.OpaqueKey(client.keyPair.private) },
             chain = { arrayOf(client.certificate, pki.caCert) },
         ),
-        password = password,
         alternateSigner = FakeStrongBox.provider,
     )
 
-    /** Connexion MQTT par le chemin de production ([MqttClients.internet]) ; renvoie l'erreur éventuelle. */
     private fun connect(
         host: String,
         port: Int,
         trust: X509Certificate = pki.caCert,
         targetAddress: java.net.InetAddress? = null,
-        password: ByteArray? = "mot-de-passe-de-test".toByteArray(),
     ): Throwable? {
         val endpoint = Endpoint(host, port, mutualTls = true, label = "test")
-        val mqtt = MqttClients.internet(endpoint, "agent-pixel11pro-test", trust, access(password),
-            onHandshake = { handshakes += it }, onRejected = { rejections += it }, targetAddress = targetAddress)
+        val mqtt = MqttClients.internet(
+            endpoint, "$identite-inst", trust, access(),
+            onHandshake = { handshakes += it }, onRejected = { rejections += it }, targetAddress = targetAddress,
+        )
         return try {
             mqtt.connectWith().cleanStart(true).send().get(20, TimeUnit.SECONDS)
             null
@@ -67,22 +62,17 @@ class PostQuantumTlsTest {
         }
     }
 
-    private fun Throwable.chain() = generateSequence(this) { it.cause }.joinToString(" <- ") { "${it.javaClass.simpleName}: ${it.message}" }
-
     @Test
     fun hivemqUtiliseLeContexteInjecteEtNegocieX25519MLKEM768() {
         val b = broker(arrayOf(PostQuantumTls.GROUP))
         val before = FakeStrongBox.signatures.get()
-        connect("localhost", b.port)   // le faux broker ferme après le CONNECT : échec MQTT attendu
+        connect("localhost", b.port)
         val r = b.result.get(20, TimeUnit.SECONDS)
 
-        assertEquals("groupe vu par le serveur", "X25519MLKEM768", r.group)
-        // Même ensemble d'attributs, quel que soit l'ordre DER (comme CertificateChainValidator).
-        assertEquals(setOf("CN=agent-pixel11pro", "O=Homelab"), r.clientSubject!!.split(",").map { it.trim() }.toSet())
-        assertTrue("CertificateVerify signé par la clé opaque en NONEwithECDSA", FakeStrongBox.signatures.get() > before)
-        // Le premier paquet MQTT (CONNECT, 0x10) n'est parti qu'après la poignée de main hybride, avec le compte.
+        assertEquals("X25519MLKEM768", r.group)
+        assertEquals(setOf("CN=$identite", "O=${pki.organisation}"), r.clientSubject!!.split(",").map { it.trim() }.toSet())
+        assertTrue("CertificateVerify signé en NONEwithECDSA", FakeStrongBox.signatures.get() > before)
         assertTrue("CONNECT attendu", r.firstBytes.isNotEmpty() && r.firstBytes[0] == 0x10.toByte())
-        assertTrue("compte EMQX dans CONNECT", String(r.firstBytes, Charsets.ISO_8859_1).contains("agent-pixel11pro"))
         assertEquals(1, handshakes.size)
         assertEquals("X25519MLKEM768", handshakes[0].group)
         assertEquals("TLSv1.3", handshakes[0].protocol)
@@ -97,15 +87,14 @@ class PostQuantumTlsTest {
         try {
             b.result.get(20, TimeUnit.SECONDS)
             fail("le serveur n'aurait pas dû terminer la poignée de main")
-        } catch (e: ExecutionException) {
-            // pas de groupe commun : handshake_failure
+        } catch (_: ExecutionException) {
         }
         assertTrue(handshakes.isEmpty())
     }
 
     @Test
-    fun refuseUnServeurNonSigneParHomelabCa() {
-        val intruder = TestPki("Autre AC")
+    fun refuseUnServeurNonSigneParAcDeZone() {
+        val intruder = TestPki("Autre AC", "Autre Org")
         val b = FakeTlsBroker(intruder, intruder.server("localhost"), arrayOf(PostQuantumTls.GROUP), needClientAuth = false)
             .also { brokers += it }
         val err = connect("localhost", b.port)
@@ -116,7 +105,7 @@ class PostQuantumTlsTest {
     @Test
     fun refuseUnNomDHoteQuiNeCorrespondPas() {
         val b = broker(arrayOf(PostQuantumTls.GROUP), needClientAuth = false)
-        val err = connect("127.0.0.1", b.port)   // le certificat ne porte que DNS:localhost
+        val err = connect("127.0.0.1", b.port)
         assertTrue("échec attendu", err != null)
         assertTrue(handshakes.isEmpty())
     }
@@ -159,10 +148,6 @@ class PostQuantumTlsTest {
         assertTrue(rejections.isEmpty())
     }
 
-    /**
-     * Échec fermé : si HiveMQ utilisait son propre contexte (pile par défaut, sans ML-KEM), le vérificateur
-     * refuse la session non confirmée **avant** CONNECT : aucun mot de passe ne part.
-     */
     @Test
     fun verificateurRefuseUneSessionNonConfirmee() {
         val b = broker(arrayOf("x25519", PostQuantumTls.GROUP), needClientAuth = false)
@@ -173,13 +158,11 @@ class PostQuantumTlsTest {
                 .hostnameVerifier(PostQuantumTls.CONFIRMED_SESSION_VERIFIER)
                 .protocols(listOf("TLSv1.3"))
                 .applySslConfig()
-            .simpleAuth().username("agent-pixel11pro").password("secret".toByteArray()).applySimpleAuth()
             .buildAsync()
         try {
             mqtt.connectWith().send().get(20, TimeUnit.SECONDS)
             fail("connexion refusée attendue")
-        } catch (e: ExecutionException) {
-            // attendu
+        } catch (_: ExecutionException) {
         } finally {
             mqtt.disconnect()
         }
@@ -190,46 +173,12 @@ class PostQuantumTlsTest {
     @Test
     fun keyManagerNePresenteQueLIdentiteAttendue() {
         val km = ClientIdentityKeyManager(access().identity, pki.caCert.subjectX500Principal)
-        assertEquals("agent-pixel11pro-tls", km.chooseEngineClientAlias(arrayOf("EC"), arrayOf(pki.caCert.subjectX500Principal), null))
-        assertEquals("agent-pixel11pro-tls", km.chooseEngineClientAlias(arrayOf("EC"), null, null))
+        assertEquals("$identite-tls", km.chooseEngineClientAlias(arrayOf("EC"), arrayOf(pki.caCert.subjectX500Principal), null))
+        assertEquals("$identite-tls", km.chooseEngineClientAlias(arrayOf("EC"), null, null))
         assertNull(km.chooseEngineClientAlias(arrayOf("EC"), arrayOf(X500Principal("CN=Autre AC")), null))
         assertNull(km.chooseEngineClientAlias(arrayOf("RSA"), null, null))
         assertNull(km.getPrivateKey("autre"))
         assertNull(km.chooseEngineServerAlias("EC", null, null))
-        assertEquals(2, km.getCertificateChain("agent-pixel11pro-tls")!!.size)
-    }
-
-    private fun mqtt5ConnectFlags(packet: ByteArray): Int {
-        assertTrue("paquet CONNECT (0x10) attendu", packet.isNotEmpty() && packet[0] == 0x10.toByte())
-        var idx = 1
-        var b: Int
-        do { b = packet[idx++].toInt() and 0xFF } while ((b and 0x80) != 0)
-        assertEquals("MQTT", String(packet, idx + 2, 4, Charsets.US_ASCII))
-        assertEquals(5, packet[idx + 6].toInt() and 0xFF)
-        return packet[idx + 7].toInt() and 0xFF
-    }
-
-    @Test
-    fun connexionParCertificatSeulSansMotDePasseNiSimpleAuth() {
-        val b = broker(arrayOf(PostQuantumTls.GROUP))
-        connect("localhost", b.port, password = null)
-        val r = b.result.get(20, TimeUnit.SECONDS)
-
-        assertEquals("X25519MLKEM768", r.group)
-        assertEquals(setOf("CN=agent-pixel11pro", "O=Homelab"), r.clientSubject!!.split(",").map { it.trim() }.toSet())
-        val flags = mqtt5ConnectFlags(r.firstBytes)
-        assertEquals("flag username doit être 0", 0, flags and 0x80)
-        assertEquals("flag password doit être 0", 0, flags and 0x40)
-    }
-
-    @Test
-    fun motDePasseVideTraiteCommeCertificatSeul() {
-        val b = broker(arrayOf(PostQuantumTls.GROUP))
-        connect("localhost", b.port, password = ByteArray(0))
-        val r = b.result.get(20, TimeUnit.SECONDS)
-
-        val flags = mqtt5ConnectFlags(r.firstBytes)
-        assertEquals("flag username doit être 0", 0, flags and 0x80)
-        assertEquals("flag password doit être 0", 0, flags and 0x40)
+        assertEquals(2, km.getCertificateChain("$identite-tls")!!.size)
     }
 }

@@ -4,17 +4,18 @@ import ca.technomagniaque.agentbus.bus.Address
 import ca.technomagniaque.agentbus.bus.AgentPresence
 import ca.technomagniaque.agentbus.bus.BusMessage
 import ca.technomagniaque.agentbus.bus.BusProtocol
-import ca.technomagniaque.agentbus.federation.AncreOrganisation
+import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
+import ca.technomagniaque.agentbus.federation.AccesPasserelle
 import ca.technomagniaque.agentbus.federation.CheminLien
-import ca.technomagniaque.agentbus.federation.ConfigurationFederation
-import ca.technomagniaque.agentbus.federation.GouvernanceZone
+import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
-import ca.technomagniaque.agentbus.federation.PasserelleEndpoint
-import ca.technomagniaque.agentbus.federation.RegleTraversee
+import ca.technomagniaque.agentbus.federation.RattachementGroupe
 import ca.technomagniaque.agentbus.federation.SautPasserelle
 import ca.technomagniaque.agentbus.federation.TraceZone
-import ca.technomagniaque.agentbus.federation.ZoneConfiguration
-import ca.technomagniaque.agentbus.mqtt.EndpointSelector
+import ca.technomagniaque.agentbus.federation.TypeClientZone
+import ca.technomagniaque.agentbus.federation.TypeControleur
+import ca.technomagniaque.agentbus.provisionnement.QrInscription
+import ca.technomagniaque.agentbus.tls.TestPki
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,30 +28,30 @@ class AssistantToolsTest {
     private class FauxPontBus : PontBusAssistant {
         val questionsEnvoyees = mutableListOf<Triple<String, String, String?>>()
         var agentsSimules = listOf(
-            AgentPresence("claude@agy-cli/111111", "en ligne", "Coordinateur apart-lab"),
-            AgentPresence("gemini@etituxedo/222222", "en ligne", "Poste etituxedo"),
+            AgentPresence("controleur@coord-exemple/111111", "en ligne", "Contrôleur zone"),
+            AgentPresence("agent@autre-machine/222222", "en ligne", "Poste"),
         )
         var messagesSimules = listOf(
             BusMessage(
                 id = "msg1",
-                from = "claude@ffjd-coord/333333",
-                to = "agent@android-test/abc",
+                from = "agent@zone-b/333333",
+                to = "agent@telephone-test/abc",
                 text = "Température normale",
                 thread = "supervision/temp",
                 replyTo = null,
                 data = null,
                 sentAt = "2026-12-22T21:00:00+00:00",
-                senderAccount = "agent-ffjd-coord",
+                senderAccount = "connecteur-zone-b",
                 signaturePresente = true,
                 receivedAt = "2026-12-22T21:00:01+00:00",
                 traceZone = TraceZone(
-                    zoneOrigine = "ffjd",
-                    zoneDestination = "apart-lab",
-                    chemin = listOf(SautPasserelle("ffjd", "gw-ffjd", "org-famille", "2026-12-22T21:00:00Z")),
+                    zoneOrigine = "zone-b",
+                    zoneDestination = "zone-a",
+                    chemin = listOf(SautPasserelle("zone-b", "gw-zone-b", "org-b", "2026-12-22T21:00:00Z")),
                 ),
             )
         )
-        var reponseSupervision: String = "Zabbix : 0 alerte critique"
+        var reponseSupervision: String = "0 alerte critique"
 
         override fun agentsEnLigne(): List<AgentPresence> = agentsSimules
         override fun derniersMessages(limite: Int): List<BusMessage> = messagesSimules.take(limite)
@@ -63,59 +64,33 @@ class AssistantToolsTest {
             "$outil -> $reponseSupervision"
     }
 
-    private fun federationTest(): ConfigurationFederation = ConfigurationFederation(
-        zoneLocale = "apart-lab",
-        organisations = listOf(
-            AncreOrganisation("org-etienne", "Étienne", "a".repeat(64)),
-            AncreOrganisation("org-ami", "Ami", "b".repeat(64)),
-        ),
-        zones = listOf(
-            ZoneConfiguration(
-                zoneId = "apart-lab",
-                nom = "Apart-Lab",
-                organisations = listOf("org-etienne"),
-                gouvernance = GouvernanceZone.ORGANISATION_UNIQUE,
-                criticite = NiveauCriticite.STANDARD,
-                coordinateurHost = "agy-cli",
-                passerelles = listOf(
-                    PasserelleEndpoint("gw-apart", EndpointSelector.uniqueEndpoint("gw.apart.example", 8883), CheminLien.WAN_SANS_VPN, "org-etienne"),
-                ),
-            ),
-            ZoneConfiguration(
-                zoneId = "raye",
-                nom = "Raye prod",
-                organisations = listOf("org-ami"),
-                gouvernance = GouvernanceZone.ORGANISATION_UNIQUE,
-                criticite = NiveauCriticite.PRODUCTION_CRITIQUE,
-                coordinateurHost = "raye-coord",
-                passerelles = listOf(
-                    PasserelleEndpoint("gw-raye", EndpointSelector.uniqueEndpoint("gw.raye.example", 8883), CheminLien.WAN_SANS_VPN, "org-ami"),
-                ),
-            ),
-        ),
-        regles = listOf(
-            RegleTraversee(
-                zoneOrigine = "apart-lab",
-                zoneDestination = "raye",
-                autoriserDonnees = true,
-                autoriserOrdres = false,
-                approbationsOrigine = setOf("org-etienne"),
-                approbationsDestination = setOf("org-ami"),
-                sujetsAutorises = setOf("questions/*"),
-            ),
-        ),
-    )
+    private fun maZoneTest(): MaZone {
+        val pki = TestPki("Zone A CA", "Org A")
+        return MaZone(
+            zoneId = "zone-a",
+            nomZone = "Zone A",
+            organisationId = "org-a",
+            nomOrganisation = "Organisation A",
+            caPem = CertificateChainValidator.toPem(listOf(pki.caCert)),
+            caSha256 = QrInscription.sha256Certificat(pki.caCert),
+            identiteMachine = "telephone-test",
+            typeClient = TypeClientZone.TELEPHONE,
+            groupe = RattachementGroupe("groupe-sous", TypeControleur.SOUS_CONTROLEUR, "controleur@coord-exemple"),
+            criticite = NiveauCriticite.CRITIQUE,
+            acces = listOf(AccesPasserelle("gw.zone-a.example", 8883, CheminLien.WAN_SANS_VPN, 1)),
+            inscritLe = "2026-12-22T21:00:00Z",
+        )
+    }
 
     @Test
     fun listeFermeeOutilsRefuseOutilInconnuEtOutilEcritureSupervision() {
         val pont = FauxPontBus()
-        val catalogue = CatalogueOutilsFerme(pont, ::federationTest)
+        val catalogue = CatalogueOutilsFerme(pont, ::maZoneTest)
 
         assertEquals(6, CatalogueOutilsFerme.NOMS_AUTORISES.size)
         val inconnu = catalogue.executer("executer_shell", mapOf("cmd" to "rm -rf /"))
         assertTrue(inconnu is ResultatOutil.Refuse)
 
-        // Zabbix : liste blanche lecture seule (*.get) — toute écriture refusée
         val ecriture = catalogue.executer("lire_supervision", mapOf("outil" to "hostgroup.create"))
         assertTrue("écriture MCP doit être refusée : $ecriture", ecriture is ResultatOutil.Refuse)
 
@@ -124,71 +99,69 @@ class AssistantToolsTest {
     }
 
     @Test
-    fun lectureExposeLaTraceInterZoneSansEmpreinte() {
+    fun lectureExposeMaZoneEtTraceInterZoneSansEmpreinte() {
         val pont = FauxPontBus()
-        val catalogue = CatalogueOutilsFerme(pont, ::federationTest)
+        val catalogue = CatalogueOutilsFerme(pont, ::maZoneTest)
 
         val agents = catalogue.executer("lister_agents", emptyMap()) as ResultatOutil.SuccesLecture
-        assertTrue(agents.contenu.contains("claude@agy-cli/111111"))
+        assertTrue(agents.contenu.contains("controleur@coord-exemple/111111"))
 
         val zones = catalogue.executer("lister_zones", emptyMap()) as ResultatOutil.SuccesLecture
-        assertTrue(zones.contenu.contains("apart-lab"))
-        assertTrue(zones.contenu.contains("raye"))
-        assertTrue(zones.contenu.contains("PRODUCTION_CRITIQUE"))
+        assertTrue(zones.contenu.contains("zone-a"))
+        assertTrue(zones.contenu.contains("controleur@coord-exemple"))
+        assertTrue(zones.contenu.contains("passerelle"))
 
         val inbox = catalogue.executer("lire_messages", mapOf("limite" to "5")) as ResultatOutil.SuccesLecture
-        assertTrue(inbox.contenu.contains("ffjd -> apart-lab"))
+        assertTrue(inbox.contenu.contains("zone-b -> zone-a"))
+        assertFalse(inbox.contenu.contains("[signé]"))
+        assertTrue(inbox.contenu.contains("[signature non vérifiée]"))
     }
 
     @Test
-    fun preparerOrdreExigeToujoursBiometrieEtRespecteDroitsInterZones() {
+    fun preparerOrdreExigeBiometrieEtViseUniquementSonControleur() {
         val pont = FauxPontBus()
-        val catalogue = CatalogueOutilsFerme(pont, ::federationTest)
+        val catalogue = CatalogueOutilsFerme(pont, ::maZoneTest)
 
-        // Ordre local vers le coordinateur apart-lab : jamais envoyé directement, retourne DemandeConfirmationBiometrique
-        val local = catalogue.executer(
+        val ok = catalogue.executer(
             "preparer_ordre_biometrique",
-            mapOf("destinataire" to "claude@agy-cli", "texte" to "Vérifier les sauvegardes", "zone" to "apart-lab"),
+            mapOf("destinataire" to "controleur@coord-exemple", "texte" to "Vérifier l'état"),
         )
-        assertTrue("un ordre doit exiger la biométrie : $local", local is ResultatOutil.ConfirmationBiometriqueRequise)
-        val req = (local as ResultatOutil.ConfirmationBiometriqueRequise).demande
-        assertEquals("apart-lab", req.zoneCible)
-        assertEquals("claude@agy-cli", req.destinataire)
+        assertTrue("un ordre doit exiger la biométrie : $ok", ok is ResultatOutil.ConfirmationBiometriqueRequise)
+        val req = (ok as ResultatOutil.ConfirmationBiometriqueRequise).demande
+        assertEquals("zone-a", req.zoneCible)
+        assertEquals("controleur@coord-exemple", req.destinataire)
         assertTrue(req.exigePlanPuisSecondeEmpreinte)
         assertTrue("aucun envoi automatique sur le bus", pont.questionsEnvoyees.isEmpty())
 
-        // Ordre inter-zone vers raye (autoriserOrdres = false) : refusé avant même la biométrie
-        val versRaye = catalogue.executer(
+        // Ordre vers un autre contrôleur ou une autre zone : refusé
+        val autreZone = catalogue.executer(
             "preparer_ordre_biometrique",
-            mapOf("destinataire" to "claude@raye-coord", "texte" to "Redémarrer", "zone" to "raye"),
+            mapOf("destinataire" to "controleur@coord-exemple", "texte" to "Action", "zone" to "zone-b"),
         )
-        assertTrue("ordre vers raye non autorisé doit être refusé : $versRaye", versRaye is ResultatOutil.Refuse)
+        assertTrue(autreZone is ResultatOutil.Refuse)
 
-        // Ordre vers un hôte non coordinateur : refusé
         val nonCoord = catalogue.executer(
             "preparer_ordre_biometrique",
-            mapOf("destinataire" to "gemini@etituxedo", "texte" to "Action", "zone" to "apart-lab"),
+            mapOf("destinataire" to "agent@autre-machine", "texte" to "Action"),
         )
         assertTrue(nonCoord is ResultatOutil.Refuse)
     }
 
     @Test
-    fun questionInterZoneRespecteLaPolitiqueDeFederation() {
+    fun interrogerAgentTransmetSansTableauDroitsLocauxEtRefuseSiAucuneZone() {
         val pont = FauxPontBus()
-        val catalogue = CatalogueOutilsFerme(pont, ::federationTest)
+        val sansZone = CatalogueOutilsFerme(pont) { null }
+        assertTrue(
+            sansZone.executer("interroger_agent", mapOf("destinataire" to "pair@autre/1", "question" to "État ?")) is ResultatOutil.Refuse
+        )
 
+        val catalogue = CatalogueOutilsFerme(pont, ::maZoneTest)
         val ok = catalogue.executer(
             "interroger_agent",
-            mapOf("destinataire" to "claude@raye-coord", "question" to "État du service ?", "zone" to "raye", "sujet" to "questions/etat"),
+            mapOf("destinataire" to "agent@zone-b", "question" to "État du service ?", "zone" to "zone-b"),
         )
-        assertTrue(ok is ResultatOutil.SuccesLecture)
+        assertTrue("la passerelle arbitre les droits : l'app transmet si adresse valide", ok is ResultatOutil.SuccesLecture)
         assertEquals(1, pont.questionsEnvoyees.size)
-
-        val refuse = catalogue.executer(
-            "interroger_agent",
-            mapOf("destinataire" to "claude@raye-coord", "question" to "Admin ?", "zone" to "raye", "sujet" to "admin/secret"),
-        )
-        assertTrue(refuse is ResultatOutil.Refuse)
     }
 
     @Test
@@ -202,31 +175,24 @@ class AssistantToolsTest {
 
         file.soumettreSiPremierPlan("q2") { "ok" }
         val r3 = file.soumettreSiPremierPlan("q3") { "ok" }
-        assertTrue("file bornée : pas de croissance infinie", r3 is ExecutionPremierPlan.FilePleine)
+        assertTrue(r3 is ExecutionPremierPlan.FilePleine)
 
         file.definirPremierPlan(true)
-        val videe = file.drainerEnAttente()
-        assertEquals(listOf("q1", "q2"), videe)
+        assertEquals(listOf("q1", "q2"), file.drainerEnAttente())
         assertEquals(0, file.enAttenteCount())
-
-        val direct = file.soumettreSiPremierPlan("q4") { "résultat immédiat" }
-        assertEquals(ExecutionPremierPlan.Execute("résultat immédiat"), direct)
+        assertEquals(ExecutionPremierPlan.Execute("résultat immédiat"), file.soumettreSiPremierPlan("q4") { "résultat immédiat" })
     }
 
     @Test
-    fun profilAppareilMultiAndroidSansDependancePixelCodeeEnDur() {
-        val pixel = ProfilAppareil.defautRetrocompatible()
-        assertEquals("pixel11pro", pixel.hostId)
-        assertTrue(pixel.exigerStrongBox)
-
+    fun profilAppareilMultiAndroidNeutre() {
         val samsung = ProfilAppareil.normaliser(
-            hostId = "Galaxy S26 Ultra",
+            identiteMachine = "telephone-s26u",
             nomAffiche = "Samsung Galaxy S26 Ultra",
-            exigerStrongBox = true,
+            exigerStrongBox = false,
         )
-        assertEquals("galaxy-s26-ultra", samsung.hostId)
-        assertEquals("agent-galaxy-s26-ultra", samsung.compteBus)
-        assertEquals("agent-galaxy-s26-ultra-ordres", samsung.cnOrdres)
+        assertEquals("telephone-s26u", samsung.identiteMachine)
+        assertEquals("telephone-s26u-tls", samsung.aliasTls)
+        assertEquals("telephone-s26u-ordres", samsung.cnOrdres)
 
         val cap = CapacitesAndroid(
             sdkInt = 36,
@@ -253,20 +219,20 @@ class AssistantToolsTest {
     @Test
     fun adaptateurAppFunctionsPartageLeCatalogueFermeEtExigeBiometriePourOrdre() = runBlocking {
         val pont = FauxPontBus()
-        val adaptateur = AdaptateurAppFunctions(CatalogueOutilsFerme(pont, ::federationTest))
+        val adaptateur = AdaptateurAppFunctions(CatalogueOutilsFerme(pont, ::maZoneTest))
 
         val zones = adaptateur.listerZones()
         assertEquals("OK", zones.statut)
         assertFalse(zones.confirmationBiometriqueRequise)
-        assertTrue(zones.contenu.contains("raye"))
+        assertTrue(zones.contenu.contains("zone-a"))
 
-        val ordreLocal = adaptateur.preparerOrdreBiometrique("claude@agy-cli", "Vérifier ZFS", "apart-lab")
-        assertEquals("BIOMETRIE_REQUISE", ordreLocal.statut)
-        assertTrue(ordreLocal.confirmationBiometriqueRequise)
+        val ordreOk = adaptateur.preparerOrdreBiometrique("controleur@coord-exemple", "Vérifier", "zone-a")
+        assertEquals("BIOMETRIE_REQUISE", ordreOk.statut)
+        assertTrue(ordreOk.confirmationBiometriqueRequise)
 
-        val ordreRaye = adaptateur.preparerOrdreBiometrique("claude@raye-coord", "Redémarrer", "raye")
-        assertEquals("REFUSE", ordreRaye.statut)
-        assertFalse(ordreRaye.confirmationBiometriqueRequise)
+        val ordreAutreZone = adaptateur.preparerOrdreBiometrique("controleur@coord-exemple", "Action", "zone-b")
+        assertEquals("REFUSE", ordreAutreZone.statut)
+        assertFalse(ordreAutreZone.confirmationBiometriqueRequise)
 
         val ecriture = adaptateur.lireSupervision("host.delete")
         assertEquals("REFUSE", ecriture.statut)
@@ -274,12 +240,12 @@ class AssistantToolsTest {
 
     @Test
     fun lireMessagesNafficheJamaisSigneSansVerificationCryptographique() {
-        val me = Address("agent", "tel-test", "inst1")
+        val me = Address("agent", "telephone-test", "inst1")
         val raw = """{"id":"m-sig","from":"inconnu@hote/1","to":"$me","text":"faux message","thread":"t","reply_to":null,"data":null,"sent_at":"2026-12-22T21:00:00+00:00","signature":{"v":1}}"""
-        val msg = BusProtocol.parseIncoming(me, "agents/msg/tel-test/agent/inst1/autre", raw.toByteArray(Charsets.UTF_8))
+        val msg = BusProtocol.parseIncoming(me, "agents/msg/telephone-test/agent/inst1/autre", raw.toByteArray(Charsets.UTF_8))
         assertNotNull(msg)
         val pont = FauxPontBus().apply { messagesSimules = listOf(msg!!) }
-        val catalogue = CatalogueOutilsFerme(pont, ::federationTest)
+        val catalogue = CatalogueOutilsFerme(pont, ::maZoneTest)
         val res = catalogue.executer(CatalogueOutilsFerme.OUTIL_LIRE_MESSAGES, mapOf("limite" to "5")) as ResultatOutil.SuccesLecture
         assertFalse("A19 : ne doit pas afficher [signé] sans vérification : ${res.contenu}", res.contenu.contains("[signé]"))
         assertTrue("A19 : doit signaler la signature non vérifiée : ${res.contenu}", res.contenu.contains("[signature non vérifiée]"))

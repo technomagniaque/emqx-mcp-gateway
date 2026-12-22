@@ -12,11 +12,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Chiffrement AES-256-GCM d'un petit secret (mot de passe EMQX). Logique pure : la clé est fournie
- * par [keyProvider] (Keystore sur le téléphone, clé logicielle dans les tests JVM).
+ * Chiffrement AES-256-GCM d'un petit secret. Logique pure : la clé est fournie par [keyProvider]
+ * (Keystore sur le téléphone, clé logicielle dans les tests JVM).
  *
  * Format : `v1:<IV base64>:<chiffré+étiquette base64>` ; les données associées lient le chiffré
- * à son nom (un chiffré ne peut pas être déplacé vers un autre nom).
+ * à son nom.
  */
 class SecretCipher(private val keyProvider: () -> SecretKey, private val b64: Base64Codec = Base64Codec.Jvm) {
 
@@ -38,7 +38,7 @@ class SecretCipher(private val keyProvider: () -> SecretKey, private val b64: Ba
 
     fun encrypt(name: String, secret: CharArray): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider())   // IV aléatoire tiré par le fournisseur
+        cipher.init(Cipher.ENCRYPT_MODE, keyProvider())
         cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
         val plain = String(secret).toByteArray(Charsets.UTF_8)
         try {
@@ -64,16 +64,11 @@ class SecretCipher(private val keyProvider: () -> SecretKey, private val b64: Ba
     }
 }
 
-/**
- * Mot de passe du compte EMQX `agent-pixel11pro`, saisi par Étienne dans l'application, stocké
- * **chiffré** dans les préférences privées par la clé AES `agentbus-secrets` du Keystore
- * (StrongBox si disponible, non exportable). Jamais en clair sur le disque ni dans Git.
- */
+/** Stockage chiffré local adossé à l'Android Keystore (effacé lors de « Quitter cette zone »). */
 class SecretStore(context: Context) {
 
     companion object {
         const val KEY_ALIAS = "agentbus-secrets"
-        const val EMQX_PASSWORD = "emqx-password"
         private const val PREFS = "agentbus-secrets"
     }
 
@@ -83,17 +78,9 @@ class SecretStore(context: Context) {
         override fun decode(s: String): ByteArray = Base64.decode(s, Base64.NO_WRAP)
     })
 
-    fun hasEmqxPassword(): Boolean = prefs.contains(EMQX_PASSWORD)
-
-    fun saveEmqxPassword(password: CharArray) {
-        // commit() (synchrone) : l'enrôlement par adb tourne dans une instrumentation dont le processus
-        // est arrêté juste après ; apply() pourrait perdre l'écriture.
-        check(prefs.edit().putString(EMQX_PASSWORD, cipher.encrypt(EMQX_PASSWORD, password)).commit()) {
-            "écriture du mot de passe chiffré impossible"
-        }
+    fun clearAll() {
+        prefs.edit().clear().commit()
     }
-
-    fun emqxPassword(): CharArray? = prefs.getString(EMQX_PASSWORD, null)?.let { cipher.decrypt(EMQX_PASSWORD, it) }
 
     private fun secretKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -109,8 +96,7 @@ class SecretStore(context: Context) {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         return try {
             gen.init(spec(true)); gen.generateKey()
-        } catch (e: StrongBoxUnavailableException) {
-            // AES-256 hors StrongBox reste dans le TEE (matériel) ; le mot de passe n'est pas une clé d'identité.
+        } catch (_: StrongBoxUnavailableException) {
             gen.init(spec(false)); gen.generateKey()
         }
     }

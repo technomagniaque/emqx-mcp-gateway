@@ -50,7 +50,7 @@ object OrderSignature {
     /**
      * Construit le bloc `signature` d'un message. [signature] doit être initialisée pour signer
      * (`SHA256withECDSA`) : une clé logicielle dans les tests, une clé de l'Android Keystore sur le
-     * Pixel (après authentification biométrique pour la clé des ordres).
+     * téléphone (après authentification biométrique pour la clé des ordres).
      */
     fun signer(
         payload: Map<String, Any?>,

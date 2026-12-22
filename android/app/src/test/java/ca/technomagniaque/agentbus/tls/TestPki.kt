@@ -21,21 +21,23 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Date
 
-/** Petite AC de test ECDSA P-256 (aucun RSA), à l'image de `homelab-ca`. */
-class TestPki(name: String = "Homelab Test CA") {
+/** Petite AC de test ECDSA P-256 neutre (aucun RSA). */
+class TestPki(
+    name: String = "Zone Test CA",
+    val organisation: String = "Zone Test",
+) {
 
     class Issued(val keyPair: KeyPair, val certificate: X509Certificate)
 
     val caKeys: KeyPair = ecKeyPair()
-    val caCert: X509Certificate = build(X500Name("CN=$name, O=Homelab"), caKeys, X500Name("CN=$name, O=Homelab"), caKeys.private) {
+    val caCert: X509Certificate = build(X500Name("CN=$name, O=$organisation"), caKeys, X500Name("CN=$name, O=$organisation"), caKeys.private) {
         addExtension(Extension.basicConstraints, true, BasicConstraints(true))
         addExtension(Extension.keyUsage, true, KeyUsage(KeyUsage.keyCertSign or KeyUsage.cRLSign))
     }
 
-    /** Certificat serveur (SAN DNS) comme celui d'EMQX. */
     fun server(dns: String): Issued {
         val kp = ecKeyPair()
-        val cert = build(X500Name("CN=$dns, O=Homelab"), kp, X500Name.getInstance(caCert.subjectX500Principal.encoded), caKeys.private) {
+        val cert = build(X500Name("CN=$dns, O=$organisation"), kp, X500Name.getInstance(caCert.subjectX500Principal.encoded), caKeys.private) {
             addExtension(Extension.basicConstraints, true, BasicConstraints(false))
             addExtension(Extension.extendedKeyUsage, false, ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth))
             addExtension(Extension.subjectAlternativeName, false, GeneralNames(GeneralName(GeneralName.dNSName, dns)))
@@ -43,17 +45,15 @@ class TestPki(name: String = "Homelab Test CA") {
         return Issued(kp, cert)
     }
 
-    /** Certificat client comme ceux de `homelab-ca sign-csr --usage client`. */
     fun client(cn: String): Issued {
         val kp = ecKeyPair()
-        val cert = build(X500Name("CN=$cn, O=Homelab"), kp, X500Name.getInstance(caCert.subjectX500Principal.encoded), caKeys.private) {
+        val cert = build(X500Name("CN=$cn, O=$organisation"), kp, X500Name.getInstance(caCert.subjectX500Principal.encoded), caKeys.private) {
             addExtension(Extension.basicConstraints, true, BasicConstraints(false))
             addExtension(Extension.extendedKeyUsage, false, ExtendedKeyUsage(KeyPurposeId.id_kp_clientAuth))
         }
         return Issued(kp, cert)
     }
 
-    /** Magasin PKCS#12 en mémoire (serveur de test). */
     fun keyStore(issued: Issued, password: CharArray): KeyStore = KeyStore.getInstance("PKCS12").apply {
         load(null, null)
         setKeyEntry("server", issued.keyPair.private, password, arrayOf(issued.certificate, caCert))

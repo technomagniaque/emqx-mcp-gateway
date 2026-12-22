@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -96,6 +98,75 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+val motsInterditsProduitNeutre = listOf(
+    "hfd092be1bq",
+    "mynetname.net",
+    "192.168.0.20",
+    "homelab_ca",
+    "homelab",
+    "pixel11pro",
+    "pixel 11 pro",
+    "agy-cli",
+    "apart-lab",
+    "etienne",
+    "étienne",
+    "ordres-etienne",
+    "ordre_etienne",
+)
+
+fun verifierArchiveProduitNeutre(archive: File, label: String) {
+    if (!archive.isFile) {
+        throw GradleException("A17 : archive $label introuvable pour vérification : ${archive.absolutePath}")
+    }
+    val trouves = linkedMapOf<String, MutableSet<String>>()
+    ZipFile(archive).use { zip ->
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            val name = entry.name
+            if (entry.isDirectory || name.startsWith("META-INF/") || name.startsWith("BUNDLE-METADATA/")) continue
+            val bytes = zip.getInputStream(entry).use { it.readBytes() }
+            val u8 = String(bytes, Charsets.ISO_8859_1).lowercase()
+            val u16 = String(bytes, Charsets.UTF_16LE).lowercase()
+            for (token in motsInterditsProduitNeutre) {
+                if (token in u8 || token in u16 || token in name.lowercase()) {
+                    trouves.getOrPut(name) { linkedSetOf() }.add(token)
+                }
+            }
+        }
+    }
+    if (trouves.isNotEmpty()) {
+        val detail = trouves.entries.joinToString("\n") { (f, toks) -> "  - $f : ${toks.joinToString(", ")}" }
+        throw GradleException("A17 : traces du homelab/Pixel interdites détectées dans $label :\n$detail")
+    }
+}
+
+val verifierProduitNeutreDebug by tasks.registering {
+    doLast {
+        verifierArchiveProduitNeutre(
+            layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile,
+            "APK debug",
+        )
+    }
+}
+
+val verifierProduitNeutreRelease by tasks.registering {
+    doLast {
+        verifierArchiveProduitNeutre(
+            layout.buildDirectory.file("outputs/bundle/release/app-release.aab").get().asFile,
+            "AAB release",
+        )
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    finalizedBy(verifierProduitNeutreDebug)
+}
+
+tasks.matching { it.name == "bundleRelease" }.configureEach {
+    finalizedBy(verifierProduitNeutreRelease)
 }
 
 dependencies {

@@ -15,18 +15,16 @@ import android.util.Log
 import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.bus.Address
 import ca.technomagniaque.agentbus.bus.BusProtocol
+import ca.technomagniaque.agentbus.federation.MaZoneStore
 import ca.technomagniaque.agentbus.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.SecureRandom
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
-import javax.net.ssl.HttpsURLConnection
 
 /**
- * Service de premier plan (`remoteMessaging`) qui garde la connexion MQTT ouverte, avec une
- * notification permanente « bus MQTT connecté ». L'interface lit [state] et envoie par [send].
+ * Service de premier plan (`remoteMessaging`) qui maintient la connexion MQTT de la zone inscrite.
+ * Ne démarre aucune connexion tant qu'aucune zone n'est jointe.
  */
 class BusService : Service() {
 
@@ -35,7 +33,6 @@ class BusService : Service() {
         private const val NOTIF_ID = 1
         private const val PREFS = "agentbus"
         private const val KEY_INSTANCE = "instance"
-        /** Journal logcat : choix du point d'accès, groupe TLS négocié, échecs. */
         const val LOG_TAG = "AgentBusTls"
 
         private val _state = MutableStateFlow(BusState())
@@ -51,29 +48,28 @@ class BusService : Service() {
             context.stopService(Intent(context, BusService::class.java))
         }
 
-        /** Envoi depuis l'interface ; faux si le service n'est pas démarré. */
         fun send(to: String, text: String): Boolean {
             val c = client ?: return false
             c.send(to, text)
             return true
         }
 
-        /** Adresse de l'instance connectée, ou `null` si le service n'est pas démarré. */
         fun address(): Address? = client?.address
 
-        /** Publie un ordre signé ; faux si le service n'est pas démarré. */
         fun sendSignedOrder(payload: Map<String, Any?>, onDone: (String?) -> Unit): Boolean {
             val c = client ?: return false
             c.sendSignedOrder(payload, onDone)
             return true
         }
 
-        /** Nouvelle sélection du point d'accès (après import d'un certificat ou d'un mot de passe). */
         fun reselect() {
             client?.onNetworkChanged()
         }
 
-        /** Instance stable (6 caractères hexadécimaux), tirée une fois puis gardée. */
+        fun effacerInstance(context: Context) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+
         fun instanceId(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             prefs.getString(KEY_INSTANCE, null)?.let { return it }
@@ -104,23 +100,28 @@ class BusService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIF_ID, notification(getString(R.string.notif_connecting)),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+        startForeground(
+            NOTIF_ID,
+            notification(getString(R.string.notif_connecting)),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+        )
+        val zone = runCatching { MaZoneStore(this).charger() }.getOrNull()
+        if (zone == null) {
+            _state.value = BusState(connection = "aucune zone configurée")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (client == null) {
             val endpoints = NetworkEndpoints(this)
-            val ca = resources.openRawResource(R.raw.homelab_ca).use {
-                CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
-            }
             val c = BusClient(
-                ca = ca,
+                ca = zone.caCertificate(),
+                identiteMachine = zone.identiteMachine,
                 instance = instanceId(this),
                 listener = { s -> onState(s) },
                 candidates = endpoints::candidates,
-                internet = endpoints::internet,
-                lanHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier(),
+                internet = { endpoints.internet(zone) },
                 log = { Log.i(LOG_TAG, it) },
                 resolver = endpoints.resolver(),
-                devLegacyLanEnabled = EndpointSelector.DEV_LEGACY_LAN_ENABLED,
             )
             client = c
             c.connect()

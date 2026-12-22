@@ -14,7 +14,7 @@ import java.time.Instant
  */
 class QrInscriptionTest {
 
-    private val pki = TestPki("Homelab QR Test CA")
+    private val pki = TestPki("Zone Test QR CA", "Zone Test")
     private val caHex = QrInscription.sha256Certificat(pki.caCert)
     private val sampleCode = "CODE-UNIQUE-TEST-9876543210"
     private val sampleExpire = Instant.parse("2026-12-20T01:00:00Z")

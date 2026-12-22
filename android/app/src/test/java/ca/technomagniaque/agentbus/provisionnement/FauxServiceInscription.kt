@@ -1,7 +1,6 @@
 package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
-import ca.technomagniaque.agentbus.crypto.EnrolementFormat
 import ca.technomagniaque.agentbus.tls.TestPki
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.style.BCStyle
@@ -34,7 +33,7 @@ import java.util.Date
  * présente, CSR PKCS#10 ECDSA signée et CN cohérent ; permet aussi l'injection de pannes hostiles.
  */
 class FauxServiceInscription(
-    val pki: TestPki = TestPki("Homelab Inscription Test CA"),
+    val pki: TestPki = TestPki("Inscription Test CA", "Zone Test"),
     private val clock: Clock = Clock.systemUTC(),
     private val validiteCertificat: Duration = Duration.ofDays(30),
     private val validiteDefi: Duration = Duration.ofMinutes(5),
@@ -203,7 +202,7 @@ class FauxServiceInscription(
             PanneHostile.AC_NON_CA -> pki.client("pas-une-ac").certificate
             else -> pki.caCert
         }
-        return EnrolementFormat.toPem(listOf(cert)).toByteArray(Charsets.US_ASCII)
+        return CertificateChainValidator.toPem(listOf(cert)).toByteArray(Charsets.US_ASCII)
     }
 
     private fun emettreFeuillePem(cn: String, pub: PublicKey): ByteArray {
@@ -221,14 +220,14 @@ class FauxServiceInscription(
             BigInteger(64, random),
             Date.from(notBefore),
             Date.from(notAfter),
-            X500Name("CN=$effectiveCn, O=Homelab"),
+            X500Name("CN=$effectiveCn, O=${issuerPki.organisation}"),
             effectivePub,
         )
             .addExtension(Extension.basicConstraints, true, BasicConstraints(false))
             .addExtension(Extension.extendedKeyUsage, false, ExtendedKeyUsage(KeyPurposeId.id_kp_clientAuth))
         val signer = JcaContentSignerBuilder("SHA256withECDSA").build(issuerPki.caKeys.private)
         val cert = JcaX509CertificateConverter().getCertificate(builder.build(signer))
-        return EnrolementFormat.toPem(listOf(cert)).toByteArray(Charsets.US_ASCII)
+        return CertificateChainValidator.toPem(listOf(cert)).toByteArray(Charsets.US_ASCII)
     }
 
     private fun sha256(text: String): String =

@@ -1,26 +1,23 @@
 package ca.technomagniaque.agentbus.crypto
 
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator.InvalidCertificateException
+import ca.technomagniaque.agentbus.tls.TestPki
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import java.io.File
+import java.io.ByteArrayInputStream
 import java.security.KeyPairGenerator
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
-import java.time.Instant
 import java.util.Date
 
-/** Certificats réellement signés par le CT 100 le 2026-12-09 pour les deux clés StrongBox du Pixel. */
 class CertificateChainValidatorTest {
-    private val ca = CertificateFactory.getInstance("X.509")
-        .generateCertificate(File("src/main/res/raw/homelab_ca.crt").inputStream()) as X509Certificate
-    private fun pem(name: String) = File("src/test/resources/certs/$name.crt").readBytes()
-    private val transport = CertificateChainValidator.parsePem(pem("agent-pixel11pro"))
-    private val ordres = CertificateChainValidator.parsePem(pem("agent-pixel11pro-ordres"))
-    private val now = Date.from(Instant.parse("2026-12-10T00:00:00Z"))
+    private val pki = TestPki("Zone Test CA", "Zone Test")
+    private val transport = pki.client("telephone-test")
+    private val ordres = pki.client("telephone-test-ordres")
+    private val now = Date()
 
     private fun expectInvalid(fragment: String, block: () -> Unit) {
         try { block(); fail("refus attendu : $fragment") } catch (e: InvalidCertificateException) {
@@ -29,42 +26,55 @@ class CertificateChainValidatorTest {
     }
 
     @Test
-    fun chaineValidePourLesDeuxCles() {
-        val chain = CertificateChainValidator.validate("agent-pixel11pro", transport, ca, transport.publicKey, now)
-        assertEquals(2, chain.size); assertSame(transport, chain[0]); assertSame(ca, chain[1])
-        CertificateChainValidator.validate("agent-pixel11pro-ordres", ordres, ca, ordres.publicKey, now)
+    fun chaineValideEtAllerRetourPem() {
+        val chain = CertificateChainValidator.validate(
+            "telephone-test-tls", transport.certificate, pki.caCert, transport.keyPair.public,
+            now, commonName = "telephone-test", organisationAttendue = "Zone Test",
+        )
+        assertEquals(2, chain.size); assertSame(transport.certificate, chain[0]); assertSame(pki.caCert, chain[1])
+        CertificateChainValidator.validate(
+            "telephone-test-ordres", ordres.certificate, pki.caCert, ordres.keyPair.public,
+            now, commonName = "telephone-test-ordres",
+        )
+
+        val pem = CertificateChainValidator.toPem(listOf(transport.certificate, pki.caCert))
+        val relue = CertificateFactory.getInstance("X.509")
+            .generateCertificates(ByteArrayInputStream(pem.toByteArray())).map { it as X509Certificate }
+        assertEquals(listOf(transport.certificate, pki.caCert), relue)
     }
 
     @Test
     fun refuseUneClePubliqueDifferente() = expectInvalid("ne correspond pas") {
-        CertificateChainValidator.validate("agent-pixel11pro", transport, ca, ordres.publicKey, now)
+        CertificateChainValidator.validate("telephone-test", transport.certificate, pki.caCert, ordres.keyPair.public, now)
     }
 
     @Test
-    fun refuseUnMauvaisAlias() = expectInvalid("sujet") {
-        CertificateChainValidator.validate("agent-pixel11pro", ordres, ca, ordres.publicKey, now)
+    fun refuseUnMauvaisCnOuOrganisation() = expectInvalid("sujet") {
+        CertificateChainValidator.validate("telephone-test", ordres.certificate, pki.caCert, ordres.keyPair.public, now)
     }
 
     @Test
     fun refuseHorsValidite() = expectInvalid("validité") {
-        CertificateChainValidator.validate("agent-pixel11pro", transport, ca, transport.publicKey,
-            Date.from(Instant.parse("2030-01-01T00:00:00Z")))
+        CertificateChainValidator.validate(
+            "telephone-test", transport.certificate, pki.caCert, transport.keyPair.public,
+            Date(System.currentTimeMillis() + 365L * 86_400_000),
+        )
     }
 
     @Test
     fun refuseUneAutreAc() = expectInvalid("non signé") {
-        // la feuille comme « AC » : signature invalide
-        CertificateChainValidator.validate("agent-pixel11pro", transport, ordres, transport.publicKey, now)
+        CertificateChainValidator.validate("telephone-test", transport.certificate, ordres.certificate, transport.keyPair.public, now)
     }
 
     @Test
     fun refusePlusieursCertificats() = expectInvalid("un seul") {
-        CertificateChainValidator.parsePem(pem("agent-pixel11pro") + pem("agent-pixel11pro-ordres"))
+        val pem = CertificateChainValidator.toPem(listOf(transport.certificate, ordres.certificate)).toByteArray(Charsets.US_ASCII)
+        CertificateChainValidator.parsePem(pem)
     }
 
     @Test
     fun clesP256() {
         val kpg = KeyPairGenerator.getInstance("EC").apply { initialize(256) }
-        assertEquals(kpg.generateKeyPair().public.algorithm, transport.publicKey.algorithm)
+        assertEquals(kpg.generateKeyPair().public.algorithm, transport.certificate.publicKey.algorithm)
     }
 }

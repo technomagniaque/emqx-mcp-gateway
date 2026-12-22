@@ -1,7 +1,6 @@
 package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
-import ca.technomagniaque.agentbus.crypto.EnrolementFormat
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import java.security.PublicKey
 import java.security.cert.X509Certificate
@@ -10,8 +9,9 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Date
 
-/** Accès abstrait aux clés StrongBox et au stockage des chaînes (testable JVM sans Android Keystore). */
+/** Accès abstrait aux clés matérielles et au stockage des chaînes (testable JVM sans Android Keystore). */
 interface FournisseurClesInscription {
+    val identiteMachine: String
     fun existe(alias: String): Boolean
     fun estInvalidee(alias: String): Boolean
     fun aliasOrdresCourant(): String
@@ -52,21 +52,18 @@ data class EtatCleProvisionnement(
 
 data class ProvisionnementState(
     val phase: PhaseProvisionnement = PhaseProvisionnement.NON_INSCRIT,
-    val message: String = "non inscrit (protocole d'inscription en attente de l'étape C)",
+    val message: String = "non inscrit (inscription réseau disponible au lot 4b)",
     val caEmpreinteEpinglee: String? = null,
+    val caPem: String? = null,
     val cles: Map<String, EtatCleProvisionnement> = emptyMap(),
     val derniereErreur: String? = null,
     val horodatage: Instant? = null,
 )
 
 /**
- * Orchestration pure du provisionnement automatique sans `adb` (E3) :
- * - valide le QR code v1 (non expiré, HTTPS, empreinte AC SHA-256) ;
- * - récupère un défi anti-rejeu (>= 16 octets) ;
- * - crée/assure les clés StrongBox (`tls` + `ordres` avec rotation si invalidée, aucune suppression) ;
- * - vérifie ECDSA uniquement (pas de RSA), attache attestation + CSR PKCS#10 existante ;
- * - valide la chaîne reçue contre l'AC **épinglée** et [CertificateChainValidator] de façon atomique ;
- * - planifie et exécute le renouvellement automatique avant expiration (horloge injectable).
+ * Orchestration pure du provisionnement automatique sans `adb` :
+ * crée les clés matérielles (`<identite>-tls` et `<identite>-ordres`), valide les chaînes
+ * reçues contre l'AC épinglée et planifie le renouvellement automatique.
  */
 class ProvisionnementManager(
     private val service: ServiceInscription,
@@ -80,7 +77,9 @@ class ProvisionnementManager(
         private const val TAILLE_MIN_DEFI = 16
     }
 
-    /** Inscription initiale complète à partir d'un [QrInscription] validé. */
+    private val identite: String get() = cles.identiteMachine
+    private val aliasTls: String get() = KeyAliases.tlsAlias(identite)
+
     fun inscrireAvecQr(qr: QrInscription): ProvisionnementState {
         val now = clock.instant()
         if (qr.isExpired(now)) {
@@ -113,18 +112,17 @@ class ProvisionnementManager(
             is ResultatInscription.ErreurReseau -> return erreur("réseau (inscription) : ${r.message}", qr.caSha256, now)
         }
 
-        return validerEtImporter(cibles, reponse, qr.caSha256, now, "inscription terminée sans adb")
+        return validerEtImporter(cibles, reponse, qr.caSha256, now, "inscription terminée")
     }
 
-    /** Vérifie chaque clé et renouvelle celles qui entrent dans [margeRenouvellement]. */
     fun verifierEtRenouvelerSiNecessaire(caEmpreinteEpinglee: String): ProvisionnementState {
         val now = clock.instant()
-        val aliases = listOf(KeyAliases.TLS, cles.aliasOrdresCourant())
+        val aliases = listOf(aliasTls, cles.aliasOrdresCourant())
         val erreurs = mutableListOf<String>()
         var reinscriptionRequise = false
 
         for (alias in aliases) {
-            if (!cles.existe(alias) || (KeyAliases.isOrdres(alias) && cles.estInvalidee(alias))) {
+            if (!cles.existe(alias) || (KeyAliases.isOrdres(identite, alias) && cles.estInvalidee(alias))) {
                 reinscriptionRequise = true
                 continue
             }
@@ -158,7 +156,7 @@ class ProvisionnementManager(
             )
             reinscriptionRequise -> ProvisionnementState(
                 phase = PhaseProvisionnement.REINSCRIPTION_REQUISE,
-                message = "nouveau QR d'inscription requis (clé absente, invalidée ou certificat expiré)",
+                message = "nouvelle invitation requise (clé absente, invalidée ou certificat expiré)",
                 caEmpreinteEpinglee = caEmpreinteEpinglee,
                 cles = statuts,
                 horodatage = now,
@@ -187,10 +185,10 @@ class ProvisionnementManager(
         }
         val req = RequeteRenouvellement(
             alias = alias,
-            cn = KeyAliases.commonName(alias),
+            cn = KeyAliases.commonName(identite, alias),
             csrPem = csrPem,
             attestationPem = try { cles.chaineAttestationPem(alias) } catch (_: Exception) { null },
-            certificatActuelPem = EnrolementFormat.toPem(listOf(actuel)).toByteArray(Charsets.US_ASCII),
+            certificatActuelPem = CertificateChainValidator.toPem(listOf(actuel)).toByteArray(Charsets.US_ASCII),
         )
         val reponse = when (val r = service.renouveler(req)) {
             is ResultatInscription.Ok -> r.reponse
@@ -208,7 +206,7 @@ class ProvisionnementManager(
         } else {
             ordresBase
         }
-        val cibles = listOf(KeyAliases.TLS, ordresCible)
+        val cibles = listOf(aliasTls, ordresCible)
         for (alias in cibles) {
             cles.assurerCleStrongBox(alias, defi)
             check(cles.estStrongBox(alias)) { "clé $alias hors StrongBox (refusé)" }
@@ -225,7 +223,7 @@ class ProvisionnementManager(
     private fun construireDemandes(aliases: List<String>): List<DemandeCle> = aliases.map { alias ->
         DemandeCle(
             alias = alias,
-            cn = KeyAliases.commonName(alias),
+            cn = KeyAliases.commonName(identite, alias),
             csrPem = cles.construireCsrPem(alias),
             attestationPem = cles.chaineAttestationPem(alias),
         )
@@ -256,7 +254,6 @@ class ProvisionnementManager(
             return erreur("AC hors de sa période de validité : ${e.message}", caEmpreinteEpinglee, now)
         }
 
-        // Validation atomique : on vérifie chaque feuille avant d'importer la première chaîne.
         val chainesValidees = linkedMapOf<String, Array<X509Certificate>>()
         for (alias in aliases) {
             val leafPem = reponse.certificats[alias]
@@ -269,7 +266,7 @@ class ProvisionnementManager(
                     ca = ca,
                     keystorePublicKey = cles.clePublique(alias),
                     now = date,
-                    commonName = KeyAliases.commonName(alias),
+                    commonName = KeyAliases.commonName(identite, alias),
                 )
             } catch (e: Exception) {
                 return erreur("chaîne invalide pour $alias : ${e.message}", caEmpreinteEpinglee, now)
@@ -287,6 +284,7 @@ class ProvisionnementManager(
             phase = PhaseProvisionnement.INSCRIT,
             message = messageOk,
             caEmpreinteEpinglee = caEmpreinteEpinglee,
+            caPem = CertificateChainValidator.toPem(listOf(ca)),
             cles = collecterEtatsCles(aliases, now),
             horodatage = now,
         )
@@ -296,7 +294,7 @@ class ProvisionnementManager(
         aliases.associateWith { alias ->
             if (!cles.existe(alias)) {
                 EtatCleProvisionnement(alias, StatutCle.ABSENTE, strongBox = false)
-            } else if (KeyAliases.isOrdres(alias) && cles.estInvalidee(alias)) {
+            } else if (KeyAliases.isOrdres(identite, alias) && cles.estInvalidee(alias)) {
                 EtatCleProvisionnement(alias, StatutCle.INVALIDEE, strongBox = cles.estStrongBox(alias))
             } else {
                 val cert = cles.certificatActuel(alias)

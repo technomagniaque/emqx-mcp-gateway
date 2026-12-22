@@ -2,7 +2,7 @@ package ca.technomagniaque.agentbus.provisionnement
 
 import ca.technomagniaque.agentbus.bus.CanonicalJson
 import ca.technomagniaque.agentbus.federation.CheminLien
-import ca.technomagniaque.agentbus.federation.IdentifiantsFederation
+import ca.technomagniaque.agentbus.federation.IdentifiantsZone
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
 import java.math.BigInteger
@@ -45,13 +45,13 @@ data class InvitationProxy(
         QrInscription.validerServiceUrl(serviceInscriptionUrl)
         EndpointSelector.normalizeHost(proxyHost)
         require(proxyPort in 1..65535) { "port du proxy hors bornes : $proxyPort" }
-        IdentifiantsFederation.validerCaSha256(caSha256)
+        IdentifiantsZone.validerCaSha256(caSha256)
         require(CODE_COMPAT_RE.matches(codeCourt)) { "code d'invitation invalide" }
-        IdentifiantsFederation.validerSlug(zoneId, "zoneId")
+        IdentifiantsZone.validerSlug(zoneId, "zoneId")
         require(nomZone.isNotBlank()) { "nom de zone vide" }
-        IdentifiantsFederation.validerSlug(organisationId, "organisationId")
+        IdentifiantsZone.validerSlug(organisationId, "organisationId")
         require(nomOrganisation.isNotBlank()) { "nom d'organisation vide" }
-        coordinateurHost?.let { IdentifiantsFederation.validerSlug(it, "coordinateurHost") }
+        coordinateurHost?.let { IdentifiantsZone.validerSlug(it, "coordinateurHost") }
     }
 
     fun estExpiree(now: Instant): Boolean = !now.isBefore(expire)
@@ -142,12 +142,12 @@ data class InvitationProxy(
             proxyHost = EndpointSelector.normalizeHost(proxyHost),
             proxyPort = proxyPort,
             cheminLien = cheminLien,
-            caSha256 = IdentifiantsFederation.validerCaSha256(caSha256),
+            caSha256 = IdentifiantsZone.validerCaSha256(caSha256),
             codeCourt = normaliserCodeCourt(codeCourt),
             expire = expire,
-            zoneId = IdentifiantsFederation.validerSlug(zoneId, "zoneId"),
+            zoneId = IdentifiantsZone.validerSlug(zoneId, "zoneId"),
             nomZone = nomZone.trim(),
-            organisationId = IdentifiantsFederation.validerSlug(organisationId, "organisationId"),
+            organisationId = IdentifiantsZone.validerSlug(organisationId, "organisationId"),
             nomOrganisation = nomOrganisation.trim(),
             criticite = criticite,
             coordinateurHost = coordinateurHost?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
@@ -281,12 +281,12 @@ data class InvitationProxy(
                 proxyHost = EndpointSelector.normalizeHost(proxyHost),
                 proxyPort = proxyPort,
                 cheminLien = chemin,
-                caSha256 = IdentifiantsFederation.validerCaSha256(ca),
+                caSha256 = IdentifiantsZone.validerCaSha256(ca),
                 codeCourt = code,
                 expire = expire,
-                zoneId = IdentifiantsFederation.validerSlug(zone, "zone"),
+                zoneId = IdentifiantsZone.validerSlug(zone, "zone"),
                 nomZone = nomZone,
-                organisationId = IdentifiantsFederation.validerSlug(org, "organisation"),
+                organisationId = IdentifiantsZone.validerSlug(org, "organisation"),
                 nomOrganisation = nomOrg,
                 criticite = criticite,
                 coordinateurHost = coord,

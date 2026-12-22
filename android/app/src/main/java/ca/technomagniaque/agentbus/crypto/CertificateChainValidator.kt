@@ -1,19 +1,17 @@
 package ca.technomagniaque.agentbus.crypto
 
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x500.style.BCStyle
 import java.io.ByteArrayInputStream
 import java.security.PublicKey
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.util.Base64
 import java.util.Date
-import javax.security.auth.x500.X500Principal
 
 /**
- * Vérifie un certificat signé par le CT 100 (`homelab-ca sign-csr … --usage client`) **avant** de
- * l'associer à une clé du Keystore (phase 2). Logique pure, testable sur la JVM.
- *
- * Contrôles : un seul certificat PEM, signature par `homelab-ca`, période de validité, sujet exact
- * `CN=<commonName>, O=Homelab` (par défaut le nom de la clé ; `agent-pixel11pro` pour `agent-pixel11pro-tls`), usage étendu `clientAuth`, pas d'AC, et surtout **clé publique identique**
- * à celle de la clé privée du Keystore (sinon le certificat ne correspond pas à la clé du téléphone).
+ * Vérifie un certificat client émis par l'AC d'une zone avant son association à une clé du Keystore.
+ * Logique pure, testable sur la JVM.
  */
 object CertificateChainValidator {
 
@@ -30,7 +28,16 @@ object CertificateChainValidator {
             .generateCertificate(ByteArrayInputStream(pem)) as X509Certificate
     }
 
-    /** Renvoie la chaîne `[feuille, homelab-ca]` prête pour `KeyStore.setKeyEntry`. */
+    fun toPem(chain: List<X509Certificate>): String = buildString {
+        val enc = Base64.getMimeEncoder(64, "\n".toByteArray())
+        for (c in chain) {
+            append("-----BEGIN CERTIFICATE-----\n")
+            append(enc.encodeToString(c.encoded))
+            append("\n-----END CERTIFICATE-----\n")
+        }
+    }
+
+    /** Renvoie la chaîne `[feuille, ca]` prête pour l'import dans le Keystore. */
     fun validate(
         alias: String,
         leaf: X509Certificate,
@@ -38,11 +45,12 @@ object CertificateChainValidator {
         keystorePublicKey: PublicKey,
         now: Date = Date(),
         commonName: String = alias,
+        organisationAttendue: String? = null,
     ): Array<X509Certificate> {
         try {
             leaf.verify(ca.publicKey)
         } catch (e: Exception) {
-            throw InvalidCertificateException("certificat de $alias non signé par homelab-ca : ${e.message}")
+            throw InvalidCertificateException("certificat de $alias non signé par l'AC de la zone : ${e.message}")
         }
         if (leaf.issuerX500Principal != ca.subjectX500Principal) {
             throw InvalidCertificateException("émetteur inattendu : ${leaf.issuerX500Principal.name}")
@@ -52,10 +60,16 @@ object CertificateChainValidator {
         } catch (e: Exception) {
             throw InvalidCertificateException("certificat de $alias hors de sa période de validité : ${e.message}")
         }
-        // Même ensemble d'attributs, quel que soit l'ordre DER (le CT 100 émet CN puis O).
-        val accepted = setOf(X500Principal("CN=$commonName, O=Homelab"), X500Principal("O=Homelab, CN=$commonName"))
-        if (leaf.subjectX500Principal !in accepted) {
-            throw InvalidCertificateException("sujet ${leaf.subjectX500Principal.name} ≠ CN=$commonName, O=Homelab")
+        val subject = X500Name.getInstance(leaf.subjectX500Principal.encoded)
+        val cn = subject.getRDNs(BCStyle.CN).firstOrNull()?.first?.value?.toString()
+        if (cn != commonName) {
+            throw InvalidCertificateException("sujet ${leaf.subjectX500Principal.name} : CN=$cn ≠ $commonName")
+        }
+        if (organisationAttendue != null) {
+            val org = subject.getRDNs(BCStyle.O).firstOrNull()?.first?.value?.toString()
+            if (org != organisationAttendue) {
+                throw InvalidCertificateException("sujet ${leaf.subjectX500Principal.name} : O=$org ≠ $organisationAttendue")
+            }
         }
         if (leaf.basicConstraints != -1) throw InvalidCertificateException("le certificat de $alias est une AC")
         val eku = leaf.extendedKeyUsage ?: emptyList()

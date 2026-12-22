@@ -61,7 +61,7 @@ sealed class ResultatInscription {
 /**
  * Interface abstraite du service d'inscription (E3).
  *
- * **Le protocole réseau réel n'est pas encore fixé** (étape C avec Étienne).
+ * **Le protocole réseau réel reste à brancher au lot d'inscription.**
  * Seule une implémentation de test en mémoire (`FauxServiceInscription`, dans `src/test/`) existe
  * aujourd'hui : aucun outil de test n'est embarqué dans l'APK.
  */

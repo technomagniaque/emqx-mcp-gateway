@@ -1,0 +1,90 @@
+package ca.technomagniaque.agentbus.bus
+
+import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
+import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.federation.AccesPasserelle
+import ca.technomagniaque.agentbus.federation.CheminLien
+import ca.technomagniaque.agentbus.federation.MaZone
+import ca.technomagniaque.agentbus.federation.NiveauCriticite
+import ca.technomagniaque.agentbus.federation.RattachementGroupe
+import ca.technomagniaque.agentbus.federation.TypeClientZone
+import ca.technomagniaque.agentbus.federation.TypeControleur
+import ca.technomagniaque.agentbus.provisionnement.QrInscription
+import ca.technomagniaque.agentbus.tls.TestPki
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.time.Instant
+
+class OrdreSigneTest {
+    private val pki = TestPki("Zone Test CA", "Zone Test")
+    private val identite = "telephone-x7k2"
+    private val me = Address("agent", identite, "de56b4")
+    private val now = Instant.parse("2026-12-22T21:00:00Z")
+
+    private fun zoneTest(
+        controleurAdresse: String = "controleur@coord-exemple",
+        typeControleur: TypeControleur = TypeControleur.PRINCIPAL,
+    ): MaZone = MaZone(
+        zoneId = "zone-exemple",
+        nomZone = "Zone Exemple",
+        organisationId = "org-exemple",
+        nomOrganisation = "Organisation Exemple",
+        caPem = CertificateChainValidator.toPem(listOf(pki.caCert)),
+        caSha256 = QrInscription.sha256Certificat(pki.caCert),
+        identiteMachine = identite,
+        typeClient = TypeClientZone.TELEPHONE,
+        groupe = RattachementGroupe("groupe-a", typeControleur, controleurAdresse),
+        criticite = NiveauCriticite.STANDARD,
+        acces = listOf(AccesPasserelle("gw.exemple.org", 8883, CheminLien.WAN_SANS_VPN, 1)),
+        inscritLe = "2026-12-22T21:00:00Z",
+    )
+
+    private fun signer(issued: TestPki.Issued) =
+        Signature.getInstance("SHA256withECDSA").apply { initSign(issued.keyPair.private) }
+
+    @Test
+    fun ordreSigneVersSonControleurEstVerifiable() {
+        val zone = zoneTest("controleur@coord-exemple/52b436", TypeControleur.SOUS_CONTROLEUR)
+        val cle = pki.client(KeyAliases.ordresAlias(identite, 1))
+        val p = OrdreSigne.build(me, "controleur@coord-exemple/52b436", "Vérifier l'état", zone, cle.certificate, signer(cle), now, "o1")
+        @Suppress("UNCHECKED_CAST") val bloc = p["signature"] as Map<String, Any?>
+        val cert = CertificateFactory.getInstance("X.509")
+            .generateCertificate((bloc["cert_pem"] as String).byteInputStream()) as X509Certificate
+        assertEquals(cle.certificate, cert)
+        assertTrue(OrderSignature.verifierSignature(p, bloc, cert.publicKey, OrderSignature.certSha256(cert)))
+        assertEquals("2026-12-22T21:00:00+00:00", p["sent_at"])
+        assertEquals("2026-12-22T21:10:00+00:00", bloc["expires_at"])
+        assertEquals(OrdreSigne.THREAD, p["thread"])
+        assertEquals(mapOf("nature" to OrdreSigne.NATURE_ORDRE), p["data"])
+        assertEquals("agent@$identite/de56b4", p["from"])
+    }
+
+    @Test
+    fun destinationAutreQueSonControleurRefusee() {
+        val zone = zoneTest("controleur@coord-exemple")
+        val cle = pki.client(KeyAliases.ordresAlias(identite, 1))
+        for (to in listOf("*", "controleur@*", "controleur@autre-coord", "agent@coord-exemple", "*@autre")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                OrdreSigne.build(me, to, "Action", zone, cle.certificate, signer(cle), now)
+            }
+        }
+    }
+
+    @Test
+    fun cleTlsOuOrdreVideRefuses() {
+        val zone = zoneTest()
+        val cleTls = pki.client(identite)
+        assertThrows(IllegalArgumentException::class.java) {
+            OrdreSigne.build(me, "controleur@coord-exemple", "Action", zone, cleTls.certificate, signer(cleTls), now)
+        }
+        val cleOrdres = pki.client(KeyAliases.ordresAlias(identite, 1))
+        assertThrows(IllegalArgumentException::class.java) {
+            OrdreSigne.build(me, "controleur@coord-exemple", "   ", zone, cleOrdres.certificate, signer(cleOrdres), now)
+        }
+    }
+}

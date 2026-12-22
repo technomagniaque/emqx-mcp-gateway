@@ -6,12 +6,8 @@ import java.security.Signature
 import java.util.Base64
 
 /**
- * Demande de certificat PKCS#10 (RFC 2986) écrite à la main en DER, pour une clé ECDSA P-256 qui ne
- * quitte jamais l'Android Keystore : on ne fournit que la clé publique et une [Signature] déjà
- * initialisée avec la clé privée (`SHA256withECDSA`).
- *
- * Sujet : `CN=<nom>, O=Homelab` dans l'ordre DER CN puis O, comme
- * `openssl req -subj "/CN=<nom>/O=Homelab"` (ce que vérifie `homelab-ca sign-csr`).
+ * Demande de certificat PKCS#10 (RFC 2986) en DER pour une clé ECDSA P-256 du Keystore
+ * (utilisée pour la clé TLS lors de l'inscription réseau, lot 4b).
  */
 object Pkcs10CsrBuilder {
     private val OID_CN = byteArrayOf(0x55, 0x04, 0x03)
@@ -21,13 +17,20 @@ object Pkcs10CsrBuilder {
     private val NAME_RE = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 
     /** Partie signée de la demande (`CertificationRequestInfo`). */
-    fun certificationRequestInfo(commonName: String, publicKey: PublicKey): ByteArray {
+    fun certificationRequestInfo(
+        commonName: String,
+        publicKey: PublicKey,
+        organisation: String? = null,
+    ): ByteArray {
         require(NAME_RE.matches(commonName)) { "nom de certificat invalide : '$commonName'" }
         require(publicKey.algorithm == "EC") { "clé ECDSA requise (pas de RSA)" }
-        val subject = seq(
-            set(seq(tlv(0x06, OID_CN), tlv(0x0C, commonName.toByteArray(Charsets.UTF_8)))),
-            set(seq(tlv(0x06, OID_O), tlv(0x0C, "Homelab".toByteArray(Charsets.UTF_8)))),
+        val rdns = mutableListOf(
+            set(seq(tlv(0x06, OID_CN), tlv(0x0C, commonName.toByteArray(Charsets.UTF_8))))
         )
+        organisation?.trim()?.takeIf { it.isNotEmpty() }?.let { org ->
+            rdns += set(seq(tlv(0x06, OID_O), tlv(0x0C, org.toByteArray(Charsets.UTF_8))))
+        }
+        val subject = seq(*rdns.toTypedArray())
         return seq(
             tlv(0x02, byteArrayOf(0)),        // version v1 (0)
             subject,
@@ -36,22 +39,30 @@ object Pkcs10CsrBuilder {
         )
     }
 
-    /** Demande complète en DER ; [signer] reçoit la partie à signer et rend la signature ECDSA DER. */
-    fun buildDer(commonName: String, publicKey: PublicKey, signer: (ByteArray) -> ByteArray): ByteArray {
-        val info = certificationRequestInfo(commonName, publicKey)
+    fun buildDer(
+        commonName: String,
+        publicKey: PublicKey,
+        signer: (ByteArray) -> ByteArray,
+        organisation: String? = null,
+    ): ByteArray {
+        val info = certificationRequestInfo(commonName, publicKey, organisation)
         val sig = signer(info)
         return seq(info, seq(tlv(0x06, OID_ECDSA_SHA256)), tlv(0x03, byteArrayOf(0) + sig))
     }
 
-    fun buildDer(commonName: String, publicKey: PublicKey, signature: Signature): ByteArray =
-        buildDer(commonName, publicKey) { info -> signature.update(info); signature.sign() }
+    fun buildDer(
+        commonName: String,
+        publicKey: PublicKey,
+        signature: Signature,
+        organisation: String? = null,
+    ): ByteArray =
+        buildDer(commonName, publicKey, { info -> signature.update(info); signature.sign() }, organisation)
 
     fun toPem(der: ByteArray): String {
         val b64 = Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(der)
         return "-----BEGIN CERTIFICATE REQUEST-----\n$b64\n-----END CERTIFICATE REQUEST-----\n"
     }
 
-    // ------------------------------------------------------------------ DER
     private fun seq(vararg parts: ByteArray) = tlv(0x30, concat(parts))
     private fun set(vararg parts: ByteArray) = tlv(0x31, concat(parts))
 

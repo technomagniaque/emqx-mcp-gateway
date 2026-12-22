@@ -45,9 +45,7 @@ data class AgentPresence(val address: String, val status: String, val descriptio
  * (`send_from`, `publish_local_agent_presence`, `_on_agent_message`).
  */
 object BusProtocol {
-    const val HOST = "pixel11pro"
     const val KIND = "agent"
-    const val ACCOUNT_ANONYMOUS = "anonymous"
     const val MAX_TEXT_LEN = 64 * 1024
     const val MAX_DATA_LEN = 16 * 1024
     const val PRESENCE_EXPIRY_SEC = 120L

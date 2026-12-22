@@ -7,10 +7,7 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.X509ExtendedKeyManager
 
-/**
- * Identité client TLS unique : une clé privée (opaque, dans l'Android Keystore) et sa chaîne
- * `[certificat, homelab-ca]`. Rien n'est copié : [privateKey] renvoie la référence du Keystore.
- */
+/** Identité client TLS unique adossée à l'Android Keystore (aucune copie de la clé privée). */
 class ClientIdentity(
     val alias: String,
     val privateKey: () -> PrivateKey,
@@ -19,8 +16,7 @@ class ClientIdentity(
 
 /**
  * `KeyManager` qui ne présente **que** [identity], et seulement si le serveur demande un certificat
- * EC émis par l'AC attendue (liste `certificate_authorities` vide ou contenant `homelab-ca`).
- * Aucun rôle serveur.
+ * EC émis par l'AC de la zone ([expectedIssuer]). Aucun rôle serveur.
  */
 class ClientIdentityKeyManager(
     private val identity: ClientIdentity,

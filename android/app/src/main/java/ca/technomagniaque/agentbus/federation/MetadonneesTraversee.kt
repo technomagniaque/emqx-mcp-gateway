@@ -10,9 +10,9 @@ data class SautPasserelle(
     val horodatage: String? = null,
 ) {
     init {
-        IdentifiantsFederation.validerSlug(zone, "zone")
-        IdentifiantsFederation.validerSlug(passerelle, "passerelle")
-        IdentifiantsFederation.validerSlug(organisation, "organisation")
+        IdentifiantsZone.validerSlug(zone, "zone")
+        IdentifiantsZone.validerSlug(passerelle, "passerelle")
+        IdentifiantsZone.validerSlug(organisation, "organisation")
     }
 
     fun toMap(): Map<String, Any?> = linkedMapOf(
@@ -27,7 +27,7 @@ data class SautPasserelle(
  * Résultat d'analyse de `data.federation` d'un message entrant :
  * - `null` uniquement quand aucune clé `federation` n'est présente (message local) ;
  * - [NonVerifiee] dès qu'une clé `federation` est présente mais mal formée (jamais affichée comme locale) ;
- * - [Trace] quand la syntaxe est valide (la provenance reste non vérifiée tant que l'application n'a pas vérifié la signature).
+ * - [Trace] quand la syntaxe est valide (la provenance reste non vérifiée tant que l'application n'a pas vérifié l'enveloppe).
  */
 sealed class ProvenanceZone {
     abstract fun resumeCourt(): String
@@ -42,11 +42,9 @@ sealed class ProvenanceZone {
 }
 
 /**
- * Trace de fédération portée par un message : permet à l'agent (et à l'utilisateur) de savoir
- * immédiatement si un message vient d'une autre zone ou en traverse une, avec prévention des
- * boucles et plafond de sauts. Aucun indicateur de vérification fourni par l'expéditeur n'est
- * accepté : [provenanceVerifiee] reste `false` tant que l'application n'a pas vérifié elle-même
- * l'enveloppe cryptographique (lot 4d).
+ * Trace de fédération portée par un message entrant : informe l'utilisateur et l'assistant de la
+ * traversée déclarée (prévention des boucles et plafond de sauts). Les droits et refus sont gérés
+ * exclusivement par la passerelle.
  */
 data class TraceZone(
     val zoneOrigine: String,
@@ -56,17 +54,13 @@ data class TraceZone(
     val provenanceVerifiee: Boolean = false,
 ) {
     init {
-        IdentifiantsFederation.validerSlug(zoneOrigine, "zoneOrigine")
-        IdentifiantsFederation.validerSlug(zoneDestination, "zoneDestination")
+        IdentifiantsZone.validerSlug(zoneOrigine, "zoneOrigine")
+        IdentifiantsZone.validerSlug(zoneDestination, "zoneDestination")
         require(maxSauts in 1..MAX_SAUTS_ABSOLU) { "maxSauts hors bornes (1..$MAX_SAUTS_ABSOLU) : $maxSauts" }
     }
 
     val interZone: Boolean get() = zoneOrigine != zoneDestination || chemin.isNotEmpty()
 
-    /**
-     * Vérifie qu'ajouter un passage vers [prochaineZone] via [prochainePasserelle] ne crée ni boucle
-     * ni dépassement du nombre maximal de sauts. Retourne `null` si OK, sinon la raison du refus.
-     */
     fun verifierCheminPourDestination(prochaineZone: String, prochainePasserelle: String): String? {
         if (chemin.size >= maxSauts) {
             return "limite de sauts atteinte (${chemin.size}/$maxSauts)"
@@ -102,11 +96,6 @@ data class TraceZone(
         const val MAX_SAUTS_DEFAUT = 8
         const val MAX_SAUTS_ABSOLU = 16
 
-        /**
-         * Extrait la provenance de fédération depuis `data.federation`.
-         * Retourne `null` uniquement si la clé `federation` est absente ; toute trace présente
-         * mais mal formée retourne [ProvenanceZone.NonVerifiee].
-         */
         fun extraireProvenance(data: Any?): ProvenanceZone? {
             val map = data as? Map<*, *> ?: return null
             if (!map.containsKey("federation")) return null
@@ -168,103 +157,7 @@ data class TraceZone(
             }
         }
 
-        /** Extrait la trace de fédération valide depuis `data.federation` (`null` si absente ou invalide). */
         fun extraireDepuisData(data: Any?): TraceZone? =
             (extraireProvenance(data) as? ProvenanceZone.Trace)?.trace
-    }
-}
-
-/** Verdict structuré de la politique de fédération avant toute traversée inter-zones. */
-sealed class DecisionTraversee {
-    data class Autorisee(
-        val zoneOrigine: ZoneConfiguration,
-        val zoneDestination: ZoneConfiguration,
-        val estInterZone: Boolean,
-        val avertissementCriticite: String? = null,
-    ) : DecisionTraversee()
-
-    data class Refusee(val raison: String) : DecisionTraversee()
-}
-
-/**
- * Évaluateur de droits inter-zones :
- * - tout est refusé par défaut ;
- * - exige l'accord des deux côtés (et de toutes les organisations gestionnaires en gouvernance conjointe) ;
- * - bloque toute traversée si une organisation impliquée est révoquée ;
- * - vérifie l'absence de boucle et la limite de sauts si une [TraceZone] est fournie.
- */
-class PolitiqueFederation(private val config: ConfigurationFederation) {
-
-    fun evaluerTraversee(
-        zoneOrigineId: String,
-        zoneDestinationId: String,
-        estOrdre: Boolean,
-        sujet: String? = null,
-        traceActuelle: TraceZone? = null,
-        prochainePasserelle: String? = null,
-    ): DecisionTraversee {
-        val origine = config.zone(zoneOrigineId)
-            ?: return DecisionTraversee.Refusee("zone d'origine inconnue : '$zoneOrigineId'")
-        val destination = config.zone(zoneDestinationId)
-            ?: return DecisionTraversee.Refusee("zone de destination inconnue : '$zoneDestinationId'")
-
-        verifierOrganisationsNonRevoquees(origine)?.let { return DecisionTraversee.Refusee(it) }
-        verifierOrganisationsNonRevoquees(destination)?.let { return DecisionTraversee.Refusee(it) }
-
-        val avertissement = when (destination.criticite) {
-            NiveauCriticite.PRODUCTION_CRITIQUE -> "ZONE PRODUCTION CRITIQUE (${destination.nom}) : droits gérés par ${destination.organisations.joinToString(", ")}"
-            NiveauCriticite.CRITIQUE -> "ZONE CRITIQUE (${destination.nom})"
-            NiveauCriticite.STANDARD -> null
-        }
-
-        if (origine.zoneId == destination.zoneId) {
-            return DecisionTraversee.Autorisee(origine, destination, estInterZone = false, avertissementCriticite = avertissement)
-        }
-
-        if (traceActuelle != null && prochainePasserelle != null) {
-            traceActuelle.verifierCheminPourDestination(destination.zoneId, prochainePasserelle)?.let {
-                return DecisionTraversee.Refusee(it)
-            }
-        }
-
-        val regle = config.regles.firstOrNull {
-            it.zoneOrigine == origine.zoneId && it.zoneDestination == destination.zoneId
-        } ?: return DecisionTraversee.Refusee(
-            "aucune règle de traversée '${origine.zoneId} -> ${destination.zoneId}' (refus par défaut)"
-        )
-
-        if (estOrdre && !regle.autoriserOrdres) {
-            return DecisionTraversee.Refusee("ordres interdits pour '${origine.zoneId} -> ${destination.zoneId}'")
-        }
-        if (!estOrdre && !regle.autoriserDonnees) {
-            return DecisionTraversee.Refusee("données interdites pour '${origine.zoneId} -> ${destination.zoneId}'")
-        }
-        if (!regle.sujetCorrespond(sujet)) {
-            return DecisionTraversee.Refusee("sujet '${sujet.orEmpty()}' non autorisé pour '${origine.zoneId} -> ${destination.zoneId}'")
-        }
-
-        verifierApprobations(origine, regle.approbationsOrigine, "sortie")?.let { return DecisionTraversee.Refusee(it) }
-        verifierApprobations(destination, regle.approbationsDestination, "entrée")?.let { return DecisionTraversee.Refusee(it) }
-
-        return DecisionTraversee.Autorisee(origine, destination, estInterZone = true, avertissementCriticite = avertissement)
-    }
-
-    private fun verifierOrganisationsNonRevoquees(zone: ZoneConfiguration): String? {
-        for (orgId in zone.organisations) {
-            val ancre = config.organisation(orgId)
-                ?: return "ancre d'organisation absente pour '$orgId'"
-            if (ancre.revoquee) {
-                return "confiance révoquée pour l'organisation '${ancre.organisationId}' (zone '${zone.zoneId}')"
-            }
-        }
-        return null
-    }
-
-    private fun verifierApprobations(zone: ZoneConfiguration, approbations: Set<String>, sens: String): String? {
-        val requises = zone.organisations.toSet()
-        val manquantes = requises - approbations
-        if (manquantes.isEmpty()) return null
-        val detail = if (zone.gouvernance == GouvernanceZone.CONJOINTE) "accord conjoint requis" else "accord d'organisation requis"
-        return "$detail ($sens zone '${zone.zoneId}') : approbation manquante de ${manquantes.sorted().joinToString(", ")}"
     }
 }

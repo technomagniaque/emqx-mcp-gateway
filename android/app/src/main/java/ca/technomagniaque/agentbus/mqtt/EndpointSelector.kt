@@ -2,30 +2,14 @@ package ca.technomagniaque.agentbus.mqtt
 
 import org.bouncycastle.util.IPAddress
 
-/** Un point d'accès au broker EMQX. */
+/** Point d'accès mTLS vers une passerelle de zone. */
 data class Endpoint(val host: String, val port: Int, val mutualTls: Boolean, val label: String)
 
-/**
- * Choix du point d'accès (E1 — adresse unique, toujours mTLS post-quantique) :
- * - sur **tous** les réseaux (Wi-Fi maison, autre Wi-Fi, Ethernet, VPN, données mobiles) :
- *   un seul point d'accès configurable (défaut `hfd092be1bq.sn.mynetname.net:8883`), toujours mTLS
- *   TLS 1.3 `X25519MLKEM768` ;
- * - l'ancien chemin LAN `192.168.0.20:8885` anonyme est **désactivé** derrière le drapeau de
- *   développement [DEV_LEGACY_LAN_ENABLED] (`false`, code conservé sans suppression).
- */
+/** Validation et sélection de points d'accès mTLS (aucune adresse par défaut intégrée à l'application). */
 object EndpointSelector {
 
-    const val DEFAULT_HOST = "hfd092be1bq.sn.mynetname.net"
     const val DEFAULT_PORT = 8883
 
-    /** Drapeau de développement : doit rester `false` hors essai local explicite. */
-    const val DEV_LEGACY_LAN_ENABLED = false
-
-    /** Ancien point d'accès LAN anonyme (désactivé par défaut depuis E1, conservé pour l'historique). */
-    val LAN = Endpoint("192.168.0.20", 8885, mutualTls = false, label = "LAN 8885")
-    val INTERNET = Endpoint(DEFAULT_HOST, DEFAULT_PORT, mutualTls = true, label = "Internet 8883 (mTLS)")
-
-    private const val HOME_PREFIX = "192.168.0."
     private val DNS_LABEL_RE = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
     private val ZONE_RE = Regex("^[A-Za-z0-9._-]+$")
 
@@ -65,33 +49,20 @@ object EndpointSelector {
     }
 
     /** Construit un point d'accès unique validé, toujours en mTLS. */
-    fun uniqueEndpoint(host: String = DEFAULT_HOST, port: Int = DEFAULT_PORT): Endpoint {
+    fun uniqueEndpoint(host: String, port: Int = DEFAULT_PORT): Endpoint {
         val normalized = normalizeHost(host)
         require(port in 1..65535) { "port hors bornes (1..65535) : $port" }
         val displayHost = if (normalized.contains(':')) "[$normalized]" else normalized
         return Endpoint(normalized, port, mutualTls = true, label = "$displayHost:$port (mTLS)")
     }
 
-    fun isHomeAddress(ipv4: String): Boolean {
-        if (!ipv4.startsWith(HOME_PREFIX)) return false
-        val last = ipv4.removePrefix(HOME_PREFIX).toIntOrNull() ?: return false
-        return last in 1..254
-    }
-
-    /** Points d'accès à essayer, dans l'ordre. Vide s'il n'y a aucun réseau. */
+    /** Points d'accès mTLS à essayer, ou liste vide si aucun réseau ou aucune zone configurée. */
     fun candidates(
         transport: Transport,
-        ipv4Addresses: List<String>,
-        endpoint: Endpoint = INTERNET,
-        devLegacyLanEnabled: Boolean = DEV_LEGACY_LAN_ENABLED,
+        endpoints: List<Endpoint>,
     ): List<Endpoint> {
-        require(endpoint.mutualTls) { "le point d'accès unique doit exiger le mTLS (E1)" }
-        return when {
-            transport == Transport.NONE -> emptyList()
-            devLegacyLanEnabled &&
-                (transport == Transport.WIFI || transport == Transport.ETHERNET) &&
-                ipv4Addresses.any(::isHomeAddress) -> listOf(LAN, endpoint)
-            else -> listOf(endpoint)
-        }
+        if (transport == Transport.NONE || endpoints.isEmpty()) return emptyList()
+        endpoints.forEach { require(it.mutualTls) { "une passerelle exige mTLS obligatoire : ${it.label}" } }
+        return endpoints
     }
 }

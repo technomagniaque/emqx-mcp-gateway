@@ -6,7 +6,7 @@ import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import ca.technomagniaque.agentbus.bus.Addressing
-import ca.technomagniaque.agentbus.bus.BusProtocol
+import ca.technomagniaque.agentbus.crypto.KeyAliases
 
 /** État de disponibilité de Gemini Nano (AICore) détecté dynamiquement sur l'appareil Android. */
 enum class EtatGeminiNano {
@@ -23,41 +23,25 @@ enum class NiveauSecuriteMaterielle {
     AUCUN,
 }
 
-/**
- * Identité configurable d'un appareil Android pour le produit Google Play (tout Android compatible
- * Gemini Intelligence, pas uniquement le Pixel 11 Pro).
- *
- * Par défaut, [defautRetrocompatible] conserve l'identité historique `pixel11pro` et exige StrongBox
- * pour ne casser aucun enrôlement ni affaiblir la sécurité par défaut.
- */
+/** Identité neutre d'un appareil Android fournie par l'inscription dans sa zone (aucun appareil codé en dur). */
 data class ProfilAppareil(
-    val hostId: String,
+    val identiteMachine: String,
     val nomAffiche: String,
-    val exigerStrongBox: Boolean = true,
+    val exigerStrongBox: Boolean = false,
 ) {
-    val compteBus: String get() = "agent-$hostId"
-    val aliasTls: String get() = "agent-$hostId-tls"
-    val cnOrdres: String get() = "agent-$hostId-ordres"
+    val aliasTls: String get() = KeyAliases.tlsAlias(identiteMachine)
+    val cnOrdres: String get() = KeyAliases.ordresAlias(identiteMachine, 1)
 
     companion object {
-        fun defautRetrocompatible(): ProfilAppareil = ProfilAppareil(
-            hostId = BusProtocol.HOST,
-            nomAffiche = "AgentBus Android (client multi-zones)",
-            exigerStrongBox = true,
-        )
-
-        fun normaliser(hostId: String, nomAffiche: String, exigerStrongBox: Boolean = true): ProfilAppareil {
-            val propre = Addressing.sanitizeSegment(hostId)
+        fun normaliser(identiteMachine: String, nomAffiche: String, exigerStrongBox: Boolean = false): ProfilAppareil {
+            val propre = Addressing.sanitizeSegment(identiteMachine)
             require(nomAffiche.isNotBlank()) { "nom d'appareil vide" }
             return ProfilAppareil(propre, nomAffiche.trim(), exigerStrongBox)
         }
     }
 }
 
-/**
- * Capacités détectées dynamiquement à l'exécution (jamais de liste figée de modèles de téléphones,
- * conformément aux recommandations Google ML Kit GenAI / AppFunctions).
- */
+/** Capacités détectées dynamiquement à l'exécution (sans liste figée de modèles d'appareils). */
 data class CapacitesAndroid(
     val sdkInt: Int,
     val appFunctionsDisponible: Boolean,
@@ -84,7 +68,6 @@ data class CapacitesAndroid(
     companion object {
         const val API_APP_FUNCTIONS = 36
 
-        /** Sondage non intrusif sur l'appareil courant (aucun téléchargement de modèle déclenché). */
         fun detecterSurAppareil(context: Context): CapacitesAndroid {
             val pm = context.packageManager
             val hasStrongBox = pm.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
