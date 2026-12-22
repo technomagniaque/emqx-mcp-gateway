@@ -202,6 +202,7 @@ class MainActivity : AppCompatActivity() {
         refreshProvisionnement()
         refreshFederation()
         refreshAssistant()
+        restaurerEtatInvitation(savedInstanceState)
         traiterIntentInvitation(intent)
 
         lifecycleScope.launch {
@@ -217,16 +218,45 @@ class MainActivity : AppCompatActivity() {
         traiterIntentInvitation(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        controleurInvitation.etatASauvegarder().forEach { (cle, valeur) -> outState.putString(cle, valeur) }
+    }
+
+    private fun restaurerEtatInvitation(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) return
+        val cles = listOf(
+            ControleurInvitation.CLE_EMPREINTES,
+            ControleurInvitation.CLE_APERCU_TITRE,
+            ControleurInvitation.CLE_APERCU_RESUME,
+            ControleurInvitation.CLE_APERCU_AVERTISSEMENT,
+        )
+        controleurInvitation.restaurerEtat(cles.associateWith { savedInstanceState.getString(it) })
+        controleurInvitation.apercuEnAttente()?.let { apercu ->
+            afficherApercuInvitation(apercu)
+        }
+    }
+
+    private fun afficherApercuInvitation(apercu: ca.technomagniaque.agentbus.provisionnement.ApercuInvitationHumain) {
+        joinButton.isEnabled = true
+        simpleStatus.text = buildString {
+            append(apercu.titre).append('\n').append(apercu.resume)
+            apercu.avertissement?.let { append("\n\n").append(it) }
+            append("\n\nAucune modification enregistrée (broker, empreinte d'AC, zone) et aucune reconnexion lancée. ")
+            append("Appuyez sur « Rejoindre » lorsque vous souhaitez continuer.")
+        }
+    }
+
     private fun traiterIntentInvitation(intent: Intent?) {
         if (intent == null) return
         val uri = intent.data
         if (uri != null && uri.scheme?.equals(InvitationProxy.SCHEME, ignoreCase = true) == true) {
-            analyserEtAfficherInvitation(uri.toString())
+            afficherResultatOuverture(controleurInvitation.ouvrirDepuisIntent(uri.toString(), Instant.now()))
             return
         }
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val partage = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
-            analyserEtAfficherInvitation(partage)
+            afficherResultatOuverture(controleurInvitation.ouvrirDepuisIntent(partage, Instant.now()))
         }
     }
 
@@ -239,17 +269,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun analyserEtAfficherInvitation(entree: String) {
-        when (val res = controleurInvitation.ouvrirLien(entree, Instant.now())) {
+        afficherResultatOuverture(controleurInvitation.ouvrirLien(entree, Instant.now()))
+    }
+
+    private fun afficherResultatOuverture(res: ResultatOuvertureInvitation) {
+        when (res) {
             is ResultatOuvertureInvitation.ApercuPret -> {
-                joinButton.isEnabled = true
-                simpleStatus.text = buildString {
-                    append(res.apercu.titre).append('\n').append(res.apercu.resume)
-                    res.apercu.avertissement?.let { append("\n\n").append(it) }
-                    append("\n\nAucune modification enregistrée (broker, empreinte d'AC, zone) et aucune reconnexion lancée. ")
-                    append("Appuyez sur « Rejoindre » lorsque vous souhaitez continuer.")
-                }
-                toast("Résumé affiché — aucune modification enregistrée")
+                afficherApercuInvitation(res.apercu)
+                toast("Résumé affiché (non vérifié) — aucune modification enregistrée")
             }
+            is ResultatOuvertureInvitation.DejaTraitee -> Unit
             is ResultatOuvertureInvitation.Expiree -> {
                 joinButton.isEnabled = false
                 simpleStatus.text = res.message

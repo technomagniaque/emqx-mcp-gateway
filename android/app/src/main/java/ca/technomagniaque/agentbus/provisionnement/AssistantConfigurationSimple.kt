@@ -123,18 +123,21 @@ class AssistantConfigurationSimple(
             val lien = if (invitation.cheminLien == ca.technomagniaque.agentbus.federation.CheminLien.VPN) "via VPN" else "via Internet sécurisé"
             val avertissement = when (invitation.criticite) {
                 NiveauCriticite.PRODUCTION_CRITIQUE ->
-                    "Attention : zone de PRODUCTION gérée par « ${invitation.nomOrganisation} ». Aucun accès inter-zone n'est ouvert sans accord explicite."
+                    "Non vérifié : ce lien annonce une zone de PRODUCTION (« ${invitation.nomOrganisation} »). Ce niveau devra être confirmé par la passerelle après preuve ; aucun accès inter-zone n'est ouvert sans accord explicite."
                 NiveauCriticite.CRITIQUE ->
-                    "Attention : zone CRITIQUE gérée par « ${invitation.nomOrganisation} »."
-                NiveauCriticite.STANDARD -> null
+                    "Non vérifié : ce lien annonce une zone CRITIQUE (« ${invitation.nomOrganisation} »). Ce niveau devra être confirmé par la passerelle après preuve."
+                NiveauCriticite.STANDARD ->
+                    "Non vérifié : ce lien annonce une zone STANDARD. Une zone critique pourrait être présentée comme standard avant confirmation par la passerelle après preuve."
             }
             return ApercuInvitationHumain(
-                titre = "Rejoindre « ${invitation.nomZone} »",
+                titre = "Aperçu du lien (non vérifié) — « ${invitation.nomZone} »",
                 resume = buildString {
-                    append("Gérée par : ").append(invitation.nomOrganisation)
-                    append("\nProxy MQTT : ").append(invitation.proxyHost).append(':').append(invitation.proxyPort).append(" (").append(lien).append(')')
-                    append("\nSécurité : clés matérielles dans l'appareil + chiffrement post-quantique automatique, sans mot de passe ni adb.")
-                    append("\nValidité de l'invitation : jusqu'au ").append(invitation.expire)
+                    append("Informations annoncées par le lien (non vérifiées tant que la passerelle n'a pas répondu avec preuve) :")
+                    append("\nZone annoncée : ").append(invitation.nomZone)
+                    append("\nOrganisation annoncée : ").append(invitation.nomOrganisation)
+                    append("\nCriticité annoncée par le lien (non vérifiée) : ").append(invitation.criticite.name)
+                    append("\nProxy MQTT annoncé : ").append(invitation.proxyHost).append(':').append(invitation.proxyPort).append(" (").append(lien).append(')')
+                    append("\nExpiration annoncée : ").append(invitation.expire)
                 },
                 avertissement = avertissement,
             )

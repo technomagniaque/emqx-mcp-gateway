@@ -319,4 +319,20 @@ class InvitationSimpleTest {
         assertFalse("A2 : aucune fédération ne doit être écrite en cas de conflit", federationEcrite)
     }
 
+    @Test
+    fun apercuLienNePresentePasLaCriticiteCommeUnFait() {
+        val caHex = "c".repeat(64)
+        val invProd = creerInvitationExemple(caHex).copy(criticite = NiveauCriticite.PRODUCTION_CRITIQUE)
+        val apercuProd = AssistantConfigurationSimple.preparerApercuHumain(invProd)
+        assertTrue("A15 : le titre doit signaler un lien non vérifié", apercuProd.titre.contains("non vérifié", ignoreCase = true))
+        assertTrue("A15 : le résumé doit signaler un lien non vérifié", apercuProd.resume.contains("non vérifié", ignoreCase = true))
+        assertNotNull(apercuProd.avertissement)
+        assertTrue(apercuProd.avertissement!!.contains("production", ignoreCase = true))
+        assertTrue("A15 : la criticité du lien ne doit pas être présentée comme un fait", apercuProd.avertissement!!.contains("non vérifié", ignoreCase = true))
+
+        val invStd = creerInvitationExemple(caHex).copy(criticite = NiveauCriticite.STANDARD)
+        val apercuStd = AssistantConfigurationSimple.preparerApercuHumain(invStd)
+        assertNotNull("A15 : même un lien annoncé STANDARD doit avertir qu'il est non vérifié", apercuStd.avertissement)
+        assertTrue(apercuStd.avertissement!!.contains("non vérifié", ignoreCase = true))
+    }
 }

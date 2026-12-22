@@ -107,4 +107,48 @@ class InvitationOuvertureTest {
         assertTrue(invalide is ResultatOuvertureInvitation.Refusee)
         assertFalse(ctrl.aInvitationEnAttente())
     }
+
+    @Test
+    fun invitationIntentTraiteeUneSeuleFoisYComprisApresRotationEtSansSecretSauvegarde() {
+        val lien = invitationValide()
+        val ctrl1 = ControleurInvitation(Clock.fixed(maintenant, ZoneOffset.UTC))
+
+        val premiere = ctrl1.ouvrirDepuisIntent(lien, maintenant)
+        assertTrue("première ouverture doit afficher le résumé : $premiere", premiere is ResultatOuvertureInvitation.ApercuPret)
+
+        // Deuxième livraison dans la même instance : ignorée.
+        val doublon = ctrl1.ouvrirDepuisIntent(lien, maintenant)
+        assertTrue("A15 : une invitation ne doit être traitée qu'une seule fois : $doublon", doublon is ResultatOuvertureInvitation.DejaTraitee)
+
+        // Sauvegarde d'état lors d'une rotation : aucun secret ni lien brut ni code.
+        val sauvegarde = ctrl1.etatASauvegarder()
+        val contenuSauvegarde = sauvegarde.values.joinToString("\n")
+        assertFalse("A15 : le code ne doit pas être sauvegardé", contenuSauvegarde.contains("ABCD"))
+        assertFalse("A15 : le lien brut ne doit pas être sauvegardé", contenuSauvegarde.contains("agentbus://"))
+
+        // Recréation de l'activité après rotation avec le même intent.
+        val ctrl2 = ControleurInvitation(Clock.fixed(maintenant, ZoneOffset.UTC))
+        ctrl2.restaurerEtat(sauvegarde)
+        val apresRotation = ctrl2.ouvrirDepuisIntent(lien, maintenant)
+        assertTrue("A15 : après rotation, le même intent ne doit pas être retraité : $apresRotation", apresRotation is ResultatOuvertureInvitation.DejaTraitee)
+        assertTrue("le résumé non secret reste affiché après rotation", ctrl2.aInvitationEnAttente())
+        assertTrue(ctrl2.confirmerRejoindre() is ResultatRejoindreInvitation.IndisponibleLot4b)
+
+        // Un autre lien différent est bien traité une fois.
+        val autreLien = InvitationProxy.creer(
+            serviceInscriptionUrl = "https://join.apart.example:8443",
+            proxyHost = "gw.apart.example",
+            proxyPort = 8883,
+            cheminLien = CheminLien.WAN_SANS_VPN,
+            caSha256 = "a".repeat(64),
+            codeCourt = "WXYZ-2345-6789-ABCD",
+            expire = maintenant.plus(Duration.ofHours(2)),
+            zoneId = "apart-lab",
+            nomZone = "Apart-Lab",
+            organisationId = "org-etienne",
+            nomOrganisation = "Étienne",
+        ).versLienProfond()
+        val nouvelle = ctrl2.ouvrirDepuisIntent(autreLien, maintenant)
+        assertTrue("un nouveau lien distinct doit être traité : $nouvelle", nouvelle is ResultatOuvertureInvitation.ApercuPret)
+    }
 }
