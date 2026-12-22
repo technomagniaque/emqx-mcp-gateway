@@ -19,12 +19,13 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS invitations (
     num INTEGER PRIMARY KEY, id TEXT NOT NULL, cle BLOB, defi BLOB NOT NULL, zone TEXT NOT NULL, type TEXT NOT NULL,
     groupe TEXT NOT NULL, identifiant TEXT NOT NULL, proprietaire TEXT NOT NULL, demandeur TEXT NOT NULL,
-    expire INTEGER NOT NULL, etat TEXT NOT NULL DEFAULT 'active', demande TEXT, reponse TEXT);
+    signataire TEXT NOT NULL, signataire_pem TEXT NOT NULL, cree INTEGER NOT NULL, expire INTEGER NOT NULL, etat TEXT NOT NULL DEFAULT 'active', demande TEXT, reponse TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS invitation_id ON invitations (id) WHERE cle IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS invitation_machine ON invitations (zone, identifiant) WHERE etat = 'active';
 CREATE TABLE IF NOT EXISTS membres (
     num INTEGER PRIMARY KEY, zone TEXT NOT NULL, identifiant TEXT NOT NULL, type TEXT NOT NULL, groupe TEXT NOT NULL,
-    proprietaire TEXT NOT NULL, demandeur TEXT NOT NULL, appareil TEXT NOT NULL, depuis INTEGER NOT NULL, etat TEXT NOT NULL DEFAULT 'actif');
+    proprietaire TEXT NOT NULL, demandeur TEXT NOT NULL, signataire TEXT NOT NULL, appareil TEXT NOT NULL,
+    depuis INTEGER NOT NULL, etat TEXT NOT NULL DEFAULT 'actif');
 CREATE UNIQUE INDEX IF NOT EXISTS membre_machine ON membres (zone, identifiant) WHERE etat = 'actif';
 CREATE TABLE IF NOT EXISTS certificats (
     empreinte TEXT PRIMARY KEY, membre INTEGER NOT NULL REFERENCES membres (num), role TEXT NOT NULL, pem TEXT NOT NULL,
@@ -75,6 +76,11 @@ class Registre:
         self._base.execute("INSERT INTO journal (instant, evenement, details) VALUES (?, ?, ?)",
                            (int(instant.timestamp()), evenement, json.dumps(details, ensure_ascii=False)))
 
+    def signaler(self, instant: datetime, evenement: str, **details: str) -> None:
+        """Comme ``journaliser``, une seule fois : un défaut qui dure ne remplit pas le journal à chaque passage."""
+        if (evenement, details) not in self.journal():
+            self.journaliser(instant, evenement, **details)
+
     def demande_nouvelle(self, cle: str, fin: datetime) -> bool:
         return self._base.execute("INSERT OR IGNORE INTO demandes (cle, fin) VALUES (?, ?)",
                                   (cle, int(fin.timestamp()))).rowcount == 1
@@ -117,6 +123,15 @@ class Registre:
 
     def membres_actifs(self) -> list[sqlite3.Row]:
         return self._base.execute("SELECT * FROM membres WHERE etat = 'actif'").fetchall()
+
+    def membres_revoques(self) -> list[sqlite3.Row]:
+        return self._base.execute("SELECT * FROM membres WHERE etat = 'revoque' ORDER BY num").fetchall()
+
+    def membres_invites_par(self, signataire: str) -> list[sqlite3.Row]:
+        """Membres actifs dont l'invitation est signée par le certificat de cette empreinte. Après un vol, un humain les
+        passe en revue : la date du vol ne prouve rien, donc rien n'est révoqué d'office."""
+        return self._base.execute("SELECT * FROM membres WHERE signataire = ? AND etat = 'actif' ORDER BY num",
+                                  (signataire,)).fetchall()
 
     def certificats_valides(self, membre: int, maintenant: datetime) -> list[sqlite3.Row]:
         """Du plus récent au plus ancien. Pour révoquer un membre, il faut les révoquer **tous**."""

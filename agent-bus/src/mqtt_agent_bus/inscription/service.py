@@ -123,19 +123,20 @@ class Inscription:
         with self._registre.transaction(maintenant) as r:
             if not r.demande_nouvelle(f"{cert.nom}/{c['id']}", c["emis"] + VALIDITE_DEMANDE):
                 raise ErreurFederation("demande_refusee", "demande déjà reçue")
-            machine = self._choisir(c, attributions, r.occupes(c["zone"]))
+            machine = self._choisir(c, confiance, attributions, r.occupes(c["zone"]))
             code = inv.nouveau_code()
             while r.id_pris(code[:4]):
                 code = inv.nouveau_code()
             public, cle = inv.deriver_cle(code)
             r.ajouter_invitation(id=public, cle=cle, defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
                                  groupe=c["groupe"], identifiant=machine, proprietaire=c["proprietaire"],
-                                 demandeur=cert.nom, expire=int(expire.timestamp()))
+                                 demandeur=cert.nom, signataire=cert.empreinte, signataire_pem=d["cert_pem"],
+                                 cree=int(maintenant.timestamp()), expire=int(expire.timestamp()))
             r.journaliser(maintenant, "invitation", zone=c["zone"], groupe=c["groupe"], machine=machine, par=cert.nom)
         return {"machine": machine, "code": inv.afficher_code(code), "expire": l.ecrire_date(expire),
                 "lien": inv.creer_lien(self._reglages.serveur, code, empreinte(self._autorite.cert))}
 
-    def _choisir(self, c: dict[str, Any], attributions: Attributions, occupes: set[str]) -> str:
+    def _choisir(self, c: dict[str, Any], confiance: Confiance, attributions: Attributions, occupes: set[str]) -> str:
         demande, groupe = c["identifiant"], f"{self._reglages.organisation}/{c['groupe']}"
         if c["groupe"] == PRINCIPAL:
             chefs = {g.partition("/")[2] for z, g in attributions.documents if z == c["zone"]}
@@ -146,21 +147,41 @@ class Inscription:
             candidats = attributions.identifiants(c["zone"], groupe, c["type"])
             if demande is not None:
                 candidats = tuple(x for x in candidats if x == demande)
-        libre = next((x for x in candidats if x not in occupes), None)
+        # La machine d'un contrôleur est un agent du groupe principal, jamais un téléphone ni le membre d'un autre groupe.
+        machines = {a.machine for a in confiance.zone(c["zone"]).controleurs.values()}
+        reservees = machines if c["type"] is Type.TELEPHONE or c["groupe"] != PRINCIPAL else set[str]()
+        if demande in reservees:
+            raise ErreurFederation("requete_invalide", "identifiant réservé à la machine d'un contrôleur")
+        libre = next((x for x in candidats if x not in occupes | reservees), None)
         if libre is None:
             raise ErreurFederation("aucun_identifiant_libre", "aucun identifiant libre pour ce groupe et ce type")
         attributions.exiger(c["zone"], libre, c["type"], groupe)
         return libre
+
+    def _signataire_valable(self, confiance: Confiance, i: sqlite3.Row, maintenant: datetime) -> bool:
+        """Une invitation tombe avec le **certificat** qui l'a signée ; le nom ne suffit pas, un contrôleur restauré garde
+        le sien. Jugé à la date de l'invitation : un certificat simplement expiré depuis ne l'annule pas."""
+        try:
+            confiance.verifier(i["signataire_pem"], self._reglages.organisation, _instant(i["cree"], maintenant))
+        except ErreurFederation:
+            return False
+        return True
+
+    def _invitation(self, r: Registre, confiance: Confiance, public: str, maintenant: datetime) -> sqlite3.Row | None:
+        """**Seule lecture** d'une invitation présentée par un appareil."""
+        i = r.invitation(public)
+        return i if i is not None and self._signataire_valable(confiance, i, maintenant) else None
 
     # --- s'inscrire ------------------------------------------------------------------------------
     def ouvrir(self, brut: str | bytes, maintenant: datetime) -> dict[str, str]:
         c = l.lire_champs(l.lire_objet(brut, MAX_REQUETE), {
             "v": inv.version_2, "id": l.chaine(4), "nonce": l.base64_strict(32, exact=32)}, "ouverture")
         with self._registre.transaction(maintenant) as r:
-            i = r.invitation(c["id"])
+            confiance = self._contexte()[0]
+            i = self._invitation(r, confiance, c["id"], maintenant)
         if i is None:
             raise _inconnue()
-        reglages, zone = self._reglages, self._contexte()[0].zone(i["zone"])
+        reglages, zone = self._reglages, confiance.zone(i["zone"])
         type_ = Type(i["type"])
         corps = l.ecrire_json({
             "id": i["id"], "nonce": base64.b64encode(c["nonce"]).decode(), "defi": base64.b64encode(i["defi"]).decode(),
@@ -178,7 +199,7 @@ class Inscription:
         objet = l.lire_objet(d["corps"], MAX_REQUETE)
         public = l.chaine(4)(objet.get("id"), "id")
         with self._registre.transaction(maintenant) as r:
-            i = r.invitation(public)
+            i = self._invitation(r, self._contexte()[0], public, maintenant)
         if i is None:
             raise _inconnue()
         # Avant toute analyse coûteuse. Une preuve fausse ne brûle pas le code (§ 7).
@@ -189,7 +210,7 @@ class Inscription:
             appareil, cles = self._lire_inscription(objet, i, maintenant)
             self._enregistrer(i, marque, appareil, cles, maintenant)
         with self._registre.transaction(maintenant) as r:
-            i = r.invitation(public)
+            i = self._invitation(r, self._contexte()[0], public, maintenant)
         # Réponse perdue en route : la même demande reçoit la même réponse ; toute autre est refusée.
         if i is None or i["demande"] != marque:
             raise _inconnue()
@@ -230,14 +251,15 @@ class Inscription:
     def _enregistrer(self, i: sqlite3.Row, marque: str, appareil: str, cles: dict[str, ec.EllipticCurvePublicKey],
                      maintenant: datetime) -> None:
         with self._registre.transaction(maintenant) as r:
-            courante = r.invitation(i["id"])
-            if courante is None or courante["num"] != i["num"] or courante["etat"] != "active":
-                return             # une autre demande est passée entre-temps : l'appelant compare les marques
             confiance, attributions = self._contexte()
+            courante = self._invitation(r, confiance, i["id"], maintenant)
+            if courante is None or courante["num"] != i["num"] or courante["etat"] != "active":
+                return             # utilisée ou annulée entre-temps : l'appelant relit et compare les marques
             groupe = f"{self._reglages.organisation}/{i['groupe']}"
             attributions.exiger(i["zone"], i["identifiant"], Type(i["type"]), groupe)
             membre = r.ajouter_membre(zone=i["zone"], identifiant=i["identifiant"], type=i["type"], groupe=i["groupe"],
-                                      proprietaire=i["proprietaire"], demandeur=i["demandeur"], appareil=appareil, depuis=int(maintenant.timestamp()))
+                                      proprietaire=i["proprietaire"], demandeur=i["demandeur"], signataire=i["signataire"],
+                                      appareil=appareil, depuis=int(maintenant.timestamp()))
             certificats = {role: self._emettre(r, confiance, membre, i, role, cle, maintenant) for role, cle in cles.items()}
             r.utiliser(i["num"], marque, l.ecrire_json(self._reponse(i["identifiant"], certificats)))
             r.journaliser(maintenant, "inscription", zone=i["zone"], groupe=i["groupe"], machine=i["identifiant"])
@@ -284,38 +306,49 @@ class Inscription:
         return self._reponse(m["identifiant"], certificats)
 
     def _est_revoque(self, r: Registre, confiance: Confiance, m: sqlite3.Row, maintenant: datetime) -> bool:
-        """Un seul certificat révoqué suffit : un voleur a pu renouveler juste avant la révocation."""
-        for c in r.certificats_valides(m["num"], maintenant):
-            try:
-                confiance.verifier(c["pem"], self._reglages.organisation, maintenant)
-            except ErreurFederation as exc:
-                if exc.code in _REVOQUE:
-                    return True
-                raise
+        """Un seul certificat révoqué suffit : un voleur a pu renouveler juste avant la révocation. Un autre refus est une
+        anomalie, levée seulement si aucun des certificats n'est révoqué."""
+        refus = [x for c in r.certificats_valides(m["num"], maintenant) if (x := self._refus(confiance, c, maintenant))]
+        if any(x.code in _REVOQUE for x in refus):
+            return True
+        if refus:
+            raise refus[0]
         return False
+
+    def _refus(self, confiance: Confiance, certificat: sqlite3.Row, maintenant: datetime) -> ErreurFederation | None:
+        try:
+            confiance.verifier(certificat["pem"], self._reglages.organisation, maintenant)
+        except ErreurFederation as exc:
+            return exc
+        return None
 
     def suivre_revocations(self, maintenant: datetime) -> list[str]:
         """À appeler après chaque nouvelle liste ou attribution : libère les identifiants des membres révoqués et annule
-        les invitations devenues impossibles. Rend les empreintes encore valides des membres révoqués, que la liste de
-        révocation doit **toutes** contenir."""
+        les invitations devenues impossibles. Rend, **à chaque appel**, les empreintes encore valides des membres révoqués
+        que les listes en vigueur ne couvrent pas : à publier toutes. Un membre illisible est signalé sans arrêter le reste."""
         confiance, attributions = self._contexte()
-        restantes: list[str] = []
         with self._registre.transaction(maintenant) as r:
             for m in r.membres_actifs():
-                if self._est_revoque(r, confiance, m, maintenant):
-                    restantes += [c["empreinte"] for c in r.certificats_valides(m["num"], maintenant)]
+                try:
+                    revoque = self._est_revoque(r, confiance, m, maintenant)
+                except ErreurFederation as exc:
+                    r.signaler(maintenant, "anomalie", zone=m["zone"], machine=m["identifiant"], raison=exc.code)
+                    continue
+                if revoque:
                     r.revoquer(m["num"])
                     r.journaliser(maintenant, "revocation", zone=m["zone"], groupe=m["groupe"], machine=m["identifiant"])
             for i in r.invitations_actives():
                 try:
-                    if confiance.groupe_exclu(self._reglages.organisation, i["groupe"]):
+                    if (confiance.groupe_exclu(self._reglages.organisation, i["groupe"])
+                            or not self._signataire_valable(confiance, i, maintenant)):
                         raise _revoque()
                     attributions.exiger(i["zone"], i["identifiant"], Type(i["type"]),
                                         f"{self._reglages.organisation}/{i['groupe']}")
                 except ErreurFederation:
                     r.annuler(i["num"])
                     r.journaliser(maintenant, "invitation_annulee", zone=i["zone"], groupe=i["groupe"], machine=i["identifiant"])
-        return restantes
+            return [c["empreinte"] for m in r.membres_revoques() for c in r.certificats_valides(m["num"], maintenant)
+                    if (x := self._refus(confiance, c, maintenant)) is None or x.code not in _REVOQUE]
 
 
 def _instant(secondes: int, modele: datetime) -> datetime:

@@ -323,10 +323,17 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    signature ECDSA-SHA256 (DER) de `agentbus-invitation-v1\n` + `corps` → `{"machine","code","expire","lien"}`.
    - Signataire : le contrôleur de la zone ou le secours ; un sous-contrôleur pour **son** groupe seulement.
    - Groupe d'un sous-contrôleur : l'identifiant vient de **sa** liste d'attribution, type compris. `null` : le premier libre. Groupe
-     `principal` : identifiant obligatoire, absent des listes d'attribution.
+     `principal` : identifiant obligatoire, absent des listes d'attribution. La machine d'un contrôleur (`controleurs` de
+     `confiance.json`) n'est jamais donnée à un téléphone, ni à un membre d'un autre groupe que `principal`.
    - Choix et réservation dans la même transaction. L'invitation expirée ou annulée, ou la révocation de l'appareil, libère l'identifiant.
    - Durée de 5 minutes à 7 jours. Demande de plus de 10 minutes, ou déjà reçue : refusée. Tout est journalisé.
    - Le droit d'inviter est revérifié à l'inscription : groupe révoqué ou identifiant retiré entre-temps, aucun certificat.
+   - Une invitation tombe avec le **certificat** qui l'a signée, dès sa révocation : sinon un voleur préparerait des invitations pour
+     entrer après la déclaration du vol. C'est l'empreinte qui compte, pas le nom, qu'un contrôleur restauré garde. Un certificat
+     simplement expiré n'annule rien. Le registre garde cette empreinte sur chaque membre, pour lister à un humain les appareils
+     inscrits par un certificat volé ; aucun n'est révoqué d'office, car la date du vol ne prouve rien.
+   - Suivi des révocations : le service redonne à chaque passage les empreintes encore valides des appareils révoqués que les listes en
+     vigueur ne couvrent pas. L'outil les publie toutes. Un membre illisible est signalé au journal sans arrêter les autres.
 
 **Qui peut inviter** : une passerelle n'inscrit des appareils que pour l'organisation qui l'exploite, sinon un hébergeur pourrait
 fabriquer des membres d'un client. Aux autres organisations, elle ne donne que des certificats de lien (limite de la v1).

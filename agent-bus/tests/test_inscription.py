@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import stat
 import threading
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -278,7 +279,7 @@ def test_attestation_non_admise_pour_un_agent(e):
 
 
 def test_droit_retire_entre_l_invitation_et_l_inscription(e):
-    i = e.inviter_g()
+    i = e.inviter(groupe="serveur-g", identifiant="mobile-g1")     # signée par le contrôleur, que rien ne touche ici
     corps = e.corps_telephone(e.ouvrir(i["code"]))
     e.attribuer("serveur-g", telephones=[], agents=[], version=2)
     assert code_de(lambda: e.inscrire(i["code"], corps)) == "identifiant_non_attribue"
@@ -325,7 +326,11 @@ def test_un_seul_certificat_revoque_suffit(e, revoque):
                else e.confiance.verifier(n["tls"], ORG, quand).empreinte)
     for pem in (r["tls"], n["tls"]):
         assert code_de(lambda: e.renouveler(pem, quand=quand)) == "appareil_revoque"
-    assert len(e.service.suivre_revocations(quand)) == 4          # les quatre empreintes à mettre dans la liste
+    # Les trois autres empreintes, redemandées à chaque appel tant que la liste en vigueur ne les contient pas : un arrêt
+    # du programme entre les deux ne doit pas laisser vivre le certificat renouvelé par le voleur.
+    restantes = e.service.suivre_revocations(quand)
+    assert len(set(restantes)) == 3 and e.service.suivre_revocations(quand) == restantes
+    e.revoquer(*restantes, par="controleur-zone-a")
     assert e.service.suivre_revocations(quand) == []
 
 
@@ -353,7 +358,7 @@ def test_groupe_revoque_membres_et_invitations(e):
     i, autre = e.inviter_g(), e.inviter()
     e.revoquer(groupes=["serveur-g"])
     assert code_de(lambda: e.renouveler(r["tls"])) == "appareil_revoque"
-    assert len(e.service.suivre_revocations(MAINTENANT)) == 2
+    assert e.service.suivre_revocations(MAINTENANT) == []          # le groupe révoqué couvre déjà tous ses certificats
     assert code_de(lambda: e.ouvrir(i["code"])) == "invitation_inconnue"
     e.ouvrir(autre["code"])
 
@@ -365,6 +370,78 @@ def test_identifiant_retire_de_la_liste(e):
     assert code_de(lambda: e.renouveler(r["tls"])) == "appareil_revoque"
     e.service.suivre_revocations(MAINTENANT)
     assert code_de(lambda: e.ouvrir(i["code"])) == "invitation_inconnue"
+
+
+@pytest.mark.parametrize("suivi", [False, True])
+@pytest.mark.parametrize("qui", ["controleur", "secours", "chef_g"])
+def test_invitation_annulee_avec_le_certificat_qui_l_a_signee(e, qui, suivi):
+    """Un voleur du principal se prépare des invitations, puis entre après la déclaration du vol."""
+    signataire = getattr(e, qui)
+    i = e.inviter_g(duree_s=604800) if qui == "chef_g" else e.inviter(signataire, duree_s=604800)
+    corps = e.corps_telephone(e.ouvrir(i["code"]))
+    if qui == "secours":
+        e.confiance.revoques |= {marque(e, signataire.cert_pem)}
+    else:
+        e.revoquer(marque(e, signataire.cert_pem))
+    if suivi:
+        e.service.suivre_revocations(MAINTENANT)
+        assert e.registre.journal()[-1][0] == "invitation_annulee"
+    tard = MAINTENANT + 6 * JOUR
+    assert code_de(lambda: e.ouvrir(i["code"], tard)) == "invitation_inconnue"
+    assert code_de(lambda: e.inscrire(i["code"], corps, tard)) == "invitation_inconnue"
+    assert e.registre.membres_actifs() == []
+
+
+def test_principal_restaure_sous_le_meme_nom(e):
+    """Même nom, nouveau certificat : ses invitations valent, celles du certificat volé non."""
+    volee = e.inviter(identifiant="mobile-a1")
+    e.revoquer(marque(e, e.controleur.cert_pem))
+    e.controleur = e.racine.signataire("controleur-zone-a")
+    bonne = e.inviter(identifiant="mobile-a2")
+    assert code_de(lambda: e.ouvrir(volee["code"])) == "invitation_inconnue"
+    e.inscrire(bonne["code"])
+
+
+def test_invitation_garde_sa_valeur_si_le_certificat_du_signataire_expire(e):
+    e.controleur = e.racine.signataire("controleur-zone-a", duree=22 * JOUR)
+    i = e.inviter(duree_s=604800)
+    e.service.suivre_revocations(MAINTENANT + 2 * JOUR)
+    e.inscrire(i["code"], quand=MAINTENANT + 2 * JOUR)
+
+
+def test_appareils_inscrits_par_un_certificat_vole(e):
+    """Pour la revue par un humain ; rien n'est révoqué d'office."""
+    vole = marque(e, e.controleur.cert_pem)
+    e.inscrire(e.inviter()["code"])
+    e.inscrire(e.inviter(e.secours, identifiant="mobile-a2")["code"])
+    assert [m["identifiant"] for m in e.registre.membres_invites_par(vole)] == ["mobile-a1"]
+
+
+def test_une_anomalie_n_arrete_pas_le_suivi_des_autres(e):
+    """L'ancre d'un ancien intermédiaire est retirée : ses membres sont signalés, les autres suivis quand même."""
+    e.inscrire(e.inviter()["code"])
+    ancienne, e.appareils = e.appareils, Autorite("appareils a bis")
+    orgs = e.confiance.organisations
+    orgs[ORG] = replace(orgs[ORG], ancres=(*orgs[ORG].ancres, e.appareils.cert))
+    e.service = e.demarrer()
+    r = e.inscrire(e.inviter(identifiant="mobile-a2")["code"])["certificats"]
+    e.revoquer(marque(e, r["tls"]))
+    orgs[ORG] = replace(orgs[ORG], ancres=tuple(a for a in orgs[ORG].ancres if a != ancienne.cert))
+    e.service.suivre_revocations(MAINTENANT)
+    assert e.service.suivre_revocations(MAINTENANT) == [marque(e, r["ordres"])]
+    signal = ("anomalie", {"zone": "zone-a", "machine": "mobile-a1", "raison": "certificat_non_reconnu"})
+    assert e.registre.journal().count(signal) == 1                 # deux passages, un seul signalement
+    assert [m["identifiant"] for m in e.registre.membres_actifs()] == ["mobile-a1"]
+
+
+def test_un_telephone_ne_prend_pas_le_nom_de_la_machine_du_controleur(e):
+    assert code_de(lambda: e.inviter(identifiant="serveur-a")) == "requete_invalide"
+    e.attribuer("serveur-g", telephones=["serveur-a"], agents=[], version=2)
+    assert code_de(e.inviter_g) == "aucun_identifiant_libre"
+    e.attribuer("serveur-g", telephones=[], agents=["serveur-a"], version=3)
+    assert code_de(lambda: e.inviter_g(type="agent")) == "aucun_identifiant_libre"
+    e.attribuer("serveur-g", telephones=[], agents=[], version=4)
+    e.inviter(identifiant="serveur-a", type="agent")               # l'agent de cette machine, lui, existe bien
 
 
 # --- secrets, fichiers, démarrage -----------------------------------------------------------------------
