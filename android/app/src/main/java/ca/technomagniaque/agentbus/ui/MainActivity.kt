@@ -1,9 +1,11 @@
 package ca.technomagniaque.agentbus.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.text.InputType
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -40,6 +42,8 @@ import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
 import ca.technomagniaque.agentbus.mqtt.NetworkEndpoints
+import ca.technomagniaque.agentbus.provisionnement.AssistantConfigurationSimple
+import ca.technomagniaque.agentbus.provisionnement.InvitationProxy
 import ca.technomagniaque.agentbus.provisionnement.ProvisionnementManager
 import ca.technomagniaque.agentbus.provisionnement.ProvisionnementStore
 import ca.technomagniaque.agentbus.provisionnement.QrInscription
@@ -70,6 +74,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fedStatus: TextView
     private lateinit var fedInput: EditText
     private lateinit var aiStatus: TextView
+    private lateinit var simpleStatus: TextView
+    private lateinit var simpleInviteInput: EditText
+    private lateinit var advancedContainer: LinearLayout
+    private lateinit var toggleAdvancedButton: Button
     private val premierPlan = GestionnairePremierPlan()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,19 +98,53 @@ class MainActivity : AppCompatActivity() {
         val csr = Button(this).apply { text = "Créer la clé des ordres et sa CSR"; setOnClickListener { onCreateOrdresKey() } }
 
         root.addView(label("Connexion")); root.addView(status)
+        simpleStatus = TextView(this).apply {
+            text = "Scannez le QR code du proxy MQTT avec la caméra du téléphone (ou collez le lien d'invitation ci-dessous) : aucun adb ni mot de passe requis."
+        }
+        simpleInviteInput = EditText(this).apply {
+            hint = "Lien d'invitation (agentbus://join…) ou QR JSON"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val verifierInvitation = Button(this).apply {
+            text = "Rejoindre une zone (1 clic, sans adb)"
+            setOnClickListener { onAnalyserInvitationSimple() }
+        }
+        root.addView(label("Démarrage rapide (Google Play, sans adb)"))
+        root.addView(simpleStatus); root.addView(simpleInviteInput); root.addView(verifierInvitation)
         root.addView(label("Agents en ligne")); root.addView(agents)
         root.addView(label("Envoyer un message")); root.addView(to); root.addView(text); root.addView(send)
         orderTo = EditText(this).apply {
             setText(EtienneOrder.DEFAULT_TO); hint = "coordinateur (claude@agy-cli[/instance])"; inputType = InputType.TYPE_CLASS_TEXT
         }
         orderText = EditText(this).apply { hint = "ordre pour le coordinateur"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
-        orderStatus = TextView(this).apply { text = "Signé par la clé agent-pixel11pro-ordres (empreinte à chaque ordre), valable 10 min, une seule fois." }
+        orderStatus = TextView(this).apply { text = "Signé par la clé matérielle d'ordres (empreinte à chaque ordre), valable 10 min, une seule fois." }
         val sendOrder = Button(this).apply { text = "Signer (empreinte) et envoyer l'ordre"; setOnClickListener { onSendOrder() } }
-        root.addView(label("Ordre d'Étienne (phase 3)")); root.addView(orderStatus); root.addView(orderTo); root.addView(orderText); root.addView(sendOrder)
-        root.addView(label("Clés StrongBox")); root.addView(keys); root.addView(tlsKey); root.addView(csr)
+        root.addView(label("Ordre signé (biométrie)")); root.addView(orderStatus); root.addView(orderTo); root.addView(orderText); root.addView(sendOrder)
+        root.addView(label("Boîte de réception")); root.addView(inbox)
+        aiStatus = TextView(this)
+        val testerOutils = Button(this).apply { text = "Vérifier capacités Android / Gemini & lister les zones"; setOnClickListener { onCheckAssistant() } }
+        root.addView(label("Assistant Gemini & AppFunctions (E6)")); root.addView(aiStatus); root.addView(testerOutils)
+
+        // Options techniques repliées par défaut (parcours grand public propre, sans rien supprimer).
+        advancedContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        toggleAdvancedButton = Button(this).apply {
+            text = "Afficher les options avancées (technique)"
+            setOnClickListener {
+                val ouvrir = advancedContainer.visibility != View.VISIBLE
+                advancedContainer.visibility = if (ouvrir) View.VISIBLE else View.GONE
+                text = if (ouvrir) "Masquer les options avancées (technique)" else "Afficher les options avancées (technique)"
+            }
+        }
+        root.addView(toggleAdvancedButton)
+        root.addView(advancedContainer)
+
+        advancedContainer.addView(label("Clés StrongBox")); advancedContainer.addView(keys); advancedContainer.addView(tlsKey); advancedContainer.addView(csr)
         certs = TextView(this)
         password = EditText(this).apply {
-            hint = "mot de passe EMQX agent-pixel11pro"
+            hint = "mot de passe EMQX (facultatif, transition E4)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         val importCerts = Button(this).apply { text = "Importer les certificats"; setOnClickListener { onImportCerts() } }
@@ -119,29 +161,25 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         val saveBroker = Button(this).apply { text = "Enregistrer le broker (mTLS)"; setOnClickListener { onSaveBroker() } }
-        root.addView(label("Broker mTLS (adresse unique)")); root.addView(brokerHost); root.addView(brokerPort); root.addView(saveBroker)
+        advancedContainer.addView(label("Broker mTLS (adresse unique)")); advancedContainer.addView(brokerHost); advancedContainer.addView(brokerPort); advancedContainer.addView(saveBroker)
         provStatus = TextView(this)
         qrInput = EditText(this).apply {
             hint = "JSON du QR d'inscription v1 (protocole réseau en attente de l'étape C)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         val validerQr = Button(this).apply { text = "Valider le QR d'inscription (sans adb)"; setOnClickListener { onValidateQr() } }
-        root.addView(label("Provisionnement automatique (E3, sans adb)")); root.addView(provStatus); root.addView(qrInput); root.addView(validerQr)
+        advancedContainer.addView(label("Provisionnement technique (E3)")); advancedContainer.addView(provStatus); advancedContainer.addView(qrInput); advancedContainer.addView(validerQr)
         fedStatus = TextView(this)
         fedInput = EditText(this).apply {
             hint = "Configuration JSON v1 de fédération multi-zones (extensible sans code)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         val saveFed = Button(this).apply { text = "Enregistrer la fédération multi-zones"; setOnClickListener { onSaveFederation() } }
-        root.addView(label("Fédération multi-zones & droits")); root.addView(fedStatus); root.addView(fedInput); root.addView(saveFed)
-        aiStatus = TextView(this)
-        val testerOutils = Button(this).apply { text = "Vérifier capacités Android / Gemini & lister les zones"; setOnClickListener { onCheckAssistant() } }
-        root.addView(label("Assistant Gemini & AppFunctions (E6)")); root.addView(aiStatus); root.addView(testerOutils)
-        root.addView(label("Internet (mTLS, phase 2 / transition E4)")); root.addView(certs); root.addView(importCerts)
-        root.addView(password); root.addView(savePassword)
+        advancedContainer.addView(label("Fédération multi-zones & droits")); advancedContainer.addView(fedStatus); advancedContainer.addView(fedInput); advancedContainer.addView(saveFed)
+        advancedContainer.addView(label("Internet (mTLS, phase 2 / transition E4)")); advancedContainer.addView(certs); advancedContainer.addView(importCerts)
+        advancedContainer.addView(password); advancedContainer.addView(savePassword)
         val diag = Button(this).apply { text = "Diagnostic TLS / StrongBox"; setOnClickListener { onDiagnostic() } }
-        root.addView(diag)
-        root.addView(label("Boîte de réception")); root.addView(inbox)
+        advancedContainer.addView(diag)
         setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -153,11 +191,65 @@ class MainActivity : AppCompatActivity() {
         refreshProvisionnement()
         refreshFederation()
         refreshAssistant()
+        traiterIntentInvitation(intent)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 BusService.state.collect { render(it) }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        traiterIntentInvitation(intent)
+    }
+
+    private fun traiterIntentInvitation(intent: Intent?) {
+        if (intent == null) return
+        val uri = intent.data
+        if (uri != null && uri.scheme?.equals(InvitationProxy.SCHEME, ignoreCase = true) == true) {
+            analyserEtAfficherInvitation(uri.toString())
+            return
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val partage = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
+            analyserEtAfficherInvitation(partage)
+        }
+    }
+
+    private fun onAnalyserInvitationSimple() {
+        val raw = simpleInviteInput.text.toString().trim()
+        // Efface aussitôt le champ pour ne jamais laisser le code à usage unique affiché à l'écran.
+        simpleInviteInput.setText("")
+        if (raw.isEmpty()) return toast("collez un lien d'invitation ou scannez un QR code")
+        analyserEtAfficherInvitation(raw)
+    }
+
+    private fun analyserEtAfficherInvitation(entree: String) {
+        try {
+            val inv = InvitationProxy.analyserEntreeUtilisateur(entree)
+            if (inv.estExpiree(Instant.now())) {
+                simpleStatus.text = "Ce lien d'invitation a expiré (${inv.expire}). Demandez un nouveau QR code à l'administrateur."
+                return toast("invitation expirée")
+            }
+            val apercu = AssistantConfigurationSimple.preparerApercuHumain(inv)
+            ProvisionnementStore(this).enregistrerMetadonneesQr(inv.versQrInscription())
+            val ep = NetworkEndpoints(this).saveEndpoint(inv.proxyHost, inv.proxyPort)
+            brokerHost.setText(ep.host)
+            brokerPort.setText(ep.port.toString())
+            simpleStatus.text = buildString {
+                append(apercu.titre).append('\n').append(apercu.resume)
+                apercu.avertissement?.let { append("\n\n").append(it) }
+                append("\n\nPoint d'accès mTLS pré-configuré (${ep.label}) ; échange réseau d'inscription activé dès l'étape C.")
+            }
+            refreshProvisionnement()
+            BusService.reselect()
+            toast("Invitation prête pour « ${inv.nomZone} » (code masqué et non conservé)")
+        } catch (e: Exception) {
+            simpleStatus.text = "Invitation refusée : ${e.message}"
+            toast("invitation invalide : ${e.message}")
         }
     }
 
