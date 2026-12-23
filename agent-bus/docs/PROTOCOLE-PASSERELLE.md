@@ -34,7 +34,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 | `souscontroleur-<machine>` | sous-contrôleur | dirige un **groupe** dans sa zone ; ne signe jamais de droits, ne règle jamais une passerelle, ne donne aucun ordre à une autre zone |
 | `telephone-<machine>`, `telephone-<machine>-ordres` | téléphone | clé de transport ; clé d'ordres, qui exige le propriétaire à chaque usage |
 | `connecteur-<zone>`, `passerelle-<id>` | pièces techniques | n'écrivent jamais de message |
-| `admin-<organisation>` | secours | gardé **hors ligne** : signe droits et révocations si un contrôleur est perdu ou volé |
+| `admin-<organisation>`, `admin-<organisation>-<n>` | secours | gardé **hors ligne** : signe droits et révocations si un contrôleur est perdu ou volé |
 
   Tout autre CN est refusé. L'invitation fixe le type ; ni l'appareil ni son CSR ne le choisissent.
 - **Nom qualifié** : `<organisation>/<CN>`. Un CN seul ne dit pas quelle autorité l'a donné ; dès qu'un nom sert à décider, il
@@ -73,7 +73,8 @@ organisation, jamais par une inscription dans une autre zone. Un agent, lui, par
 invitation avec de nouvelles clés.
 
 **Listes de révocation** : `{"corps","cert_pem","sig"}`, `corps` =
-`{"v":1,"organisation","mandat","version","emis","revoques":["<SHA-256 hex>"],"groupes":["<sous-contrôleur>"]}` ; signature
+`{"v":1,"organisation","mandat","version","emis","revoques":["<SHA-256 hex>"],"groupes":["<sous-contrôleur>"],
+"pour_zone":"<zone>"|null,"documents_gardes":["<SHA-256 du corps>"]}` ; signature
 ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
 
 | Signataire | Effet de sa liste |
@@ -90,8 +91,16 @@ ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
 - **Un seul résultat, quel que soit l'ordre d'arrivée** : à chaque nouvelle liste, on repart du fichier local et on applique le secours,
   puis les contrôleurs, puis les sous-contrôleurs. La liste d'un signataire révoqué par un rang **supérieur** cesse aussitôt d'agir. Deux
   contrôleurs qui se révoquent l'un l'autre restent révoqués tous les deux ; seul le secours tranche.
-- Révoquer un appareil invalide son **certificat** ; son identifiant redevient libre et peut être redonné, par exemple à un téléphone de
-  remplacement. Un seul certificat actif par identifiant.
+- `pour_zone` : la zone au nom de laquelle un contrôleur publie, dont la liste suit alors le mandat ; `null` pour un secours ou un
+  sous-contrôleur, en son propre nom. Ce sont deux documents distincts.
+- `documents_gardes` : documents honnêtes d'un signataire révoqué, qui restent en vigueur. Un secours en garde de tout signataire ; un
+  contrôleur, seulement ceux d'un **sous-contrôleur**. Un document tient si **toutes** les listes qui écartent son signataire le gardent ;
+  si un secours l'écarte, seules les listes des secours comptent.
+- **Secours volé** : il faut **deux autres** secours, sous deux noms différents, pour le révoquer. Trois clés sont donc recommandées, hors
+  ligne, dans des lieux différents, jamais sur la machine qu'elles servent à restaurer. Avec une ou deux clés, un secours volé ne se
+  révoque que dans `confiance.json`, chez chacun ; tant qu'il ne l'est pas, il garde tous ses pouvoirs.
+- Révoquer un appareil invalide son **certificat**. Son identifiant redevient libre, **sauf en cas de vol** : il est alors bloqué (§ 3).
+  Un seul certificat actif par identifiant.
 - Version croissante, conservée avec le texte au redémarrage. Avertissement si une organisation n'a rien republié depuis
   **30 jours** : une passerelle retient peut-être une nouvelle liste.
 - Un certificat expiré peut quitter la liste.
@@ -162,6 +171,57 @@ préfixe de signature `agentbus-attributions-v1\n`, 1 Mio et 10 000 identifiants
   destinataire. Un certificat `principal` dont l'identifiant est attribué à un sous-contrôleur est refusé aussi.
 - Passer un identifiant d'un groupe à l'autre se fait en deux temps : retiré du premier, puis ajouté au second.
 - Ce document ne sort pas de la zone et de sa passerelle : une zone partenaire ne fait pas ce contrôle.
+
+**Identifiants bloqués, remplacés, suspendus** : `{"corps","cert_pem","sig"}`, préfixe `agentbus-identifiants-v1\n`, 1 Mio au plus.
+`corps` = `{"v":1,"organisation","zone","groupe":null|"<nom>","mandat","version","emis","brules":{"mobile-g":1},"preuves":[…],"suspendus":[]}`
+
+- Une machine volée garde un nom bloqué. Sa remplaçante s'appelle `<nom>.r2`, puis `.r3`, jusqu'à `.r9999`. Une autre fin en
+  `.r<chiffres>` est refusée partout. Droits, attributions, groupes (`OU` compris), `brules` et `suspendus` ne citent que le nom
+  **d'origine** : les droits passent à la remplaçante sans être refaits.
+- `groupe` nul : signé par le contrôleur ou un secours, pour toute la zone. Sinon, signé par le sous-contrôleur de ce groupe, pour ses
+  membres seulement. Un document n'agit que sur les machines de **son** organisation. Tout autre signataire : `identifiants_non_signes`.
+- `brules` : plus grand numéro **mort**. Le plus grand de tous les documents en vigueur compte. Il agit tout de suite, sans preuve, et ne
+  redescend pas d'une version à la suivante (`identifiant_oublie`). Sans preuve admise, **aucun** numéro de la machine n'est accepté.
+- `suspendus` : réversible ; identifiant, droits et clés restent. La machine d'un contrôleur ne se suspend pas.
+- Refus : `identifiant_perime`, `identifiant_suspendu`. Le nom valable n'est donné qu'à l'auteur d'un message qui a le droit d'écrire à
+  cette machine ; rien n'est redirigé. Si la zone d'origine ne sait pas de quelle organisation est le destinataire, elle laisse passer ;
+  la zone de destination, elle, refuse (`identifiant_indetermine`).
+
+**Preuve** : `{"texte","cle","sig"}`. `texte` = `{"v":1,"organisation","zone","machine":"mobile-g","brule":1,"valable":2}` ; `cle` = clé
+publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, base64) de `agentbus-autorisation-v1\n` + `texte`.
+
+- `valable` : `brule` + 1 pour un remplacement, 1 pour lever le vol ; toute autre valeur est refusée. L'application affiche machine, zone et
+  action d'après le texte qu'elle a **elle-même** analysé, jamais d'après une phrase reçue.
+- Elle ne compte que si `brule` est exactement le plus grand numéro mort : un nouveau vol la rend sans effet. On la recopie à chaque
+  publication, sans redemander l'accord. Si un remplacement et une levée portent sur le même numéro, le remplacement l'emporte.
+- `cle` et `sig` nuls ensemble : la preuve ne vaut que par `decisions`, ci-dessous. Une seule signature fausse fait refuser le document.
+
+**Réglages de la zone** : `{"corps","signatures"}` comme les droits, préfixe `agentbus-reglages-v1\n`, signés par des **secours** seulement
+(`reglages_non_signes`). Un seul suffit en v1. Les zones partenaires les reçoivent aussi. `corps` =
+`{"v":1,"organisation","zone","version","emis","levee":true,"ouverture":"sensible","nomination":"secours","genres":["telephone","cle_materielle"],
+"administrateurs":{"<nom exact>":{"genre","groupe":null,"cle":"<SHA-256 de la clé publique DER>"}},"decisions":["<SHA-256 du texte d'une preuve>"]}`
+
+| Champ | Effet | Départ conseillé |
+|---|---|---|
+| `levee` | `false` : aucun vol n'est levé, **même ceux qui l'étaient déjà** | `true` |
+| `genres` | genres dont la preuve compte : `telephone`, `cle_materielle`, `phrase` (clé dans un fichier chiffré) ; liste vide refusée | les deux premiers |
+| `administrateurs` | clés dont la preuve compte ; une clé n'a qu'un nom | téléphone ou clé, au choix |
+| `decisions` | textes de preuve que le secours accepte lui-même | vide |
+| `ouverture` | preuve pour ouvrir un droit. **Pas encore appliqué** ; `toujours` et `jamais` : refusés | `sensible` |
+| `nomination` | qui nomme un administrateur ; `principal_et_administrateur` : refusé | `secours` |
+| `groupe` (d'un administrateur) | portée limitée à un groupe : refusé pour l'instant | `null` |
+
+- Une valeur réservée donne `reglage_non_pris_en_charge` : l'ignorer ferait croire qu'elle protège la zone.
+- Sans réglages en vigueur : ni remplacement, ni levée. Bloquer et suspendre marchent toujours.
+- Le contrôleur seul ne remet donc rien en service : volé, il pourrait inscrire le téléphone du voleur dans le groupe `principal`.
+- Un administrateur se juge sur `brules` et `suspendus` de la zone, jamais sur une preuve. Bloqué, il ne revient que par le secours, sous un
+  nouveau numéro. Une clé sans téléphone n'est membre de rien : aucune machine ne porte son nom (`nom_de_cle`).
+- **Administrateur perdu** : une preuve déjà admise tient, même après un redémarrage ; une preuve jamais vue est refusée. Une passerelle neuve
+  refuse donc ce que les autres acceptent, jusqu'à la reprise dans `decisions`. Une preuve douteuse se tue en bloquant son numéro.
+- **Secours révoqué** : ses réglages tombent, et avec eux toutes les preuves admises grâce à eux, sauf s'ils sont gardés.
+- *Limite* : si un signataire est révoqué sans que son document soit gardé ni recopié, ses blocages tombent. Un vol s'écrit donc toujours
+  **aussi** dans une liste de révocation.
+- `controleur-<zone>` ne porte pas de nom de machine : l'empreinte révoquée et le mandat le bloquent, pas le numéro.
 
 **Groupes et héritage** : un téléphone ou un agent n'a jamais plus de droits que le sous-contrôleur de son groupe.
 
@@ -343,7 +403,9 @@ l'organisation : jamais dans le certificat, jamais transmise aux autres zones.
 
 Erreurs : `{"erreur":"<code>","message":"<français simple>"}` ; codes `invitation_inconnue` (aussi pour expirée,
 utilisée ou brûlée : on ne distingue pas), `preuve_invalide`, `attestation_refusee`, `cle_refusee`, `trop_de_demandes`,
-`appareil_revoque`, `requete_invalide`, `aucun_identifiant_libre`, `demande_refusee`. Tout autre refus devient `requete_invalide` ;
+`appareil_revoque`, `requete_invalide`, `aucun_identifiant_libre`, `demande_refusee`, `identifiant_suspendu` (réversible : l'appareil
+garde ses clés et réessaie), `erreur_interne`. HTTP : 404 `invitation_inconnue`, 409 `aucun_identifiant_libre`, 429 `trop_de_demandes`,
+500 `erreur_interne`, 403 pour preuve, attestation, révocation, suspension et `demande_refusee`, 400 sinon. Tout autre refus devient `requete_invalide` ;
 le détail reste au journal de la passerelle.
 
 ## 8. Exposition
