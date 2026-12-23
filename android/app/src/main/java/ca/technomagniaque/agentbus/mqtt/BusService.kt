@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Service de premier plan (`remoteMessaging`) qui maintient la connexion MQTT de la zone inscrite.
@@ -40,11 +41,13 @@ class BusService : Service() {
         private val _state = MutableStateFlow(BusState())
         val state: StateFlow<BusState> = _state.asStateFlow()
 
+        private val generationCourante = AtomicLong(0L)
         @Volatile private var client: BusClient? = null
         @Volatile private var actif = false
         @Volatile private var arretReussi = true
         @Volatile private var latchArret: CountDownLatch? = null
         @Volatile private var fermetureEnCours: Thread? = null
+        @Volatile private var clientNonFerme: (() -> Boolean)? = null
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, BusService::class.java))
@@ -54,31 +57,14 @@ class BusService : Service() {
             context.stopService(Intent(context, BusService::class.java))
         }
 
-        /** Attend l'arrêt réel du service (fermeture MQTT hors fil principal), puis remet l'état à zéro (A21, A29). */
-        fun stopAndWait(context: Context, timeoutMs: Long = 5_000L): Boolean {
-            val latch = latchArret
-            val etaitActif = actif
-            val enCours = fermetureEnCours
-            context.stopService(Intent(context, BusService::class.java))
-            val acheve = when {
-                etaitActif && latch != null -> latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-                enCours != null && enCours.isAlive -> {
-                    enCours.join(timeoutMs)
-                    !enCours.isAlive
-                }
-                else -> {
-                    reinitialiserEtat()
-                    return true
-                }
+        /**
+         * Attend l'arrêt réel du service (fermeture MQTT hors fil principal) et retente la fermeture
+         * de tout ancien client non encore prouvé fermé avant de remettre l'état à zéro (A21, A29, A31, A32a).
+         */
+        fun stopAndWait(context: Context, timeoutMs: Long = 5_000L): Boolean =
+            arreterAvecLatchPourTest(timeoutMs) {
+                context.stopService(Intent(context, BusService::class.java))
             }
-            val ok = acheve && arretReussi
-            if (ok) {
-                latchArret = null
-                fermetureEnCours = null
-                reinitialiserEtat()
-            }
-            return ok
-        }
 
         fun reinitialiserEtat() {
             _state.value = etatSurArret(_state.value)
@@ -105,32 +91,143 @@ class BusService : Service() {
         fun effacerInstance(context: Context): Boolean =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
 
+        internal fun appliquerEtatService(
+            gen: Long,
+            s: BusState,
+            notifier: (String) -> Unit,
+        ) {
+            if (gen != generationCourante.get()) return
+            val previous = _state.value.connection
+            _state.value = s
+            if (actif && gen == generationCourante.get() && previous != s.connection) {
+                notifier(s.connection)
+            }
+        }
+
+        internal fun appliquerEtatService(
+            s: BusState,
+            notifier: (String) -> Unit,
+        ) = appliquerEtatService(generationCourante.get(), s, notifier)
+
+        internal fun preparerSessionPourTest(cible: BusClient?, latch: CountDownLatch = CountDownLatch(1)): Long {
+            val gen = generationCourante.incrementAndGet()
+            client = cible
+            latchArret = latch
+            actif = true
+            arretReussi = false
+            fermetureEnCours = null
+            return gen
+        }
+
+        internal fun arreterAvecLatchPourTest(
+            timeoutMs: Long = 5_000L,
+            declencherStopSysteme: () -> Unit,
+        ): Boolean {
+            val genAttendue = generationCourante.get()
+            val latch = latchArret
+            val etaitActif = actif
+            val enCours = fermetureEnCours
+            declencherStopSysteme()
+            val destructionLancee = etaitActif || (enCours != null && enCours.isAlive)
+            val acheve = when {
+                etaitActif && latch != null -> latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                enCours != null && enCours.isAlive -> {
+                    enCours.join(timeoutMs)
+                    !enCours.isAlive
+                }
+                else -> true
+            }
+            if (!acheve) return false
+
+            // S'il reste un ancien client dont la fermeture avait échoué précédemment, on la retente
+            // lors d'un nouvel appel (sans doubler la tentative que vient d'exécuter onDestroy).
+            val reliquat = clientNonFerme
+            if (!destructionLancee && reliquat != null) {
+                val okReliquat = runCatching { reliquat() }.getOrDefault(false)
+                if (!okReliquat) return false
+                clientNonFerme = null
+                if (genAttendue == generationCourante.get()) {
+                    arretReussi = true
+                }
+            }
+
+            if (!arretReussi || clientNonFerme != null) return false
+            if (genAttendue == generationCourante.get()) {
+                latchArret = null
+                fermetureEnCours = null
+                reinitialiserEtat()
+            }
+            return true
+        }
+
+        internal fun declencherDestructionPourTest(
+            fermerClient: () -> Boolean,
+        ) {
+            val gen = generationCourante.get()
+            val latch = latchArret
+            actif = false
+            arretReussi = false
+            fermetureEnCours = declencherDestruction(
+                gen = gen,
+                courant = _state,
+                fermerClient = fermerClient,
+                estGenerationActive = { g -> g == generationCourante.get() },
+                surTermine = { g, ok ->
+                    if (g == generationCourante.get()) {
+                        arretReussi = ok
+                    }
+                    latch?.countDown()
+                },
+            )
+        }
+
         /** Remet l'état à zéro à l'arrêt du service (messages et agents compris, A21). */
         internal fun etatSurArret(@Suppress("UNUSED_PARAMETER") courant: BusState): BusState = BusState()
 
         /**
-         * Ferme le client MQTT hors du fil principal et n'annonce l'arrêt (`BusState()`) que s'il est réel (A29).
+         * Ferme le client MQTT hors du fil principal, n'annonce l'arrêt (`BusState()`) que s'il est réel
+         * et pour sa propre génération (A29, A31), et conserve une référence tant que la fermeture échoue (A32a).
          */
         internal fun declencherDestruction(
+            gen: Long,
             courant: MutableStateFlow<BusState>,
             fermerClient: () -> Boolean,
-            surTermine: (Boolean) -> Unit,
+            estGenerationActive: (Long) -> Boolean,
+            surTermine: (Long, Boolean) -> Unit,
         ): Thread {
             val thread = Thread({
                 val arretReel = runCatching { fermerClient() }.getOrDefault(false)
                 if (arretReel) {
-                    courant.value = etatSurArret(courant.value)
+                    if (clientNonFerme === fermerClient) clientNonFerme = null
+                    if (estGenerationActive(gen)) {
+                        courant.value = etatSurArret(courant.value)
+                    }
                 } else {
-                    courant.value = courant.value.copy(
-                        lastError = "arrêt du client MQTT incomplet (dépassement du délai)"
-                    )
+                    clientNonFerme = fermerClient
+                    if (estGenerationActive(gen)) {
+                        courant.value = courant.value.copy(
+                            lastError = "arrêt du client MQTT incomplet (dépassement du délai)"
+                        )
+                    }
                 }
-                surTermine(arretReel)
+                surTermine(gen, arretReel)
             }, "agentbus-arret")
             thread.isDaemon = true
             thread.start()
             return thread
         }
+
+        internal fun declencherDestruction(
+            courant: MutableStateFlow<BusState>,
+            fermerClient: () -> Boolean,
+            surTermine: (Boolean) -> Unit,
+        ): Thread = declencherDestruction(
+            gen = generationCourante.get(),
+            courant = courant,
+            fermerClient = fermerClient,
+            estGenerationActive = { true },
+            surTermine = { _, ok -> surTermine(ok) },
+        )
 
         fun instanceId(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -162,6 +259,7 @@ class BusService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val gen = if (!actif) generationCourante.incrementAndGet() else generationCourante.get()
         if (!actif || latchArret == null || latchArret?.count == 0L) {
             latchArret = CountDownLatch(1)
         }
@@ -184,7 +282,7 @@ class BusService : Service() {
                 ca = zone.caCertificate(),
                 identiteMachine = zone.identiteMachine,
                 instance = instanceId(this),
-                listener = { s -> onState(s) },
+                listener = { s -> onState(gen, s) },
                 candidates = endpoints::candidates,
                 internet = { endpoints.internet(zone) },
                 log = { Log.i(LOG_TAG, it) },
@@ -198,16 +296,14 @@ class BusService : Service() {
         return START_STICKY
     }
 
-    private fun onState(s: BusState) {
-        val previous = _state.value.connection
-        _state.value = s
-        if (previous != s.connection) {
-            val text = when (s.connection) {
+    private fun onState(gen: Long, s: BusState) {
+        appliquerEtatService(gen, s) { conn ->
+            val text = when (conn) {
                 "connecté" -> getString(R.string.notif_connected)
                 "reconnexion…" -> getString(R.string.notif_connecting)
-                else -> if (s.connection.startsWith("connexion")) getString(R.string.notif_connecting)
+                else -> if (conn.startsWith("connexion")) getString(R.string.notif_connecting)
                     else getString(R.string.notif_disconnected)
-            }.let { if (s.connection == "connecté" && s.endpoint.isNotEmpty()) "$it — ${s.endpoint}" else it }
+            }.let { if (conn == "connecté" && s.endpoint.isNotEmpty()) "$it — ${s.endpoint}" else it }
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
         }
     }
@@ -229,16 +325,22 @@ class BusService : Service() {
         handler.removeCallbacks(refresh)
         unwatchNetwork?.invoke()
         unwatchNetwork = null
+        val gen = generationCourante.get()
         val cible = client
         client = null
         val latch = latchArret
         actif = false
         arretReussi = false
+        val fermerClient: () -> Boolean = { cible?.disconnectAndWait(3_000L) ?: true }
         fermetureEnCours = declencherDestruction(
+            gen = gen,
             courant = _state,
-            fermerClient = { cible?.disconnectAndWait(3_000L) ?: true },
-            surTermine = { ok ->
-                arretReussi = ok
+            fermerClient = fermerClient,
+            estGenerationActive = { g -> g == generationCourante.get() },
+            surTermine = { g, ok ->
+                if (g == generationCourante.get()) {
+                    arretReussi = ok
+                }
                 latch?.countDown()
             },
         )

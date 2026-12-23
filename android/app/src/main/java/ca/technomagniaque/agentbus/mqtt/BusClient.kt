@@ -15,9 +15,11 @@ import com.hivemq.client.mqtt.mqtt5.message.publish.Mqtt5Publish
 import java.net.InetAddress
 import java.security.cert.X509Certificate
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** État observable de la connexion au bus. */
 data class BusState(
@@ -60,6 +62,7 @@ class BusClient(
         private const val MAX_INBOX = 200
         private const val MIN_RETRY_S = 1L
         private const val MAX_RETRY_S = 60L
+        private const val PRESENCE_DISCONNECT_ACK_MS = 400L
     }
 
     val me = Address(BusProtocol.KIND, Addressing.sanitizeSegment(identiteMachine), Addressing.sanitizeSegment(instance))
@@ -74,6 +77,8 @@ class BusClient(
 
     private val exec = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "agentbus-connexion").apply { isDaemon = true } }
     @Volatile private var current: Mqtt5AsyncClient? = null
+    @Volatile private var closingClient: Mqtt5AsyncClient? = null
+    @Volatile private var pendingDisconnect: CompletableFuture<Void>? = null
     @Volatile private var currentEndpoint: Endpoint? = null
     private var retry: ScheduledFuture<*>? = null
     private var retryDelayS = MIN_RETRY_S
@@ -251,19 +256,49 @@ class BusClient(
         retry = exec.schedule({ establish() }, delay, TimeUnit.SECONDS)
     }
 
-    private fun closeCurrent(graceful: Boolean) {
-        val c = current ?: return
-        current = null
-        currentEndpoint = null
-        if (graceful && c.state.isConnected) {
+    private fun closeCurrent(
+        graceful: Boolean,
+        presenceAckMs: Long = PRESENCE_DISCONNECT_ACK_MS,
+        disconnectWaitMs: Long = 1_500L,
+    ): Boolean {
+        val c = synchronized(this) {
+            val found = current ?: closingClient
+            current = null
+            currentEndpoint = null
+            if (found != null) closingClient = found
+            found
+        } ?: return true
+
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(disconnectWaitMs.coerceAtLeast(50L))
+        if (graceful && pendingDisconnect == null && c.state.isConnected) {
             try {
                 c.publishWith().topic(presenceTopic).payload(ByteArray(0))
-                    .qos(MqttQos.AT_LEAST_ONCE).retain(true).send().get(3, TimeUnit.SECONDS)
+                    .qos(MqttQos.AT_LEAST_ONCE).retain(true).send().get(presenceAckMs, TimeUnit.MILLISECONDS)
             } catch (_: Exception) {
                 // LWT prend le relais
             }
         }
-        c.disconnect()
+        val future = synchronized(this) {
+            val existing = pendingDisconnect
+            if (existing != null && !existing.isCompletedExceptionally) {
+                existing
+            } else {
+                val started = c.disconnect()
+                pendingDisconnect = started
+                started
+            }
+        }
+        val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(1L)
+        return try {
+            future.get(remainingMs, TimeUnit.MILLISECONDS)
+            synchronized(this) {
+                closingClient = null
+                pendingDisconnect = null
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun publishPresence(status: String) {
@@ -309,19 +344,58 @@ class BusClient(
             }
     }
 
-    fun disconnect() {
-        disconnectAndWait(0L)
+    internal fun attacherClientPourTest(client: Mqtt5AsyncClient) {
+        current = client
+        state = state.copy(connection = "connecté")
     }
 
-    fun disconnectAndWait(timeoutMs: Long = 3_000L): Boolean {
+    fun disconnect() {
         stopped = true
-        exec.execute {
-            retry?.cancel(false)
-            closeCurrent(graceful = true)
-            update { BusState() }
+        retry?.cancel(false)
+        if (!exec.isShutdown) {
+            exec.execute {
+                if (closeCurrent(graceful = true)) {
+                    update { BusState() }
+                }
+            }
+            exec.shutdown()
         }
-        exec.shutdown()
-        return if (timeoutMs > 0L) exec.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS) else true
+    }
+
+    /**
+     * Arrête la reconnexion, envoie la présence vide dans un délai court (<< [timeoutMs]),
+     * attend la complétion réelle de `c.disconnect()`, et ne passe l'état à `"déconnecté"`
+     * que si l'arrêt est réellement confirmé (A32b, A32c). Conserve le client tant que sa
+     * fermeture n'est pas prouvée pour permettre un nouvel essai (A32a).
+     */
+    fun disconnectAndWait(timeoutMs: Long = 3_000L): Boolean {
+        val budgetMs = timeoutMs.coerceAtLeast(100L)
+        val presenceMs = (budgetMs / 5).coerceIn(40L, PRESENCE_DISCONNECT_ACK_MS)
+        stopped = true
+        retry?.cancel(false)
+        if (!exec.isShutdown) {
+            exec.shutdown()
+        }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
+        val okRef = AtomicBoolean(false)
+        val worker = Thread({
+            val restant = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(50L)
+            val ok = closeCurrent(
+                graceful = true,
+                presenceAckMs = presenceMs,
+                disconnectWaitMs = restant,
+            )
+            okRef.set(ok)
+            if (ok) {
+                update { BusState() }
+            } else {
+                update { it.copy(lastError = "déconnexion MQTT non confirmée dans le délai (${budgetMs} ms)") }
+            }
+        }, "agentbus-client-close")
+        worker.isDaemon = true
+        worker.start()
+        worker.join(budgetMs)
+        return !worker.isAlive && okRef.get()
     }
 
     private fun onPublish(p: Mqtt5Publish) {
