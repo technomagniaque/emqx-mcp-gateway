@@ -37,6 +37,10 @@ def csr(cle, cn="nom-choisi-par-l-appareil") -> str:
             .sign(cle, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode())
 
 
+def android(chaine) -> dict:
+    return {"genre": "android", "donnees": chaine}
+
+
 class Essai:
     def __init__(self, chemin=":memory:"):
         self.racine, self.appareils, self.autre = Autorite("racine a"), Autorite("appareils a"), Autorite("racine b")
@@ -121,9 +125,9 @@ class Essai:
         defi = base64.b64decode(ouverture["defi"])
         return {"id": ouverture["id"], "defi": ouverture["defi"], "appareil": {"nom": "Téléphone d'essai"}, "cles": [
             {"role": "tls", "csr_pem": csr(self.cle_tls),
-             "attestation_pem": self.telephone.chaine(o.description("tls", defi=defi), cle=self.cle_tls)},
+             "attestation": android(self.telephone.chaine(o.description("tls", defi=defi), cle=self.cle_tls))},
             {"role": "ordres",
-             "attestation_pem": self.telephone.chaine(o.description("ordres", defi=defi), cle=self.cle_ordres)}], **plus}
+             "attestation": android(self.telephone.chaine(o.description("ordres", defi=defi), cle=self.cle_ordres))}], **plus}
 
     def corps_agent(self, ouverture, cle=None) -> dict:
         self.cle_tls = cle or ec.generate_private_key(ec.SECP256R1())

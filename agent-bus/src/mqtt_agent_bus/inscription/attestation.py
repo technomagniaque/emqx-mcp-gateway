@@ -21,9 +21,13 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from ..federation import lecture as l
 from ..federation.erreurs import ErreurFederation
 
 OID_ATTESTATION = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
+# Genre de l'attestation, écrit par l'appareil ; chaque genre a ses propres ``donnees``. « apple » est réservé.
+ANDROID, APPLE = "android", "apple"
+GENRES_ACCEPTES = (ANDROID,)
 MAX_CHAINE = 48 * 1024
 MAX_CERTIFICATS = 10
 
@@ -278,7 +282,17 @@ def _controler_application(d: Description, politique: Politique) -> None:
         raise _refus("signature de l'application inconnue")
 
 
-def verifier(pem: Any, role: str, *, defi: bytes, politique: Politique, racines: list[x509.Certificate], statut: Any,
+def verifier(attestation: Any, role: str, **contexte: Any) -> CleAttestee:
+    """Seule entrée : choisit le vérificateur d'après ``genre``. Rien n'est cru sur parole, un mauvais genre échoue."""
+    a = l.lire_champs(attestation, {"genre": l.chaine(16), "donnees": l.quelconque}, "attestation")
+    if a["genre"] == APPLE:
+        raise ErreurFederation("attestation_non_prise_en_charge", "les appareils Apple ne sont pas encore pris en charge")
+    if a["genre"] != ANDROID:
+        raise ErreurFederation("champ_invalide", "genre d'attestation inconnu")
+    return verifier_android(a["donnees"], role, **contexte)
+
+
+def verifier_android(pem: Any, role: str, *, defi: bytes, politique: Politique, racines: list[x509.Certificate], statut: Any,
              maintenant: datetime) -> CleAttestee:
     """Clé publique prouvée pour ``role`` (``tls`` ou ``ordres``), ou refus ``attestation_refusee``."""
     chaine = _charger(pem)

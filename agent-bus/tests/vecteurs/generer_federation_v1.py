@@ -1297,7 +1297,7 @@ def invitations(at: Atelier) -> dict:
 
     def lien(objet) -> str:
         texte_lien = objet if isinstance(objet, str) else l.ecrire_json(objet)
-        return i.PREFIXE_LIEN + base64.urlsafe_b64encode(texte_lien.encode()).decode().rstrip("=")
+        return "https://passerelle.exemple.org:8443/join#d=" + base64.urlsafe_b64encode(texte_lien.encode()).decode().rstrip("=")
     bon = {"v": 2, "s": "https://passerelle.exemple.org:8443", "c": code}
     liens = [
         ("minimal", lien(bon), None), ("avec_empreinte", lien({**bon, "a": ac}), None),
@@ -1314,7 +1314,13 @@ def invitations(at: Atelier) -> dict:
         ("cle_en_double", lien('{"v":2,"v":2}'), "cle_en_double"),
         ("adresse_numerique", lien({**bon, "s": 8443}), "requete_invalide"),
         ("caractere_hors_base64url", lien(bon) + "....", "requete_invalide"),
+        ("page_sur_un_autre_site", lien(bon).replace("passerelle.exemple.org:8443", "invitation.exemple.com"), None),
         ("prefixe_d_une_autre_action", lien(bon).replace("join", "quit"), "requete_invalide"),
+        ("ancien_schema", lien(bon).replace("https://passerelle.exemple.org:8443/", "agentbus://"), "requete_invalide"),
+        ("page_en_http", lien(bon).replace("https://", "http://"), "requete_invalide"),
+        ("code_envoye_au_site", lien(bon).replace("#d=", "?d="), "requete_invalide"),
+        ("parametre_ajoute", lien(bon).replace("#d=", "?x=1#d="), "requete_invalide"),
+        ("site_absent", lien(bon).replace("passerelle.exemple.org:8443", ""), "requete_invalide"),
         ("autre_schema", "https://join?d=e30", "requete_invalide")]
     return {
         "code": code, "code_affiche": i.afficher_code(code), "identifiant": ident, "secret": code[4:],

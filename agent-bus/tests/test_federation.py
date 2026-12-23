@@ -763,6 +763,14 @@ def test_code_et_lien_aller_retour():
     assert (lien.serveur, lien.code, lien.empreinte_ac) == ("https://[2001:db8::1]:8443", code, "ab" * 32)
 
 
+def test_page_d_invitation_sur_un_autre_site():
+    """La page n'est qu'une porte d'entrée : l'adresse de la passerelle et le code sont lus après le « # »."""
+    lien = i.creer_lien("https://passerelle.exemple.org:8443", "ABCDEFGHJKMNPQRS", page="https://invitation.exemple.com")
+    assert lien.startswith("https://invitation.exemple.com/join#d=")
+    assert i.lire_lien(lien).serveur == "https://passerelle.exemple.org:8443"
+    assert code_de(lambda: i.creer_lien("https://a.exemple.org", "ABCDEFGHJKMNPQRS", page="http://b.exemple.org")) == "requete_invalide"
+
+
 def test_aucune_adresse_privee_ni_nom_reel_dans_le_produit():
     """Produit pour tous. Un dépôt public ne contient pas la liste des noms à éviter : ce serait les publier. Elle se
     donne, si on l'a, par ``AGENTBUS_MOTIFS_INTERDITS`` (fichier, une expression par ligne)."""

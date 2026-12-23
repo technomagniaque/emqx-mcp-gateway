@@ -350,21 +350,33 @@ l'identifiant public, les **12 derniers** le secret. Clé dérivée des deux cô
 `K = PBKDF2-HMAC-SHA256(secret, sel="agentbus-invitation-v1:"+identifiant, 600000, 32 octets)`.
 **Le secret ne circule jamais** ; la passerelle ne garde que `K`.
 
-Lien : `agentbus://join?d=<base64url(JSON)>`, JSON v2 minimal :
+Lien : `https://<site>/join#d=<base64url(JSON)>`, JSON v2 minimal :
 `{"v":2,"s":"https://hote:8443","c":"ABCDEFGHJKMNPQRS","a":"<SHA-256 hex de l'AC, facultatif>"}`.
 Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur remplace l'empreinte).
 
+- Le contenu est après le `#` : un navigateur ne l'envoie jamais au site. Un lien avec `?d=` est donc refusé, comme `agentbus://` et `http://`.
+- `<site>` : la passerelle, ou un site choisi par l'organisation. L'appareil n'en tire **rien** ; la passerelle est celle de `s`.
+- *Limite* : Android et iOS n'ouvrent l'application tout seuls que pour un site déclaré dans l'application. Pour une organisation qui
+  s'héberge elle-même, on lit le QR **depuis l'application**. La page `/join` n'existe pas encore ; et le certificat de la passerelle n'est pas
+  connu des navigateurs, alors que personne ne doit apprendre à passer outre leur avertissement.
+
 1. `POST /v1/invitation/ouvrir` `{"v":2,"id":"ABCD","nonce":"<b64, 32 octets>"}` →
    `{"corps":"<chaîne JSON>","preuve":"<b64>"}`, `corps` =
-   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","acces":[{"hote","port","chemin","priorite"}],"attestation":"requise"|"facultative","roles":["tls","ordres"]}` ;
+   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","acces":[{"hote","port","chemin","priorite"}],"attestations":["android"],"roles":["tls","ordres"]}` ;
    `preuve` = `HMAC-SHA256(K, "agentbus-serveur-v1\n" + corps)`.
    L'appareil vérifie la preuve, son `nonce`, l'empreinte `a` si le lien la donne, **et que l'AC reçue a bien émis
    le certificat TLS de la connexion**. Ensuite seulement, il affiche le résumé et demande l'accord de l'utilisateur.
 2. `POST /v1/invitation/inscrire` `{"corps":"<chaîne JSON>","preuve":"<b64>"}`, `corps` =
-   `{"id","defi","appareil":{"nom"},"cles":[{"role":"tls","csr_pem","attestation_pem"},{"role":"ordres","attestation_pem"}]}`,
+   `{"id","defi","appareil":{"nom"},"cles":[{"role":"tls","csr_pem","attestation"},{"role":"ordres","attestation"}]}`,
    `preuve` = `HMAC-SHA256(K, "agentbus-appareil-v1\n" + corps)` →
    `{"machine":"mobile-x7k2","ca_pem","certificats":{"tls":"…","ordres":"…"},"expire"}`.
-   - Clé d'ordres : **attestation seule**, sans CSR ni empreinte.
+   - `attestation` = `{"genre","donnees"}`. `attestations`, à l'étape 1, dit quels genres sont acceptés ; vide pour un agent, qui
+     n'envoie pas ce champ. Chaque genre définit ses `donnees` ; un faux genre échoue, rien n'est cru sur parole.
+   - `android` : `donnees` = chaîne de certificats PEM, feuille d'abord. Clé d'ordres : **attestation seule**, sans CSR ni empreinte.
+   - `apple` : **réservé**, refusé par `attestation_non_prise_en_charge`. À vérifier avant de le coder : l'attestation d'Apple porterait
+     sur une clé à part, donc les clés `tls` et `ordres` devraient être liées au défi, et la biométrie exigée à chaque signature
+     reposerait sur l'application attestée, pas sur une preuve du matériel.
+   - Clés, noms, textes signés et certificats sont les mêmes pour tous les genres : P-256 partout.
    - Le nom de la machine est **fixé par l'invitation** (jamais terminé par `-ordres`) ; l'appareil propose seulement un libellé.
    - Le nom et les extensions de la CSR sont ignorés : elle ne sert qu'à prouver la possession de la clé. Clés dans l'ordre de `roles`,
      toutes différentes.
@@ -395,6 +407,10 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    - Suivi des révocations : le service redonne à chaque passage les empreintes encore valides des appareils révoqués que les listes en
      vigueur ne couvrent pas. L'outil les publie toutes. Un membre illisible est signalé au journal sans arrêter les autres.
 
+**Réveil d'un téléphone — PRÉVU, NON CODÉ** : `POST /v1/reveil` en mTLS, à part de l'inscription, car le jeton change au cours de la vie de
+l'appareil. La notification ne dit **rien** : ni zone, ni auteur, ni sujet. L'application se connecte alors à sa passerelle. Google ou Apple
+savent seulement qu'un appareil a été réveillé, et quand. Facultatif : sans lui, l'application garde sa connexion.
+
 **Qui peut inviter** : une passerelle n'inscrit des appareils que pour l'organisation qui l'exploite, sinon un hébergeur pourrait
 fabriquer des membres d'un client. Aux autres organisations, elle ne donne que des certificats de lien (limite de la v1).
 **Un seul service d'inscription par zone** (limite de la v1) : deux services ne partageraient pas leurs réservations d'identifiants.
@@ -404,7 +420,7 @@ l'organisation : jamais dans le certificat, jamais transmise aux autres zones.
 Erreurs : `{"erreur":"<code>","message":"<français simple>"}` ; codes `invitation_inconnue` (aussi pour expirée,
 utilisée ou brûlée : on ne distingue pas), `preuve_invalide`, `attestation_refusee`, `cle_refusee`, `trop_de_demandes`,
 `appareil_revoque`, `requete_invalide`, `aucun_identifiant_libre`, `demande_refusee`, `identifiant_suspendu` (réversible : l'appareil
-garde ses clés et réessaie), `erreur_interne`. HTTP : 404 `invitation_inconnue`, 409 `aucun_identifiant_libre`, 429 `trop_de_demandes`,
+garde ses clés et réessaie), `attestation_non_prise_en_charge`, `erreur_interne`. HTTP : 404 `invitation_inconnue`, 409 `aucun_identifiant_libre`, 429 `trop_de_demandes`,
 500 `erreur_interne`, 403 pour preuve, attestation, révocation, suspension et `demande_refusee`, 400 sinon. Tout autre refus devient `requete_invalide` ;
 le détail reste au journal de la passerelle.
 

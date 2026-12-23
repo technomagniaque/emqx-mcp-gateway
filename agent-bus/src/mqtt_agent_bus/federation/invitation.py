@@ -16,7 +16,8 @@ from .erreurs import ErreurFederation
 
 ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
 ITERATIONS = 600_000
-PREFIXE_LIEN = "agentbus://join?d="
+# Après le « # », le navigateur n'envoie rien : le code secret ne part jamais vers le site de la page.
+CHEMIN_LIEN = "/join#d="
 MAX_LIEN = 2048
 _CODE_RE = re.compile(f"[{ALPHABET}]{{16}}")
 _HOTE_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[[0-9a-f:.]+\]")
@@ -91,11 +92,12 @@ def _code_exact(valeur: Any, nom: str) -> str:
     return valeur
 
 
-def creer_lien(serveur: str, code: str, empreinte_ac: str | None = None) -> str:
+def creer_lien(serveur: str, code: str, empreinte_ac: str | None = None, page: str | None = None) -> str:
+    """``page`` : site qui accueille le lien, sinon la passerelle elle-même. L'appareil n'en tire rien, il lit ``s``."""
     objet = {"v": 2, "s": valider_serveur(serveur), "c": _code_exact(code, "c")}
     if empreinte_ac:
         objet["a"] = l.empreinte_sha256(empreinte_ac, "a")
-    return PREFIXE_LIEN + base64.urlsafe_b64encode(l.ecrire_json(objet).encode()).decode().rstrip("=")
+    return valider_serveur(page or serveur, "page") + CHEMIN_LIEN + base64.urlsafe_b64encode(l.ecrire_json(objet).encode()).decode().rstrip("=")
 
 
 def version_2(valeur: Any, nom: str) -> int:
@@ -105,9 +107,10 @@ def version_2(valeur: Any, nom: str) -> int:
 
 
 def lire_lien(lien: str) -> Lien:
-    if not isinstance(lien, str) or len(lien) > MAX_LIEN or not lien.startswith(PREFIXE_LIEN):
+    if not isinstance(lien, str) or len(lien) > MAX_LIEN or CHEMIN_LIEN not in lien:
         raise ErreurFederation("requete_invalide", "ce n'est pas un lien d'invitation")
-    charge = lien[len(PREFIXE_LIEN):]
+    page, charge = lien.split(CHEMIN_LIEN, 1)
+    valider_serveur(page, "page")
     try:
         if not _BASE64URL_RE.fullmatch(charge):
             raise ValueError

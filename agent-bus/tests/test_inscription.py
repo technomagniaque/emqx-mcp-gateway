@@ -15,7 +15,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 
 import attestation_outils as o
 from federation_outils import MAINTENANT, Autorite, pem_cle
-from inscription_outils import JOUR, ORG, Essai, b64, csr
+from inscription_outils import JOUR, ORG, Essai, android, b64, csr
 from mqtt_agent_bus.federation import invitation as inv
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation.certificats import lire_certificat
@@ -46,8 +46,9 @@ def test_telephone_du_groupe_principal(e):
     lien = inv.lire_lien(i["lien"])
     assert inv.afficher_code(lien.code) == i["code"] and lien.empreinte_ac == lire_certificat(e.appareils.pem).fingerprint(
         hashes.SHA256()).hex()
+    assert i["lien"].startswith(lien.serveur + "/join#d=")
     ouverture = e.ouvrir(i["code"])
-    assert (ouverture["machine"], ouverture["attestation"], ouverture["roles"]) == ("mobile-a1", "requise", ["tls", "ordres"])
+    assert (ouverture["machine"], ouverture["attestations"], ouverture["roles"]) == ("mobile-a1", ["android"], ["tls", "ordres"])
     assert ouverture["controleur"] == "claude@serveur-a" and ouverture["nom_zone"] == "Zone A"
     r = e.inscrire(i["code"])
     tls, ordres = (e.confiance.verifier(r["certificats"][x], ORG, MAINTENANT) for x in ("tls", "ordres"))
@@ -66,7 +67,7 @@ def test_souscontroleur_recoit_un_identifiant_de_sa_liste(e):
 def test_agent_sans_attestation(e):
     i = e.inviter_g(type="agent")
     ouverture = e.ouvrir(i["code"])
-    assert ouverture["attestation"] == "facultative" and ouverture["roles"] == ["tls"]
+    assert ouverture["attestations"] == [] and ouverture["roles"] == ["tls"]
     r = e.inscrire(i["code"], e.corps_agent(ouverture))
     cert = e.confiance.verifier(r["certificats"]["tls"], ORG, MAINTENANT)
     assert (cert.cn, cert.groupe, list(r["certificats"])) == ("agent-ia-g1", f"{ORG}/serveur-g", ["tls"])
@@ -220,16 +221,22 @@ def _defaut(e, ouverture, nom):
     defi = b"\x07" * 32
     return {
         "autre_defi": lambda: {**c, "defi": b64(defi)},
-        "attestation_d_un_autre_defi": lambda: {**c, "cles": [{**tls, "attestation_pem": e.telephone.chaine(
-            o.description("tls", defi=defi), cle=e.cle_tls)}, ordres]},
+        "attestation_d_un_autre_defi": lambda: {**c, "cles": [{**tls, "attestation": android(e.telephone.chaine(
+            o.description("tls", defi=defi), cle=e.cle_tls))}, ordres]},
         "csr_d_une_autre_cle": lambda: {**c, "cles": [{**tls, "csr_pem": csr(autre)}, ordres]},
-        "sans_attestation": lambda: {**c, "cles": [{**tls, "attestation_pem": None}, ordres]},
+        "sans_attestation": lambda: {**c, "cles": [{**tls, "attestation": None}, ordres]},
+        "attestation_vide": lambda: {**c, "cles": [{**tls, "attestation": android(None)}, ordres]},
+        "attestation_apple": lambda: {**c, "cles": [{**tls, "attestation": {**tls["attestation"], "genre": "apple"}}, ordres]},
+        "attestation_inconnue": lambda: {**c, "cles": [{**tls, "attestation": {**tls["attestation"], "genre": "autre"}}, ordres]},
+        "attestation_sans_genre": lambda: {**c, "cles": [{**tls, "attestation": {"donnees": "x"}}, ordres]},
+        "attestation_ancien_champ": lambda: {**c, "cles": [
+            {"role": "tls", "csr_pem": tls["csr_pem"], "attestation_pem": tls["attestation"]["donnees"]}, ordres]},
         "cle_d_ordres_absente": lambda: {**c, "cles": [tls]},
         "aucune_cle": lambda: {**c, "cles": []},
         "cles_inversees": lambda: {**c, "cles": [ordres, tls]},
         "deux_fois_tls": lambda: {**c, "cles": [tls, tls]},
         "meme_cle_pour_les_deux": lambda: e.corps_telephone(ouverture, autre, autre),
-        "attestation_tls_comme_ordres": lambda: {**c, "cles": [tls, {**ordres, "attestation_pem": tls["attestation_pem"]}]},
+        "attestation_tls_comme_ordres": lambda: {**c, "cles": [tls, {**ordres, "attestation": tls["attestation"]}]},
         "csr_pour_la_cle_d_ordres": lambda: {**c, "cles": [tls, {**ordres, "csr_pem": csr(e.cle_ordres)}]},
         "role_faux": lambda: {**c, "cles": [{**tls, "role": "ordres"}, ordres]},
         "champ_inconnu": lambda: {**c, "type": "controleur"},
@@ -239,7 +246,10 @@ def _defaut(e, ouverture, nom):
 
 @pytest.mark.parametrize("nom,code", [
     ("autre_defi", "requete_invalide"), ("attestation_d_un_autre_defi", "attestation_refusee"),
-    ("csr_d_une_autre_cle", "cle_refusee"), ("sans_attestation", "attestation_refusee"),
+    ("csr_d_une_autre_cle", "cle_refusee"), ("sans_attestation", "champ_invalide"),
+    ("attestation_vide", "attestation_refusee"), ("attestation_apple", "attestation_non_prise_en_charge"),
+    ("attestation_inconnue", "champ_invalide"), ("attestation_sans_genre", "champ_invalide"),
+    ("attestation_ancien_champ", "champ_invalide"),
     ("cle_d_ordres_absente", "cle_refusee"), ("aucune_cle", "cle_refusee"), ("cles_inversees", "champ_invalide"),
     ("deux_fois_tls", "champ_invalide"), ("meme_cle_pour_les_deux", "cle_refusee"),
     ("attestation_tls_comme_ordres", "attestation_refusee"), ("csr_pour_la_cle_d_ordres", "champ_invalide"),
@@ -274,7 +284,7 @@ def test_demande_de_certificat_refusee(e, fabrique):
 def test_attestation_non_admise_pour_un_agent(e):
     i = e.inviter_g(type="agent")
     corps = e.corps_agent(e.ouvrir(i["code"]))
-    corps["cles"][0]["attestation_pem"] = ""
+    corps["cles"][0]["attestation"] = {"genre": "android", "donnees": ""}
     assert code_de(lambda: e.inscrire(i["code"], corps)) == "champ_invalide"
 
 

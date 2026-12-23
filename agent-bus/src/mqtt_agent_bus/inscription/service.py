@@ -37,7 +37,7 @@ _REVOQUE = {"certificat_revoque", "groupe_revoque", "organisation_revoquee", "id
 # Seuls ces codes sortent du service ; tout autre refus devient « requete_invalide ».
 CODES_PUBLICS = {"invitation_inconnue", "preuve_invalide", "attestation_refusee", "cle_refusee", "trop_de_demandes",
                  "appareil_revoque", "requete_invalide", "aucun_identifiant_libre", "demande_refusee",
-                 "identifiant_suspendu"}
+                 "identifiant_suspendu", "attestation_non_prise_en_charge"}
 
 
 @dataclass(frozen=True)
@@ -50,6 +50,7 @@ class Reglages:
     serveur: str                  # https://hôte:port de ce service
     acces: tuple[dict[str, Any], ...]
     politique: aa.Politique
+    page: str | None = None       # https://hôte du site qui accueille les liens d'invitation, sinon ``serveur``
 
 
 def octets_demande(corps: str) -> bytes:
@@ -96,6 +97,7 @@ class Inscription:
                  contexte: Callable[[], tuple[Confiance, Attributions, Identifiants]],
                  google: Callable[[], tuple[list[x509.Certificate], Any]]):
         inv.valider_serveur(reglages.serveur)
+        inv.valider_serveur(reglages.page or reglages.serveur, "page")
         if empreinte(autorite.cert) not in contexte()[0].empreintes(reglages.organisation):
             raise ValueError("l'autorité des appareils n'est pas épinglée pour cette organisation")
         self._registre, self._autorite, self._reglages = registre, autorite, reglages
@@ -137,7 +139,7 @@ class Inscription:
                                  cree=int(maintenant.timestamp()), expire=int(expire.timestamp()))
             r.journaliser(maintenant, "invitation", zone=c["zone"], groupe=c["groupe"], machine=machine, par=cert.nom)
         return {"machine": machine, "code": inv.afficher_code(code), "expire": l.ecrire_date(expire),
-                "lien": inv.creer_lien(self._reglages.serveur, code, empreinte(self._autorite.cert))}
+                "lien": inv.creer_lien(self._reglages.serveur, code, empreinte(self._autorite.cert), self._reglages.page)}
 
     def _chef(self, identifiants: Identifiants, cert: CertificatVerifie, zone: str) -> str | None:
         """Groupe que dirige ce signataire, si c'est un sous-contrôleur ni remplacé ni suspendu."""
@@ -212,7 +214,7 @@ class Inscription:
             "ca_pem": self._autorite.cert_pem, "zone": i["zone"], "nom_zone": reglages.noms_zones.get(i["zone"], i["zone"]),
             "organisation": reglages.organisation, "nom_organisation": reglages.nom_organisation,
             "criticite": zone.criticite, "controleur": str(zone.controleurs.get(reglages.organisation, "")),
-            "acces": list(reglages.acces), "attestation": "requise" if type_ is Type.TELEPHONE else "facultative",
+            "acces": list(reglages.acces), "attestations": list(aa.GENRES_ACCEPTES) if type_ is Type.TELEPHONE else [],
             "roles": list(_ROLES[type_])})
         return {"corps": corps, "preuve": base64.b64encode(inv.preuve_serveur(i["cle"], corps)).decode("ascii")}
 
@@ -254,14 +256,14 @@ class Inscription:
             if role == "tls":
                 schema["csr_pem"] = l.quelconque
             if type_ is Type.TELEPHONE:
-                schema["attestation_pem"] = l.quelconque
+                schema["attestation"] = l.quelconque
             k = l.lire_champs(brute, schema, f"clé {role}")
             if k["role"] != role:
                 raise ErreurFederation("requete_invalide", "clés absentes ou dans un autre ordre que « roles »")
             cle = cle_de_csr(k["csr_pem"]) if role == "tls" else None
             if type_ is Type.TELEPHONE:
                 racines, statut = self._google()
-                attestee = aa.verifier(k["attestation_pem"], role, defi=i["defi"], politique=self._reglages.politique,
+                attestee = aa.verifier(k["attestation"], role, defi=i["defi"], politique=self._reglages.politique,
                                        racines=racines, statut=statut, maintenant=maintenant).cle
                 if cle is not None and cle != attestee:
                     raise ErreurFederation("cle_refusee", "l'attestation porte sur une autre clé")

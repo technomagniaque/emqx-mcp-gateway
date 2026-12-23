@@ -21,7 +21,7 @@ def politique(niveaux=(aa.STRONGBOX, aa.TEE), empreintes=(o.EMPREINTE, o.AUTRE_E
 
 
 def verifier(pem, role="tls", *, statut=VIDE, defi=o.DEFI, racines=None, **kw):
-    return aa.verifier(pem, role, defi=defi, politique=politique(**kw), racines=racines or [T.racine], statut=statut,
+    return aa.verifier_android(pem, role, defi=defi, politique=politique(**kw), racines=racines or [T.racine], statut=statut,
                        maintenant=MAINTENANT)
 
 
