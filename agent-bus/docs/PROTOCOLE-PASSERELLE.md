@@ -243,6 +243,10 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 - **Secours révoqué** : ses réglages tombent, et avec eux toutes les preuves admises grâce à eux, sauf s'ils sont gardés.
 - *Limite* : si un signataire est révoqué sans que son document soit gardé ni recopié, ses blocages tombent. Un vol s'écrit donc toujours
   **aussi** dans une liste de révocation.
+- **Taille** : 1 Mio, soit environ 2 300 machines remplacées à la fois. Seule la preuve du **dernier** blocage d'une machine sert : l'outil
+  retire les plus anciennes, et celles des machines qui ne reviendront pas ; leur blocage reste (`brules` : 10 000 noms). L'outil avertit aux
+  trois quarts. Au-delà, le propriétaire confie des machines à des sous-contrôleurs, dont chacun a son propre document, ou donne un nom
+  neuf à certaines.
 - `controleur-<zone>` ne porte pas de nom de machine : l'empreinte révoquée et le mandat le bloquent, pas le numéro.
 
 **Groupes et héritage** : un téléphone ou un agent n'a jamais plus de droits que le sous-contrôleur de son groupe.
@@ -405,8 +409,11 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    - Réponse perdue : la **même** demande, à l'octet près, reçoit la même réponse jusqu'à l'expiration de l'invitation.
    - Code à **usage unique**, brûlé après succès, et de courte durée. Une preuve fausse ne brûle **pas** le code : l'identifiant
      public n'a que 810 000 valeurs, un inconnu pourrait sinon détruire toutes les invitations. Le secret (environ 59 bits) ne se
-     devine pas en ligne ; s'y ajoutent une limite de débit par adresse (par préfixe /64 en IPv6) et globale, et une alerte au
+     devine pas en ligne ; s'y ajoutent une limite de débit (ci-dessous) et une alerte au
      journal. L'identifiant est tiré sans collision parmi les invitations actives.
+   - *Remplaçante* : l'invitation porte le nom **en vigueur**. Pour `mobile-g` volé une fois et remplacé, `machine` vaut `mobile-g.r2`, et le
+     certificat aussi ; la demande signée et les attributions citent toujours `mobile-g`. Sans preuve admise, l'identifiant est réservé et
+     personne ne le reçoit. Après une levée, l'appareil déjà révoqué doit être réinvité.
 3. `POST /v1/renouveler` en **mTLS** avec le certificat courant : `{"roles":["tls","ordres"]}` →
    mêmes champs que l'étape 2. Même clé publique, donc **aucune empreinte ni CSR** : le renouvellement est vraiment
    silencieux, pour les deux clés. Refusé si l'appareil est révoqué : **un seul** de ses certificats encore valides dans la liste suffit,
@@ -428,6 +435,12 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
      inscrits par un certificat volé ; aucun n'est révoqué d'office, car la date du vol ne prouve rien.
    - Suivi des révocations : le service redonne à chaque passage les empreintes encore valides des appareils révoqués que les listes en
      vigueur ne couvrent pas. L'outil les publie toutes. Un membre illisible est signalé au journal sans arrêter les autres.
+
+**Limites** (valeurs de départ, par minute) : 30 demandes par adresse IPv4 ou /64, 60 par /48, 300 en tout. Un appareil qui présente un
+certificat de l'autorité a sa **propre** limite, par certificat (30) et sur une réserve à part (300) : une attaque sur les invitations n'use
+pas la limite des renouvellements. Connexions en même temps : 64, dont un huitième au plus par /64 et un quart par /48 ou adresse IPv4.
+*Limite* : avant la fin de la négociation TLS, on ne distingue pas un membre ; quatre adresses IPv4 peuvent donc occuper toutes les
+connexions. Un appareil a 45 jours pour réessayer.
 
 **Réveil d'un téléphone — PRÉVU, NON CODÉ** : `POST /v1/reveil` en mTLS, à part de l'inscription, car le jeton change au cours de la vie de
 l'appareil. La notification ne dit **rien** : ni zone, ni auteur, ni sujet. L'application se connecte alors à sa passerelle. Google ou Apple
@@ -514,7 +527,7 @@ trouver où deux réalisations divergent.
 Seule la réserve de format existe : `mandats` et `mandat`, et une fonction unique (`Confiance.signe_pour`) qui dit qui signe pour une zone sous
 un mandat. **En v1, un sous-contrôleur est toujours refusé.**
 
-- **Document de succession**, signé d'avance par le contrôleur **principal seul** (ni secours, ni arbitre, ni successeur) : un successeur
+- **Document de succession** (à compléter : voir la première faille, plus bas), signé d'avance par le contrôleur **principal seul** (ni secours, ni arbitre, ni successeur) : un successeur
   `primaire` et, au besoin, un `secondaire`, avec leurs adresses ; délai d'absence ; pouvoirs ; durée maximale d'un acte ; passerelle
   arbitre ; réserve d'identifiants que le successeur peut attribuer. Sans lui, aucun relais.
 - **Arbitre** : une passerelle de l'organisation reçoit les signes de vie signés du principal. Après le délai, elle signe un **acte de
@@ -525,9 +538,81 @@ un mandat. **En v1, un sous-contrôleur est toujours refusé.**
   dépasse pas la durée prévue et si le mandat est plus grand. Les pouvoirs se lisent dans le document, **jamais dans l'acte** : l'arbitre
   n'est cru que sur l'absence du principal.
 - **Retour** : la seule signature du principal, sous un mandat plus grand, met fin à l'intérim, sans dépendre de l'arbitre.
-- **Pouvoirs de l'intérim** (à confirmer) : ordres, attribution depuis la réserve, révocation d'appareils, et un **document de coupures** qui
-  ne sait que retirer des droits. Jamais ouvrir un droit, révoquer le principal, changer la succession ni régler une passerelle.
-- **Transfert définitif** : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
+- **Pouvoirs de l'intérim pendant une panne** (réglage) : `limite` au départ (ordres, attribution depuis la réserve, révocation d'appareils,
+  **document de coupures** qui ne sait que retirer des droits ; jamais ouvrir un droit) ou `complet`. Dans les **deux** cas, il ne change pas la
+  succession et n'écarte pas le principal hors déclaration de vol. Aucun autre chemin ne doit donner le même résultat, donc il ne peut pas :
+  - révoquer le certificat d'un contrôleur ou d'un secours, dans aucune liste ;
+  - mettre la machine d'un contrôleur dans `brules` (`suspendus` le refuse déjà pour tous) : ses messages seraient refusés sans révocation ;
+  - choisir son mandat : c'est celui de l'acte, et rien d'autre n'est accepté ;
+  - changer les réglages de la zone ou d'une passerelle.
+- *À confirmer* : ce qu'il a signé reste en vigueur au retour, et le principal en reçoit la liste ; les administrateurs sont prévenus au début
+  et à la fin.
+- **Transfert définitif**, hors vol : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
 - Zone gérée à deux : une succession par organisation, sans effet sur l'autre. Chaque relais et chaque retour : journal, avis aux zones
   partenaires, alerte aux téléphones du groupe principal.
 - L'installateur avertit si l'arbitre partage la machine ou le courant du principal : ils tomberaient ensemble, sans relais possible.
+- **Taille de la zone** : primaire et secondaire sont facultatifs. Au-delà de **100 contrôleurs** (principal et sous-contrôleurs non révoqués), le
+  primaire devient obligatoire ; le secondaire reste facultatif. *À confirmer* : l'outil refuse d'ajouter le 101e sans primaire, et de retirer
+  le primaire au-dessus de 100 ; la passerelle le signale, sans jamais couper une zone qui fonctionne.
+
+**Principal volé** — différent d'une panne :
+
+- Le primaire devient le principal **aussitôt**, sans délai ni arbitre, et c'est lui qui restaure la machine volée. Preuve chez un partenaire :
+  document de succession et **déclaration de vol**.
+- Un seul texte écarte le certificat du principal **et son secours** `admin-<organisation>-1`. C'est la seule exception au § 2, qui interdit à un
+  contrôleur d'écarter un secours. C'est un document de plus : le format des listes de révocation ne change pas.
+- Le principal restauré a des clés et un secours **neufs**. Déclaré volé, il ne reprend jamais son rôle par sa seule signature, même sous un
+  mandat plus grand : le primaire fait certifier la nouvelle machine, puis lui rend le rôle.
+- **Qui déclare le vol** (réglage) : `1`, un administrateur avec sa preuve (départ) ; `2`, un administrateur **ou** le primaire seul.
+- Principal, primaire et secondaire ont chacun un secours, pour tout restaurer à la main s'ils tombent tous.
+- *À confirmer* : dès qu'un primaire est nommé, le secours du principal ne suffit plus seul, il en faut **deux sur trois** ; trois machines
+  volées : ceux du primaire et du secondaire, ensemble ; petite zone sans primaire : le secours reste valable seul.
+
+**Failles trouvées dans ce plan, à trancher avant de coder** :
+
+| Attaque | Pourquoi elle marche | Correction proposée |
+|---|---|---|
+| Le voleur du principal signe, **avant** la déclaration, une succession qui nomme son complice | Elle porte un numéro plus grand et une date plausible. Un partenaire qui l'a reçue refuse ensuite la déclaration du vrai primaire. Aucune règle sur les dates ou l'ordre d'arrivée ne les départage | Une succession n'est valable qu'avec l'accord d'un **administrateur**, comme un droit que l'on ouvre |
+| Le voleur du principal **bloque d'abord tous les administrateurs** | En mode `1`, plus personne ne peut déclarer le vol | Pour juger une déclaration de vol, ne pas compter les blocages et suspensions signés par le principal accusé |
+| En mode `2`, c'est le **primaire** qui est volé | Seul, il prend la zone et écarte le secours du principal : plus rien ne l'arrête | En mode `2`, le primaire seul obtient l'intérim `limite` ; écarter le secours demande toujours la preuve d'un administrateur |
+| Primaire sans secondaire, secours du primaire volé | S'il suffit seul, une seule clé volée donne la zone, ce que la règle « deux sur trois » voulait éviter | Exiger avec lui la preuve d'un administrateur, ou le secours du principal |
+
+## 13. Tout faire sans téléphone
+
+Un téléphone n'est jamais obligatoire. Administrateur sans téléphone : même texte, même signature P-256, autre endroit où la clé est rangée.
+
+| Action | Avec un téléphone | Sans téléphone |
+|---|---|---|
+| Créer une zone et ses réglages | installateur, secours | le même |
+| Inviter un appareil | contrôleur ; QR lu par l'appareil | contrôleur ; adresse et code tapés |
+| Attribuer un identifiant | contrôleur | le même |
+| Ouvrir un droit | contrôleur, puis accord dans l'application | contrôleur, puis accord par clé matérielle ou phrase, sur un ordinateur |
+| Retirer un droit, bloquer, suspendre | contrôleur seul, tout de suite | le même |
+| Donner un ordre | téléphone à son contrôleur | agent ou contrôleur de la zone, en ligne de commande |
+| Remplacer une machine volée, lever un vol | contrôleur, puis preuve dans l'application | contrôleur, puis preuve par clé matérielle ou phrase |
+| Déclarer le principal volé | preuve dans l'application | preuve par clé matérielle ou phrase, ou primaire seul (mode `2`) |
+| Restaurer le principal | primaire, ou secours hors ligne | le même |
+
+**Genres de clé** (l'outil vient avec l'installateur ; la passerelle ne voit qu'une clé P-256 et le genre déclaré par le secours) :
+
+- `cle_materielle` : fonction **PIV**, clé créée dedans, code **et** toucher exigés à chaque signature. L'outil le contrôle par l'attestation PIV
+  avant que le secours nomme la clé. Une marque sans attestation équivalente est refusée. *D'après une recherche, à vérifier sur une vraie
+  clé* : YubiKey 5, 5 FIPS, et 4 depuis 4.3.0 ; pas OpenPGP, ni les clés FIDO seules. Deux clés conseillées.
+- `phrase` : clé dans un fichier chiffré ; sept mots **tirés au hasard** par l'outil (environ 90 bits), jamais choisis. Dérivation lente (Argon2id ou
+  scrypt), paramètres dans le fichier, avec un plancher **et** un plafond à la lecture : un fichier modifié ne doit ni affaiblir la clé, ni
+  épuiser la mémoire. Avertissement si le fichier est sur la machine du principal.
+- Secours sur papier : QR et texte imprimés ensemble, avec une somme de contrôle.
+
+## 14. Ce que le hub suppose aujourd'hui de Linux
+
+Relevé dans le code, rien n'est essayé sur un Mac.
+
+| Endroit | Sous Linux | Sur un Mac |
+|---|---|---|
+| Socket local (`ipc.py`) | `$XDG_RUNTIME_DIR`, sinon `/run/user/<uid>` | se replie sur `/tmp/mqtt-agent-bus-<uid>`, que le système nettoie ; à placer dans le dossier de l'utilisateur, chemin de 103 octets au plus |
+| **Contrôle de l'utilisateur au bout du socket** | `SO_PEERCRED` | **aucun contrôle** : la fonction rend « inconnu », accepté. Il ne reste que les droits du dossier. À corriger avec `LOCAL_PEERCRED` avant tout usage |
+| Service | unités systemd, `systemctl --user` | rien ; à écrire pour launchd |
+| `install.sh` | Bash, `cp -a`, `install`, `systemctl` | à revoir : bash **et** zsh, sans outils GNU |
+| Docker (`mcp_docker.py`) | `/var/run/docker.sock` | dépend du logiciel installé |
+
+Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un autre shell, arrêt immédiat avec un message clair.

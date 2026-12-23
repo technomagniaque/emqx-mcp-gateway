@@ -194,7 +194,7 @@ def test_corps_plus_court_qu_annonce(e, lancer, monkeypatch):
     monkeypatch.setattr(e.service, "renouveler", lambda *a: juges.append(a))
     with client_tls(e).wrap_socket(socket.create_connection(("127.0.0.1", s.server_address[1])), server_hostname="127.0.0.1") as c:
         c.sendall(b"POST /v1/renouveler HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{}")
-    attendre(lambda: not s._ouvertes)
+    attendre(lambda: not s._places._prises)
     assert juges == []
 
 
@@ -202,7 +202,7 @@ def test_une_adresse_ne_prend_pas_toutes_les_places(e, lancer):
     s = lancer(connexions=8, delai=5.0)
     muets = [socket.create_connection(("127.0.0.1", s.server_address[1])) for _ in range(6)]
     assert appeler(s, client_tls(e), OUVRIR, corps_ouvrir(), "::1")[0] == 404
-    assert s._ouvertes["127.0.0.1"] == 2
+    assert s._places._prises["127.0.0.1"] == 2
     [m.close() for m in muets]
 
 
@@ -242,6 +242,49 @@ def test_limite_par_prefixe_puis_recharge():
     assert not x.permet("192.0.2.9")                                              # limite globale
     t[0] = 30
     assert x.permet("2001:db8::1") and not x.permet("2001:db8::1")
+
+
+def test_limite_par_site_ipv6():
+    """Un abonné reçoit souvent un /56 ou un /48, donc des centaines de /64 : il ne vide pas la limite de tous."""
+    x = srv.Limite(par_adresse=5, par_site=20, globale=100, temps=lambda: 0.0)
+    assert sum(x.permet(f"2001:db8:7:{n:x}::1") for n in range(1000)) == 20
+    assert x.permet("2001:db8:8::1") and x.permet("192.0.2.1")
+    assert sum(x.permet("192.0.2.77") for _ in range(50)) == 5 and x.permet("192.0.2.78")      # IPv4 : pas de site
+
+
+def test_renouvellement_possible_pendant_une_attaque(e, lancer, tmp_path):
+    s = lancer(limite=srv.Limite(par_adresse=2, globale=2))
+    i = e.inviter()
+    r = e.inscrire(i["code"])
+    codes = [appeler(s, client_tls(e), OUVRIR, corps_ouvrir())[0] for _ in range(3)]
+    assert codes == [404, 404, 429]
+    mtls = client_tls(e, (r["certificats"]["tls"], pem_cle(e.cle_tls)), tmp_path)
+    assert appeler(s, mtls, RENOUVELER, '{"roles":["tls"]}')[0] == 200
+
+
+def test_un_membre_n_use_que_sa_propre_limite(e, lancer, tmp_path):
+    s = lancer(limite_membres=srv.Limite(par_adresse=2, globale=100))
+    contextes = []
+    for nom in ("mobile-a1", "mobile-a2"):
+        r = e.inscrire(e.inviter(identifiant=nom)["code"])
+        dossier = tmp_path / nom
+        dossier.mkdir()
+        contextes.append(client_tls(e, (r["certificats"]["tls"], pem_cle(e.cle_tls)), dossier))
+    assert [appeler(s, contextes[0], RENOUVELER, '{"roles":["tls"]}')[0] for _ in range(3)] == [200, 200, 429]
+    assert appeler(s, contextes[1], RENOUVELER, '{"roles":["tls"]}')[0] == 200
+    assert appeler(s, client_tls(e), OUVRIR, corps_ouvrir())[0] == 404
+
+
+def test_places_par_site():
+    p = srv.Places(64)
+    prises = [n for n in range(100) if p.prendre(f"2001:db8:7:{n:x}::1")]
+    assert len(prises) == 16 and p.prendre("2001:db8:8::1")
+    assert sum(p.prendre("2001:db8:9::1") for _ in range(100)) == 8                   # un seul /64 n'occupe pas tout son /48
+    assert sum(p.prendre("192.0.2.1") for _ in range(100)) == 16
+    for n in prises:
+        p.rendre(f"2001:db8:7:{n:x}::1")
+    assert p.prendre("2001:db8:7::1") and sum(p.prendre(f"198.51.100.{n}") for n in range(200)) == 64 - 1 - 8 - 16 - 1
+    assert all(srv.Places(1).prendre(a) for a in ("::1", "192.0.2.1"))
 
 
 def test_limite_memoire_bornee():

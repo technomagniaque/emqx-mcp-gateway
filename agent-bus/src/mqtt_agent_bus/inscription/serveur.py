@@ -5,6 +5,7 @@ débit aussi, et rien du corps d'une requête n'entre au journal.
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import re
@@ -44,23 +45,24 @@ def contexte_tls(cert: str | Path, cle: str | Path, ac_appareils_pem: str) -> ss
     return c
 
 
-def origine(adresse: str) -> str:
-    """Un abonné IPv6 dispose de tout un /64 : c'est lui que l'on compte. IPv4 écrite en IPv6 : la même adresse."""
+def origines(adresse: str) -> list[str]:
+    """De la plus précise à la plus large. IPv6 : le /64 d'un réseau, puis le /48, que reçoit parfois un seul abonné.
+    IPv4, même écrite en IPv6 : l'adresse seule."""
     ip = ipaddress.ip_address(adresse.partition("%")[0])
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is None:
-            return str(ipaddress.ip_network((ip, 64), strict=False))
+            return [str(ipaddress.ip_network((ip, taille), strict=False)) for taille in (64, 48)]
         ip = ip.ipv4_mapped
-    return str(ip)
+    return [str(ip)]
 
 
 class Limite:
-    """Seaux à jetons : un par origine, un pour tous. Ils se remplissent en ``periode`` secondes."""
+    """Seaux à jetons : un par origine, un par site IPv6, un pour tous. Ils se remplissent en ``periode`` secondes."""
 
-    def __init__(self, par_adresse: int = 30, globale: int = 300, periode: float = 60,
+    def __init__(self, par_adresse: int = 30, par_site: int = 60, globale: int = 300, periode: float = 60,
                  temps: Callable[[], float] = time.monotonic, max_adresses: int = 10000):
-        self._par_adresse, self._globale, self._periode, self._temps = par_adresse, globale, periode, temps
-        self._max = max_adresses
+        self._par_adresse, self._par_site, self._globale = par_adresse, par_site, globale
+        self._periode, self._temps, self._max = periode, temps, max_adresses
         self._seaux: OrderedDict[str, tuple[float, float]] = OrderedDict()
         self._commun = (float(globale), temps())
         self._verrou = threading.Lock()
@@ -69,17 +71,25 @@ class Limite:
         return len(self._seaux)
 
     def permet(self, adresse: str) -> bool:
-        cle = origine(adresse)
+        return self._prendre(origines(adresse))
+
+    def permet_membre(self, der: bytes) -> bool:
+        """Compté par certificat, pas par adresse : des appareils d'une même maison ne se gênent pas."""
+        return self._prendre([hashlib.sha256(der).hexdigest()])
+
+    def _prendre(self, cles: list[str]) -> bool:
         with self._verrou:
             t = self._temps()
-            sien = self._remplir(self._seaux.get(cle, (float(self._par_adresse), t)), self._par_adresse, t)
             commun = self._remplir(self._commun, self._globale, t)
-            if sien < 1 or commun < 1:
+            seaux = {c: self._remplir(self._seaux.get(c, (float(taille), t)), taille, t)
+                     for c, taille in zip(cles, (self._par_adresse, self._par_site))}
+            if commun < 1 or min(seaux.values()) < 1:
                 return False       # rien n'est retiré : une adresse refusée n'use pas la limite des autres
             self._commun = commun - 1, t
-            self._seaux[cle] = sien - 1, t
-            self._seaux.move_to_end(cle)
-            if len(self._seaux) > self._max:
+            for c, reste in seaux.items():
+                self._seaux[c] = reste - 1, t
+                self._seaux.move_to_end(c)
+            while len(self._seaux) > self._max:
                 self._seaux.popitem(last=False)
             return True
 
@@ -87,9 +97,38 @@ class Limite:
         return min(float(taille), seau[0] + (t - seau[1]) * taille / self._periode)
 
 
+class Places:
+    """Connexions en même temps. Un quart au plus pour une adresse IPv4 ou un /48, un huitième pour un /64."""
+
+    def __init__(self, total: int):
+        self._total = total
+        self._prises: Counter[str] = Counter()
+        self._nombre = 0
+        self._verrou = threading.Lock()
+
+    def prendre(self, adresse: str) -> bool:
+        cles = origines(adresse)
+        parts = (4,) if len(cles) == 1 else (8, 4)
+        with self._verrou:
+            if self._nombre >= self._total or any(self._prises[c] >= max(1, self._total // part) for c, part in zip(cles, parts)):
+                return False
+            self._nombre += 1
+            self._prises.update(cles)
+            return True
+
+    def rendre(self, adresse: str) -> None:
+        with self._verrou:
+            self._nombre -= 1
+            for c in origines(adresse):
+                self._prises[c] -= 1
+                if not self._prises[c]:
+                    del self._prises[c]
+
+
 class Serveur(ThreadingHTTPServer):
-    """``delai`` : durée totale d'une connexion, négociation TLS comprise. ``connexions`` : nombre en même temps, dont un
-    quart au plus pour une même origine."""
+    """``delai`` : durée totale d'une connexion, négociation TLS comprise. ``connexions`` : nombre en même temps.
+    ``limite_membres`` : réservée aux appareils qui présentent un certificat de notre autorité. Une attaque sur les
+    invitations ne les empêche donc pas de renouveler."""
 
     daemon_threads = True
     block_on_close = False
@@ -97,11 +136,10 @@ class Serveur(ThreadingHTTPServer):
 
     def __init__(self, adresse: tuple[str, int], service: Inscription, tls: ssl.SSLContext, *,
                  horloge: Callable[[], datetime] = lambda: datetime.now(timezone.utc), limite: Limite | None = None,
-                 delai: float = 20.0, connexions: int = 64):
+                 limite_membres: Limite | None = None, delai: float = 20.0, connexions: int = 64):
         self.service, self.horloge, self.limite = service, horloge, Limite() if limite is None else limite
-        self._tls, self._delai, self._max = tls, delai, connexions
-        self._ouvertes: Counter[str] = Counter()
-        self._verrou = threading.Lock()
+        self.limite_membres = Limite() if limite_membres is None else limite_membres
+        self._tls, self._delai, self._places = tls, delai, Places(connexions)
         self.address_family = socket.AF_INET6 if ":" in adresse[0] else socket.AF_INET
         super().__init__(adresse, _Requete)
 
@@ -111,25 +149,14 @@ class Serveur(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)       # sans la recherche DNS inverse de HTTPServer
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        cle = origine(client_address[0])
-        with self._verrou:
-            admise = self._ouvertes.total() < self._max and self._ouvertes[cle] < max(1, self._max // 4)
-            if admise:
-                self._ouvertes[cle] += 1
-        if not admise:
+        if not self._places.prendre(client_address[0]):
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._liberer(cle)     # aucun fil n'a démarré
+            self._places.rendre(client_address[0])     # aucun fil n'a démarré
             raise
-
-    def _liberer(self, cle: str) -> None:
-        with self._verrou:
-            self._ouvertes[cle] -= 1
-            if not self._ouvertes[cle]:
-                del self._ouvertes[cle]
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         # Un délai par lecture laisserait un client tenir la place en envoyant un octet de temps en temps.
@@ -148,7 +175,7 @@ class Serveur(ThreadingHTTPServer):
             minuterie.cancel()
             self.shutdown_request(request)
             temoin.close()
-            self._liberer(origine(client_address[0]))
+            self._places.rendre(client_address[0])
 
 
 def _couper(prise: socket.socket) -> None:
@@ -156,6 +183,12 @@ def _couper(prise: socket.socket) -> None:
         prise.shutdown(socket.SHUT_RDWR)
     except OSError:
         pass                       # déjà fermée
+
+
+def _certificat(der: bytes | None) -> str:
+    if not der:
+        raise ErreurFederation("appareil_revoque", SANS_CERTIFICAT)
+    return ssl.DER_cert_to_PEM_cert(der)
 
 
 class _Requete(BaseHTTPRequestHandler):
@@ -169,8 +202,10 @@ class _Requete(BaseHTTPRequestHandler):
             "/v1/invitation/creer": lambda b: service.inviter(b, maintenant),
             "/v1/invitation/ouvrir": lambda b: service.ouvrir(b, maintenant),
             "/v1/invitation/inscrire": lambda b: service.inscrire(b, maintenant),
-            "/v1/renouveler": lambda b: service.renouveler(self._certificat(), b, maintenant)}
-        if not self.server.limite.permet(adresse):
+            "/v1/renouveler": lambda b: service.renouveler(_certificat(der), b, maintenant)}
+        # Certificat déjà vérifié par la négociation TLS : il vient de notre autorité, révoqué ou non.
+        der = self.connection.getpeercert(binary_form=True)       # type: ignore[attr-defined]
+        if not (self.server.limite_membres.permet_membre(der) if der else self.server.limite.permet(adresse)):
             _journal.warning("trop de demandes de %s", adresse)
             self._refuser(429, "trop_de_demandes", "trop de demandes ; réessayer dans une minute")
             return
@@ -194,12 +229,6 @@ class _Requete(BaseHTTPRequestHandler):
         except Exception:
             _journal.exception("panne pendant %s", self.path)
             self._refuser(500, "erreur_interne", "le service a rencontré une erreur ; réessayer plus tard")
-
-    def _certificat(self) -> str:
-        der = self.connection.getpeercert(binary_form=True)       # type: ignore[attr-defined]
-        if not der:
-            raise ErreurFederation("appareil_revoque", SANS_CERTIFICAT)
-        return ssl.DER_cert_to_PEM_cert(der)
 
     def _lire_corps(self) -> bytes | None:
         """``None`` après un refus déjà envoyé. Une page web ne parle jamais à ce service : « Origin » est refusé."""
