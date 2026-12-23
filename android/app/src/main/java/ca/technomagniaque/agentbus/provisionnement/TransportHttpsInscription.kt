@@ -27,9 +27,12 @@ import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Date
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509ExtendedTrustManager
@@ -44,6 +47,11 @@ data class ReponseHttpsBrute(
 class ReponseTropLongueException(message: String) : IOException(message)
 class ServeurLentException(message: String, cause: Throwable? = null) : IOException(message, cause)
 class ReponsePerdueException(message: String, cause: Throwable? = null) : IOException(message, cause)
+class SecuriteTlsException(
+    message: String,
+    cause: Throwable? = null,
+    val protocoleInsuffisant: Boolean = false,
+) : IOException(message, cause)
 
 interface TransportHttpsInscription {
     fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int): ReponseHttpsBrute
@@ -182,6 +190,7 @@ class ClientHttpsTls13(
         maxReponseOctets: Int,
     ): ReponseHttpsBrute {
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delaiTotalMs.coerceAtLeast(200L))
+        val erreursParAdresse = CopyOnWriteArrayList<Throwable>()
         val phaseConnexion = DualStackResolver.connectHappyEyeballs<ConnexionTlsPrete>(
             host = hote,
             resolver = resolver,
@@ -191,7 +200,11 @@ class ClientHttpsTls13(
         ) { addr, isCancelled, registerCancel ->
             if (isCancelled()) return@connectHappyEyeballs null to "annulé"
             val restantMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
-            if (restantMs <= 0L) return@connectHappyEyeballs null to "délai dépassé"
+            if (restantMs <= 0L) {
+                val err = SocketTimeoutException("délai dépassé")
+                erreursParAdresse += err
+                return@connectHappyEyeballs null to (err.message ?: "délai dépassé")
+            }
             val sock = creerSocket(addr)
             registerCancel { runCatching { sock.close() } }
             try {
@@ -217,24 +230,48 @@ class ClientHttpsTls13(
                 val remHandshake = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
                 if (remHandshake <= 0L) {
                     runCatching { tls.close() }
-                    return@connectHappyEyeballs null to "délai dépassé avant TLS"
+                    val err = SocketTimeoutException("délai dépassé avant TLS")
+                    erreursParAdresse += err
+                    return@connectHappyEyeballs null to (err.message ?: "délai dépassé avant TLS")
                 }
                 tls.soTimeout = remHandshake.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 tls.startHandshake()
                 val group = PostQuantumTls.negotiatedGroup(bc.connection)
                 if (tls.session.protocol != PostQuantumTls.PROTOCOL || group !in groupesAutorises) {
                     runCatching { tls.close() }
-                    return@connectHappyEyeballs null to "TLS insuffisant : ${tls.session.protocol}, groupe $group"
+                    val err = SecuriteTlsException(
+                        "TLS insuffisant : ${tls.session.protocol}, groupe $group",
+                        protocoleInsuffisant = true,
+                    )
+                    erreursParAdresse += err
+                    return@connectHappyEyeballs null to (err.message ?: "TLS insuffisant")
                 }
                 val peerCert = tls.session.peerCertificates.firstOrNull() as? X509Certificate
                     ?: run {
                         runCatching { tls.close() }
-                        return@connectHappyEyeballs null to "certificat TLS du serveur absent"
+                        val err = SecuriteTlsException(
+                            "certificat TLS du serveur absent",
+                            SSLPeerUnverifiedException("certificat TLS du serveur absent"),
+                        )
+                        erreursParAdresse += err
+                        return@connectHappyEyeballs null to (err.message ?: "certificat TLS absent")
                     }
                 CertificateChainValidator.verifierSanHote(peerCert, hote)
                 ConnexionTlsPrete(tls, peerCert) to null
             } catch (e: Exception) {
                 runCatching { sock.close() }
+                if (!isCancelled()) {
+                    val conservee: Throwable = when {
+                        e is SecuriteTlsException -> e
+                        estErreurSecuriteTls(e) -> SecuriteTlsException(
+                            message = e.message ?: e.javaClass.simpleName,
+                            cause = e,
+                            protocoleInsuffisant = estAlerteProtocoleTls(e),
+                        )
+                        else -> e
+                    }
+                    erreursParAdresse += conservee
+                }
                 null to "${e.javaClass.simpleName}: ${e.message}"
             }
         }
@@ -243,12 +280,15 @@ class ClientHttpsTls13(
             is DualStackResolver.AttemptResult.Connected -> phaseConnexion.value
             is DualStackResolver.AttemptResult.Failed -> {
                 val resume = phaseConnexion.summary()
-                if (resume.contains("timed out", ignoreCase = true) ||
-                    resume.contains("délai dépassé", ignoreCase = true)
-                ) {
-                    throw ServeurLentException("serveur lent : $resume")
+                val errSecurite = erreursParAdresse.filterIsInstance<SecuriteTlsException>().firstOrNull()
+                if (errSecurite != null) {
+                    throw errSecurite
                 }
-                throw IOException("connexion HTTPS impossible vers $hote:$port : $resume")
+                val errTimeout = erreursParAdresse.filterIsInstance<SocketTimeoutException>().firstOrNull()
+                if (errTimeout != null) {
+                    throw ServeurLentException("serveur lent : $resume", errTimeout)
+                }
+                throw IOException("connexion HTTPS impossible vers $hote:$port : $resume", erreursParAdresse.firstOrNull())
             }
         }
 
@@ -280,6 +320,13 @@ class ClientHttpsTls13(
             } catch (e: SocketTimeoutException) {
                 throw ServeurLentException("serveur lent : délai de réponse dépassé", e)
             } catch (e: IOException) {
+                if (estErreurSecuriteTls(e)) {
+                    throw SecuriteTlsException(
+                        message = e.message ?: e.javaClass.simpleName,
+                        cause = e,
+                        protocoleInsuffisant = estAlerteProtocoleTls(e),
+                    )
+                }
                 // La requête ayant déjà été envoyée (flush), une coupure de socket rend la réponse perdue (A37).
                 throw ReponsePerdueException("connexion coupée après envoi de la demande", e)
             }
@@ -385,5 +432,37 @@ class ClientHttpsTls13(
             }
         }
         return ReponseHttpsBrute(statut, corps.toByteArray(), peerCert)
+    }
+
+    private fun estErreurSecuriteTls(t: Throwable?): Boolean {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth < 16) {
+            if (cur is SecuriteTlsException ||
+                cur is SSLException ||
+                cur is org.bouncycastle.tls.TlsException ||
+                cur is CertificateException ||
+                cur is CertificateChainValidator.InvalidCertificateException
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun estAlerteProtocoleTls(t: Throwable?): Boolean {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth < 16) {
+            if (cur is org.bouncycastle.tls.TlsFatalAlertReceived || cur is org.bouncycastle.tls.TlsFatalAlert) {
+                val msg = cur.message?.lowercase().orEmpty()
+                if ("certificate" !in msg && "ca" !in msg) return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
     }
 }

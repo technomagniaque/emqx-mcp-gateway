@@ -91,6 +91,11 @@ object ErreursInscription {
             quoiFaire = "Connexion interrompue par sécurité : ne continuez pas et contactez votre administrateur.",
         ),
         ExplicationErreurInscription(
+            code = "tls_refuse",
+            messageSimple = "Le serveur n'a pas établi une connexion sécurisée TLS 1.3 hybride valide.",
+            quoiFaire = "Connexion interrompue par sécurité : ne continuez pas et contactez votre administrateur.",
+        ),
+        ExplicationErreurInscription(
             code = "nonce_invalide",
             messageSimple = "La réponse du serveur ne porte pas notre jeton aléatoire unique.",
             quoiFaire = "Réponse rejetée par sécurité (possible rejeu) : réessayez l'opération.",

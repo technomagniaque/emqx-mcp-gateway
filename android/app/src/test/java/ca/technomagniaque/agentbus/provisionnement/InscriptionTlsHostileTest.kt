@@ -117,6 +117,8 @@ class InscriptionTlsHostileTest {
         val now: Instant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),
         var hostile: CasHostile = CasHostile.AUCUN,
         val pertesInscrireAvantReponse: Int = 0,
+        val sanDnsOverride: String? = null,
+        val groupesServeur: Array<String> = arrayOf(PostQuantumTls.GROUP),
     ) : AutoCloseable {
         val cle = InvitationCrypto.deriverCle(code)
         val cleTemoin = run {
@@ -183,11 +185,15 @@ class InscriptionTlsHostileTest {
                     Extension.subjectAlternativeName,
                     false,
                     GeneralNames(
-                        arrayOf(
-                            GeneralName(GeneralName.dNSName, "localhost"),
-                            GeneralName(GeneralName.iPAddress, "127.0.0.1"),
-                            GeneralName(GeneralName.iPAddress, "::1"),
-                        )
+                        if (sanDnsOverride != null) {
+                            arrayOf(GeneralName(GeneralName.dNSName, sanDnsOverride))
+                        } else {
+                            arrayOf(
+                                GeneralName(GeneralName.dNSName, "localhost"),
+                                GeneralName(GeneralName.iPAddress, "127.0.0.1"),
+                                GeneralName(GeneralName.iPAddress, "::1"),
+                            )
+                        }
                     ),
                 )
             }
@@ -198,7 +204,7 @@ class InscriptionTlsHostileTest {
 
         private fun traiterConnexion(s: SSLSocket) {
             s.use { sock ->
-                PostQuantumTls.restrict(sock, arrayOf(PostQuantumTls.GROUP))
+                PostQuantumTls.restrict(sock, groupesServeur)
                 sock.wantClientAuth = true
                 sock.startHandshake()
                 val inp = sock.inputStream
@@ -713,5 +719,105 @@ class InscriptionTlsHostileTest {
         val rFaux = transport.postPinne(url, ClientInscription.ROUTE_INSCRIRE, avecFauxTemoin, srv.pki.caCert, 65536)
         assertEquals(403, rFaux.statutHttp)
         assertTrue(String(rFaux.corpsOctets, Charsets.UTF_8).contains("preuve_invalide"))
+    }
+
+    @Test
+    fun a40_erreursSecuriteTlsSansConseilReessayerEtRepliBonneAdresse() {
+        val addr4 = InetAddress.getByName("127.0.0.1")
+
+        fun creerClient(
+            resolver: HostResolver = HostResolver { listOf(addr4) },
+            creerSocket: (InetAddress) -> java.net.Socket = { java.net.Socket() },
+        ): Pair<ClientInscription, ClientHttpsTls13> {
+            val transport = ClientHttpsTls13(
+                resolver = resolver,
+                delaiConnexionMs = 2_000,
+                delaiTotalMs = 5_000L,
+                creerSocket = creerSocket,
+            )
+            val clesMap = mutableMapOf<String, FauxFournisseurClesTls>()
+            val getF: (String) -> FauxFournisseurClesTls = { m -> clesMap.getOrPut(m) { FauxFournisseurClesTls(m) } }
+            val attest: (String) -> FournisseurAttestationAppareil = { m ->
+                object : FournisseurAttestationAppareil {
+                    override val genre = AndroidAttestationAppareil.GENRE_ANDROID
+                    override fun preparerAttestation(alias: String): AttestationAppareil {
+                        val f = getF(m)
+                        val cert = ProtocoleInscriptionTest.emettreAvecOu(
+                            f.pkiAttest, KeyAliases.commonName(m, alias), "android", f.pairs.getValue(alias).public
+                        )
+                        return AttestationAppareil(genre, CertificateChainValidator.toPem(listOf(cert, f.pkiAttest.caCert)))
+                    }
+                }
+            }
+            return ClientInscription(
+                transport = transport,
+                fournisseurClesParMachine = getF,
+                fournisseurAttestationParMachine = attest,
+                planificateur = object : PlanificateurRenouvellement {
+                    override fun planifier(alias: String, declencherA: Instant) = Unit
+                    override fun annuler(alias: String) = Unit
+                },
+                alternateSigner = FakeStrongBox.provider,
+            ) to transport
+        }
+
+        // 1) Mauvaise AC sur postPinne (certificat TLS émis par une autre AC que celle épinglée) -> ac_invalide sans conseil de réessayer
+        val autreAc = TestPki("AC Pirate A40", "Pirate")
+        val srvBonAc = ServeurInscriptionLocal(addr4).also { serveurs += it }
+        val srvMauvaiseAc = ServeurInscriptionLocal(addr4, tlsAcExterne = autreAc).also { serveurs += it }
+        val (clientAc, transportAc) = creerClient()
+        val lienAc = LienInvitation("https://127.0.0.1:${srvBonAc.port}", srvBonAc.code)
+        val ouvAc = (clientAc.ouvrir(lienAc) as ResultatOuverture.Pret).ouverte
+        // Redirige la phase épinglée /inscrire vers le serveur présentant l'AC pirate
+        val ouvVersPirate = ouvAc.copy(lien = lienAc.copy(serveurUrl = "https://127.0.0.1:${srvMauvaiseAc.port}"))
+        val resAc = clientAc.inscrire(ouvVersPirate, "Pixel", {}, {})
+        assertTrue("A40 mauvaise AC doit refuser : $resAc", resAc is ResultatInscriptionReseau.Refus)
+        val expAc = (resAc as ResultatInscriptionReseau.Refus).erreur
+        assertEquals("ac_invalide", expAc.code)
+        assertFalse("A40 mauvaise AC : ne doit pas conseiller de réessayer (${expAc.texteComplet})", expAc.conserverClesEtReessayer)
+        assertFalse("A40 mauvaise AC : aucun conseil 'réessayez'", expAc.texteComplet.contains("réessay", ignoreCase = true))
+        val causeAc = runCatching {
+            transportAc.postPinne("https://127.0.0.1:${srvMauvaiseAc.port}", ClientInscription.ROUTE_INSCRIRE, byteArrayOf(1), srvBonAc.pki.caCert, 1024)
+        }.exceptionOrNull()
+        assertTrue("A40 : l'exception d'origine doit être une SecuriteTlsException typée : $causeAc", causeAc is SecuriteTlsException)
+        assertNotNull("A40 : la cause d'origine TLS doit être conservée", causeAc?.cause)
+
+        // 2) Mauvais nom (SAN différent de localhost) -> erreur sécurité sans conseil de réessayer
+        val srvMauvaisNom = ServeurInscriptionLocal(addr4, sanDnsOverride = "autre-hote.exemple").also { serveurs += it }
+        val (clientNom, _) = creerClient()
+        val resNom = clientNom.ouvrir(LienInvitation("https://localhost:${srvMauvaisNom.port}", srvMauvaisNom.code))
+        assertTrue("A40 mauvais SAN doit refuser : $resNom", resNom is ResultatOuverture.Refus)
+        val expNom = (resNom as ResultatOuverture.Refus).erreur
+        assertFalse("A40 mauvais nom : ne doit pas être reseau_indisponible ($expNom)", expNom.code == "reseau_indisponible")
+        assertFalse("A40 mauvais nom : pas de conserverClesEtReessayer", expNom.conserverClesEtReessayer)
+        assertFalse("A40 mauvais nom : aucun conseil 'réessayez'", expNom.texteComplet.contains("réessay", ignoreCase = true))
+
+        // 3) TLS sans échange hybride (serveur secp256r1 seul, client X25519MLKEM768) -> erreur sécurité sans conseil de réessayer
+        val srvSansHybride = ServeurInscriptionLocal(addr4, groupesServeur = arrayOf("secp256r1")).also { serveurs += it }
+        val (clientTls, _) = creerClient()
+        val resTls = clientTls.ouvrir(LienInvitation("https://127.0.0.1:${srvSansHybride.port}", srvSansHybride.code))
+        assertTrue("A40 TLS sans hybride doit refuser : $resTls", resTls is ResultatOuverture.Refus)
+        val expTls = (resTls as ResultatOuverture.Refus).erreur
+        assertFalse("A40 TLS sans hybride : ne doit pas être reseau_indisponible ($resTls)", expTls.code == "reseau_indisponible")
+        assertFalse("A40 TLS sans hybride : pas de conserverClesEtReessayer", expTls.conserverClesEtReessayer)
+        assertFalse("A40 TLS sans hybride : aucun conseil 'réessayez'", expTls.texteComplet.contains("réessay", ignoreCase = true))
+
+        // 4) Une adresse mauvaise (SAN invalide) suivie d'une bonne adresse -> la bonne gagne
+        val srvBon = ServeurInscriptionLocal(addr4).also { serveurs += it }
+        val addrMauvaise = InetAddress.getByName("127.0.0.2")
+        val addrBonne = InetAddress.getByName("127.0.0.1")
+        val (clientMixte, _) = creerClient(
+            resolver = HostResolver { listOf(addrMauvaise, addrBonne) },
+            creerSocket = { addr ->
+                object : java.net.Socket() {
+                    override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {
+                        val portCible = if (addr == addrMauvaise) srvMauvaisNom.port else srvBon.port
+                        super.connect(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), portCible), timeout)
+                    }
+                }
+            },
+        )
+        val resMixte = clientMixte.ouvrir(LienInvitation("https://localhost:${srvBon.port}", srvBon.code))
+        assertTrue("A40 : la bonne adresse doit gagner face à une adresse mauvaise : $resMixte", resMixte is ResultatOuverture.Pret)
     }
 }

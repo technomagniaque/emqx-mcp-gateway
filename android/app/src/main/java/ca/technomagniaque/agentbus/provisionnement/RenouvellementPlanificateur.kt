@@ -13,6 +13,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
@@ -69,6 +70,7 @@ data class DecisionRenouvellement(
                         doitReessayer = false,
                         alerteTitre = "Renouvellement AgentBus refusé",
                         alerteMessage = resultat.erreur.texteComplet,
+                        supprimerTachePeriodique = true,
                     )
                 }
             }
@@ -91,13 +93,25 @@ class PlanificateurWorkManager(
     companion object {
         const val NOM_TRAVAIL_PERIODIQUE = "agentbus-renouvellement-periodique"
         const val NOM_TRAVAIL_PONCTUEL = "agentbus-renouvellement-ponctuel"
+        private const val PREFS_RENOUVELLEMENT = "agentbus-renouvellement"
+        private const val CLE_REFUS_DEFINITIF_NOTIFIE = "refus_definitif_notifie"
         private const val DELAI_RETENTATIVE_MIN_S = 60L
 
         private fun contraintesReseau(): Constraints =
             Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
     }
 
+    private fun prefs() = appContext.getSharedPreferences(PREFS_RENOUVELLEMENT, Context.MODE_PRIVATE)
+
+    fun refusDefinitifDejaNotifie(): Boolean =
+        prefs().getBoolean(CLE_REFUS_DEFINITIF_NOTIFIE, false)
+
+    fun marquerRefusDefinitifNotifie(notifie: Boolean) {
+        prefs().edit().putBoolean(CLE_REFUS_DEFINITIF_NOTIFIE, notifie).apply()
+    }
+
     fun assurerTachePeriodique() {
+        if (refusDefinitifDejaNotifie()) return
         val req = PeriodicWorkRequestBuilder<RenouvellementWorker>(12, TimeUnit.HOURS)
             .setConstraints(contraintesReseau())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, DELAI_RETENTATIVE_MIN_S, TimeUnit.SECONDS)
@@ -111,27 +125,39 @@ class PlanificateurWorkManager(
 
     override fun planifier(alias: String, declencherA: Instant) {
         assurerTachePeriodique()
+        val wm = WorkManager.getInstance(appContext)
+        // Un seul travail ponctuel pour toute la zone (A41) : ne jamais le remplacer pendant qu'il s'exécute,
+        // sinon son propre Result.retry() est annulé par WorkManager.
+        val existants = runCatching { wm.getWorkInfosForUniqueWork(NOM_TRAVAIL_PONCTUEL).get() }.getOrNull().orEmpty()
+        if (existants.any { it.state == WorkInfo.State.RUNNING }) {
+            return
+        }
         val delaiMs = Duration.between(Instant.now(), declencherA).toMillis().coerceAtLeast(0L)
         val req = OneTimeWorkRequestBuilder<RenouvellementWorker>()
             .setInitialDelay(delaiMs, TimeUnit.MILLISECONDS)
             .setConstraints(contraintesReseau())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, DELAI_RETENTATIVE_MIN_S, TimeUnit.SECONDS)
             .build()
-        WorkManager.getInstance(appContext).enqueueUniqueWork(
-            "$NOM_TRAVAIL_PONCTUEL-$alias",
+        wm.enqueueUniqueWork(
+            NOM_TRAVAIL_PONCTUEL,
             ExistingWorkPolicy.REPLACE,
             req,
         )
     }
 
     override fun annuler(alias: String) {
-        WorkManager.getInstance(appContext).cancelUniqueWork("$NOM_TRAVAIL_PONCTUEL-$alias")
+        WorkManager.getInstance(appContext).cancelUniqueWork(NOM_TRAVAIL_PONCTUEL)
+    }
+
+    fun annulerTachePeriodique() {
+        WorkManager.getInstance(appContext).cancelUniqueWork(NOM_TRAVAIL_PERIODIQUE)
     }
 
     fun annulerTout(aliasCles: List<String> = emptyList()) {
         val wm = WorkManager.getInstance(appContext)
         wm.cancelUniqueWork(NOM_TRAVAIL_PERIODIQUE)
-        aliasCles.forEach { wm.cancelUniqueWork("$NOM_TRAVAIL_PONCTUEL-$it") }
+        wm.cancelUniqueWork(NOM_TRAVAIL_PONCTUEL)
+        marquerRefusDefinitifNotifie(false)
     }
 }
 
@@ -144,6 +170,9 @@ class RenouvellementWorker(
     companion object {
         private const val CANAL_ALERTE = "agentbus-renouvellement"
         private const val NOTIF_ALERTE_ID = 42
+
+        /** Point d'extension pour les essais Robolectric / work-testing (JVM sans AndroidKeyStore). */
+        internal var fabriqueTest: ((Context) -> DependancesRenouvellement)? = null
 
         fun notifierAlerte(context: Context, titre: String, message: String) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -165,37 +194,56 @@ class RenouvellementWorker(
         }
     }
 
+    internal data class DependancesRenouvellement(
+        val zone: ca.technomagniaque.agentbus.federation.MaZone?,
+        val expMin: Instant?,
+        val res: ResultatRenouvellement,
+    )
+
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val store = MaZoneStore(applicationContext)
-        val zone = try {
-            store.charger()
-        } catch (_: Exception) {
-            return@withContext Result.failure()
-        } ?: return@withContext Result.success()
-
-        val km = KeystoreManager()
         val planif = PlanificateurWorkManager(applicationContext)
-        val expTls = if (km.exists(zone.aliasCleTls)) km.certificateChain(zone.aliasCleTls).firstOrNull()?.notAfter?.toInstant() else null
-        val expOrdres = if (km.exists(zone.aliasCleOrdres)) km.certificateChain(zone.aliasCleOrdres).firstOrNull()?.notAfter?.toInstant() else null
-        val expMin = listOfNotNull(expTls, expOrdres).minOrNull()
+        val deps = fabriqueTest?.invoke(applicationContext) ?: run {
+            val store = MaZoneStore(applicationContext)
+            val zone = try {
+                store.charger()
+            } catch (_: Exception) {
+                return@withContext Result.failure()
+            } ?: return@withContext Result.success()
 
-        val res = if (!km.exists(zone.aliasCleTls) || !km.exists(zone.aliasCleOrdres)) {
-            ResultatRenouvellement.Refus(
-                ErreursInscription.expliquer("cle_refusee", "clé matérielle absente du Keystore"),
-                "clé absente",
-            )
-        } else {
-            val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
-            val client = ClientInscription(
-                transport = ClientHttpsTls13(),
-                fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
-                fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
-                planificateur = planif,
-            )
-            client.renouvelerSiNecessaire(zone, identite)
+            val km = KeystoreManager()
+            val expTls = if (km.exists(zone.aliasCleTls)) km.certificateChain(zone.aliasCleTls).firstOrNull()?.notAfter?.toInstant() else null
+            val expOrdres = if (km.exists(zone.aliasCleOrdres)) km.certificateChain(zone.aliasCleOrdres).firstOrNull()?.notAfter?.toInstant() else null
+            val expMin = listOfNotNull(expTls, expOrdres).minOrNull()
+
+            val res = if (!km.exists(zone.aliasCleTls) || !km.exists(zone.aliasCleOrdres)) {
+                ResultatRenouvellement.Refus(
+                    ErreursInscription.expliquer("cle_refusee", "clé matérielle absente du Keystore"),
+                    "clé absente",
+                )
+            } else {
+                val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
+                val client = ClientInscription(
+                    transport = ClientHttpsTls13(),
+                    fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
+                    fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
+                    planificateur = planif,
+                )
+                client.renouvelerSiNecessaire(zone, identite)
+            }
+            DependancesRenouvellement(zone, expMin, res)
         }
+        val (zone, expMin, res) = deps
+        if (zone == null) return@withContext Result.success()
 
         val decision = DecisionRenouvellement.evaluer(res, expMin, Instant.now())
+        if (decision.supprimerTachePeriodique) {
+            if (!planif.refusDefinitifDejaNotifie() && decision.alerteTitre != null && decision.alerteMessage != null) {
+                planif.marquerRefusDefinitifNotifie(true)
+                notifierAlerte(applicationContext, decision.alerteTitre, decision.alerteMessage)
+            }
+            planif.annulerTachePeriodique()
+            return@withContext Result.failure()
+        }
         if (decision.alerteTitre != null && decision.alerteMessage != null) {
             notifierAlerte(applicationContext, decision.alerteTitre, decision.alerteMessage)
         }

@@ -683,6 +683,35 @@ class ProtocoleInscriptionTest {
         assertEquals("cle_refusee", (resAbsente as ResultatRenouvellement.Refus).erreur.code)
     }
 
+    @Test
+    fun a41_decisionSupprimeTachePeriodiqueSurRefusDefinitifEtPlanifSansAutoAnnulation() {
+        val dRev = DecisionRenouvellement.evaluer(
+            ResultatRenouvellement.Refus(ErreursInscription.expliquer("appareil_revoque"), "révoqué"),
+            expirationActuelle = maintenant.plus(Duration.ofDays(60)),
+            now = maintenant,
+        )
+        assertTrue("A41 : un refus définitif doit supprimer la tâche périodique", dRev.supprimerTachePeriodique)
+
+        val dSuspendu = DecisionRenouvellement.evaluer(
+            ResultatRenouvellement.Suspendu(ErreursInscription.expliquer("identifiant_suspendu")),
+            expirationActuelle = maintenant.plus(Duration.ofDays(30)),
+            now = maintenant,
+        )
+        assertFalse(dSuspendu.supprimerTachePeriodique)
+        assertTrue(dSuspendu.doitReessayer)
+
+        val planifSrc = File("src/main/java/ca/technomagniaque/agentbus/provisionnement/RenouvellementPlanificateur.kt").readText()
+        assertFalse(
+            "A41 : un seul travail ponctuel par zone, pas de suffixe par alias",
+            planifSrc.contains("\"\$NOM_TRAVAIL_PONCTUEL-\$"),
+        )
+        val ctrlSrc = File("src/main/java/ca/technomagniaque/agentbus/provisionnement/ControleurInvitation.kt").readText()
+        assertFalse(
+            "A41 : le if vide de ControleurInvitation.confirmerRejoindre doit être retiré",
+            ctrlSrc.contains("if (!r.erreur.conserverClesEtReessayer)"),
+        )
+    }
+
     companion object {
         fun emettreAvecOu(
             pki: TestPki,

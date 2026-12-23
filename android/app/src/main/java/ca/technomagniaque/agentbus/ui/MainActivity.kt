@@ -274,8 +274,18 @@ class MainActivity : AppCompatActivity() {
                 resultat to DecisionRenouvellement.evaluer(resultat, expMin, Instant.now())
             }
             if (decision.alerteTitre != null && decision.alerteMessage != null) {
-                RenouvellementWorker.notifierAlerte(applicationContext, decision.alerteTitre, decision.alerteMessage)
-                toast(decision.alerteTitre)
+                val planif = PlanificateurWorkManager(applicationContext)
+                if (decision.supprimerTachePeriodique) {
+                    if (!planif.refusDefinitifDejaNotifie()) {
+                        planif.marquerRefusDefinitifNotifie(true)
+                        RenouvellementWorker.notifierAlerte(applicationContext, decision.alerteTitre, decision.alerteMessage)
+                        toast(decision.alerteTitre)
+                    }
+                    planif.annulerTachePeriodique()
+                } else {
+                    RenouvellementWorker.notifierAlerte(applicationContext, decision.alerteTitre, decision.alerteMessage)
+                    toast(decision.alerteTitre)
+                }
             } else if (res is ResultatRenouvellement.Suspendu) {
                 toast(res.erreur.texteComplet)
             }
@@ -420,6 +430,7 @@ class MainActivity : AppCompatActivity() {
             val res = withContext(Dispatchers.IO) { executerInscriptionConfirmation(nomAppareil) }
             when (res) {
                 is ResultatRejoindreControleur.Inscrit -> {
+                    PlanificateurWorkManager(applicationContext).marquerRefusDefinitifNotifie(false)
                     simpleStatus.text = res.messageHumain
                     actualiserEtatZone()
                     toast(res.messageHumain)

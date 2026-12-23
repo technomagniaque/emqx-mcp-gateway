@@ -125,10 +125,6 @@ class ControleurInvitation(
                 )
             }
             is ResultatInscriptionReseau.Refus -> {
-                if (!r.erreur.conserverClesEtReessayer) {
-                    // Garde l'invitation ouverte uniquement si l'erreur peut être retentée sur le même défi
-                    // tant que le code n'est pas connu ; sinon permet un nouvel essai utilisateur propre.
-                }
                 ResultatRejoindreControleur.Echec(r.erreur, r.detailTechnique)
             }
         }

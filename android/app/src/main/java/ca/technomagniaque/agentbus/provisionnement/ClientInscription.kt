@@ -138,6 +138,9 @@ class ClientInscription(
 
             val rep = try {
                 transport.postOuverture(lien.serveurUrl, ROUTE_OUVRIR, reqJson, MAX_OUVRIR_OCTETS)
+            } catch (e: SecuriteTlsException) {
+                val code = if (e.protocoleInsuffisant) "tls_refuse" else "ac_invalide"
+                return ResultatOuverture.Refus(ErreursInscription.expliquer(code), e.message ?: "")
             } catch (e: ReponseTropLongueException) {
                 return ResultatOuverture.Refus(ErreursInscription.expliquer("reponse_trop_longue"), e.message ?: "")
             } catch (e: ServeurLentException) {
@@ -389,6 +392,10 @@ class ClientInscription(
                 derniereErr = e
             } catch (e: ServeurLentException) {
                 derniereErr = e
+            } catch (e: SecuriteTlsException) {
+                ouverte.demandeEnAttente = null
+                val code = if (e.protocoleInsuffisant) "tls_refuse" else "ac_invalide"
+                return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer(code), e.message ?: "")
             } catch (e: ReponseTropLongueException) {
                 ouverte.demandeEnAttente = null
                 return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer("reponse_trop_longue"), e.message ?: "")
@@ -483,7 +490,6 @@ class ClientInscription(
 
             val expMin = minOf(leafTls.notAfter.toInstant(), leafOrdres.notAfter.toInstant())
             planificateur.planifier(aliasTls, expMin.minus(FENETRE_RENOUVELLEMENT))
-            planificateur.planifier(aliasOrdres, expMin.minus(FENETRE_RENOUVELLEMENT))
             ResultatInscriptionReseau.Inscrit(zone, niveaux, expMin)
         } catch (e: Exception) {
             ResultatInscriptionReseau.Refus(
@@ -568,7 +574,6 @@ class ClientInscription(
         val declencherDes = expActuelle.minus(FENETRE_RENOUVELLEMENT)
         if (now.isBefore(declencherDes)) {
             planificateur.planifier(zone.aliasCleTls, declencherDes)
-            planificateur.planifier(zone.aliasCleOrdres, declencherDes)
             return ResultatRenouvellement.AJour(expActuelle, renouvele = false)
         }
 
@@ -583,6 +588,9 @@ class ClientInscription(
                 alternateSigner,
                 MAX_INSCRIRE_OCTETS,
             )
+        } catch (e: SecuriteTlsException) {
+            val code = if (e.protocoleInsuffisant) "tls_refuse" else "ac_invalide"
+            return ResultatRenouvellement.Refus(ErreursInscription.expliquer(code), e.message ?: "")
         } catch (e: ReponseTropLongueException) {
             return ResultatRenouvellement.Refus(ErreursInscription.expliquer("reponse_trop_longue"), e.message ?: "")
         } catch (e: ServeurLentException) {
@@ -627,7 +635,6 @@ class ClientInscription(
             fournisseur.importerChaine(zone.aliasCleOrdres, chaineOrdres)
             val nouvExp = minOf(leafTls.notAfter.toInstant(), leafOrdres.notAfter.toInstant())
             planificateur.planifier(zone.aliasCleTls, nouvExp.minus(FENETRE_RENOUVELLEMENT))
-            planificateur.planifier(zone.aliasCleOrdres, nouvExp.minus(FENETRE_RENOUVELLEMENT))
             ResultatRenouvellement.AJour(nouvExp, renouvele = true)
         } catch (e: Exception) {
             ResultatRenouvellement.Refus(ErreursInscription.expliquer("requete_invalide", e.message), e.message ?: "")
