@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -259,13 +259,13 @@ def _a_confirmer(droits: Droits, regle: Regle, reglage: str, critique: bool) -> 
     return reglage != JAMAIS
 
 
-def confirmer(droits: Droits, identifiants: Identifiants, confiance: Confiance) -> Droits:
+def confirmer(droits: Droits, identifiants: Identifiants, confiance: Confiance, morts: Set[str] = frozenset()) -> Droits:
     """Ne garde que les règles qui comptent aujourd'hui, selon les réglages de **chaque** organisation de la zone. À refaire
     dès que les réglages, les identifiants ou les révocations changent. Une organisation sans réglages en vigueur n'a
-    aucun administrateur : ses droits sensibles restent fermés."""
+    aucun administrateur : ses droits sensibles restent fermés. ``morts`` : accords retirés (``etat.py``)."""
     critique = confiance.zone(droits.zone).criticite in _CRITIQUES
     accords = {(o.organisation, o.sens, o.regle) for o in droits.ouvertures
-               if identifiants.admise(o.organisation, droits.zone, o)}
+               if o.empreinte not in morts and identifiants.admise(o.organisation, droits.zone, o)}
 
     def compte(sens: str, regle: Regle) -> bool:
         for organisation in droits.mandats:

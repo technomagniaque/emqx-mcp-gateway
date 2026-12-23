@@ -27,12 +27,13 @@ from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.adresses import lire_adresse, lire_motif
-from mqtt_agent_bus.federation.certificats import Signataire
+from mqtt_agent_bus.federation.certificats import Signataire, lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.membres import Type, exiger_nom_creable, lire_cn
 from mqtt_agent_bus.federation.numeros import Administrateur, Document, Identifiants, Preuve
+from mqtt_agent_bus.federation.preuves import preuve
 
 RACINE = Path(__file__).parents[1]
 
@@ -590,6 +591,115 @@ def test_droit_ouvert_dans_les_deux_ordres(memoire):
     memoire.reglages(1)
     assert _encore_ouverts(memoire) == [True]
     assert not _ouverts(memoire, 2)                                # le contrôleur recopie la règle sans l'accord
+
+
+def _accord(emis=-7200, par="telephone_a_ordres"):
+    """Accord pour la même règle, donné à une autre date."""
+    ancien = json.loads(json.loads(json.loads(OUVERTURES["autre_zone"])["corps"])["ouvertures"][0]["texte"])
+    texte = l.ecrire_json({**ancien, "emis": l.ecrire_date(MAINTENANT + timedelta(seconds=emis))})
+    s = signataire(par)
+    return preuve(texte, lire_certificat(s.cert_pem).public_key(), s.signer(d.octets_ouverture(texte)))
+
+
+def _publier(memoire, version, *accords, qui="controleur_a", mandat=1):
+    """Comme ``_ouverts``, avec les accords donnés ; rend aussi le texte publié."""
+    corps = json.loads(json.loads(OUVERTURES["autre_zone"])["corps"])
+    corps |= {"version": version, "ouvertures": list(accords), "mandats": {"organisation-a": mandat}}
+    brut = d.signer_droits(l.ecrire_json(corps), [("organisation-a", signataire(qui))])
+    memoire._avec(lambda e: e.recevoir_droits(brut, memoire.conf, MAINTENANT))
+    return brut
+
+
+def test_accord_retire_par_omission(memoire):
+    """Un contrôleur volé ne remet pas une règle retirée ; un nouvel accord, si."""
+    memoire.reglages(1)
+    ancien, nouveau = _accord(), _accord(-3601)
+    _publier(memoire, 1, ancien)
+    assert _encore_ouverts(memoire) == [True]
+    _publier(memoire, 2)
+    for version, qui in ((3, "controleur_a"), (4, "admin_a")):     # le secours non plus : l'accord est mort, pas la règle
+        _publier(memoire, version, ancien, qui=qui)
+        assert _encore_ouverts(memoire) == [False]
+    _publier(memoire, 5, ancien, nouveau)
+    assert _encore_ouverts(memoire) == [True]
+
+
+def test_accord_retire_avant_les_reglages(memoire):
+    _publier(memoire, 1, _accord())
+    _publier(memoire, 2)
+    _publier(memoire, 3, _accord())
+    memoire.reglages(1)
+    assert _encore_ouverts(memoire) == [False]                     # resigner le même texte ne donne pas un nouvel accord
+
+
+@pytest.mark.parametrize("revocation_d_abord", [True, False])
+def test_retraits_d_un_controleur_revoque_annules(memoire, revocation_d_abord):
+    """Le voleur omet un accord honnête : révoqué, il n'a rien tué, quel que soit l'ordre d'arrivée."""
+    memoire.reglages(1)
+    accord, liste = _accord(), _liste(1, "admin_a", revoques=[_marque("controleur_a")])[1]
+    _publier(memoire, 1, accord)
+    _publier(memoire, 2)
+    actions = [lambda: memoire.revoquer(liste), lambda: _publier(memoire, 3, accord, qui="admin_a")]
+    actions[not revocation_d_abord]()
+    if not revocation_d_abord:
+        assert _encore_ouverts(memoire) == [False]
+    actions[revocation_d_abord]()
+    assert _encore_ouverts(memoire) == [True]
+
+
+def test_le_signataire_suivant_reprend_les_retraits(memoire):
+    """Rien à faire dans l'outil : son premier document redit tous les retraits, même anciens."""
+    memoire.reglages(1)
+    accord = _accord()
+    _publier(memoire, 1, accord)
+    _publier(memoire, 2)
+    _publier(memoire, 3, qui="admin_a")
+    memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")])[1])
+    _publier(memoire, 4, accord, qui="admin_a")
+    assert _encore_ouverts(memoire) == [False]
+
+
+def test_retraits_d_un_document_garde(memoire):
+    memoire.reglages(1)
+    accord = _accord()
+    _publier(memoire, 1, accord)
+    honnete = _publier(memoire, 2)
+    _publier(memoire, 3, accord)
+    empreinte = d.verifier_droits(honnete, memoire.conf, MAINTENANT).empreinte
+    memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")], gardes=[empreinte])[1])
+    _publier(memoire, 4, accord, qui="admin_a")
+    assert _encore_ouverts(memoire) == [False]
+
+
+def test_retrait_apres_l_expiration_du_signataire(memoire):
+    """Une expiration n'est pas une révocation."""
+    memoire.reglages(1)
+    accord = _accord()
+    _publier(memoire, 1, accord)
+    _publier(memoire, 2)
+    plus_tard = MAINTENANT + timedelta(days=900)
+    assert memoire._avec(lambda e: e.accords_morts(memoire.conf, plus_tard)) == {hashlib.sha256(accord["texte"].encode()).hexdigest()}
+
+
+def test_passerelle_qui_n_a_jamais_vu_l_accord(memoire):
+    """Limite écrite au contrat."""
+    memoire.reglages(1)
+    _publier(memoire, 2)
+    _publier(memoire, 3, _accord())
+    assert _encore_ouverts(memoire) == [True]
+
+
+def test_nombre_d_accords_retenus_borne(memoire, monkeypatch):
+    """Un contrôleur volé ne remplit pas le disque, et n'empêche plus rien une fois révoqué. Retirer marche toujours."""
+    monkeypatch.setattr("mqtt_agent_bus.federation.etat.MAX_ACCORDS", 3)
+    memoire.reglages(1)
+    _publier(memoire, 1, *(_accord(-n) for n in (4000, 4001, 4002)))
+    assert code_de(lambda: _publier(memoire, 2, _accord(-4003))) == "trop_d_accords"
+    _publier(memoire, 2)
+    assert code_de(lambda: _publier(memoire, 3, _accord(-4003))) == "trop_d_accords"
+    memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")])[1])
+    _publier(memoire, 3, _accord(-4003), qui="admin_a")
+    assert _encore_ouverts(memoire) == [True]
 
 
 @pytest.mark.parametrize("perte", ["bloque", "retire"])

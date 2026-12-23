@@ -176,10 +176,18 @@ accords pour la même règle ont ainsi deux textes. Daté plus de 120 s après l
   chaque version. Un partenaire juge lui-même, avec les réglages de la zone ; sans eux, les droits sensibles restent fermés.
 - À rejuger dès que les réglages, les identifiants ou les révocations changent. Un document jamais jugé est refusé (`droits_non_confirmes`).
 - Un accord pour une autre zone, un autre partenaire ou une organisation étrangère fait refuser le document.
-- *Limites* : un accord ne meurt pas avec la règle. Un contrôleur volé peut donc **remettre** une règle retirée, s'il a gardé son accord,
-  jusqu'à sa révocation ; il ne peut rien ouvrir de neuf. `emis` permettra de tenir un accord retiré pour mort, sans changer le format ;
-  **ce mécanisme n'est pas codé**. Une règle avec `*` couvre aussi les futurs membres : l'application le dit
-  avant la signature.
+- **Retirer un accord, c'est ne plus l'écrire.** La passerelle retient chaque accord vu (SHA-256 de son texte). Absent d'un document suivant
+  du même couple de zones, il est mort : le remettre ne rouvre rien, même signé par le secours. Rouvrir demande un nouvel accord, avec un
+  autre `emis`. Un contrôleur volé ne remet donc pas une règle retirée.
+- Un retrait vaut par ses signataires. **Révoquer** l'un d'eux annule ses retraits, sauf ceux d'un document gardé : volé, il aurait pu tuer des
+  accords honnêtes. L'expiration d'un certificat n'annule rien. L'ordre d'arrivée entre révocation et documents ne change pas le résultat.
+- Chaque document redit le retrait de tous les accords qu'il ne contient plus : le premier document d'un nouveau contrôleur reprend ainsi les
+  retraits honnêtes du précédent.
+- 20 000 accords différents retenus par couple de zones, hors signataires révoqués ; au-delà, `trop_d_accords`. Retirer marche toujours.
+- L'outil d'administration **recopie** les accords d'une version à l'autre et prévient avant d'en laisser un.
+- *Limites* : une passerelle qui n'a jamais vu l'accord (neuve, base perdue, ou document manqué) ne sait pas qu'il est mort. Entre la
+  révocation d'un contrôleur et le premier document de son successeur, seul son propre dernier document pourrait rouvrir une règle, et la
+  révocation l'écarte. Une règle avec `*` couvre aussi les futurs membres : l'application le dit avant la signature.
 
 **Droits internes** : même document, avec `avec` égal à `zone`. Tout s'écrit dans `sortie` ; `entree` doit être vide. Il règle ce que les
 téléphones et les sous-contrôleurs peuvent faire **dans** la zone. Refus par défaut ; mêmes signatures : un sous-contrôleur ne signe rien.

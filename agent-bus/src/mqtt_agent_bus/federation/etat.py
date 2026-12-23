@@ -5,17 +5,19 @@ et un certificat révoqué redeviendrait accepté jusqu'à la prochaine publicat
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 
 from .attributions import Attribution, verifier_attribution
 from .confiance import Confiance
-from .droits import Droits, confirmer, verifier_droits
+from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
 from .enveloppe import Message
 from .erreurs import ErreurFederation
 from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
@@ -35,6 +37,10 @@ CREATE TABLE IF NOT EXISTS reglages_vus (empreinte TEXT PRIMARY KEY, brut TEXT N
 CREATE TABLE IF NOT EXISTS preuves_admises (
     preuve TEXT NOT NULL, portee TEXT NOT NULL, reglages TEXT NOT NULL REFERENCES reglages_vus,
     PRIMARY KEY (preuve, portee, reglages)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS signataires (id TEXT PRIMARY KEY, certificats TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS accords (
+    document TEXT NOT NULL, accord TEXT NOT NULL, signataires TEXT NOT NULL REFERENCES signataires, retrait TEXT NOT NULL,
+    PRIMARY KEY (document, accord, signataires)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mandats (titulaire TEXT PRIMARY KEY, mandat INTEGER NOT NULL);
 """
 
@@ -43,6 +49,7 @@ def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
     return {f"{zone}/{organisation}": mandat for organisation, mandat in mandats.items()}
 
 
+MAX_ACCORDS = 20000              # accords retenus par document de droits, hors signataires révoqués
 _ECARTE = {"certificat_revoque", "groupe_revoque"}
 
 
@@ -54,6 +61,20 @@ def _si_revoque(juge: Callable[[str], object]) -> Callable[[str], bool]:
             return exc.code in _ECARTE
         return False
     return refuse
+
+
+def _signataires_revoques(confiance: Confiance, maintenant: datetime) -> Callable[[str, str], bool]:
+    """Un des signataires de ce document est-il révoqué, sans que le document soit gardé ? Une expiration ne compte pas."""
+    @cache
+    def juge(certificats: str, document: str) -> bool:
+        for organisation, cert_pem in json.loads(certificats):
+            try:
+                confiance.verifier(cert_pem, organisation, maintenant, document)
+            except ErreurFederation as exc:
+                if exc.code in _ECARTE:
+                    return True
+        return False
+    return juge
 
 
 class Etat:
@@ -79,8 +100,9 @@ class Etat:
             raise ErreurFederation("rejeu", "message déjà reçu")
 
     def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str,
-                  reprend: Callable[[str], bool] | None = None, controle: Callable[[str], None] | None = None) -> None:
-        """``controle`` : dernier contrôle, qui reçoit le texte en place.
+                  reprend: Callable[[str], bool] | None = None, controle: Callable[[str], None] | None = None,
+                  avec: Callable[[], None] | None = None) -> None:
+        """``controle`` : dernier contrôle, qui reçoit le texte en place. ``avec`` : ce qui s'écrit en même temps ou pas du tout.
 
         ``mandats`` : titulaire -> mandat. Le dernier vu est retenu par titulaire, tous documents confondus :
         un ancien contrôleur ne peut plus rien publier, même un document que l'on n'avait jamais vu.
@@ -113,6 +135,8 @@ class Etat:
                 self._base.execute("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) "
                                    "VALUES (?, ?, ?, ?, ?)",
                                    (document, json.dumps(dict(mandats)), version, empreinte, brut))
+                if avec:
+                    avec()
             except BaseException:
                 self._base.execute("ROLLBACK")
                 raise
@@ -125,13 +149,40 @@ class Etat:
     def recevoir_droits(self, brut: str, confiance: Confiance, maintenant: datetime) -> Droits:
         """Juge un document reçu avec la confiance **en vigueur**, puis le garde."""
         droits = verifier_droits(brut, confiance, maintenant)
-        self.accepter_droits(droits, brut, _si_revoque(lambda b: verifier_droits(b, confiance, maintenant)))
-        return confirmer(droits, self.identifiants(confiance, maintenant), confiance)
+        self.accepter_droits(droits, brut, _si_revoque(lambda b: verifier_droits(b, confiance, maintenant)),
+                             _signataires_revoques(confiance, maintenant))
+        return confirmer(droits, self.identifiants(confiance, maintenant), confiance, self.accords_morts(confiance, maintenant))
 
     def droits(self, confiance: Confiance, maintenant: datetime) -> list[Droits]:
         """Documents en vigueur, prêts pour ``autoriser_*``. À refaire en même temps que ``identifiants``."""
-        vigueur = self.identifiants(confiance, maintenant)
-        return [confirmer(d, vigueur, confiance) for d in self._droits_verifies(confiance, maintenant)]
+        vigueur, morts = self.identifiants(confiance, maintenant), self.accords_morts(confiance, maintenant)
+        return [confirmer(d, vigueur, confiance, morts) for d in self._droits_verifies(confiance, maintenant)]
+
+    # --- accords retirés : un accord vu, puis absent d'un document suivant, est mort --------------------
+    def _noter_accords(self, document: str, droits: Droits, brut: str, revoques: Callable[[str, str], bool]) -> None:
+        """Chaque document redit, au nom de ses signataires, le retrait de **tous** les accords qu'il ne contient plus. Le
+        successeur d'un contrôleur révoqué reprend donc ses retraits honnêtes avec son premier document."""
+        certificats = json.dumps(sorted((s["organisation"], s["cert_pem"]) for s in lire_document(brut, MAX_DROITS, "droits")[1]))
+        ident = hashlib.sha256(certificats.encode("utf-8")).hexdigest()
+        lignes = self._base.execute("SELECT accord, certificats, retrait FROM accords JOIN signataires ON id = signataires "
+                                    "WHERE document = ?", (document,)).fetchall()
+        presents, connus = {o.empreinte for o in droits.ouvertures}, {a for a, _, _ in lignes}
+        neufs = presents - connus
+        if neufs and len(neufs) + len({a for a, c, retrait in lignes if not revoques(c, retrait)}) > MAX_ACCORDS:
+            raise ErreurFederation("trop_d_accords", "trop d'accords différents pour ce couple de zones")
+        self._base.execute("INSERT OR IGNORE INTO signataires (id, certificats) VALUES (?, ?)", (ident, certificats))
+        self._base.executemany("INSERT INTO accords (document, accord, signataires, retrait) VALUES (?, ?, ?, '')",
+                               [(document, a, ident) for a in neufs])
+        self._base.executemany("INSERT OR REPLACE INTO accords (document, accord, signataires, retrait) VALUES (?, ?, ?, ?)",
+                               [(document, a, ident, droits.empreinte) for a in connus - presents])
+
+    def accords_morts(self, confiance: Confiance, maintenant: datetime) -> set[str]:
+        """La révocation d'un signataire annule ses retraits : volé, il aurait pu tuer des accords honnêtes."""
+        with self._verrou:
+            lignes = self._base.execute("SELECT accord, certificats, retrait FROM accords JOIN signataires ON id = signataires "
+                                        "WHERE retrait != ''").fetchall()
+        revoques = _signataires_revoques(confiance, maintenant)
+        return {a for a, c, retrait in lignes if not revoques(c, retrait)}
 
     def _droits_verifies(self, confiance: Confiance, maintenant: datetime) -> list[Droits]:
         verifies = []
@@ -147,10 +198,12 @@ class Etat:
         self.accepter_attribution(a, brut, _si_revoque(lambda b: verifier_attribution(b, confiance, maintenant)))
         return a
 
-    def accepter_droits(self, droits: Droits, brut: str, reprend: Callable[[str], bool] | None = None) -> None:
+    def accepter_droits(self, droits: Droits, brut: str, reprend: Callable[[str], bool] | None = None,
+                        revoques: Callable[[str, str], bool] = lambda certificats, document: False) -> None:
         """(mandat, version) ne fait que croître ; deux textes pour un même numéro sont refusés."""
-        self._accepter(f"droits/{droits.zone}/{droits.avec}", _titulaires(droits.zone, droits.mandats),
-                       droits.version, droits.empreinte, brut, reprend if droits.garde else None)
+        document = f"droits/{droits.zone}/{droits.avec}"
+        self._accepter(document, _titulaires(droits.zone, droits.mandats), droits.version, droits.empreinte, brut,
+                       reprend if droits.garde else None, avec=lambda: self._noter_accords(document, droits, brut, revoques))
 
     def accepter_attribution(self, a: Attribution, brut: str, reprend: Callable[[str], bool] | None = None) -> None:
         self._accepter(f"attributions/{a.zone}/{a.souscontroleur}", _titulaires(a.zone, a.mandats), a.version,
