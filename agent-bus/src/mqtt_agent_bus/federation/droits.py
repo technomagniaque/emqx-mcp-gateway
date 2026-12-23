@@ -340,6 +340,36 @@ def _sous_controleur(groupe: str | None) -> tuple[str, str] | None:
     return (f"{organisation}/{Type.SOUSCONTROLEUR.value}-{nom}", nom) if nom and nom != PRINCIPAL else None
 
 
+def _obstacle(regles: tuple[Regle, ...], e: EnveloppeVerifiee, zone: str, avec: str, type_: Type, nom: str, vers: Adresse,
+              groupe_destinataire: str | None) -> ErreurFederation | None:
+    """Première raison de refuser, l'auteur et le destinataire étant vus sous ces noms ; ``None`` si c'est permis."""
+    m = e.message
+    # Une zone ne connaît que ses propres groupes : celui d'un auteur étranger n'est pas jugé ici.
+    de_l_auteur = frozenset({e.auteur.groupe} if e.auteur.groupe and zone == m.zone_origine else ())
+    du_destinataire = frozenset({groupe_destinataire} if groupe_destinataire else ())
+    chef_auteur, chef_destinataire = _sous_controleur(e.auteur.groupe), _sous_controleur(groupe_destinataire)
+    chef = nom if type_ is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[0]
+    machine_du_chef = e.origine if type_ is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[1]
+    dans_son_groupe = chef is not None and (vers.machine == machine_du_chef or
+                                            chef_destinataire is not None and chef == chef_destinataire[0])
+    directe = _Demande(type_, nom, vers, de_l_auteur | du_destinataire, False, dans_son_groupe)
+    refus = _refus(regles, m, directe)
+    if refus:
+        return refus
+    # Héritage : un membre d'un groupe n'a jamais plus de droits que son sous-contrôleur, sauf avec lui.
+    heritees: list[_Demande] = []
+    if chef_auteur and not (zone == avec and vers.machine == chef_auteur[1]):
+        heritees.append(replace(directe, type=Type.SOUSCONTROLEUR, nom=chef_auteur[0], groupes=du_destinataire))
+    if chef_destinataire and nom != chef_destinataire[0]:
+        heritees.append(replace(directe, vers=Adresse(vers.kind, chef_destinataire[1], None), groupes=de_l_auteur,
+                                machine_seule=True))
+    for demande in heritees:
+        refus = _refus(regles, m, demande)
+        if refus:
+            return ErreurFederation("heritage_refuse", f"le sous-contrôleur du groupe n'a pas ce droit : {refus}")
+    return None
+
+
 def _autoriser(droits: Droits | None, zone: str, avec: str, sens: str, e: EnveloppeVerifiee,
                interne_ou_entree: bool) -> None:
     if droits is None or (droits.zone, droits.avec) != (zone, avec):
@@ -351,31 +381,14 @@ def _autoriser(droits: Droits | None, zone: str, avec: str, sens: str, e: Envelo
     if interne_ou_entree and not e.situe:
         raise ErreurFederation("destinataire_non_juge", "le groupe et le numéro du destinataire n'ont pas été jugés")
     groupe_destinataire = e.groupe_destinataire if interne_ou_entree else None
-    m, regles, type_, vers = e.message, getattr(droits, sens), e.auteur.membre.type, e.vers
-    # Une zone ne connaît que ses propres groupes : celui d'un auteur étranger n'est pas jugé ici.
-    de_l_auteur = frozenset({e.auteur.groupe} if e.auteur.groupe and zone == m.zone_origine else ())
-    du_destinataire = frozenset({groupe_destinataire} if groupe_destinataire else ())
+    regles, type_, vers = getattr(droits, sens), e.auteur.membre.type, e.vers
     nom = f"{e.auteur.organisation}/{Membre(type_, e.origine).cn}"     # les droits visent le nom d'origine
-    chef_auteur, chef_destinataire = _sous_controleur(e.auteur.groupe), _sous_controleur(groupe_destinataire)
-    chef = nom if type_ is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[0]
-    machine_du_chef = e.origine if type_ is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[1]
-    dans_son_groupe = chef is not None and (vers.machine == machine_du_chef or
-                                            chef_destinataire is not None and chef == chef_destinataire[0])
-    directe = _Demande(type_, nom, vers, de_l_auteur | du_destinataire, False, dans_son_groupe)
-    refus = _refus(regles, m, directe)
-    if refus:
-        raise refus
-    # Héritage : un membre d'un groupe n'a jamais plus de droits que son sous-contrôleur, sauf avec lui.
-    heritees: list[_Demande] = []
-    if chef_auteur and not (zone == avec and vers.machine == chef_auteur[1]):
-        heritees.append(replace(directe, type=Type.SOUSCONTROLEUR, nom=chef_auteur[0], groupes=du_destinataire))
-    if chef_destinataire and nom != chef_destinataire[0]:
-        heritees.append(replace(directe, vers=Adresse(vers.kind, chef_destinataire[1], None), groupes=de_l_auteur,
-                                machine_seule=True))
-    for demande in heritees:
-        refus = _refus(regles, m, demande)
-        if refus:
-            raise ErreurFederation("heritage_refuse", f"le sous-contrôleur du groupe n'a pas ce droit : {refus}")
+    # Après un vol, le successeur a aussi les droits du principal qu'il remplace, comme auteur et comme destinataire.
+    auteurs = [(type_, nom), *([(Type.CONTROLEUR, f"{e.auteur.organisation}/{e.role}")] if e.role else [])]
+    obstacles = [_obstacle(regles, e, zone, avec, t, n, v, groupe_destinataire)
+                 for t, n in auteurs for v in (vers, *([e.vers_role] if e.vers_role else []))]
+    if all(obstacles):
+        raise obstacles[0]
     # En dernier : le nom valable d'une machine remplacée n'est donné qu'à qui a le droit de lui écrire.
     if e.refus_destinataire:
         raise e.refus_destinataire

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ from . import lecture as l
 from .adresses import Adresse, correspond, lire_adresse
 from .certificats import CertificatVerifie, controler_ac, empreinte, lire_certificat, verifier_feuille
 from .erreurs import ErreurFederation
-from .membres import Type, est_secours, lire_cn
+from .membres import DE_GROUPE, Type, est_secours, lire_cn
 
 MAX_CONFIANCE = 1024 * 1024
 CRITICITES = ("standard", "critique", "production_critique")
@@ -42,6 +42,30 @@ class Exclusions:
     groupes: frozenset[str]        # sous-contrôleurs révoqués : eux et tout leur groupe
     gardes: frozenset[str] = frozenset()     # documents qui survivent à la révocation de leur signataire
     agit: bool = True              # faux pour un secours révoqué : sa liste ne compte plus que pour juger un secours
+    limitee: bool = False          # intérim limité : téléphones et agents seulement
+
+
+@dataclass(frozen=True)
+class Releve:
+    """Vol déclaré et prouvé (``releve.py``) : qui est écarté pour toujours, et qui tient le rôle du principal."""
+
+    organisation: str
+    zone: str
+    accuse: tuple[str, str]        # (CN, empreinte du certificat)
+    secours: frozenset[tuple[str, str]]       # secours écartés avec lui
+    gardes: frozenset[str]         # ses documents qui restent
+    du_principal: bool             # faux si l'accusé est un successeur : sa chute désigne le suivant, ou rend le rôle
+    titulaire: str | None = None   # empreinte du certificat de celui qui tient le rôle
+    adresse: Adresse | None = None
+    complet: bool = False          # sinon, intérim limité
+    rendu: str | None = None       # empreinte du nouveau principal, une fois le rôle rendu
+    gardes_du_retour: frozenset[str] = frozenset()
+
+    def ecarte(self, cert: CertificatVerifie) -> bool:
+        return cert.organisation == self.organisation and (cert.cn, cert.empreinte) in {self.accuse, *self.secours}
+
+
+COMPLET, LIMITE = "complet", "limite"
 
 
 @dataclass(frozen=True)
@@ -56,9 +80,16 @@ class Zone:
     organisations: tuple[str, ...]
     criticite: str
     controleurs: Mapping[str, Adresse]        # organisation -> adresse de son contrôleur dans la zone
+    interims: Mapping[str, Adresse | None] = field(default_factory=dict)      # principal volé -> qui le remplace, ``None`` : personne
 
     def est_controleur(self, adresse: Adresse, organisation: str | None = None) -> bool:
-        return any(correspond(c, adresse) for o, c in self.controleurs.items() if organisation in (None, o))
+        return any(c is not None and correspond(c, adresse) for o, c in {**self.controleurs, **self.interims}.items()
+                   if organisation in (None, o))
+
+    def adresse_visee(self, adresse: Adresse) -> Adresse | None:
+        """Adresse du principal que remplace cette machine : les droits écrits pour lui valent pour elle."""
+        return next((replace(self.controleurs[o], instance=adresse.instance) for o, c in self.interims.items()
+                     if c is not None and o in self.controleurs and correspond(c, adresse)), None)
 
 
 def _ancres(valeur: Any, nom: str) -> tuple[x509.Certificate, ...]:
@@ -98,9 +129,11 @@ def _table(valeur: Any, nom: str) -> dict[str, Any]:
     return {l.identifiant(cle, nom): v for cle, v in valeur.items()}
 
 
-def _ecarte(cert: CertificatVerifie, signataire: str, liste: Exclusions) -> bool:
+def _ecarte(cert: CertificatVerifie, signataire: str, pour_zone: str | None, liste: Exclusions) -> bool:
     auteur = lire_cn(signataire)
-    if auteur.type is Type.SOUSCONTROLEUR:
+    if liste.limitee:
+        return cert.membre.type in DE_GROUPE and cert.empreinte in liste.revoques
+    if auteur.type is Type.SOUSCONTROLEUR and pour_zone is None:
         # Il ne révoque que dans son groupe, un appareil à la fois : ni lui-même, ni un contrôleur, ni une autorité.
         return cert.ou == l.separer_numero(auteur.nom)[0] and cert.empreinte in liste.revoques
     chef = l.separer_numero(cert.membre.nom)[0] if cert.membre.type is Type.SOUSCONTROLEUR else None
@@ -109,20 +142,34 @@ def _ecarte(cert: CertificatVerifie, signataire: str, liste: Exclusions) -> bool
 
 class Confiance:
     def __init__(self, organisations: dict[str, Organisation], zones: dict[str, Zone], revoques: frozenset[str],
-                 listes: Mapping[tuple[str, str, str | None], Exclusions] | None = None):
+                 listes: Mapping[tuple[str, str, str | None], Exclusions] | None = None, releves: Iterable[Releve] = ()):
         self.organisations = organisations
         self.zones = zones
         self.revoques = revoques
         self.listes = dict(listes or {})
+        self.releves = tuple(releves)
 
     def avec_revocations(self, organisation: str, signataire: str, revoques: Iterable[str],
                          groupes: Iterable[str] = (), *, gardes: Iterable[str] = (), pour_zone: str | None = None,
-                         agit: bool = True) -> Confiance:
+                         agit: bool = True, limitee: bool = False) -> Confiance:
         """Copie qui tient compte d'une liste **déjà vérifiée**. Elle n'agit que sur les certificats de
         ``organisation`` : une organisation ne peut pas exclure les membres d'une autre."""
         return Confiance(self.organisations, self.zones, self.revoques,
                          {**self.listes, (organisation, signataire, pour_zone): Exclusions(
-                             frozenset(revoques), frozenset(groupes), frozenset(gardes), agit)})
+                             frozenset(revoques), frozenset(groupes), frozenset(gardes), agit, limitee)}, self.releves)
+
+    def avec_releves(self, releves: Iterable[Releve]) -> Confiance:
+        """Copie qui tient compte de vols **déjà jugés**. À faire avant d'appliquer les listes de révocation."""
+        releves, zones = tuple(releves), dict(self.zones)
+        for v in releves:
+            if v.du_principal and v.rendu is None and v.zone in zones:
+                z = zones[v.zone]
+                zones[v.zone] = replace(z, interims={**z.interims, v.organisation: v.adresse or z.interims.get(v.organisation)})
+        return Confiance(self.organisations, zones, self.revoques, self.listes, releves)
+
+    def sans_revocation(self) -> Confiance:
+        """Pour relire ce qu'un principal, volé depuis, avait signé : la succession qu'il a laissée compte encore."""
+        return Confiance(self.organisations, self.zones, frozenset())
 
     @classmethod
     def lire(cls, brut: str | bytes) -> Confiance:
@@ -176,7 +223,7 @@ class Confiance:
         """``document`` : SHA-256 du corps signé, quand c'est un document qui peut survivre à son signataire."""
         o = self._organisation(organisation)
         cert = verifier_feuille(cert_pem, organisation, o.ancres, o.ancres_appareils, self.revoques, maintenant)
-        return replace(cert, garde=self._garde(cert, document))
+        return replace(cert, garde=self._garde(cert, document), document=document)
 
     def verifier_serveur(self, cert_pem: str, organisation: str, maintenant: datetime) -> str:
         """Nom qualifié de la passerelle qui présente ce certificat TLS : c'est lui que porte le dernier saut des messages qu'elle
@@ -201,16 +248,19 @@ class Confiance:
 
         Le secours passe avant les contrôleurs. Il faut deux **autres** noms de secours pour révoquer un secours, et un
         contrôleur volé n'écarte donc pas ce qui sert à le révoquer."""
-        listes = [(s, x) for (o, s, _), x in self.listes.items() if o == cert.organisation]
-        du_secours = [(s, x) for s, x in listes if est_secours(s, cert.organisation)]
+        listes = [(s, z, x) for (o, s, z), x in self.listes.items() if o == cert.organisation]
+        du_secours = [(s, z, x) for s, z, x in listes if est_secours(s, cert.organisation)]
+        vols = [v for v in self.releves if v.ecarte(cert)]
+        if any(document is None or document not in v.gardes for v in vols):
+            raise ErreurFederation("certificat_revoque", "certificat déclaré volé")
         if est_secours(cert.cn, cert.organisation):
-            contre = [(s, x) for s, x in du_secours if s != cert.cn and cert.empreinte in x.revoques]
+            contre = [(s, x) for s, _, x in du_secours if s != cert.cn and cert.empreinte in x.revoques]
             if len({s for s, _ in contre}) < 2:
-                return False
+                return bool(vols)
         else:
-            contre = [(s, x) for s, x in du_secours if x.agit and _ecarte(cert, s, x)]
+            contre = [(s, x) for s, z, x in du_secours if x.agit and _ecarte(cert, s, z, x)]
             if not contre:
-                contre = [(s, x) for s, x in listes if x.agit and _ecarte(cert, s, x)]
+                contre = [(s, x) for s, z, x in listes if x.agit and _ecarte(cert, s, z, x)]
                 if contre and cert.membre.type is not Type.SOUSCONTROLEUR:
                     document = None         # un contrôleur ne garde que les documents d'un sous-contrôleur
         for _, liste in contre:
@@ -218,30 +268,51 @@ class Confiance:
                 if ({cert.empreinte} | cert.ac_appareils) & liste.revoques:
                     raise ErreurFederation("certificat_revoque", "certificat révoqué par son organisation")
                 raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
-        return bool(contre)
+        return bool(contre or vols)
+
+    def role(self, cert: CertificatVerifie, zone: str) -> str | None:
+        """**Seul endroit** qui dit qui tient aujourd'hui le rôle du principal de ``zone`` : ``complet``, ``limite`` ou ``None``.
+        Après un vol, le nom ``controleur-<zone>`` ne suffit plus : c'est le successeur, puis le certificat à qui le rôle est rendu."""
+        vols = [v for v in self.releves if v.du_principal and (v.organisation, v.zone) == (cert.organisation, zone)]
+        if cert.cn == f"controleur-{zone}":
+            return COMPLET if not vols or cert.empreinte in {v.rendu for v in vols} else None
+        tenus = [v for v in vols if v.rendu is None and v.titulaire == cert.empreinte]
+        return (COMPLET if any(v.complet for v in tenus) else LIMITE) if tenus else None
+
+    def _garde_du_retour(self, cert: CertificatVerifie, zone: str) -> bool:
+        """Document signé pendant l'intérim, que le texte de retour laisse en vigueur."""
+        return cert.document is not None and any(
+            v.rendu and (v.organisation, v.zone) == (cert.organisation, zone) and cert.document in v.gardes_du_retour
+            and (cert.empreinte == v.titulaire or cert.cn == f"controleur-{zone}") for v in self.releves)
+
+    def garde_du_vol(self, cert: CertificatVerifie, zone: str) -> bool:
+        """Document signé par le principal avant son vol, que la déclaration laisse en vigueur."""
+        return cert.document is not None and cert.cn == f"controleur-{zone}" and any(
+            v.zone == zone and v.ecarte(cert) and cert.document in v.gardes for v in self.releves)
 
     def groupe_exclu(self, organisation: str, groupe: str) -> bool:
         return any(o == organisation and x.agit and groupe in x.groupes for (o, _, _), x in self.listes.items())
 
     def signe_pour(self, cert: CertificatVerifie, zone: str, mandat: int) -> bool:
         """**Seul endroit** qui dit qui signe au nom de ``zone`` sous ce mandat : son contrôleur, ou le certificat
-        de secours, pour leur organisation. ``mandat`` ne change rien en v1 ; il servira au relais d'un contrôleur
-        en panne, et d'ici là un sous-contrôleur est toujours refusé."""
-        return (cert.organisation in self.zone(zone).organisations
-                and (cert.cn == f"controleur-{zone}" or est_secours(cert.cn, cert.organisation)))
+        de secours, pour leur organisation ; après un vol, le successeur à qui le rôle revient en entier. ``mandat`` ne change
+        rien ici ; il servira au relais d'un contrôleur en panne."""
+        return cert.organisation in self.zone(zone).organisations and (
+            est_secours(cert.cn, cert.organisation) or self.role(cert, zone) == COMPLET
+            or self.garde_du_vol(cert, zone) or self._garde_du_retour(cert, zone))
 
     def revoque_pour(self, cert: CertificatVerifie, pour_zone: str | None) -> bool:
-        """**Seul endroit** qui dit qui publie une liste de révocation : au nom d'une zone, son contrôleur ; en son
-        propre nom, un secours ou un sous-contrôleur. Le relais d'un contrôleur s'ouvrira ici."""
+        """**Seul endroit** qui dit qui publie une liste de révocation : au nom d'une zone, son contrôleur, ou le successeur qui
+        tient son rôle ; en son propre nom, un secours ou un sous-contrôleur."""
         if pour_zone is None:
             return est_secours(cert.cn, cert.organisation) or cert.membre.type is Type.SOUSCONTROLEUR
         zone = self.zones.get(pour_zone)
-        return zone is not None and cert.organisation in zone.organisations and cert.cn == f"controleur-{pour_zone}"
+        return zone is not None and cert.organisation in zone.organisations and self.role(cert, pour_zone) is not None
 
-    def garde_des_documents(self, cert: CertificatVerifie) -> bool:
+    def garde_des_documents(self, cert: CertificatVerifie, pour_zone: str | None) -> bool:
         """**Seul endroit** qui dit qui peut garder les documents d'un signataire révoqué : le secours, et un contrôleur
-        pour ceux d'un sous-contrôleur (``_garde`` ignore le reste)."""
-        return est_secours(cert.cn, cert.organisation) or cert.membre.type is Type.CONTROLEUR
+        pour ceux d'un sous-contrôleur (``_garde`` ignore le reste). Jamais un intérim limité."""
+        return est_secours(cert.cn, cert.organisation) or pour_zone is not None and self.role(cert, pour_zone) == COMPLET
 
     def signe_pour_groupe(self, cert: CertificatVerifie, zone: str, groupe: str | None, mandat: int) -> bool:
         """Toute la zone (``None``) : le contrôleur ou le secours. Un groupe : son sous-contrôleur seulement."""

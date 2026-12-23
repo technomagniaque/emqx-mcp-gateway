@@ -30,6 +30,14 @@ class Signee(Protocol):
 
 
 @dataclass(frozen=True)
+class Accord:
+    """Texte d'une zone que signe un administrateur, à côté de ses autres signatures."""
+
+    empreinte: str
+    cle: str | None
+
+
+@dataclass(frozen=True)
 class Preuve:
     """Accord d'un administrateur pour **une** machine et **un** numéro. Le vol suivant la rend sans effet."""
 
@@ -41,7 +49,7 @@ class Preuve:
 
 
 SENSIBLE, TOUJOURS, JAMAIS = "sensible", "toujours", "jamais"
-PAR_LE_SECOURS, A_DEUX = "secours", "principal_et_administrateur"
+PAR_LE_SECOURS, A_DEUX, PRINCIPAL_SEUL = "secours", "principal_et_administrateur", "principal"
 TELEPHONE, CLE_MATERIELLE, PHRASE = "telephone", "cle_materielle", "phrase"
 
 
@@ -92,6 +100,8 @@ class Reglages:
     ouverture: str                # droits qu'un administrateur doit confirmer : sensible, toujours, jamais (``droits.py``)
     nomination: str               # qui ajoute un administrateur : secours, principal_et_administrateur
     seuil: int                    # clés à réunir pour changer ces réglages : 1 ou 2
+    successeur: str               # qui confirme les successeurs du principal : principal_et_administrateur, principal
+    vol: int                      # qui déclare le principal volé (``releve.py``) : 1, 2 ou 3
     genres: frozenset[str]        # genres d'administrateur dont la preuve compte
     administrateurs: Mapping[str, Administrateur]       # par nom exact, numéro compris
     decisions: frozenset[str]     # SHA-256 des textes de preuve que le secours accepte lui-même
