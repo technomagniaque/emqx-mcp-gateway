@@ -914,3 +914,35 @@ def test_un_message_ne_coute_pas_plus_cher_avec_cent_groupes():
     for groupe in x.groupes_possibles("zone-a", ["organisation-a"], "m7"):
         x.juger("zone-a", "m7", [groupe], trancher=False)
     assert avant > 0 and Compte.lectures == avant
+
+
+@pytest.mark.parametrize("blocage, raison", [({}, None), ({"suspendus": True}, "identifiant_suspendu"),
+                                             ({"brules": True}, "identifiant_perime")])
+def test_un_telephone_bloque_refuse_ce_qui_lui_est_destine(blocage, raison):
+    """Aucun droit n'est jugé chez un téléphone : personne d'autre ne lèverait ce refus après ``verifier``."""
+    c = next(x for x in V["enveloppes"] if x["reception"] == "chemin" and "telephone-" in x["moi"] and x["attendu"]["valide"])
+    machine = c["moi"].partition("telephone-")[2]
+    document = Document(c["moi"].partition("/")[0], c["zone"], None, 1, 1, MAINTENANT,
+                        {machine: 1} if blocage.get("brules") else {}, (),
+                        frozenset({machine} if blocage.get("suspendus") else ()), "0" * 64)
+
+    def lire():
+        return e.verifier(c["enveloppe"], confiance(c["confiance"]), Identifiants([document]), zone=c["zone"], moi=c["moi"],
+                          deposant=c["deposant"], maintenant=l.date_utc(c["maintenant"], ""))
+    if raison is None:
+        assert lire().message
+    else:
+        assert code_de(lire) == raison
+
+
+@pytest.mark.parametrize("valeur", ["organisation-a", "organisation-a/", "/x", "organisation-a/x/y", "organisation-a/*", None, 3])
+def test_nom_qualifie_refuse(valeur):
+    assert code_de(lambda: l.nom_qualifie(valeur, "x")) == "champ_invalide"
+
+
+def test_nombre_d_administrateurs_borne():
+    def table(n):
+        return {f"mobile-{k}": {"genre": "telephone", "cle": f"{k:064x}", "groupe": None} for k in range(n)}
+    assert len(rg._administrateurs(table(rg.MAX_ADMINISTRATEURS), "x")) == rg.MAX_ADMINISTRATEURS
+    for valeur in (table(rg.MAX_ADMINISTRATEURS + 1), [], None):
+        assert code_de(lambda: rg._administrateurs(valeur, "x")) == "champ_invalide"

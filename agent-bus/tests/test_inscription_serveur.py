@@ -191,9 +191,9 @@ def test_requete_illisible(e, lancer, brut):
 def test_corps_plus_court_qu_annonce(e, lancer, monkeypatch):
     """Jamais jugé à moitié : la connexion est fermée sans réponse."""
     s, juges = lancer(), []
-    monkeypatch.setattr(e.service, "renouveler", lambda *a: juges.append(a))
+    monkeypatch.setattr(e.service, "ouvrir", lambda *a: juges.append(a) or {})
     with client_tls(e).wrap_socket(socket.create_connection(("127.0.0.1", s.server_address[1])), server_hostname="127.0.0.1") as c:
-        c.sendall(b"POST /v1/renouveler HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{}")
+        c.sendall(b"POST /v1/invitation/ouvrir HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{}")
     attendre(lambda: not s._places._prises)
     assert juges == []
 
