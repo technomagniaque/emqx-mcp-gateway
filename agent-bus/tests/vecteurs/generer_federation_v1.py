@@ -1,7 +1,7 @@
 """Fabrique ``federation-v1.json`` : vecteurs partagés entre Python et Kotlin.
 
 Les clés privées écrites dans ce fichier sont JETABLES : créées ici, pour ces essais, jamais utilisées ailleurs.
-Chaque lancement en crée de nouvelles. Lancement (dans le conteneur d'essai, depuis ``agent-bus/``) :
+Un lancement garde celles du fichier en place ; « --neuf » les change toutes. Lancement (dans le conteneur d'essai, depuis ``agent-bus/``) :
 ``PYTHONPATH=src:tests python3 tests/vecteurs/generer_federation_v1.py``
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.certificats import Signataire, empreinte, lire_certificat
@@ -49,9 +51,11 @@ def quand(secondes: int) -> str:
 class Atelier:
     """zone-a (A), zone-b (B), zone-ab (A et B ensemble), zone-c (C, sans aucun droit)."""
 
-    def __init__(self) -> None:
-        self.ac = {o: Autorite(f"AC jetable {o}") for o in (A, B, C)}
-        self.appareils_a = Autorite("AC jetable appareils organisation-a", ec.SECP256R1())
+    def __init__(self, publies: dict) -> None:
+        """``publies`` : vecteurs en place. Leurs autorités et leurs identités sont reprises, celui qui les a copiés les garde."""
+        ac = {o: Autorite.relire(x["cert_pem"], x["cle_privee_jetable_pem"]) for o, x in publies.get("autorites_jetables", {}).items()}
+        self.ac = {o: ac.get(o) or Autorite(f"AC jetable {o}") for o in (A, B, C)}
+        self.appareils_a = ac.get("appareils-organisation-a") or Autorite("AC jetable appareils organisation-a", ec.SECP256R1())
         self.pirate = Autorite("AC jetable organisation-a")          # même nom, autre clé
         a, b, c = (self.ac[o] for o in (A, B, C))
         self.id: dict[str, tuple[str, Signataire]] = {
@@ -97,6 +101,11 @@ class Atelier:
             "type_inconnu": (A, a.signataire("robot-x")),
             "serveur_c": (C, c.signataire("agent-serveur-c")),
         }
+        for nom, x in publies.get("identites", {}).items():
+            if nom in self.id and (x["organisation"], x["cn"]) == (self.id[nom][0], self.id[nom][1].cn):
+                s = Signataire(x["cert_pem"], x["cle_privee_jetable_pem"])
+                s.cle_pem = x["cle_privee_jetable_pem"]
+                self.id[nom] = x["organisation"], s
 
     def s(self, nom: str) -> Signataire:
         return self.id[nom][1]
@@ -1002,6 +1011,10 @@ def ouvertures(at: Atelier) -> list[dict]:
         ("cle_materielle_non_acceptee", [simple], [], [p(simple, par="yubikey")], {"reglages": ["telephones_seulement"]}, non),
         ("par_un_inconnu", [simple], [], [p(simple, par="telephone_g_ordres")], {}, non),
         ("par_la_cle_de_transport", [simple], [], [p(simple, par="telephone_a")], {}, non),
+        ("responsable_de_groupe", [simple], [], [p(simple, par="yubikey")], {"reglages": ["responsable_du_groupe_g"]}, non),
+        ("nomme_a_deux", [simple], [], [p(simple, par="yubikey")], {"reglages": ["nomination_a_deux"], "nominations": ["cle_c"]}, oui),
+        ("responsable_nomme_a_deux", [simple], [], [p(simple, par="yubikey")],
+         {"reglages": ["nomination_a_deux"], "nominations": ["cle_c_pour_le_groupe_g"]}, non),
         ("sans_signature_ni_decision", [simple], [], [p(simple, par=None)], {}, non),
         ("decision_du_secours", [REGLE_DECIDEE], [], [p(REGLE_DECIDEE, par=None)], {"reglages": ["decision_d_ouverture"]}, oui),
         ("administrateur_bloque", [simple], [], [bonne], {"identifiants": ["mobile_g_remplace_administrateur_bloque"]}, non),
@@ -1046,6 +1059,7 @@ def ouvertures(at: Atelier) -> list[dict]:
         sorties.append({
             "nom": nom, "document": d.signer_document(texte, d.octets_droits(texte), [(o, at.s(q)) for o, q in qui]),
             "reglages": plus.get("reglages", ["complets"]), "identifiants": plus.get("identifiants", []),
+            "nominations": plus.get("nominations", []),
             "attendu": attendu if isinstance(attendu, dict) else {**OK, "sortie": attendu[0], "entree": attendu[1]}})
     return sorties
 
@@ -1079,13 +1093,59 @@ def preuves(at: Atelier) -> list[tuple]:
     ]
 
 
+def administrateur(at: Atelier, qui: str, genre="telephone", groupe=None) -> dict:
+    cle = _cle_materielle().public_key() if qui == "yubikey" else lire_certificat(at.s(qui).cert_pem).public_key()
+    return {"genre": genre, "cle": empreinte_cle(cle), "groupe": groupe}
+
+
+def documents_nominations(at: Atelier) -> list[tuple]:
+    """Seule la forme est jugée ici ; l'effet l'est dans « numeros » et « ouvertures »."""
+    def n(nom="cle-c", qui="yubikey", genre="cle_materielle", par="telephone_a_ordres", groupe=None, zone="zone-a", organisation=A,
+          octets=nm.octets_nomination, **plus):
+        return prouver(at, l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "nom": nom,
+                                          **administrateur(at, qui, genre, groupe), "emis": quand(-7200), **plus}), par, octets)
+
+    def doc(*nominations, qui="controleur_a", organisation=A, zone="zone-a", version=1, mandat=1, **plus) -> str:
+        texte = l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "mandat": mandat, "version": version,
+                               "emis": quand(-3600), "nominations": list(nominations), **plus})
+        return l.ecrire_json({"corps": texte, "cert_pem": at.s(qui).cert_pem,
+                              "sig": b64(at.s(qui).signer(nm.octets_nominations(texte)))})
+    mal, non = refus("champ_invalide"), refus("nominations_non_signees")
+    tablette = {"nom": "mobile-z", "qui": "telephone_g_ordres", "genre": "telephone"}
+    bonne = n()
+    return [
+        ("vide", doc(), OK), ("cle_c", doc(bonne), OK), ("cle_c_par_le_secours", doc(bonne, qui="admin_a", version=2), OK),
+        ("cle_c_par_un_inconnu", doc(n(par="telephone_g_ordres")), OK), ("cle_c_par_elle_meme", doc(n(par="yubikey")), OK),
+        ("cle_c_sans_accord", doc(n(par=None)), OK), ("cle_c_pour_le_groupe_g", doc(n(groupe="serveur-g")), OK),
+        ("cle_c_nommee_par_un_nomme", doc(n(**tablette), n(par="telephone_g_ordres")), OK),
+        ("cle_c_par_le_responsable", doc(n(par="telephone_g_ordres")), OK),
+        ("retour_de_l_administrateur", doc(n("mobile-a.r2")), OK),
+        ("administrateur_sous_un_autre_nom", doc(n("mobile-z", "telephone_a_ordres", "telephone", par="yubikey")), OK),
+        ("phrase", doc(n(genre="phrase")), OK),
+        ("signees_par_un_souscontroleur", doc(bonne, qui="souscontroleur_g"), non),
+        ("signees_par_un_administrateur", doc(bonne, qui="telephone_a_ordres"), non),
+        ("controleur_d_une_autre_zone", doc(bonne, qui="controleur_ab_de_a"), non),
+        ("signees_par_une_autre_organisation", doc(bonne, qui="controleur_b"), refus("certificat_non_reconnu")),
+        ("organisation_hors_zone", doc(qui="controleur_b", organisation=B), refus("organisation_hors_zone")),
+        ("un_nom_deux_fois", doc(bonne, n(qui="telephone_g_ordres", genre="telephone")), mal),
+        ("une_cle_sous_deux_noms", doc(bonne, n("cle-d")), mal), ("autre_zone", doc(n(zone="zone-ab")), mal),
+        ("autre_organisation", doc(n(organisation=B)), mal), ("groupe_principal", doc(n(groupe="principal")), mal),
+        ("machine_du_controleur", doc(n("serveur-a.r2")), mal), ("genre_inconnu", doc(n(genre="carte")), mal),
+        ("champ_en_trop", doc(n(message="nommer un ami")), mal), ("champ_en_trop_dans_le_document", doc(note="x"), mal),
+        ("datee_apres_le_document", doc(n(emis=quand(-3600 + 121))), refus("dates_incoherentes")),
+        ("datee_dans_la_tolerance", doc(n(emis=quand(-3600 + 120))), OK),
+        ("signee_comme_une_preuve", doc(n(octets=idf.octets_autorisation)), refus("signature_invalide")),
+        ("version_plus_grande_que_la_date", doc(version=2**62), refus("version_excessive")),
+        ("modifiees", doc(bonne).replace('version\\":1', 'version\\":2'), refus("signature_invalide")),
+    ]
+
+
 def documents_reglages(at: Atelier) -> list[tuple]:
     def empreinte_de(qui):
-        return empreinte_cle(_cle_materielle().public_key() if qui == "yubikey" else
-                                 lire_certificat(at.s(qui).cert_pem).public_key())
+        return administrateur(at, qui)["cle"]
 
     def admin(qui, genre="telephone"):
-        return {"genre": genre, "cle": empreinte_de(qui), "groupe": None}
+        return administrateur(at, qui, genre)
     mobile, yubikey = {"mobile-a": admin("telephone_a_ordres")}, {"cle-bureau": admin("yubikey", "cle_materielle")}
 
     def doc(*qui, administrateurs=None, decisions=(), zone="zone-a", version=1, organisation=A, signe_pour=None, **plus) -> str:
@@ -1096,7 +1156,7 @@ def documents_reglages(at: Atelier) -> list[tuple]:
             "decisions": list(decisions), **plus})
         return d.signer_document(texte, rg.octets_reglages(texte), [
             (signe_pour or organisation, at.s(q)) for q in qui or ("admin_a",)])
-    mal, non, reserve = refus("champ_invalide"), refus("reglages_non_signes"), refus("reglage_non_pris_en_charge")
+    mal, non, a_deux = refus("champ_invalide"), refus("reglages_non_signes"), {"nomination": "principal_et_administrateur"}
     decide = [hashlib.sha256(autorisation(valable=v).encode()).hexdigest() for v in (1, 2)]
     return [
         ("complets", doc(), OK), ("sans_levee", doc(levee=False, version=2), OK), ("telephones_seulement", doc(genres=["telephone"]), OK),
@@ -1108,12 +1168,18 @@ def documents_reglages(at: Atelier) -> list[tuple]:
         ("deux_secours", doc("admin_a", "admin_a_2"), OK), ("zone_a_deux", doc(zone="zone-ab"), OK),
         ("phrase_acceptee", doc(genres=["phrase"], administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
         ("phrase_non_acceptee", doc(administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
-        ("nomination_a_deux", doc(nomination="principal_et_administrateur"), reserve),
+        ("nomination_a_deux", doc(administrateurs=mobile, **a_deux), OK), ("nomination_a_deux_et_yubikey", doc(**a_deux), OK),
+        ("nomination_par_le_secours", doc(administrateurs=mobile), OK),
+        ("nomination_a_deux_telephones_seulement", doc(administrateurs=mobile, genres=["telephone"], **a_deux), OK),
+        ("nomination_a_deux_et_responsable", doc(administrateurs={
+            **mobile, "mobile-z": administrateur(at, "telephone_g_ordres", groupe="serveur-g")}, **a_deux), OK),
         ("ouverture_toujours", doc(ouverture="toujours"), OK), ("ouverture_jamais", doc(ouverture="jamais"), OK),
         ("ouverture_jamais_b", doc("admin_b", organisation=B, zone="zone-b", administrateurs={}, ouverture="jamais"), OK),
         ("zone_a_deux_b", doc("admin_b", organisation=B, zone="zone-ab", administrateurs={"mobile-b": admin("telephone_b_ordres")}), OK),
         ("decision_d_ouverture", doc(administrateurs={}, decisions=[hashlib.sha256(accord(REGLE_DECIDEE).encode()).hexdigest()]), OK),
-        ("responsable_d_un_groupe", doc(administrateurs={"mobile-g": {**admin("telephone_g_ordres"), "groupe": "serveur-g"}}), reserve),
+        *((nom, doc(administrateurs={"cle-chef": administrateur(at, "yubikey", "cle_materielle", groupe)}), attendu) for nom, groupe, attendu in (
+            ("responsable_du_groupe_g", "serveur-g", OK), ("responsable_du_groupe_h", "serveur-h", OK),
+            ("responsable_du_groupe_principal", "principal", mal), ("responsable_d_un_groupe_numerote", "serveur-g.r2", mal))),
         ("signes_par_le_controleur", doc("controleur_a"), non),
         ("secours_et_controleur", doc("admin_a", "controleur_a"), non), ("meme_secours_deux_fois", doc("admin_a", "admin_a"), non),
         ("signes_par_un_souscontroleur", doc("souscontroleur_g"), non),
@@ -1174,6 +1240,14 @@ def documents_identifiants(at: Atelier) -> list[tuple]:
         ("groupe_g_mobile_bloque", doc("souscontroleur_g", **g, **vole), OK),
         ("groupe_g_mobile_remplace", doc("souscontroleur_g", **g, **vole, preuves=[p()]), OK),
         ("groupe_g_mobile_remplace_par_le_groupe", doc("souscontroleur_g", **g, **vole, preuves=[p(par="telephone_g_ordres")]), OK),
+        ("groupe_g_mobile_remplace_par_yubikey", doc("souscontroleur_g", **g, **vole, preuves=[p(par="yubikey")]), OK),
+        ("groupe_g_bloque_son_responsable", doc("souscontroleur_g", **g, brules={"cle-chef": 1}), OK),
+        ("groupe_h_bloque_un_responsable", doc("souscontroleur_h", groupe="serveur-h", brules={"cle-chef": 1}), OK),
+        ("serveur_a_remplace_par_yubikey", doc(brules={"serveur-a": 1}, preuves=[p("serveur-a", par="yubikey")]), OK),
+        ("mobile_g_leve_par_yubikey", doc(**vole, preuves=[p(valable=1, par="yubikey")]), OK),
+        ("mobile_g_remplace_par_yubikey_bloquee", doc(brules={"mobile-g": 1, "cle-c": 1}, preuves=[p(par="yubikey")]), OK),
+        ("mobile_g_remplace_par_yubikey_administrateur_bloque",
+         doc(brules={"mobile-g": 1, "mobile-a": 1}, preuves=[p(par="yubikey")]), OK),
         ("groupe_g_mobile_bloque_deux_fois", doc("souscontroleur_g", **g, brules={"mobile-g": 2}), OK),
         ("groupe_g_mobile_suspendu", doc("souscontroleur_g", **g, suspendus=["mobile-g"]), OK),
         ("groupe_g_bloque_l_administrateur", doc("souscontroleur_g", **g, brules={"mobile-a": 1}), OK),
@@ -1212,7 +1286,7 @@ def numeros(at: Atelier) -> list[dict]:
     ordre_g = {**g1, "qui": "telephone_g_ordres", "nature": "ordre"}
     vieux, inconnu, suspendu = "identifiant_perime", "identifiant_indetermine", "identifiant_suspendu"
     ordre_g2 = {**ordre_g, "qui": "telephone_g_r2_ordres", "de": "agent@mobile-g.r2/app"}
-    admin2 = {**a1, "qui": "telephone_a", "de": "agent@mobile-a/app"}
+    admin2, yubi = {**a1, "qui": "telephone_a", "de": "agent@mobile-a/app"}, "mobile_g_remplace_par_yubikey"
     # nom, documents, message, groupe inscrit du téléphone destinataire, code du refus ; « reglages » : « complets » sinon.
     cas = [
         ("sans_document", [], g1, None, None), ("bloque", ["mobile_g_bloque"], g1, None, vieux),
@@ -1257,6 +1331,35 @@ def numeros(at: Atelier) -> list[dict]:
         ("bloque_par_l_un_remplace_par_l_autre", ["groupe_g_mobile_bloque", "mobile_g_remplace"], g2, None, None),
         ("plus_grand_blocage_des_deux", ["groupe_g_mobile_bloque_deux_fois", "mobile_g_remplace"], g2, None, vieux),
         ("levee_depassee_par_le_groupe", ["groupe_g_mobile_bloque_deux_fois", "mobile_g_leve"], g1, None, vieux),
+        *((f"responsable_{nom}", documents, {**message, "reglages": [reglage]}, None, code) for nom, documents, message, reglage, code in (
+            ("publie_par_le_principal", [yubi], g2, "responsable_du_groupe_g", None),
+            ("publie_par_son_souscontroleur", ["groupe_g_mobile_remplace_par_yubikey"], g2, "responsable_du_groupe_g", None),
+            ("leve_un_vol", ["mobile_g_leve_par_yubikey"], g1, "responsable_du_groupe_g", None),
+            ("d_un_autre_groupe", [yubi], g2, "responsable_du_groupe_h", vieux),
+            ("d_un_autre_groupe_par_le_souscontroleur", ["groupe_g_mobile_remplace_par_yubikey"], g2, "responsable_du_groupe_h", vieux),
+            ("sans_effet_sur_le_principal", ["serveur_a_remplace_par_yubikey"], a2, "responsable_du_groupe_g", vieux),
+            ("bloque_par_son_souscontroleur", [yubi, "groupe_g_bloque_son_responsable"], g2, "responsable_du_groupe_g", vieux),
+            ("bloque_par_un_autre_souscontroleur", [yubi, "groupe_h_bloque_un_responsable"], g2, "responsable_du_groupe_g", None))),
+        ("administrateur_de_la_zone_sur_le_principal", ["serveur_a_remplace_par_yubikey"], a2, None, None),
+        *((f"nomination_{nom}", [document], {**message, "reglages": [f"nomination_{reglage}"], "nominations": [nommes]}, None, code)
+          for nom, document, message, reglage, nommes, code in (
+            ("a_deux", yubi, g2, "a_deux", "cle_c", None), ("absente", yubi, g2, "a_deux", "vide", vieux),
+            ("publiee_par_le_secours", yubi, g2, "a_deux", "cle_c_par_le_secours", None),
+            ("non_permise_dans_cette_zone", yubi, g2, "par_le_secours", "cle_c", vieux),
+            ("par_un_inconnu", yubi, g2, "a_deux", "cle_c_par_un_inconnu", vieux),
+            ("par_elle_meme", yubi, g2, "a_deux", "cle_c_par_elle_meme", vieux),
+            ("sans_accord", yubi, g2, "a_deux", "cle_c_sans_accord", vieux),
+            ("par_un_nomme", yubi, g2, "a_deux", "cle_c_nommee_par_un_nomme", vieux),
+            ("par_un_responsable_de_groupe", yubi, g2, "a_deux_et_responsable", "cle_c_par_le_responsable", vieux),
+            ("d_un_responsable_de_groupe", yubi, g2, "a_deux", "cle_c_pour_le_groupe_g", None),
+            ("d_un_responsable_hors_de_son_groupe", "serveur_a_remplace_par_yubikey", a2, "a_deux", "cle_c_pour_le_groupe_g", vieux),
+            ("d_un_genre_refuse", yubi, g2, "a_deux_telephones_seulement", "cle_c", vieux),
+            ("puis_blocage_du_nomme", f"{yubi}_bloquee", g2, "a_deux", "cle_c", vieux),
+            ("par_un_administrateur_bloque", f"{yubi}_administrateur_bloque", g2, "a_deux", "cle_c", vieux),
+            ("ne_retablit_pas_un_administrateur_du_secours", yubi, g2, "a_deux", "retour_de_l_administrateur", vieux),
+            ("ne_renomme_pas_une_cle_du_secours", "mobile_g_remplace_administrateur_bloque", g2, "a_deux_et_yubikey",
+             "administrateur_sous_un_autre_nom", vieux),
+            ("nom_reserve_a_la_cle", "vide", {**a1, "vers": "claude@cle-c"}, "a_deux", "cle_c", "nom_de_cle"))),
         ("suspendu", ["mobile_g_suspendu"], g1, None, suspendu),
         ("suspendu_par_le_souscontroleur", ["groupe_g_mobile_suspendu", "vide"], g1, None, suspendu),
         ("souscontroleur_d_un_autre_groupe_sans_effet", ["groupe_h_vise_un_autre_groupe"], g1, None, None),
@@ -1299,9 +1402,11 @@ def numeros(at: Atelier) -> list[dict]:
     for nom, documents, remplace, telephone, code in cas:
         remplace = dict(remplace)
         qui, reglages = remplace.pop("qui", "serveur_a"), remplace.pop("reglages", ["complets"])
+        nommes = remplace.pop("nominations", [])
         interne = remplace.get("zone_destination") == "zone-a" and "zone_origine" not in remplace
         sorties.append({
-            "nom": nom, "identifiants": documents, "reglages": reglages, "groupe_inscrit": telephone, "sens": "interne" if interne else "entree",
+            "nom": nom, "identifiants": documents, "reglages": reglages, "nominations": nommes, "groupe_inscrit": telephone,
+            "sens": "interne" if interne else "entree",
             "enveloppe": enveloppe_brute(at.s(qui), l.ecrire_json(corps(**remplace))), "attendu": refus(code) if code else OK})
     return sorties
 
@@ -1436,8 +1541,8 @@ def octets_signes(at: Atelier) -> dict:
             "saut": saut, "octets_saut_b64": b64(e.octets_saut(texte, sig, saut))}
 
 
-def construire() -> dict:
-    at = Atelier()
+def construire(publies: dict) -> dict:
+    at = Atelier(publies)
     v = Enveloppes(at)
     cas_transit(v)
     cas_telephones(v)
@@ -1457,10 +1562,13 @@ def construire() -> dict:
         "ouvertures": ouvertures(at), "autorisations": autorisations(at), "attributions": attribuees, "appartenances": appartenances,
         "preuves": [{"nom": n, "preuve": x, "attendu": a} for n, x, a in preuves(at)],
         "reglages": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_reglages(at)],
+        "nominations": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_nominations(at)],
         "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
         "invitation": invitations(at)}
 
 
 if __name__ == "__main__":
-    SORTIE.write_text(json.dumps(construire(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    # « --neuf » : toutes les clés d'essai changent, à annoncer à ceux qui copient ce fichier.
+    en_place = {} if "--neuf" in sys.argv or not SORTIE.exists() else json.loads(SORTIE.read_text(encoding="utf-8"))
+    SORTIE.write_text(json.dumps(construire(en_place), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(SORTIE)

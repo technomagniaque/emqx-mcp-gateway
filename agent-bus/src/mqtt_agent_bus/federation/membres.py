@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 from . import lecture as l
 from .erreurs import ErreurFederation
@@ -62,6 +63,13 @@ def lire_cn(cn: str, permis: tuple[Type, ...] = tuple(Type)) -> Membre:
     else:
         l.identifiant(nom, "membre")
     return Membre(type_, nom, ordres)
+
+
+def lire_groupe(valeur: Any, nom: str) -> str:
+    """Groupe d'un sous-contrôleur, sous son nom d'origine."""
+    if l.machine_origine(valeur, nom) == PRINCIPAL:
+        raise ErreurFederation("champ_invalide", f"{nom} : null désigne toute la zone")
+    return valeur
 
 
 def est_secours(cn: str, organisation: str) -> bool:

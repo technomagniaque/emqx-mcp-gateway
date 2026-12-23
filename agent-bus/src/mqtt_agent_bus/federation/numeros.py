@@ -41,6 +41,7 @@ class Preuve:
 
 
 SENSIBLE, TOUJOURS, JAMAIS = "sensible", "toujours", "jamais"
+PAR_LE_SECOURS, A_DEUX = "secours", "principal_et_administrateur"
 TELEPHONE, CLE_MATERIELLE, PHRASE = "telephone", "cle_materielle", "phrase"
 
 
@@ -48,10 +49,34 @@ TELEPHONE, CLE_MATERIELLE, PHRASE = "telephone", "cle_materielle", "phrase"
 class Administrateur:
     """Une personne : son téléphone, une clé matérielle, ou une clé gardée dans un fichier ouvert par une phrase. Les deux
     dernières ne sont pas membres du réseau : elles ne signent que des preuves, de la même façon qu'un téléphone. ``genre``
-    est déclaré par le secours."""
+    est déclaré par le secours. ``groupe`` : responsable de ce groupe seulement ; il n'ouvre aucun droit."""
 
     genre: str
     cle: str                      # SHA-256 de la clé publique
+    groupe: str | None = None     # ``None`` : toute la zone
+
+
+@dataclass(frozen=True)
+class Nomination:
+    """Administrateur ajouté sans le secours (``nominations.py``)."""
+
+    nom: str                      # nom exact, numéro compris
+    administrateur: Administrateur
+    emis: datetime
+    empreinte: str                # SHA-256 du texte
+    cle: str | None = None        # clé de l'administrateur qui l'accepte ; ``None`` : décision du secours
+
+
+@dataclass(frozen=True)
+class Nominations:
+    organisation: str
+    zone: str
+    mandat: int
+    version: int
+    emis: datetime
+    nominations: tuple[Nomination, ...]
+    empreinte: str
+    garde: bool = False
 
 
 @dataclass(frozen=True)
@@ -64,7 +89,7 @@ class Reglages:
     emis: datetime
     levee: bool                   # un vol peut-il être levé ?
     ouverture: str                # droits qu'un administrateur doit confirmer : sensible, toujours, jamais (``droits.py``)
-    nomination: str               # qui nomme un administrateur : le secours seul pour l'instant
+    nomination: str               # qui ajoute un administrateur : secours, principal_et_administrateur
     genres: frozenset[str]        # genres d'administrateur dont la preuve compte
     administrateurs: Mapping[str, Administrateur]       # par nom exact, numéro compris
     decisions: frozenset[str]     # SHA-256 des textes de preuve que le secours accepte lui-même
@@ -102,11 +127,16 @@ class Identifiants:
     """Documents en vigueur, tous signataires réunis. L'ordre d'arrivée ne compte pas."""
 
     def __init__(self, documents: Iterable[Document] = (), reglages: Iterable[Reglages] = (),
-                 deja_admises: Iterable[tuple[str, str, str]] = ()):
-        """``deja_admises`` : (organisation, zone, empreinte) des preuves acceptées avant la perte de leur administrateur."""
+                 deja_admises: Iterable[tuple[str, str, str, str]] = (), nominations: Iterable[Nominations] = ()):
+        """``deja_admises`` : (organisation, zone, empreinte, portée) des preuves acceptées avant la perte de leur
+        administrateur. Portée : son groupe, vide pour toute la zone ; sans elle, recopier la preuve d'un responsable perdu
+        l'étendrait à toute la zone."""
         self.documents = tuple(documents)
         self.reglages = {(r.organisation, r.zone): r for r in reglages}
-        self._deja_admises = frozenset(deja_admises)
+        self._deja_admises: dict[tuple[str, str, str], set[str | None]] = {}
+        for organisation, zone, empreinte, portee in deja_admises:
+            self._deja_admises.setdefault((organisation, zone, empreinte), set()).add(portee or None)
+        self._nominations = {(n.organisation, n.zone): n for n in nominations}
         # Tables faites une fois : chaque message ne coûte que quelques recherches, quel que soit le nombre de documents.
         self._brules: dict[_Place, int] = {}
         self._suspendus: set[_Place] = set()
@@ -117,20 +147,47 @@ class Identifiants:
                 place = self._place(d, m)
                 self._brules[place] = max(n, self._brules.get(place, 0))
             self._suspendus.update(self._place(d, m) for m in d.suspendus)
-        self._cles = {(r.organisation, r.zone): self._cles_en_regle(r) for r in self.reglages.values()}
-        self._noms_de_cle = {(r.organisation, r.zone, separer_numero(nom)[0]) for r in self.reglages.values()
-                             for nom, a in r.administrateurs.items() if a.genre != TELEPHONE}
+        self._nominateurs: dict[tuple[str, str], frozenset[str]] = {}
+        self._cles: dict[tuple[str, str], dict[str, str | None]] = {}    # clé -> portée
+        self._noms_de_cle: set[tuple[str, str, str]] = set()
+        for lieu, r in self.reglages.items():
+            cles = self._cles_en_regle(r, r.administrateurs)
+            self._nominateurs[lieu] = frozenset(c for c, portee in cles.items() if portee is None)
+            nommes = self._nommes(r)
+            self._cles[lieu] = {**cles, **self._cles_en_regle(r, nommes)}
+            self._noms_de_cle |= {(*lieu, separer_numero(nom)[0]) for nom, a in (*r.administrateurs.items(), *nommes.items())
+                                  if a.genre != TELEPHONE}
         for d in self.documents:
             r = self.reglages.get((d.organisation, d.zone))
             for p in d.preuves:
-                if r is not None and (p.valable != 1 or r.levee) and self._admise(r, p):
-                    vise = self._place(d, p.machine), p.brule
-                    self._valables[vise] = max(p.valable, self._valables.get(vise, 0))
+                if r is None or (p.valable == 1 and not r.levee):
+                    continue
+                for portee in self._portees(r, p):
+                    if portee is None or d.groupe in (None, portee):
+                        vise = self._place(d, p.machine, portee), p.brule
+                        self._valables[vise] = max(p.valable, self._valables.get(vise, 0))
 
-    def _place(self, d: Document, machine: str) -> _Place:
-        if d.groupe:
-            self._groupes.setdefault((d.organisation, d.zone, machine), set()).add(d.groupe)
-        return d.organisation, d.zone, d.groupe, machine
+    def _place(self, d: Document, machine: str, portee: str | None = None) -> _Place:
+        groupe = d.groupe or portee
+        if groupe:
+            self._groupes.setdefault((d.organisation, d.zone, machine), set()).add(groupe)
+        return d.organisation, d.zone, groupe, machine
+
+    def _nommes(self, r: Reglages) -> dict[str, Administrateur]:
+        """Administrateurs ajoutés à deux. L'accord vient d'un administrateur nommé par le secours pour toute la zone : pas de
+        chaîne. Un nom ou une clé que le secours a déjà nommés ne reviennent que par lui."""
+        n = self._nominations.get((r.organisation, r.zone))
+        if n is None or r.nomination != A_DEUX:
+            return {}
+        origines = {separer_numero(nom)[0] for nom in r.administrateurs}
+        cles = {a.cle for a in r.administrateurs.values()}
+        return {x.nom: x.administrateur for x in n.nominations
+                if separer_numero(x.nom)[0] not in origines and x.administrateur.cle not in cles
+                and (x.empreinte in r.decisions or self._nomme(r, x)
+                     or (r.organisation, r.zone, x.empreinte) in self._deja_admises)}
+
+    def _nomme(self, r: Reglages, x: Nomination) -> bool:
+        return x.cle in self._nominateurs[r.organisation, r.zone]
 
     # --- une machine dont on connaît l'organisation et le groupe -----------------------------------
     @staticmethod
@@ -152,32 +209,39 @@ class Identifiants:
         return max(self._valables.get((p, brule), 0) for p in self._places(zone, groupe, origine)) or None
 
     def admise(self, organisation: str, zone: str, p: Signee) -> bool:
+        """Accord valable pour **toute la zone** : seul un tel accord ouvre un droit."""
         r = self.reglages.get((organisation, zone))
-        return r is not None and self._admise(r, p)
+        return r is not None and None in self._portees(r, p)
 
-    def _admise(self, r: Reglages, p: Signee) -> bool:
-        return (p.empreinte in r.decisions or self._d_un_administrateur(r, p)
-                or (r.organisation, r.zone, p.empreinte) in self._deja_admises)
+    def _portees(self, r: Reglages, p: Signee) -> set[str | None]:
+        """Où cette preuve compte : un groupe, ou ``None`` pour toute la zone. Vide : nulle part."""
+        portees = set(self._deja_admises.get((r.organisation, r.zone, p.empreinte), ()))
+        if p.empreinte in r.decisions:
+            portees.add(None)
+        cles = self._cles[r.organisation, r.zone]
+        if p.cle is not None and p.cle in cles:
+            portees.add(cles[p.cle])
+        return portees
 
-    def _d_un_administrateur(self, r: Reglages, p: Signee) -> bool:
-        return p.cle in self._cles[r.organisation, r.zone]
-
-    def _cles_en_regle(self, r: Reglages) -> frozenset[str]:
+    def _cles_en_regle(self, r: Reglages, administrateurs: Mapping[str, Administrateur]) -> dict[str, str | None]:
         """Un administrateur se juge sur les blocages et les suspensions **seulement**, jamais sur une preuve : sinon, il
-        pourrait se rétablir lui-même. Seul le secours rétablit un administrateur, sous un nouveau numéro."""
-        groupe, cles = f"{r.organisation}/{PRINCIPAL}", set[str]()
-        for nom, a in r.administrateurs.items():
+        pourrait se rétablir lui-même. Le sous-contrôleur d'un groupe peut aussi bloquer le responsable de ce groupe."""
+        cles = dict[str, str | None]()
+        for nom, a in administrateurs.items():
             origine, numero = separer_numero(nom)
+            groupe = f"{r.organisation}/{a.groupe or PRINCIPAL}"
             if a.genre in r.genres and numero > self.brule(r.zone, groupe, origine) and not self.suspendu(r.zone, groupe, origine):
-                cles.add(a.cle)
-        return frozenset(cles)
+                cles[a.cle] = a.groupe
+        return cles
 
-    def a_retenir(self, ouvertures: Iterable[tuple[str, str, Signee]] = ()) -> set[tuple[str, str]]:
-        """(empreinte de la preuve, empreinte des réglages) admises aujourd'hui grâce à un administrateur en règle.
+    def a_retenir(self, ouvertures: Iterable[tuple[str, str, Signee]] = ()) -> set[tuple[str, str, str]]:
+        """(empreinte de la preuve, portée, empreinte des réglages) admises aujourd'hui grâce à un administrateur en règle.
         ``ouvertures`` : (organisation, zone, accord) des documents de droits."""
         toutes = [*((d.organisation, d.zone, p) for d in self.documents for p in d.preuves), *ouvertures]
-        return {(p.empreinte, r.empreinte) for o, z, p in toutes
-                if (r := self.reglages.get((o, z))) and self._d_un_administrateur(r, p)}
+        retenues = {(p.empreinte, self._cles[o, z][p.cle] or "", self.reglages[o, z].empreinte) for o, z, p in toutes
+                    if p.cle is not None and p.cle in self._cles.get((o, z), {})}
+        return retenues | {(x.empreinte, "", r.empreinte) for lieu, n in self._nominations.items()
+                           if (r := self.reglages.get(lieu)) and r.nomination == A_DEUX for x in n.nominations if self._nomme(r, x)}
 
     def nom_en_vigueur(self, zone: str, groupe: str, origine: str) -> str | None:
         numero = self.numero(zone, groupe, origine)

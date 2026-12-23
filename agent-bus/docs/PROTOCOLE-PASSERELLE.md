@@ -233,10 +233,12 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 | `administrateurs` | clés dont la preuve compte ; une clé n'a qu'un nom | téléphone ou clé, au choix |
 | `decisions` | textes de preuve que le secours accepte lui-même | vide |
 | `ouverture` | droits qui demandent l'accord d'un administrateur : `sensible`, `toujours`, `jamais` | `sensible` |
-| `nomination` | qui nomme un administrateur ; `principal_et_administrateur` : refusé | `secours` |
-| `groupe` (d'un administrateur) | portée limitée à un groupe : refusé pour l'instant | `null` |
+| `nomination` | qui **ajoute** un administrateur : `secours` seul, ou aussi `principal_et_administrateur` (plus bas) | `secours` |
+| `groupe` (d'un administrateur) | `null` : toute la zone ; un nom : **responsable** de ce groupe seulement | `null` |
 
-- Une valeur réservée donne `reglage_non_pris_en_charge` : l'ignorer ferait croire qu'elle protège la zone.
+- **Responsable d'un groupe** : sa preuve remplace ou lève une machine de son groupe, publiée par le contrôleur ou par son sous-contrôleur. Elle
+  ne compte ni ailleurs, ni pour ouvrir un droit, ni pour nommer. Son sous-contrôleur peut aussi le bloquer. La passerelle retient cette
+  portée avec la preuve : recopiée après sa perte, elle ne s'étend pas. `principal` est refusé : `null` désigne toute la zone.
 - Sans réglages en vigueur : ni remplacement, ni levée. Bloquer et suspendre marchent toujours.
 - Le contrôleur seul ne remet donc rien en service : volé, il pourrait inscrire le téléphone du voleur dans le groupe `principal`.
 - Un administrateur se juge sur `brules` et `suspendus` de la zone, jamais sur une preuve. Bloqué, il ne revient que par le secours, sous un
@@ -251,6 +253,21 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
   trois quarts. Au-delà, le propriétaire confie des machines à des sous-contrôleurs, dont chacun a son propre document, ou donne un nom
   neuf à certaines.
 - `controleur-<zone>` ne porte pas de nom de machine : l'empreinte révoquée et le mandat le bloquent, pas le numéro.
+
+**Nominations** (`principal_et_administrateur`) : `{"corps","cert_pem","sig"}`, préfixe `agentbus-nominations-v1\n`, 256 Kio et 100
+nominations au plus, signé par le contrôleur ou un secours (`nominations_non_signees`). Les zones partenaires les reçoivent aussi.
+`corps` = `{"v":1,"organisation","zone","mandat","version","emis","nominations":[{"texte","cle","sig"}]}` ; chaque `texte` =
+`{"v":1,"organisation","zone","nom","genre","cle","groupe","emis"}`, 4 Kio au plus, signé par un administrateur en place avec le préfixe
+`agentbus-nomination-v1\n`. Le `cle` du texte est l'empreinte de la clé **nommée**. `emis` : même règle que pour un accord.
+
+- Il faut les deux : contrôleur et administrateur. Volé seul, aucun ne nomme personne. Avec le réglage `secours`, le document est sans effet.
+- Seul un administrateur nommé **par le secours**, pour toute la zone, peut accepter : un nommé n'en nomme pas d'autre.
+- Le document **ajoute** seulement. Un nom d'origine ou une clé déjà nommés par le secours y sont ignorés : un administrateur bloqué ne revient
+  que par le secours. Un nom ou une clé cités deux fois font refuser le document.
+- **Retirer** un nommé : bloquer son nom. L'enlever du document ne suffit pas contre un contrôleur volé, qui peut le remettre.
+- Administrateur qui a accepté, puis perdu : le nommé reste, comme pour une preuve. Contrôleur révoqué : son document tombe, et tous les nommés
+  avec, jusqu'à ce que son remplaçant ou le secours le reprenne. L'outil montre alors chaque nommé avant de le reprendre.
+- *Limite* : contrôleur **et** administrateur volés ensemble nomment un complice. Révoquer le contrôleur le retire.
 
 **Groupes et héritage** : un téléphone ou un agent n'a jamais plus de droits que le sous-contrôleur de son groupe.
 

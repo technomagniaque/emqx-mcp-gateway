@@ -16,6 +16,7 @@ from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation.certificats import lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
@@ -164,6 +165,17 @@ def test_document_de_reglages(c):
     juger(c["attendu"], lambda: rg.verifier_reglages(c["document"], confiance(), MAINTENANT))
 
 
+@cas(V["nominations"])
+def test_document_de_nominations(c):
+    juger(c["attendu"], lambda: nm.verifier_nominations(c["document"], confiance(), MAINTENANT))
+
+
+def nominations_de(c):
+    choisies = [x["document"] for x in V["nominations"] if x["nom"] in c["nominations"]]
+    assert len(choisies) == len(c["nominations"])
+    return choisies
+
+
 def droits_de(zone, avec, orgs):
     """Tout est permis sur « questions/* », pour isoler ce que jugent les numéros."""
     regle = {"types": ["agent", "controleur", "souscontroleur", "telephone"], "auteurs": ["*"], "groupes": ["*"], "donnees": True,
@@ -178,7 +190,8 @@ def droits_de(zone, avec, orgs):
 def test_ouverture_d_un_droit(c):
     conf = confiance()
     vigueur, ecartes = idf.en_vigueur([x["document"] for x in V["identifiants"] if x["nom"] in c["identifiants"]],
-                                      [x["document"] for x in V["reglages"] if x["nom"] in c["reglages"]], conf, MAINTENANT)
+                                      [x["document"] for x in V["reglages"] if x["nom"] in c["reglages"]], conf, MAINTENANT,
+                                      nominations=nominations_de(c))
     assert ecartes == {} and len(vigueur.reglages) == len(c["reglages"]) and len(vigueur.documents) == len(c["identifiants"])
     droits = juger(c["attendu"], lambda: d.verifier_droits(c["document"], conf, MAINTENANT))
     if droits:
@@ -200,7 +213,7 @@ def test_numero(c):
     groupe_g = next(x["document"] for x in V["attributions"] if x["nom"] == "groupe_g")
     attribuees = at.Attributions().avec(at.verifier_attribution(groupe_g, conf, MAINTENANT))
     for ordre in (c["identifiants"], c["identifiants"][::-1]):
-        vigueur, ecartes = idf.en_vigueur([documents[n] for n in ordre], reglages, conf, MAINTENANT)
+        vigueur, ecartes = idf.en_vigueur([documents[n] for n in ordre], reglages, conf, MAINTENANT, nominations=nominations_de(c))
         assert ecartes == {}
 
         def tout():

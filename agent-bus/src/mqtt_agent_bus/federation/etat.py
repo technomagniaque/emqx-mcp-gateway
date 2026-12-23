@@ -20,6 +20,7 @@ from .enveloppe import Message
 from .erreurs import ErreurFederation
 from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
 from .membres import Type, lire_cn
+from .nominations import verifier_nominations
 from .numeros import Identifiants
 from .reglages import empreinte_document, verifier_reglages
 from .revocations import Revocations, appliquer, juger, verifier_revocations
@@ -32,7 +33,8 @@ CREATE TABLE IF NOT EXISTS documents (
     brut TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reglages_vus (empreinte TEXT PRIMARY KEY, brut TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS preuves_admises (
-    preuve TEXT NOT NULL, reglages TEXT NOT NULL REFERENCES reglages_vus, PRIMARY KEY (preuve, reglages)) WITHOUT ROWID;
+    preuve TEXT NOT NULL, portee TEXT NOT NULL, reglages TEXT NOT NULL REFERENCES reglages_vus,
+    PRIMARY KEY (preuve, portee, reglages)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mandats (titulaire TEXT PRIMARY KEY, mandat INTEGER NOT NULL);
 """
 
@@ -186,14 +188,21 @@ class Etat:
                        _si_revoque(lambda b: verifier_reglages(b, confiance, maintenant)) if r.garde else None)
         return self.identifiants(confiance, maintenant)
 
+    def recevoir_nominations(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
+        n = verifier_nominations(brut, confiance, maintenant)
+        self._accepter(f"nominations/{n.organisation}/{n.zone}", {f"{n.zone}/{n.organisation}": n.mandat}, n.version, n.empreinte,
+                       brut, _si_revoque(lambda b: verifier_nominations(b, confiance, maintenant)) if n.garde else None)
+        return self.identifiants(confiance, maintenant)
+
     def identifiants(self, confiance: Confiance, maintenant: datetime) -> Identifiants:
         """Tout ce qui est en vigueur. À refaire au démarrage et après chaque révocation. Note au passage les preuves
         admises, pour qu'elles survivent à la perte de l'administrateur qui les a signées."""
         with self._verrou:
-            memoire = self._base.execute("SELECT preuve, brut FROM preuves_admises JOIN reglages_vus ON empreinte = reglages"
+            memoire = self._base.execute("SELECT preuve, portee, brut FROM preuves_admises JOIN reglages_vus ON empreinte = reglages"
                                          ).fetchall()
         reglages = self.documents("reglages")
-        vigueur = en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant, memoire)[0]
+        vigueur = en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant, memoire,
+                             self.documents("nominations"))[0]
         a_retenir = vigueur.a_retenir((o.organisation, d.zone, o) for d in self._droits_verifies(confiance, maintenant)
                                       for o in d.ouvertures)
         with self._verrou:
@@ -201,7 +210,7 @@ class Etat:
             try:
                 self._base.executemany("INSERT OR IGNORE INTO reglages_vus (empreinte, brut) VALUES (?, ?)",
                                        [(empreinte_document(b), b) for b in reglages])
-                self._base.executemany("INSERT OR IGNORE INTO preuves_admises (preuve, reglages) VALUES (?, ?)", a_retenir)
+                self._base.executemany("INSERT OR IGNORE INTO preuves_admises (preuve, portee, reglages) VALUES (?, ?, ?)", a_retenir)
             except BaseException:
                 self._base.execute("ROLLBACK")
                 raise
@@ -223,7 +232,7 @@ class Etat:
         return appliquer(locale, self.documents("revocations"), maintenant)[0]
 
     def documents(self, genre: str) -> list[str]:
-        """Textes complets gardés (``droits``, ``attributions``, ``identifiants``, ``reglages`` ou ``revocations``), à revérifier au démarrage."""
+        """Textes complets gardés (``droits``, ``attributions``, ``identifiants``, ``reglages``, ``nominations`` ou ``revocations``), à revérifier au démarrage."""
         with self._verrou:
             return [ligne[0] for ligne in self._base.execute(
                 "SELECT brut FROM documents WHERE document LIKE ? ORDER BY document", (f"{genre}/%",))]

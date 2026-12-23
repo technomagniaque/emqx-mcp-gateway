@@ -23,8 +23,9 @@ from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, CertificatVerifie, Signata
 from .confiance import Confiance
 from .droits import controler_dates
 from .erreurs import ErreurFederation
-from .membres import PRINCIPAL, Type
+from .membres import Type, lire_groupe
 from .numeros import Document, Identifiants, Preuve
+from .nominations import verifier_nominations
 from .preuves import empreinte_texte, lire_signee
 from .reglages import verifier_reglages
 
@@ -73,15 +74,9 @@ def lire_preuve(valeur: Any, nom: str = "preuve") -> tuple[str, str, Preuve]:
 
 
 # --- document ----------------------------------------------------------------------------------------
-def _groupe(valeur: Any, nom: str) -> str:
-    if l.machine_origine(valeur, nom) == PRINCIPAL:
-        raise ErreurFederation("champ_invalide", f"{nom} : null désigne toute la zone")
-    return valeur
-
-
 def _lire_corps(corps: str) -> Document:
     c = l.lire_champs(l.lire_objet(corps, MAX_IDENTIFIANTS), {
-        "v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "groupe": l.facultatif(_groupe),
+        "v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "groupe": l.facultatif(lire_groupe),
         "mandat": l.entier_positif, "version": l.entier_positif, "emis": l.date_utc, "brules": _brules,
         "preuves": l.liste(lire_preuve, MAX_ENTREES),
         "suspendus": l.liste(l.machine_origine, MAX_ENTREES)}, "identifiants")
@@ -141,10 +136,10 @@ def exiger_suite(nouveau: Document, ancien: Document) -> None:
 
 
 def en_vigueur(documents: Iterable[str], reglages: Iterable[str], confiance: Confiance, maintenant: datetime,
-               memoire: Iterable[tuple[str, str]] = ()) -> tuple[Identifiants, dict[str, ErreurFederation]]:
+               memoire: Iterable[tuple[str, str, str]] = (), nominations: Iterable[str] = ()) -> tuple[Identifiants, dict[str, ErreurFederation]]:
     """À refaire à chaque nouveau document **et** à chaque nouvelle révocation.
 
-    ``memoire`` : (empreinte d'une preuve déjà admise, réglages de ce moment-là). Perdre un administrateur ne coupe pas les
+    ``memoire`` : (empreinte d'une preuve déjà admise, sa portée, réglages de ce moment-là). Perdre un administrateur ne coupe pas les
     machines qu'il a remplacées. Mais si le secours qui l'avait nommé est révoqué, tout ce qu'il a permis tombe."""
     ecartes = dict[str, ErreurFederation]()
 
@@ -157,11 +152,12 @@ def en_vigueur(documents: Iterable[str], reglages: Iterable[str], confiance: Con
                 ecartes[brut] = exc
         return retenus
 
-    admises = list[tuple[str, str, str]]()
-    for empreinte, brut in memoire:
+    admises = list[tuple[str, str, str, str]]()
+    for empreinte, portee, brut in memoire:
         try:
             r = verifier_reglages(brut, confiance, maintenant)
         except ErreurFederation:
             continue
-        admises.append((r.organisation, r.zone, empreinte))
-    return Identifiants(retenir(documents, verifier_identifiants), retenir(reglages, verifier_reglages), admises), ecartes
+        admises.append((r.organisation, r.zone, empreinte, portee))
+    return Identifiants(retenir(documents, verifier_identifiants), retenir(reglages, verifier_reglages), admises,
+                        retenir(nominations, verifier_nominations)), ecartes

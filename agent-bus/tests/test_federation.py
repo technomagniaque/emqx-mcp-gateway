@@ -23,6 +23,7 @@ from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.adresses import lire_adresse, lire_motif
@@ -31,7 +32,7 @@ from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.membres import Type, exiger_nom_creable, lire_cn
-from mqtt_agent_bus.federation.numeros import Document, Identifiants, Preuve
+from mqtt_agent_bus.federation.numeros import Administrateur, Document, Identifiants, Preuve
 
 RACINE = Path(__file__).parents[1]
 
@@ -397,6 +398,7 @@ def test_document_garde_reste_soumis_a_tout_le_reste():
 # --- identifiants : mémoire durable -----------------------------------------------------------------
 PREUVES = {x["nom"]: x["preuve"] for x in V["preuves"]}
 REGLAGES = {x["nom"]: x["document"] for x in V["reglages"]}
+NOMINATIONS = {x["nom"]: x["document"] for x in V["nominations"]}
 G_ = "organisation-a/serveur-g"
 
 
@@ -408,8 +410,8 @@ def _identifiants(version, brules=(), preuves=(), suspendus=(), qui="controleur_
     return idf.verifier_identifiants(brut, confiance(), MAINTENANT), brut
 
 
-def _reglages(version, *qui, administrateurs=None, decisions=()):
-    corps = {**json.loads(json.loads(REGLAGES["complets"])["corps"]), "version": version, "decisions": list(decisions)}
+def _reglages(version, *qui, administrateurs=None, decisions=(), base="complets"):
+    corps = {**json.loads(json.loads(REGLAGES[base])["corps"]), "version": version, "decisions": list(decisions)}
     if administrateurs is not None:
         corps["administrateurs"] = administrateurs
     return rg.signer_reglages(l.ecrire_json(corps), [signataire(q) for q in qui or ("admin_a",)])
@@ -433,6 +435,11 @@ class Memoire:
 
     def reglages(self, *a, **k):
         return self._avec(lambda e: e.recevoir_reglages(_reglages(*a, **k), self.conf, MAINTENANT))
+
+    def nominations(self, nom, version=1, qui="controleur_a"):
+        corps = {**json.loads(json.loads(NOMINATIONS[nom])["corps"]), "version": version}
+        brut = nm.signer_nominations(l.ecrire_json(corps), signataire(qui))
+        return self._avec(lambda e: e.recevoir_nominations(brut, self.conf, MAINTENANT))
 
     def revoquer(self, liste):
         self.conf = self._avec(lambda e: e.recevoir_revocations(liste, confiance(), MAINTENANT))
@@ -496,6 +503,68 @@ def test_administrateur_perdu(memoire, perte):
     empreinte = hashlib.sha256(PREUVES["deuxieme_remplacement"]["texte"].encode()).hexdigest()
     memoire.reglages(5, decisions=[empreinte], administrateurs={})
     assert memoire.numero() == 3                                   # le secours la reprend à son compte
+
+
+def _yubikey(nom="mobile_g_remplace_par_yubikey"):
+    return json.loads(json.loads(next(x["document"] for x in V["identifiants"] if x["nom"] == nom))["corps"])["preuves"]
+
+
+def test_preuve_d_un_responsable_perdu_garde_sa_portee(memoire, monkeypatch):
+    """Son sous-contrôleur la fait admettre dans son groupe ; après sa perte, la recopier pour toute la zone ne l'étend pas."""
+    monkeypatch.setitem(PREUVES, "du_responsable", _yubikey("serveur_a_remplace_par_yubikey")[0])
+    memoire.reglages(1, base="responsable_du_groupe_g")
+    memoire.identifiants(1, {"serveur-a": 1}, ["du_responsable"], qui="souscontroleur_g", groupe="serveur-g")
+    assert memoire.numero("serveur-a") == 2 and memoire.numero("serveur-a", "organisation-a/principal") == 1
+    memoire.reglages(2, administrateurs={})
+    memoire.identifiants(1, {"serveur-a": 1}, ["du_responsable"])
+    assert memoire.numero("serveur-a") == 2 and memoire.numero("serveur-a", "organisation-a/principal") is None
+
+
+def test_nomination_a_deux_dans_la_duree(memoire, monkeypatch):
+    monkeypatch.setitem(PREUVES, "du_nomme", _yubikey()[0])
+    memoire.nominations("cle_c")
+    memoire.identifiants(1, {"mobile-g": 1}, ["du_nomme"])
+    assert memoire.numero() is None                                # réglages encore inconnus
+    memoire.reglages(1, base="nomination_a_deux")
+    assert memoire.numero() == 2
+    # L'administrateur qui l'a accepté est perdu : le nommé reste, même pour une preuve jamais vue.
+    memoire.identifiants(2, {"mobile-g": 1, "mobile-a": 1}, ["du_nomme"])
+    memoire.nominations("cle_c", 2)
+    assert memoire.numero() == 2
+    lieu = ("organisation-a", "zone-a")
+    assert len(memoire._avec(lambda e: e.identifiants(memoire.conf, MAINTENANT))._cles[lieu]) == 1
+    memoire.nominations("vide", 3)
+    assert memoire._avec(lambda e: e.identifiants(memoire.conf, MAINTENANT))._cles[lieu] == {}
+
+
+def test_nomme_perdu_avec_le_controleur_qui_a_signe(memoire):
+    """Contrôleur et administrateur volés ensemble nomment un complice : révoquer le contrôleur le retire."""
+    lieu = ("organisation-a", "zone-a")
+    memoire.reglages(1, base="nomination_a_deux")
+    assert len(memoire.nominations("cle_c")._cles[lieu]) == 2
+    memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")])[1])
+    assert len(memoire._avec(lambda e: e.identifiants(memoire.conf, MAINTENANT))._cles[lieu]) == 1
+    assert code_de(lambda: memoire.nominations("cle_c", 2)) == "certificat_revoque"
+    assert len(memoire.nominations("cle_c", 2, "admin_a")._cles[lieu]) == 2
+
+
+def test_nomination_jamais_vue_apres_la_perte_de_l_administrateur(memoire):
+    memoire.reglages(1, base="nomination_a_deux")
+    memoire.identifiants(1, {"mobile-a": 1})
+    assert memoire.nominations("cle_c")._cles["organisation-a", "zone-a"] == {}
+
+
+def test_nominations_jamais_en_arriere(memoire):
+    memoire.nominations("cle_c", 3)
+    assert code_de(lambda: memoire.nominations("cle_c", 2)) == "document_ancien"
+    assert code_de(lambda: memoire.nominations("vide", 3)) == "document_contradictoire"
+
+
+def test_retour_au_reglage_du_secours_retire_les_nommes(memoire):
+    lieu = ("organisation-a", "zone-a")
+    memoire.reglages(1, base="nomination_a_deux")
+    memoire.nominations("cle_c")
+    assert len(memoire.reglages(2, base="nomination_par_le_secours")._cles[lieu]) == 1
 
 
 OUVERTURES = {x["nom"]: x["document"] for x in V["ouvertures"]}
@@ -862,8 +931,8 @@ def _numero_naif(documents, reglages, groupe, machine):
     suspendu = any(machine in x.suspendus for x in miens(nom))
     if not n:
         return 1, suspendu
-    cles = {a.cle for m, a in reglages.administrateurs.items() if mort("principal", m) == 0
-            and not any(m in x.suspendus for x in miens("principal"))}
+    cles = {a.cle for m, a in reglages.administrateurs.items() if mort(a.groupe or "principal", m) == 0
+            and not any(m in x.suspendus for x in miens(a.groupe or "principal")) and a.groupe in (None, nom)}
     return max([p.valable for x in miens(nom) for p in x.preuves if (p.machine, p.brule) == (machine, n)
                 and p.cle in cles and (p.valable != 1 or reglages.levee)], default=None), suspendu
 
@@ -872,17 +941,17 @@ def test_tables_des_numeros_comparees_a_la_regle_naive():
     hasard = random.Random(7)
     base = rg.verifier_reglages(REGLAGES["complets"], confiance(), MAINTENANT)
     bonne = base.administrateurs["mobile-a"].cle
-    base = replace(base, administrateurs={"mobile-a": base.administrateurs["mobile-a"]})
     machines, vus = ["mobile-a", "m1", "m2", "m3"], set()
     for _ in range(3000):
         documents = []
         for groupe in hasard.sample([None, "g1", "g2", "g3"], hasard.randrange(5)):
-            preuves = tuple(Preuve(m, n, hasard.choice([1, n + 1]), "0" * 64, hasard.choice([bonne, bonne, "f" * 64, None]))
+            preuves = tuple(Preuve(m, n, hasard.choice([1, n + 1]), "0" * 64, hasard.choice([bonne, "e" * 64, "f" * 64, None]))
                             for m in machines for n in (1, 2) if hasard.random() < 0.6)
             documents.append(Document("organisation-a", "zone-a", groupe, 1, 1, MAINTENANT,
                                       {m: hasard.choice([1, 2]) for m in machines if hasard.random() < 0.3}, preuves,
                                       frozenset(m for m in machines if hasard.random() < 0.1), "0" * 64))
-        reglages = replace(base, levee=hasard.random() < 0.7)
+        reglages = replace(base, levee=hasard.random() < 0.7, administrateurs={
+            "mobile-a": Administrateur("telephone", bonne), "m3": Administrateur("telephone", "e" * 64, hasard.choice(["g1", "g2"]))})
         x = Identifiants(documents, [reglages])
         for m in machines:
             avis = {}

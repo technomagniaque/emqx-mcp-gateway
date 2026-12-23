@@ -11,6 +11,7 @@ il inscrirait le téléphone du voleur dans le groupe principal et signerait tou
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -20,14 +21,15 @@ from .certificats import Signataire, verifier_signature
 from .confiance import Confiance
 from .droits import controler_dates, lire_document, signer_document
 from .erreurs import ErreurFederation
-from .numeros import CLE_MATERIELLE, JAMAIS, PHRASE, SENSIBLE, TELEPHONE, TOUJOURS, Administrateur, Reglages
+from .membres import lire_groupe
+from .numeros import A_DEUX, CLE_MATERIELLE, JAMAIS, PAR_LE_SECOURS, PHRASE, SENSIBLE, TELEPHONE, TOUJOURS, Administrateur, Reglages
 
 MAX_REGLAGES = 1024 * 1024
 MAX_ADMINISTRATEURS = 100
 MAX_DECISIONS = 10000
 OUVERTURES = (SENSIBLE, TOUJOURS, JAMAIS)
 GENRES = (TELEPHONE, CLE_MATERIELLE, PHRASE)
-NOMINATIONS = ("secours", "principal_et_administrateur")
+NOMINATIONS = (PAR_LE_SECOURS, A_DEUX)
 PREFIXE_REGLAGES = b"agentbus-reglages-v1\n"
 
 
@@ -39,9 +41,7 @@ def _parmi(permis: tuple[str, ...]) -> l.Validateur:
     return lire
 
 
-def _reserve(quoi: str) -> ErreurFederation:
-    """Valeur prévue au contrat, sans code derrière. L'ignorer ferait croire au propriétaire qu'elle protège sa zone."""
-    return ErreurFederation("reglage_non_pris_en_charge", f"pas encore pris en charge : {quoi}")
+CHAMPS_ADMINISTRATEUR = {"genre": _parmi(GENRES), "cle": l.empreinte_sha256, "groupe": l.facultatif(lire_groupe)}
 
 
 def _genres(valeur: Any, nom: str) -> frozenset[str]:
@@ -56,14 +56,15 @@ def _administrateurs(valeur: Any, nom: str) -> dict[str, Administrateur]:
         raise ErreurFederation("champ_invalide", f"{nom} : table de {MAX_ADMINISTRATEURS} administrateurs au plus attendue")
     table: dict[str, Administrateur] = {}
     for m, brut in valeur.items():
-        a = l.lire_champs(brut, {"genre": _parmi(GENRES), "cle": l.empreinte_sha256, "groupe": l.facultatif(l.machine_origine)}, nom)
-        if a["groupe"] is not None:
-            raise _reserve("un administrateur limité à un groupe")
-        table[l.machine(m, nom)] = Administrateur(a["genre"], a["cle"])
-    if len({a.cle for a in table.values()}) != len(table):
-        # Bloquer l'un des deux noms laisserait la même clé agir sous l'autre.
-        raise ErreurFederation("champ_invalide", f"{nom} : une clé n'appartient qu'à un administrateur")
+        table[l.machine(m, nom)] = Administrateur(**l.lire_champs(brut, CHAMPS_ADMINISTRATEUR, nom))
+    exiger_cles_distinctes(table.values(), nom)
     return table
+
+
+def exiger_cles_distinctes(administrateurs: Collection[Administrateur], nom: str) -> None:
+    """Sinon, bloquer l'un des deux noms laisserait la même clé agir sous l'autre."""
+    if len({a.cle for a in administrateurs}) != len(administrateurs):
+        raise ErreurFederation("champ_invalide", f"{nom} : une clé n'appartient qu'à un administrateur")
 
 
 def _lire_corps(corps: str) -> Reglages:
@@ -73,8 +74,6 @@ def _lire_corps(corps: str) -> Reglages:
         "nomination": _parmi(NOMINATIONS), "genres": _genres, "administrateurs": _administrateurs,
         "decisions": l.liste(l.empreinte_sha256, MAX_DECISIONS)}, "réglages")
     del c["v"]
-    if c["nomination"] != NOMINATIONS[0]:
-        raise _reserve(f"nomination : {c['nomination']}")
     c["decisions"] = frozenset(c["decisions"])
     return Reglages(**c, empreinte=hashlib.sha256(corps.encode("utf-8")).hexdigest())
 

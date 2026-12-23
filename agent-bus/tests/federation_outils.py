@@ -34,6 +34,13 @@ class Autorite:
                      .sign(self.cle, hashes.SHA384()))
         self.pem = pem(self.cert)
 
+    @classmethod
+    def relire(cls, cert_pem: str, cle_pem: str) -> Autorite:
+        a = cls.__new__(cls)
+        a.cert, a.pem = x509.load_pem_x509_certificate(cert_pem.encode()), cert_pem
+        a.cle, a.nom = serialization.load_pem_private_key(cle_pem.encode(), None), a.cert.subject
+        return a
+
     def emettre(self, cn, *, cle=None, ca=False, eku=ExtendedKeyUsageOID.CLIENT_AUTH, debut=DEBUT,
                 duree=timedelta(days=365), critique_inconnue=False, noms=None, groupes=None,
                 signature=True, hachage=None):
