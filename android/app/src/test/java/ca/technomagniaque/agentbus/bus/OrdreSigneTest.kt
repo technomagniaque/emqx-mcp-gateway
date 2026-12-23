@@ -4,6 +4,8 @@ import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.federation.AccesPasserelle
 import ca.technomagniaque.agentbus.federation.CheminLien
+import ca.technomagniaque.agentbus.federation.ConfianceLocale
+import ca.technomagniaque.agentbus.federation.EnveloppeMessage
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
 import ca.technomagniaque.agentbus.federation.RattachementGroupe
@@ -52,17 +54,25 @@ class OrdreSigneTest {
     fun ordreSigneVersSonControleurEstVerifiable() {
         val zone = zoneTest("controleur@coord-exemple/52b436", TypeControleur.SOUS_CONTROLEUR)
         val cle = pki.client(KeyAliases.cnOrdres(identite))
-        val p = OrdreSigne.build(me, "controleur@coord-exemple/52b436", "Vérifier l'état", zone, cle.certificate, signer(cle), now, "o1")
+        val p = OrdreSigne.build(me, "controleur@coord-exemple/52b436", "Vérifier l'état", zone, cle.certificate, signer(cle), now, "ordre-0001")
+        assertEquals(setOf("v", "corps", "signature", "chemin"), p.keys)
+        assertEquals(emptyList<Any?>(), p["chemin"])
+        val corpsStr = p["corps"] as String
+        val corps = CanonicalJson.parseStrictObject(corpsStr)
+        assertEquals("ordre", corps["nature"])
+        assertEquals("zone-exemple", corps["zone_origine"])
+        assertEquals("zone-exemple", corps["zone_destination"])
+        assertEquals("telephone@$identite/de56b4", corps["de"])
+        assertEquals("controleur@coord-exemple/52b436", corps["vers"])
+        assertEquals("2026-12-22T21:00:00Z", corps["emis"])
+        assertEquals("2026-12-22T21:10:00Z", corps["expire"])
+        assertEquals(null, corps["donnees"])
         @Suppress("UNCHECKED_CAST") val bloc = p["signature"] as Map<String, Any?>
         val cert = CertificateFactory.getInstance("X.509")
             .generateCertificate((bloc["cert_pem"] as String).byteInputStream()) as X509Certificate
         assertEquals(cle.certificate, cert)
-        assertTrue(OrderSignature.verifierSignature(p, bloc, cert.publicKey, OrderSignature.certSha256(cert)))
-        assertEquals("2026-12-22T21:00:00+00:00", p["sent_at"])
-        assertEquals("2026-12-22T21:10:00+00:00", bloc["expires_at"])
-        assertEquals(OrdreSigne.THREAD, p["thread"])
-        assertEquals(mapOf("nature" to OrdreSigne.NATURE_ORDRE), p["data"])
-        assertEquals("telephone@$identite/de56b4", p["from"])
+        val sigBytes = java.util.Base64.getDecoder().decode(bloc["sig"] as String)
+        ConfianceLocale.verifierSignatureEcdsa(cert.publicKey, sigBytes, EnveloppeMessage.octetsMessage(corpsStr))
     }
 
     @Test

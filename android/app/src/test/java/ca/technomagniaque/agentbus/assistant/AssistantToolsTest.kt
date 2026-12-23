@@ -7,11 +7,10 @@ import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.federation.AccesPasserelle
 import ca.technomagniaque.agentbus.federation.CheminLien
+import ca.technomagniaque.agentbus.federation.EnveloppeMessage
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
 import ca.technomagniaque.agentbus.federation.RattachementGroupe
-import ca.technomagniaque.agentbus.federation.SautPasserelle
-import ca.technomagniaque.agentbus.federation.TraceZone
 import ca.technomagniaque.agentbus.federation.TypeClientZone
 import ca.technomagniaque.agentbus.federation.TypeControleur
 import ca.technomagniaque.agentbus.tls.TestPki
@@ -43,11 +42,10 @@ class AssistantToolsTest {
                 senderAccount = "connecteur-zone-b",
                 signaturePresente = true,
                 receivedAt = "2026-12-22T21:00:01+00:00",
-                traceZone = TraceZone(
-                    zoneOrigine = "zone-b",
-                    zoneDestination = "zone-a",
-                    chemin = listOf(SautPasserelle("zone-b", "gw-zone-b", "org-b", "2026-12-22T21:00:00Z")),
-                ),
+                zoneOrigine = "zone-b",
+                zoneDestination = "zone-a",
+                cheminSauts = 1,
+                provenanceNonVerifiee = EnveloppeMessage.TEXTE_ORIGINE_INCONNUE,
             )
         )
         var reponseSupervision: String = "0 alerte critique"
@@ -113,9 +111,9 @@ class AssistantToolsTest {
         assertTrue(zones.contenu.contains("passerelle"))
 
         val inbox = catalogue.executer("lire_messages", mapOf("limite" to "5")) as ResultatOutil.SuccesLecture
-        assertTrue(inbox.contenu.contains("zone-b -> zone-a"))
+        assertTrue(inbox.contenu.contains(EnveloppeMessage.TEXTE_ORIGINE_INCONNUE))
         assertFalse(inbox.contenu.contains("[signé]"))
-        assertTrue(inbox.contenu.contains("[signature non vérifiée]"))
+        assertFalse(inbox.contenu.contains("[signature vérifiée]"))
     }
 
     @Test

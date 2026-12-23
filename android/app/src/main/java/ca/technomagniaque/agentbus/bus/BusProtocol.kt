@@ -1,11 +1,16 @@
 package ca.technomagniaque.agentbus.bus
 
-import ca.technomagniaque.agentbus.federation.ProvenanceZone
-import ca.technomagniaque.agentbus.federation.TraceZone
+import ca.technomagniaque.agentbus.federation.AvisRefusPasserelle
+import ca.technomagniaque.agentbus.federation.ConfianceLocale
+import ca.technomagniaque.agentbus.federation.EnveloppeMessage
+import ca.technomagniaque.agentbus.federation.ErreurFederationProtocole
+import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
+import ca.technomagniaque.agentbus.federation.MaZone
+import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import java.time.Instant
 import java.util.UUID
 
-/** Message reçu dans la boîte de réception (champs du protocole + marques ajoutées à la réception). */
+/** Message reçu dans la boîte de réception (enveloppe fédérée § 4, avis passerelle, ou bus local). */
 data class BusMessage(
     val id: String,
     val from: String,
@@ -19,30 +24,43 @@ data class BusMessage(
     val signaturePresente: Boolean = false,
     val signatureVerifiee: Boolean = false,
     val receivedAt: String,
-    val traceZone: TraceZone? = null,
+    val zoneOrigine: String? = null,
+    val zoneDestination: String? = null,
+    val cheminSauts: Int = 0,
     val provenanceNonVerifiee: String? = null,
+    val avisRefus: AvisRefusPasserelle? = null,
 ) {
-    /** Libellé d'état de signature : jamais « [signé] » sans vérification cryptographique (lot 4d). */
+    /** Libellé d'état de signature : jamais « vérifiée » sans preuve cryptographique locale. */
     fun etiquetteSignature(): String = when {
+        avisRefus != null -> ""
+        provenanceNonVerifiee != null -> " [$provenanceNonVerifiee]"
         signatureVerifiee -> " [signature vérifiée]"
         signaturePresente -> " [signature non vérifiée]"
         else -> ""
     }
 
-    /** Libellé de zone pour l'affichage (`null` uniquement si aucune trace fédérée n'était présente). */
+    /** Libellé de zone pour l'affichage (`null` uniquement pour un message local sans enveloppe). */
     fun resumeZone(): String? = when {
-        provenanceNonVerifiee != null -> "[provenance non vérifiée : $provenanceNonVerifiee]"
-        traceZone != null -> traceZone.resumeCourt()
+        avisRefus != null -> "[avis passerelle ${avisRefus.code}]"
+        provenanceNonVerifiee != null -> "[$provenanceNonVerifiee]"
+        zoneOrigine != null -> {
+            val base = if (zoneDestination != null && zoneOrigine != zoneDestination) {
+                "inter-zone $zoneOrigine -> $zoneDestination"
+            } else {
+                "zone $zoneOrigine"
+            }
+            val sauts = if (cheminSauts > 0) ", $cheminSauts saut(s)" else ""
+            "[$base$sauts]"
+        }
         else -> null
     }
 }
 
-/** Agent présent sur le bus (topic `agents/presence/<host>/<kind>/<instance>`, retenu). */
+/** Agent présent sur le bus (topic `agents/presence/<host>/<kind>/<instance>` ou passerelle). */
 data class AgentPresence(val address: String, val status: String, val description: String)
 
 /**
- * Construction et lecture des charges du bus, à l'identique de `hub.py`
- * (`send_from`, `publish_local_agent_presence`, `_on_agent_message`).
+ * Construction et lecture des charges du bus et des enveloppes § 4 sur passerelle.
  */
 object BusProtocol {
     const val KIND = "agent"
@@ -55,7 +73,7 @@ object BusProtocol {
 
     fun newId(): String = UUID.randomUUID().toString().replace("-", "")
 
-    /** Charge d'un message : `{id, from, to, text, thread, reply_to, data, sent_at}` (ordre de `hub.py`). */
+    /** Charge d'un message local : `{id, from, to, text, thread, reply_to, data, sent_at}`. */
     fun buildMessage(
         me: Address,
         to: String,
@@ -100,17 +118,93 @@ object BusProtocol {
             "updated_at" to OrderSignature.isoUtc(now),
         )
 
-    /** Lit un message entrant ; `null` si la charge n'est pas un objet JSON ou si c'est notre propre message. */
-    fun parseIncoming(me: Address, topic: String, payload: ByteArray, now: Instant = Instant.now()): BusMessage? {
+    /**
+     * Lit un message entrant :
+     * - avis de refus passerelle `{"v":1,"avis":{"id","code","raison"}}` ;
+     * - enveloppe § 4 `{"v":1,"corps",...,"chemin"}` vérifiée strictement pour le téléphone ;
+     * - ou message local simple sans `data.federation`.
+     */
+    fun parseIncoming(
+        me: Address,
+        topic: String,
+        payload: ByteArray,
+        now: Instant = Instant.now(),
+        zone: MaZone? = null,
+        confiance: ConfianceLocale? = null,
+        deposantMtls: String? = null,
+        antiRejeu: RegistreAntiRejeu? = null,
+        onRejetEnveloppe: ((ErreurFederationProtocole) -> Unit)? = null,
+    ): BusMessage? {
+        val brut = payload.toString(Charsets.UTF_8)
+        AvisRefusPasserelle.analyserOuNull(brut)?.let { avis ->
+            return BusMessage(
+                id = avis.id,
+                from = "passerelle",
+                to = me.toString(),
+                text = avis.messageLisible(),
+                thread = null,
+                replyTo = avis.id,
+                data = null,
+                sentAt = LectureStricteProtocole.ecrireDateUtc(now),
+                senderAccount = "passerelle",
+                signaturePresente = false,
+                signatureVerifiee = false,
+                receivedAt = OrderSignature.isoUtc(now),
+                avisRefus = avis,
+            )
+        }
+
         val data = try {
-            CanonicalJson.parse(payload.toString(Charsets.UTF_8))
-        } catch (e: IllegalArgumentException) {
+            CanonicalJson.parse(brut)
+        } catch (_: IllegalArgumentException) {
             return null
         } as? Map<*, *> ?: return null
+
+        if (data.containsKey("corps") && data.containsKey("chemin")) {
+            if (zone == null || confiance == null) {
+                onRejetEnveloppe?.invoke(
+                    ErreurFederationProtocole("configuration_manquante", "enveloppe reçue sans zone inscrite")
+                )
+                return null
+            }
+            val verif = try {
+                EnveloppeMessage.verifierReceptionTelephone(
+                    brut = brut,
+                    confiance = confiance,
+                    moi = "${zone.organisationId}/${zone.cnCertificat}",
+                    zone = zone.zoneId,
+                    deposant = deposantMtls,
+                    maintenant = now,
+                    antiRejeu = antiRejeu,
+                )
+            } catch (e: ErreurFederationProtocole) {
+                onRejetEnveloppe?.invoke(e)
+                return null
+            }
+            val m = verif.message
+            if (m.de.toString() == me.toString()) return null
+            return BusMessage(
+                id = m.id,
+                from = m.de.toString(),
+                to = m.vers.toString(),
+                text = m.texte,
+                thread = m.fil,
+                replyTo = m.reponseA,
+                data = m.donnees,
+                sentAt = LectureStricteProtocole.ecrireDateUtc(m.emis),
+                senderAccount = verif.chemin.lastOrNull()?.nom ?: "passerelle",
+                signaturePresente = true,
+                signatureVerifiee = verif.origineVerifiee,
+                receivedAt = OrderSignature.isoUtc(now),
+                zoneOrigine = m.zoneOrigine,
+                zoneDestination = m.zoneDestination,
+                cheminSauts = verif.chemin.size,
+                provenanceNonVerifiee = if (verif.origineVerifiee) null else EnveloppeMessage.TEXTE_ORIGINE_INCONNUE,
+            )
+        }
+
         val from = data["from"]?.toString() ?: ""
         if (from == me.toString()) return null
-        val msgData = data["data"]
-        val provenance = TraceZone.extraireProvenance(msgData)
         return BusMessage(
             id = (data["id"] as? String)?.take(64) ?: newId(),
             from = from,
@@ -118,14 +212,12 @@ object BusProtocol {
             text = data["text"]?.toString() ?: "",
             thread = data["thread"] as? String,
             replyTo = data["reply_to"] as? String,
-            data = msgData,
+            data = data["data"],
             sentAt = data["sent_at"] as? String,
             senderAccount = Addressing.senderAccountFromTopic(topic),
             signaturePresente = data["signature"] is Map<*, *>,
             signatureVerifiee = false,
             receivedAt = OrderSignature.isoUtc(now),
-            traceZone = (provenance as? ProvenanceZone.Trace)?.trace,
-            provenanceNonVerifiee = (provenance as? ProvenanceZone.NonVerifiee)?.raison,
         )
     }
 

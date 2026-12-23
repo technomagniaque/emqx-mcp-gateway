@@ -39,6 +39,7 @@ data class TlsHandshakeInfo(
     val cipherSuite: String,
     val group: String,
     val peerSubject: String,
+    val peerCn: String? = null,
 )
 
 /**
@@ -187,8 +188,16 @@ object PostQuantumTls {
                     onRejected("échange refusé : groupe ${group ?: "illisible"}, ${session.protocol} (attendu $GROUP, $PROTOCOL)")
                     return@addListener
                 }
-                val peer = (session.peerCertificates.firstOrNull() as? X509Certificate)?.subjectX500Principal?.name ?: "?"
-                val info = TlsHandshakeInfo(engine.peerHost ?: "?", engine.peerPort, session.protocol, session.cipherSuite, group, peer)
+                val peerCert = session.peerCertificates.firstOrNull() as? X509Certificate
+                val peer = peerCert?.subjectX500Principal?.name ?: "?"
+                val peerCn = peerCert?.let {
+                    runCatching {
+                        org.bouncycastle.asn1.x500.X500Name.getInstance(it.subjectX500Principal.encoded)
+                            .getRDNs(org.bouncycastle.asn1.x500.style.BCStyle.CN)
+                            .firstOrNull()?.first?.value?.toString()
+                    }.getOrNull()
+                }
+                val info = TlsHandshakeInfo(engine.peerHost ?: "?", engine.peerPort, session.protocol, session.cipherSuite, group, peer, peerCn)
                 session.putValue(SESSION_MARK, info)
                 onHandshake(info)
             }

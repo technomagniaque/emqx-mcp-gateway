@@ -33,6 +33,7 @@ import ca.technomagniaque.agentbus.assistant.ResultatEnvoiQuestion
 import ca.technomagniaque.agentbus.assistant.ResultatOutil
 import ca.technomagniaque.agentbus.bus.AgentPresence
 import ca.technomagniaque.agentbus.bus.BusMessage
+import ca.technomagniaque.agentbus.bus.CanonicalJson
 import ca.technomagniaque.agentbus.bus.OrdreSigne
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZone
@@ -512,6 +513,9 @@ class MainActivity : AppCompatActivity() {
                             check(BusService.effacerInstance(this@MainActivity)) {
                                 "effacement de l'instance du service impossible"
                             }
+                            check(BusService.effacerRegistreAntiRejeu(this@MainActivity)) {
+                                "effacement du registre anti-rejeu impossible"
+                            }
                         },
                     )
                 }
@@ -573,6 +577,9 @@ class MainActivity : AppCompatActivity() {
             val zone = m.resumeZone()?.let { " $it" } ?: ""
             "${m.receivedAt}  de ${m.from}$sig$zone\n${m.text}"
         }
+        s.dernierAvisRefus?.let { avis ->
+            orderStatus.text = avis.messageLisible()
+        }
     }
 
     private fun onSend() {
@@ -607,7 +614,7 @@ class MainActivity : AppCompatActivity() {
                 val sig = result.cryptoObject?.signature ?: return toast("signature absente")
                 try {
                     val payload = OrdreSigne.build(me, dest, body, zone, cert, sig)
-                    val id = payload["id"] as String
+                    val id = CanonicalJson.parseStrictObject(payload["corps"] as String)["id"] as String
                     val sent = BusService.sendSignedOrder(payload) { err ->
                         runOnUiThread {
                             orderStatus.text = if (err == null) "Ordre $id envoyé à $dest (signé)." else "Ordre $id NON envoyé : $err"
@@ -659,7 +666,7 @@ class MainActivity : AppCompatActivity() {
                         override fun agentsEnLigne(): List<AgentPresence> = BusService.state.value.agents
                         override fun derniersMessages(limite: Int): List<BusMessage> = BusService.state.value.inbox.take(limite)
                         override fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion =
-                            if (BusService.send(destinataire, question)) ResultatEnvoiQuestion.Envoye("local")
+                            if (BusService.send(destinataire, question, zoneCible)) ResultatEnvoiQuestion.Envoye("local")
                             else ResultatEnvoiQuestion.Echec("service non démarré")
                         override fun appelerSupervisionLecture(outil: String, parametres: Map<String, String>): String =
                             "non connecté à un serveur MCP de supervision ($outil)"

@@ -7,6 +7,12 @@ import ca.technomagniaque.agentbus.bus.BusMessage
 import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.bus.CanonicalJson
 import ca.technomagniaque.agentbus.bus.OrderSignature
+import ca.technomagniaque.agentbus.federation.AvisRefusPasserelle
+import ca.technomagniaque.agentbus.federation.ConfianceLocale
+import ca.technomagniaque.agentbus.federation.EnveloppeMessage
+import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
+import ca.technomagniaque.agentbus.federation.MaZone
+import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
 import com.hivemq.client.mqtt.MqttClientState
 import com.hivemq.client.mqtt.MqttGlobalPublishFilter
@@ -14,6 +20,7 @@ import com.hivemq.client.mqtt.datatypes.MqttQos
 import com.hivemq.client.mqtt.mqtt5.Mqtt5AsyncClient
 import com.hivemq.client.mqtt.mqtt5.message.publish.Mqtt5Publish
 import java.net.InetAddress
+import java.security.Signature
 import java.security.cert.X509Certificate
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
@@ -31,6 +38,7 @@ data class BusState(
     val agents: List<AgentPresence> = emptyList(),
     val inbox: List<BusMessage> = emptyList(),
     val lastError: String? = null,
+    val dernierAvisRefus: AvisRefusPasserelle? = null,
 )
 
 /** Accès Internet : prêt, ou indisponible avec la raison. */
@@ -55,6 +63,10 @@ class BusClient(
     private val log: (String) -> Unit = {},
     private val prefix: String = Addressing.DEFAULT_PREFIX,
     private val resolver: HostResolver = DualStackResolver.systemResolver(),
+    private val zone: MaZone? = null,
+    private val signataireTls: (() -> Pair<X509Certificate, Signature>?)? = null,
+    private val antiRejeu: RegistreAntiRejeu? = null,
+    private val confiance: ConfianceLocale? = zone?.let { ConfianceLocale.pourMaZone(it) },
 ) {
     companion object {
         const val DESCRIPTION = "AgentBus Android (mTLS post-quantique, double pile IPv6)"
@@ -73,8 +85,12 @@ class BusClient(
     private val inbox = ArrayDeque<BusMessage>()
     private val seen = LinkedHashSet<String>()
     @Volatile private var state = BusState(address = me.toString())
-    private val presenceTopic = Addressing.presenceTopic(prefix, me)
-    private val inboxFilters = Addressing.inboxTopics(prefix, me)
+    private val presenceTopic = zone?.let { "federation/v1/presence/${it.cnCertificat}" }
+        ?: Addressing.presenceTopic(prefix, me)
+    private val monteeTopic = zone?.let { "federation/v1/montee/${it.cnCertificat}" }
+    private val inboxFilters = zone?.let { listOf("federation/v1/descente/${it.cnCertificat}") }
+        ?: Addressing.inboxTopics(prefix, me)
+    @Volatile private var peerPasserelleCn: String? = null
 
     private class PendingClose(
         val client: Mqtt5AsyncClient,
@@ -302,10 +318,12 @@ class BusClient(
             closeCurrent(graceful = false, disconnectWaitMs = 200L)
             return
         }
+        peerPasserelleCn = tls?.peerCn
         val family = targetAddress?.let { " (${DualStackResolver.familyLabel(it)})" } ?: ""
         val tlsText = (tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS") + "$family, certificat client"
         updateIfRunning { it.copy(connection = "connecté", endpoint = endpoint.label, tls = tlsText, lastError = null) }
-        (inboxFilters + Addressing.presenceFilter(prefix)).forEach { f ->
+        val filtres = if (zone != null) inboxFilters else inboxFilters + Addressing.presenceFilter(prefix)
+        filtres.forEach { f ->
             client.subscribeWith().topicFilter(f).qos(MqttQos.AT_LEAST_ONCE).send()
         }
         publishPresence("en ligne")
@@ -397,8 +415,48 @@ class BusClient(
             .send()
     }
 
-    fun send(to: String, text: String, thread: String? = null, replyTo: String? = null) {
+    fun send(
+        to: String,
+        text: String,
+        thread: String? = null,
+        replyTo: String? = null,
+        zoneCible: String? = null,
+    ) {
         val c = current ?: return update { it.copy(lastError = "envoi impossible : pas connecté") }
+        val z = zone
+        if (z != null) {
+            val pair = signataireTls?.invoke()
+                ?: return update { it.copy(lastError = "envoi impossible : clé TLS indisponible") }
+            val target = Addressing.parseAddress(to)
+            val destTexte = if (target.instance == Addressing.WILDCARD) "${target.kind}@${target.host}" else target.toString()
+            val destStricte = LectureStricteProtocole.lireAdresseStricte(destTexte, "vers")
+            val deStricte = LectureStricteProtocole.lireAdresseStricte(me.toString(), "de")
+            val envJson = EnveloppeMessage.creerPourTelephone(
+                id = BusProtocol.newId(),
+                zone = z,
+                zoneDestination = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId,
+                nature = "donnee",
+                sujet = thread?.trim()?.takeIf { it.isNotEmpty() } ?: "message",
+                de = deStricte,
+                vers = destStricte,
+                texte = text,
+                fil = thread,
+                reponseA = replyTo,
+                donnees = null,
+                certificat = pair.first,
+                signature = pair.second,
+            )
+            c.publishWith()
+                .topic(monteeTopic!!)
+                .payload(envJson.toByteArray(Charsets.UTF_8))
+                .qos(MqttQos.AT_LEAST_ONCE)
+                .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
+                .send()
+                .whenComplete { _, err ->
+                    if (err != null) update { it.copy(lastError = "envoi : ${err.message}") }
+                }
+            return
+        }
         val (target, payload) = BusProtocol.buildMessage(me, to, text, thread, replyTo)
         c.publishWith()
             .topic(Addressing.messageTopic(prefix, target, me.host))
@@ -415,12 +473,17 @@ class BusClient(
 
     fun sendSignedOrder(payload: Map<String, Any?>, onDone: (String?) -> Unit) {
         val c = current ?: return onDone("envoi impossible : pas connecté")
-        val target = Addressing.parseAddress(payload["to"] as String)
+        val topic = if (monteeTopic != null && payload.containsKey("corps") && payload.containsKey("chemin")) {
+            monteeTopic
+        } else {
+            val target = Addressing.parseAddress(payload["to"] as String)
+            Addressing.messageTopic(prefix, target, me.host)
+        }
         c.publishWith()
-            .topic(Addressing.messageTopic(prefix, target, me.host))
+            .topic(topic)
             .payload(CanonicalJson.compact(payload).toByteArray(Charsets.UTF_8))
             .qos(MqttQos.AT_LEAST_ONCE)
-            .messageExpiryInterval(OrderSignature.DUREE_VALIDITE_S)
+            .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
             .send()
             .whenComplete { _, err ->
                 if (err != null) update { it.copy(lastError = "ordre : ${err.message}") }
@@ -510,14 +573,36 @@ class BusClient(
             return
         }
         if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return
-        val msg = BusProtocol.parseIncoming(me, topic, bytes) ?: return
+        val deposant = peerPasserelleCn?.let { cn -> zone?.let { "${it.organisationId}/$cn" } }
+        var rejetErreur: String? = null
+        val msg = BusProtocol.parseIncoming(
+            me = me,
+            topic = topic,
+            payload = bytes,
+            zone = zone,
+            confiance = confiance,
+            deposantMtls = deposant,
+            antiRejeu = antiRejeu,
+            onRejetEnveloppe = { e -> rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}" },
+        )
+        if (msg == null) {
+            rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }
+            return
+        }
         synchronized(inbox) {
-            if (!seen.add(msg.id)) return
-            if (seen.size > 2000) seen.remove(seen.first())
+            if (msg.avisRefus == null) {
+                if (!seen.add(msg.id)) return
+                if (seen.size > 2000) seen.remove(seen.first())
+            }
             inbox.addFirst(msg)
             while (inbox.size > MAX_INBOX) inbox.removeLast()
         }
-        updateIfRunning { it.copy(inbox = synchronized(inbox) { inbox.toList() }) }
+        updateIfRunning {
+            it.copy(
+                inbox = synchronized(inbox) { inbox.toList() },
+                dernierAvisRefus = msg.avisRefus ?: it.dernierAvisRefus,
+            )
+        }
     }
 
     private fun updateIfRunning(f: (BusState) -> BusState) {

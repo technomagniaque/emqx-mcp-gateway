@@ -15,7 +15,9 @@ import android.util.Log
 import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.bus.Address
 import ca.technomagniaque.agentbus.bus.BusProtocol
+import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZoneStore
+import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import ca.technomagniaque.agentbus.provisionnement.PlanificateurWorkManager
 import ca.technomagniaque.agentbus.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,10 +73,15 @@ class BusService : Service() {
             _state.value = etatSurArret(_state.value)
         }
 
-        fun send(to: String, text: String): Boolean {
+        fun send(to: String, text: String, zoneCible: String? = null): Boolean {
             val c = client ?: return false
-            c.send(to, text)
+            c.send(to, text, zoneCible = zoneCible)
             return true
+        }
+
+        fun effacerRegistreAntiRejeu(context: Context): Boolean {
+            val f = java.io.File(context.filesDir, "agentbus-rejeu.tsv")
+            return !f.exists() || f.delete()
         }
 
         fun address(): Address? = client?.address
@@ -280,6 +287,7 @@ class BusService : Service() {
         PlanificateurWorkManager(applicationContext).assurerTachePeriodique()
         if (client == null) {
             val endpoints = NetworkEndpoints(this)
+            val rejeu = RegistreAntiRejeu(java.io.File(filesDir, "agentbus-rejeu.tsv"))
             val c = BusClient(
                 ca = zone.caCertificate(),
                 identiteMachine = zone.identiteMachine,
@@ -289,6 +297,14 @@ class BusService : Service() {
                 internet = { endpoints.internet(zone) },
                 log = { Log.i(LOG_TAG, it) },
                 resolver = endpoints.resolver(),
+                zone = zone,
+                signataireTls = {
+                    val km = KeystoreManager()
+                    km.certificateChain(zone.aliasCleTls).firstOrNull()?.let { cert ->
+                        cert to km.signature(zone.aliasCleTls)
+                    }
+                },
+                antiRejeu = rejeu,
             )
             client = c
             c.connect()

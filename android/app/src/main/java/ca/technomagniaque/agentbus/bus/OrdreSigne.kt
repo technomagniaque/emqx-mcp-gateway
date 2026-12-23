@@ -1,6 +1,8 @@
 package ca.technomagniaque.agentbus.bus
 
 import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.federation.EnveloppeMessage
+import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
 import ca.technomagniaque.agentbus.federation.MaZone
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.style.BCStyle
@@ -9,12 +11,12 @@ import java.security.cert.X509Certificate
 import java.time.Instant
 
 /**
- * Ordres signés par la clé matérielle d'ordres (`BIOMETRIC_STRONG` à chaque ordre) et adressés
- * **uniquement** au contrôleur de rattachement de la zone ([MaZone.groupe]).
+ * Ordres signés par la clé matérielle d'ordres (`BIOMETRIC_STRONG` à chaque ordre) au format
+ * d'enveloppe § 4 (`{"v":1,"corps":...,"signature":...,"chemin":[]}`) et adressés **uniquement**
+ * au contrôleur de rattachement du téléphone dans sa zone ([MaZone.groupe]).
  */
 object OrdreSigne {
     const val THREAD = "ordres"
-    const val NATURE_ORDRE = "ordre_controleur"
 
     /** Refuse toute destination autre que le contrôleur attribué à ce téléphone dans [zone]. */
     fun checkDestination(to: String, zone: MaZone): Address {
@@ -29,7 +31,7 @@ object OrdreSigne {
         return target
     }
 
-    /** Construit la charge complète (avec bloc `signature`) d'un ordre pour le contrôleur de [zone]. */
+    /** Construit et signe l'enveloppe § 4 (`nature: "ordre"`, `chemin: []`) pour le contrôleur de [zone]. */
     fun build(
         me: Address,
         to: String,
@@ -39,18 +41,35 @@ object OrdreSigne {
         signature: Signature,
         now: Instant = Instant.now(),
         id: String = BusProtocol.newId(),
-    ): LinkedHashMap<String, Any?> {
+    ): Map<String, Any?> {
         require(text.isNotBlank()) { "ordre vide" }
         checkDestination(to, zone)
         val cnAttendu = KeyAliases.cnOrdres(zone.identiteMachine)
         val cn = X500Name.getInstance(cert.subjectX500Principal.encoded)
             .getRDNs(BCStyle.CN).firstOrNull()?.first?.value?.toString()
         require(cn == cnAttendu) { "certificat CN=$cn : la clé des ordres attendue est $cnAttendu" }
-        val (_, payload) = BusProtocol.buildMessage(
-            me, to, text, thread = THREAD, data = mapOf("nature" to NATURE_ORDRE), now = now, id = id,
+        val target = Addressing.parseAddress(to)
+        val destTexte = if (target.instance == Addressing.WILDCARD) "${target.kind}@${target.host}" else target.toString()
+        val deStricte = LectureStricteProtocole.lireAdresseStricte(me.toString(), "de")
+        val versStricte = LectureStricteProtocole.lireAdresseStricte(destTexte, "vers")
+        val json = EnveloppeMessage.creerPourTelephone(
+            id = id,
+            zone = zone,
+            zoneDestination = zone.zoneId,
+            nature = "ordre",
+            sujet = THREAD,
+            de = deStricte,
+            vers = versStricte,
+            texte = text,
+            fil = THREAD,
+            reponseA = null,
+            donnees = null,
+            certificat = cert,
+            signature = signature,
+            maintenant = now,
+            dureeSecondes = LectureStricteProtocole.DUREE_MAX_S,
         )
-        payload["signature"] = OrderSignature.signer(payload, cert, signature, now)
-        return payload
+        return CanonicalJson.parseStrictObject(json, LectureStricteProtocole.MAX_ENVELOPPE)
     }
 
     /** Description affichée dans la demande d'empreinte ; signale toute coupure avec la longueur totale (A25). */
