@@ -20,13 +20,13 @@ from .certificats import Signataire, verifier_signature
 from .confiance import Confiance
 from .droits import controler_dates, lire_document, signer_document
 from .erreurs import ErreurFederation
-from .numeros import CLE_MATERIELLE, PHRASE, TELEPHONE, Administrateur, Reglages
+from .numeros import CLE_MATERIELLE, JAMAIS, PHRASE, SENSIBLE, TELEPHONE, TOUJOURS, Administrateur, Reglages
 
 MAX_REGLAGES = 1024 * 1024
 MAX_ADMINISTRATEURS = 100
 MAX_DECISIONS = 10000
+OUVERTURES = (SENSIBLE, TOUJOURS, JAMAIS)
 GENRES = (TELEPHONE, CLE_MATERIELLE, PHRASE)
-OUVERTURES = ("sensible", "toujours", "jamais")
 NOMINATIONS = ("secours", "principal_et_administrateur")
 PREFIXE_REGLAGES = b"agentbus-reglages-v1\n"
 
@@ -73,9 +73,8 @@ def _lire_corps(corps: str) -> Reglages:
         "nomination": _parmi(NOMINATIONS), "genres": _genres, "administrateurs": _administrateurs,
         "decisions": l.liste(l.empreinte_sha256, MAX_DECISIONS)}, "réglages")
     del c["v"]
-    for champ, seule in (("ouverture", OUVERTURES[0]), ("nomination", NOMINATIONS[0])):
-        if c[champ] != seule:
-            raise _reserve(f"{champ} : {c[champ]}")
+    if c["nomination"] != NOMINATIONS[0]:
+        raise _reserve(f"nomination : {c['nomination']}")
     c["decisions"] = frozenset(c["decisions"])
     return Reglages(**c, empreinte=hashlib.sha256(corps.encode("utf-8")).hexdigest())
 

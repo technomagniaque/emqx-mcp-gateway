@@ -129,11 +129,14 @@ def test_appartenance(c):
 @cas(V["autorisations"])
 def test_autorisation(c):
     conf = confiance()
+    # « jamais » : cette section juge les règles elles-mêmes ; l'accord exigé est jugé dans « ouvertures ».
+    vigueur = idf.en_vigueur([], [x["document"] for x in V["reglages"] if x["nom"] in ("ouverture_jamais", "ouverture_jamais_b")],
+                             conf, MAINTENANT)[0]
     env = depot(c["enveloppe"], conf)
     situee = replace(env, groupe_destinataire=c["groupe_destinataire"], situe=True)
 
     def document(nom):
-        return None if nom == "absent" else d.verifier_droits(V["documents_droits"][nom], conf, MAINTENANT)
+        return None if nom == "absent" else d.confirmer(d.verifier_droits(V["documents_droits"][nom], conf, MAINTENANT), vigueur, conf)
 
     def tout():
         if c["sortie"]:
@@ -166,8 +169,26 @@ def droits_de(zone, avec, orgs):
     regle = {"types": ["agent", "controleur", "souscontroleur", "telephone"], "auteurs": ["*"], "groupes": ["*"], "donnees": True,
              "ordres": True, "sujets": ["questions/*"], "destinataires": ["*"],
              "signataires_ordres": ["organisation-a/controleur-zone-a"]}
-    return d.lire_corps_droits(l.ecrire_json({"v": 1, "zone": zone, "avec": avec, "mandats": {o: 1 for o in orgs}, "version": 1,
-                                              "emis": l.ecrire_date(MAINTENANT), "sortie": [regle], "entree": [] if zone == avec else [regle]}))
+    return replace(d.lire_corps_droits(l.ecrire_json({"v": 1, "zone": zone, "avec": avec, "mandats": {o: 1 for o in orgs}, "version": 1,
+                                              "emis": l.ecrire_date(MAINTENANT), "sortie": [regle], "entree": [] if zone == avec else [regle],
+                                              "ouvertures": []})), confirmes=True)
+
+
+@cas(V["ouvertures"])
+def test_ouverture_d_un_droit(c):
+    conf = confiance()
+    vigueur, ecartes = idf.en_vigueur([x["document"] for x in V["identifiants"] if x["nom"] in c["identifiants"]],
+                                      [x["document"] for x in V["reglages"] if x["nom"] in c["reglages"]], conf, MAINTENANT)
+    assert ecartes == {} and len(vigueur.reglages) == len(c["reglages"]) and len(vigueur.documents) == len(c["identifiants"])
+    droits = juger(c["attendu"], lambda: d.verifier_droits(c["document"], conf, MAINTENANT))
+    if droits:
+        assert not droits.confirmes
+        apres = d.confirmer(droits, vigueur, conf)
+        for sens in ("sortie", "entree"):
+            compte = c["attendu"][sens]
+            regles = getattr(droits, sens)
+            assert getattr(apres, sens) == tuple(r for r, oui in zip(regles, compte, strict=True) if oui)
+            assert {r for s, r in apres.en_attente if s == sens} == {r for r, oui in zip(regles, compte, strict=True) if not oui}
 
 
 @cas(V["numeros"])

@@ -20,6 +20,7 @@ from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.numeros import Identifiants
+from mqtt_agent_bus.federation.preuves import preuve
 from mqtt_agent_bus.inscription import attestation as aa
 from mqtt_agent_bus.inscription.autorite import AutoriteAppareils
 from mqtt_agent_bus.inscription.registre import Registre
@@ -86,7 +87,7 @@ class Essai:
                   for m, b, v in [*((m, n - 1, n) for m, n in remplaces.items()), *((m, n, 1) for m, n in leves.items())]]
         commun = {"v": 1, "organisation": ORG, "zone": ZONE, "version": 1, "emis": l.ecrire_date(MAINTENANT)}
         document = idf.signer_identifiants(l.ecrire_json({
-            **commun, "groupe": None, "mandat": 1, "suspendus": list(suspendus), "preuves": [idf.preuve(x) for x in textes],
+            **commun, "groupe": None, "mandat": 1, "suspendus": list(suspendus), "preuves": [preuve(x) for x in textes],
             "brules": {**{m: n - 1 for m, n in remplaces.items()}, **leves, **dict(bloques)}}), self.controleur)
         reglages = rg.signer_reglages(l.ecrire_json({
             **commun, "levee": True, "ouverture": "sensible", "nomination": "secours", "genres": ["phrase"],

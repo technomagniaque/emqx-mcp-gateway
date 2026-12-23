@@ -1,4 +1,11 @@
-"""Documents de droits signés par **toutes** les organisations d'une zone (§ 3). Refus par défaut."""
+"""Documents de droits signés par **toutes** les organisations d'une zone (§ 3). Refus par défaut.
+
+Le contrôleur retire un droit seul, tout de suite. L'ouvrir demande l'accord d'un administrateur, règle par règle :
+
+    {"v": 1, "organisation": "organisation-a", "zone": "zone-a", "avec": "zone-b", "sens": "sortie", "regle": {…}}
+
+Une règle sans accord reste dans le document, sans effet. La refuser tout entière bloquerait aussi les retraits.
+"""
 from __future__ import annotations
 
 import base64
@@ -15,13 +22,20 @@ from .confiance import Confiance
 from .enveloppe import TOLERANCE_HORLOGE, EnveloppeVerifiee, Message
 from .erreurs import ErreurFederation
 from .membres import CLIENTS, PRINCIPAL, Membre, Type, lire_cn, nom_de_membre
+from .numeros import JAMAIS, SENSIBLE, Identifiants
+from .preuves import empreinte_texte, lire_signee
 
-MAX_DROITS = 256 * 1024
+MAX_DROITS = 512 * 1024
+MAX_OUVERTURE = 64 * 1024
+MAX_OUVERTURES = 2000
+SORTIE, ENTREE = "sortie", "entree"
+_CRITIQUES = ("critique", "production_critique")
 PREAVIS_SIGNATURE = timedelta(days=60)
 MON_GROUPE = "@mon-groupe"        # destinataire : le groupe de l'auteur et son sous-contrôleur
 _CLIENT = nom_de_membre(CLIENTS)
 _DONNEUR_D_ORDRES = nom_de_membre((Type.CONTROLEUR, Type.SOUSCONTROLEUR))
 PREFIXE_DROITS = b"agentbus-droits-v1\n"
+PREFIXE_OUVERTURE = b"agentbus-ouverture-v1\n"
 
 
 @dataclass(frozen=True)
@@ -37,6 +51,17 @@ class Regle:
 
 
 @dataclass(frozen=True)
+class Ouverture:
+    """Accord d'une personne, au nom d'une organisation, pour **une** règle exacte."""
+
+    organisation: str
+    sens: str
+    regle: Regle
+    empreinte: str                # SHA-256 du texte
+    cle: str | None = None        # SHA-256 de la clé publique qui l'a signé ; ``None`` : décision du secours
+
+
+@dataclass(frozen=True)
 class Droits:
     """Ce que ``zone`` permet avec la seule zone ``avec`` : un document par couple, vu par ces deux zones.
 
@@ -49,9 +74,12 @@ class Droits:
     emis: datetime
     sortie: tuple[Regle, ...]
     entree: tuple[Regle, ...]
+    ouvertures: tuple[Ouverture, ...]
     empreinte: str                # SHA-256 du corps : deux textes pour une même version se voient
     fin_signatures: datetime | None = None    # premier certificat d'administrateur à expirer : tout s'arrête là
     garde: bool = False           # signataire révoqué, document gardé par le secours
+    confirmes: bool = False       # passé par ``confirmer`` : seules les règles qui comptent aujourd'hui restent
+    en_attente: tuple[tuple[str, Regle], ...] = ()      # (sens, règle) sans accord valable : à montrer à l'administrateur
 
     def a_resigner(self, maintenant: datetime) -> bool:
         """Avertissement, chez cette zone comme chez ses partenaires, 60 jours avant l'arrêt des échanges."""
@@ -107,11 +135,40 @@ def _type_de(nom_qualifie: str) -> Type:
     return lire_cn(nom_qualifie.partition("/")[2]).type
 
 
+def _sens(valeur: Any, nom: str) -> str:
+    if valeur not in (SORTIE, ENTREE):
+        raise ErreurFederation("champ_invalide", f"{nom} : sortie ou entree attendu")
+    return valeur
+
+
+def lire_accord(texte: str) -> tuple[str, str, Ouverture]:
+    """(zone, avec, accord). L'application affiche qui pourra faire quoi à partir de **cette** lecture."""
+    c = l.lire_champs(l.lire_objet(texte, MAX_OUVERTURE), {
+        "v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "avec": l.identifiant,
+        "sens": _sens, "regle": _regle}, "accord")
+    return c["zone"], c["avec"], Ouverture(c["organisation"], c["sens"], c["regle"], empreinte_texte(texte))
+
+
+def octets_ouverture(texte: str) -> bytes:
+    return PREFIXE_OUVERTURE + texte.encode("utf-8")
+
+
+def _ouverture(valeur: Any, nom: str) -> tuple[str, str, Ouverture]:
+    texte, cle = lire_signee(valeur, nom, MAX_OUVERTURE, octets_ouverture)
+    zone, avec, o = lire_accord(texte)
+    return zone, avec, replace(o, cle=cle)
+
+
 def lire_corps_droits(corps: str) -> Droits:
     c = l.lire_champs(l.lire_objet(corps, MAX_DROITS), {
         "v": l.version_1, "zone": l.identifiant, "avec": l.identifiant, "mandats": lire_mandats, "version": l.entier_positif,
-        "emis": l.date_utc, "sortie": l.liste(_regle, 500), "entree": l.liste(_regle, 500)}, "droits")
+        "emis": l.date_utc, "sortie": l.liste(_regle, 500), "entree": l.liste(_regle, 500),
+        "ouvertures": l.liste(_ouverture, MAX_OUVERTURES)}, "droits")
     del c["v"]
+    for zone, avec, o in c["ouvertures"]:
+        if (zone, avec) != (c["zone"], c["avec"]) or o.organisation not in c["mandats"] or (zone == avec and o.sens == ENTREE):
+            raise ErreurFederation("champ_invalide", "accord donné pour un autre document de droits")
+    c["ouvertures"] = tuple(o for _, _, o in c["ouvertures"])
     if c["zone"] == c["avec"]:
         if c["entree"]:
             raise ErreurFederation("champ_invalide", "droits internes : tout s'écrit dans « sortie »")
@@ -138,7 +195,7 @@ def signer_droits(corps: str, signatures: list[tuple[str, Signataire]]) -> str:
 
 
 def _role(valeur: Any, nom: str) -> str:
-    if valeur not in ("autorite", "confirmation"):
+    if valeur != "autorite":
         raise ErreurFederation("champ_invalide", f"{nom} : rôle inconnu")
     return valeur
 
@@ -159,15 +216,13 @@ def verifier_autorites(signatures: tuple[dict[str, Any], ...], octets: bytes, co
     """Exige la signature de **chaque** organisation de ``zone``, sans doublon ni tiers. Renvoie la première date
     d'expiration de leurs certificats, et si le document ne tient que parce que le secours le garde."""
     gestionnaires = sorted(confiance.zone(zone).organisations)
-    # « confirmation » : place gardée pour l'accord d'une personne. En v1, elle n'est ni comptée ni vérifiée.
-    autorites = [s for s in signatures if s["role"] == "autorite"]
-    if sorted(s["organisation"] for s in autorites) != gestionnaires:
+    if sorted(s["organisation"] for s in signatures) != gestionnaires:
         raise ErreurFederation("droits_non_signes", "il faut la signature de chaque organisation de la zone, sans autre")
     if sorted(mandats) != gestionnaires:
         raise ErreurFederation("champ_invalide", "il faut le mandat de chaque organisation de la zone, sans autre")
     fins: list[datetime] = []
     garde = False
-    for s in autorites:
+    for s in signatures:
         cert = confiance.verifier(s["cert_pem"], s["organisation"], maintenant, document)
         if not confiance.signe_pour(cert, zone, mandats[s["organisation"]]):
             raise ErreurFederation("droits_non_signes", "signature ni du contrôleur de la zone ni du secours")
@@ -191,6 +246,31 @@ def verifier_droits(brut: str | bytes, confiance: Confiance, maintenant: datetim
                                     droits.empreinte)
     controler_dates(droits.emis, maintenant, droits.version, *droits.mandats.values())
     return replace(droits, fin_signatures=fin, garde=garde)
+
+
+def _a_confirmer(droits: Droits, regle: Regle, reglage: str, critique: bool) -> bool:
+    if reglage == SENSIBLE:
+        return regle.ordres or droits.zone != droits.avec or critique
+    return reglage != JAMAIS
+
+
+def confirmer(droits: Droits, identifiants: Identifiants, confiance: Confiance) -> Droits:
+    """Ne garde que les règles qui comptent aujourd'hui, selon les réglages de **chaque** organisation de la zone. À refaire
+    dès que les réglages, les identifiants ou les révocations changent. Une organisation sans réglages en vigueur n'a
+    aucun administrateur : ses droits sensibles restent fermés."""
+    critique = confiance.zone(droits.zone).criticite in _CRITIQUES
+    accords = {(o.organisation, o.sens, o.regle) for o in droits.ouvertures
+               if identifiants.admise(o.organisation, droits.zone, o)}
+
+    def compte(sens: str, regle: Regle) -> bool:
+        for organisation in droits.mandats:
+            r = identifiants.reglages.get((organisation, droits.zone))
+            if _a_confirmer(droits, regle, r.ouverture if r else SENSIBLE, critique) and (organisation, sens, regle) not in accords:
+                return False
+        return True
+    attente = tuple((s, r) for s in (SORTIE, ENTREE) for r in getattr(droits, s) if not compte(s, r))
+    return replace(droits, confirmes=True, en_attente=attente, sortie=tuple(r for r in droits.sortie if compte(SORTIE, r)),
+                   entree=tuple(r for r in droits.entree if compte(ENTREE, r)))
 
 
 def _sujet_permis(motifs: tuple[str, ...], sujet: str) -> bool:
@@ -259,6 +339,8 @@ def _autoriser(droits: Droits | None, zone: str, avec: str, sens: str, e: Envelo
                interne_ou_entree: bool) -> None:
     if droits is None or (droits.zone, droits.avec) != (zone, avec):
         raise ErreurFederation("droits_absents", f"aucun document de droits de {zone} avec {avec}")
+    if not droits.confirmes:
+        raise ErreurFederation("droits_non_confirmes", "les accords d'administrateurs n'ont pas été jugés")
     if e.auteur is None:
         raise ErreurFederation("origine_non_verifiee", "la signature d'origine n'a pas été vérifiée")
     if interne_ou_entree and not e.situe:

@@ -18,22 +18,19 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-
 from . import lecture as l
-from .certificats import ILLISIBLE, MAX_CERT_PEM, MAX_SIGNATURE, CertificatVerifie, Signataire, verifier_signature
+from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, CertificatVerifie, Signataire, verifier_signature
 from .confiance import Confiance
 from .droits import controler_dates
 from .erreurs import ErreurFederation
 from .membres import PRINCIPAL, Type
 from .numeros import Document, Identifiants, Preuve
+from .preuves import empreinte_texte, lire_signee
 from .reglages import verifier_reglages
 
 MAX_IDENTIFIANTS = 1024 * 1024
 MAX_ENTREES = 10000
 MAX_AUTORISATION = 1024
-MAX_CLE = 256
 PREFIXE_AUTORISATION = b"agentbus-autorisation-v1\n"
 PREFIXE_IDENTIFIANTS = b"agentbus-identifiants-v1\n"
 
@@ -62,43 +59,17 @@ def lire_autorisation(texte: str) -> tuple[str, str, Preuve]:
     if c["valable"] not in (1, c["brule"] + 1):
         raise ErreurFederation("champ_invalide", "valable : le numéro suivant, ou 1 pour lever le vol")
     return c["organisation"], c["zone"], Preuve(c["machine"], c["brule"], c["valable"],
-                                                hashlib.sha256(texte.encode("utf-8")).hexdigest())
+                                                empreinte_texte(texte))
 
 
 def octets_autorisation(texte: str) -> bytes:
     return PREFIXE_AUTORISATION + texte.encode("utf-8")
 
 
-def empreinte_cle(cle: ec.EllipticCurvePublicKey) -> str:
-    return hashlib.sha256(_spki(cle)).hexdigest()
-
-
-def _spki(cle: ec.EllipticCurvePublicKey) -> bytes:
-    return cle.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-
-
-def preuve(texte: str, cle: ec.EllipticCurvePublicKey | None = None, sig: bytes | None = None) -> dict[str, Any]:
-    """Entrée de ``preuves``. Téléphone ou clé matérielle : même clé P-256, même signature. Sans clé : décision du secours."""
-    return {"texte": texte, "cle": cle and base64.b64encode(_spki(cle)).decode("ascii"),
-            "sig": sig and base64.b64encode(sig).decode("ascii")}
-
-
 def lire_preuve(valeur: Any, nom: str = "preuve") -> tuple[str, str, Preuve]:
-    c = l.lire_champs(valeur, {"texte": l.chaine(MAX_AUTORISATION), "cle": l.facultatif(l.base64_strict(MAX_CLE)),
-                               "sig": l.facultatif(l.base64_strict(MAX_SIGNATURE))}, nom)
-    organisation, zone, p = lire_autorisation(c["texte"])
-    if c["cle"] is None and c["sig"] is None:
-        return organisation, zone, p
-    if c["cle"] is None or c["sig"] is None:
-        raise ErreurFederation("champ_invalide", f"{nom} : clé et signature vont ensemble")
-    try:
-        cle = serialization.load_der_public_key(c["cle"])
-    except ILLISIBLE as exc:
-        raise ErreurFederation("cle_refusee", f"{nom} : clé illisible") from exc
-    if not isinstance(cle, ec.EllipticCurvePublicKey) or not isinstance(cle.curve, ec.SECP256R1) or _spki(cle) != c["cle"]:
-        raise ErreurFederation("cle_refusee", f"{nom} : clé ECDSA P-256 attendue")
-    verifier_signature(cle, c["sig"], octets_autorisation(c["texte"]))
-    return organisation, zone, replace(p, cle=empreinte_cle(cle))
+    texte, cle = lire_signee(valeur, nom, MAX_AUTORISATION, octets_autorisation)
+    organisation, zone, p = lire_autorisation(texte)
+    return organisation, zone, replace(p, cle=cle)
 
 
 # --- document ----------------------------------------------------------------------------------------

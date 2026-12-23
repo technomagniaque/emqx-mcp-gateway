@@ -120,7 +120,8 @@ la passerelle et à ces deux zones.
   "signatures": [ {"role": "autorite", "organisation": "...", "cert_pem": "...", "sig": "<b64>"} ] }
 ```
 
-`corps` : `{"v":1,"zone":"zone-a","avec":"zone-b","mandats":{"organisation-a":1},"version":3,"emis":"…Z","sortie":[règle…],"entree":[règle…]}`. Règle :
+`corps` : `{"v":1,"zone":"zone-a","avec":"zone-b","mandats":{"organisation-a":1},"version":3,"emis":"…Z","sortie":[règle…],"entree":[règle…],"ouvertures":[accord…]}`,
+512 Kio, 500 règles par sens et 2 000 accords au plus. Règle :
 
 ```json
 { "types": ["agent"], "auteurs": ["organisation-a/agent-serveur-a"], "groupes": [], "donnees": true, "ordres": false,
@@ -141,8 +142,7 @@ la passerelle et à ces deux zones.
 - **Signatures** : une par organisation gestionnaire, sans doublon ni tiers, par `controleur-<zone>` ou en secours
   `admin-<organisation>`. Ces certificats durent 2 ans ; leur validité est jugée à la date du jour, donc un certificat expiré
   arrête les échanges. Avertissement **60 jours avant**, dans la zone et chez ses partenaires.
-- `role: "confirmation"` : place gardée pour l'accord d'une personne. En v1, une telle signature est admise, mais ni comptée ni
-  vérifiée ; elle ne remplace jamais une signature `autorite`.
+- `role` vaut toujours `autorite`. L'accord d'une personne est dans `ouvertures`, ci-dessous ; l'ancien rôle `confirmation` est refusé.
 - La passerelle applique les deux documents (`sortie` de l'origine, `entree` de la destination) et refuse si l'un manque. Le
   connecteur d'origine applique `sortie`, celui de destination `entree` : aucun ne peut accorder le droit de l'autre.
 - `version` ne fait que croître ; un même numéro avec un autre texte est refusé.
@@ -155,6 +155,28 @@ la passerelle et à ces deux zones.
 - Version et mandat ne dépassent **jamais `emis` en secondes** (époque Unix) : sinon un contrôleur volé publierait le plus grand numéro
   possible, et plus aucun document honnête ne serait accepté après sa révocation. `emis` ne dépasse pas l'heure locale de plus de 120 s.
 - Signature : ECDSA-SHA256 (DER) de `agentbus-droits-v1\n` + `corps` (UTF-8).
+
+**Ouvrir un droit demande l'accord d'un administrateur, règle par règle ; le retirer est immédiat.** Un accord :
+`{"texte","cle","sig"}`, comme une preuve (plus bas), préfixe `agentbus-ouverture-v1\n`, `texte` =
+`{"v":1,"organisation","zone","avec","sens":"sortie"|"entree","regle":{règle}}`, 64 Kio au plus.
+
+| `ouverture` (réglages de la zone) | Règles qui demandent un accord |
+|---|---|
+| `sensible` (départ, et valeur sans réglages en vigueur) | `ordres: true`, échange avec une **autre** zone, ou zone `critique` ou `production_critique` |
+| `toujours` | toutes |
+| `jamais` | aucune |
+
+- L'accord vaut pour la règle **exacte**, une liste absente valant une liste vide. Élargir une règle demande donc un nouvel accord.
+- Une règle sans accord valable reste dans le document **sans effet** ; l'outil la montre comme « en attente ». Le document entier n'est pas
+  refusé : sinon, sans administrateur, on ne pourrait plus rien retirer.
+- Zone gérée à deux : chaque organisation juge selon **ses** réglages, et l'accord de chacune est nécessaire.
+- Administrateur, `decisions`, perte d'un administrateur, secours révoqué : mêmes règles que pour une preuve. Les accords sont recopiés à
+  chaque version. Un partenaire juge lui-même, avec les réglages de la zone ; sans eux, les droits sensibles restent fermés.
+- À rejuger dès que les réglages, les identifiants ou les révocations changent. Un document jamais jugé est refusé (`droits_non_confirmes`).
+- Un accord pour une autre zone, un autre partenaire ou une organisation étrangère fait refuser le document.
+- *Limites* : un accord ne meurt pas avec la règle. Un contrôleur volé peut donc **remettre** une règle retirée, s'il a gardé son accord,
+  jusqu'à sa révocation ; il ne peut rien ouvrir de neuf. Une règle avec `*` couvre aussi les futurs membres : l'application le dit
+  avant la signature.
 
 **Droits internes** : même document, avec `avec` égal à `zone`. Tout s'écrit dans `sortie` ; `entree` doit être vide. Il règle ce que les
 téléphones et les sous-contrôleurs peuvent faire **dans** la zone. Refus par défaut ; mêmes signatures : un sous-contrôleur ne signe rien.
@@ -207,7 +229,7 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 | `genres` | genres dont la preuve compte : `telephone`, `cle_materielle`, `phrase` (clé dans un fichier chiffré) ; liste vide refusée | les deux premiers |
 | `administrateurs` | clés dont la preuve compte ; une clé n'a qu'un nom | téléphone ou clé, au choix |
 | `decisions` | textes de preuve que le secours accepte lui-même | vide |
-| `ouverture` | preuve pour ouvrir un droit. **Pas encore appliqué** ; `toujours` et `jamais` : refusés | `sensible` |
+| `ouverture` | droits qui demandent l'accord d'un administrateur : `sensible`, `toujours`, `jamais` | `sensible` |
 | `nomination` | qui nomme un administrateur ; `principal_et_administrateur` : refusé | `secours` |
 | `groupe` (d'un administrateur) | portée limitée à un groupe : refusé pour l'instant | `null` |
 
@@ -466,7 +488,7 @@ Ajouter une zone ne demande **aucun** changement aux zones qui n'échangent pas 
 
 | Élément | Grandit avec | Limite actuelle | Ce qui casserait en premier |
 |---|---|---|---|
-| Documents de droits | couples de zones qui échangent, deux par couple | 256 Kio, 500 règles par sens | rien pour une zone ; la passerelle les garde tous |
+| Documents de droits | couples de zones qui échangent, deux par couple | 512 Kio, 500 règles par sens | rien pour une zone ; la passerelle les garde tous |
 | `confiance.json` d'un connecteur | ses partenaires seulement | 1 Mio | rien |
 | `confiance.json` de la passerelle | toutes ses zones et organisations | 1 Mio, soit de l'ordre de 1 000 organisations | la taille du fichier, à découper alors par organisation |
 | Listes de révocation | certificats révoqués **et non expirés** | 10 000 par liste | la durée de 90 jours borne la liste |

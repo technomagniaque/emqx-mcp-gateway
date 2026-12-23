@@ -12,10 +12,21 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Protocol
 
 from .erreurs import ErreurFederation
 from .lecture import separer_numero
 from .membres import PRINCIPAL
+
+
+class Signee(Protocol):
+    """Texte signé par une personne (``preuves.py``) : remettre un numéro en service, ou ouvrir un droit."""
+
+    @property
+    def empreinte(self) -> str: ...
+
+    @property
+    def cle(self) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -29,6 +40,7 @@ class Preuve:
     cle: str | None = None        # SHA-256 de la clé publique qui l'a signée ; ``None`` : décision du secours
 
 
+SENSIBLE, TOUJOURS, JAMAIS = "sensible", "toujours", "jamais"
 TELEPHONE, CLE_MATERIELLE, PHRASE = "telephone", "cle_materielle", "phrase"
 
 
@@ -51,7 +63,7 @@ class Reglages:
     version: int
     emis: datetime
     levee: bool                   # un vol peut-il être levé ?
-    ouverture: str                # preuve exigée pour ouvrir un droit : **pas encore appliqué**
+    ouverture: str                # droits qu'un administrateur doit confirmer : sensible, toujours, jamais (``droits.py``)
     nomination: str               # qui nomme un administrateur : le secours seul pour l'instant
     genres: frozenset[str]        # genres d'administrateur dont la preuve compte
     administrateurs: Mapping[str, Administrateur]       # par nom exact, numéro compris
@@ -115,11 +127,15 @@ class Identifiants:
                     if (p.machine, p.brule) == (origine, brule) and (p.valable != 1 or reglages.levee)
                     and self._admise(reglages, p)), default=None)
 
-    def _admise(self, r: Reglages, p: Preuve) -> bool:
+    def admise(self, organisation: str, zone: str, p: Signee) -> bool:
+        r = self.reglages.get((organisation, zone))
+        return r is not None and self._admise(r, p)
+
+    def _admise(self, r: Reglages, p: Signee) -> bool:
         return (p.empreinte in r.decisions or self._d_un_administrateur(r, p)
                 or (r.organisation, r.zone, p.empreinte) in self._deja_admises)
 
-    def _d_un_administrateur(self, r: Reglages, p: Preuve) -> bool:
+    def _d_un_administrateur(self, r: Reglages, p: Signee) -> bool:
         """Un administrateur se juge sur les blocages et les suspensions **seulement**, jamais sur une preuve : sinon, il
         pourrait se rétablir lui-même. Seul le secours rétablit un administrateur, sous un nouveau numéro."""
         groupe = f"{r.organisation}/{PRINCIPAL}"
@@ -129,10 +145,12 @@ class Identifiants:
                 return numero > self.brule(r.zone, groupe, origine) and not self.suspendu(r.zone, groupe, origine)
         return False
 
-    def a_retenir(self) -> set[tuple[str, str]]:
-        """(empreinte de la preuve, empreinte des réglages) admises aujourd'hui grâce à un administrateur en règle."""
-        return {(p.empreinte, r.empreinte) for d in self.documents for p in d.preuves
-                if (r := self.reglages.get((d.organisation, d.zone))) and self._d_un_administrateur(r, p)}
+    def a_retenir(self, ouvertures: Iterable[tuple[str, str, Signee]] = ()) -> set[tuple[str, str]]:
+        """(empreinte de la preuve, empreinte des réglages) admises aujourd'hui grâce à un administrateur en règle.
+        ``ouvertures`` : (organisation, zone, accord) des documents de droits."""
+        toutes = [*((d.organisation, d.zone, p) for d in self.documents for p in d.preuves), *ouvertures]
+        return {(p.empreinte, r.empreinte) for o, z, p in toutes
+                if (r := self.reglages.get((o, z))) and self._d_un_administrateur(r, p)}
 
     def nom_en_vigueur(self, zone: str, groupe: str, origine: str) -> str | None:
         numero = self.numero(zone, groupe, origine)

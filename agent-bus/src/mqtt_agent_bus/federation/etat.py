@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .attributions import Attribution, verifier_attribution
 from .confiance import Confiance
-from .droits import Droits, verifier_droits
+from .droits import Droits, confirmer, verifier_droits
 from .enveloppe import Message
 from .erreurs import ErreurFederation
 from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
@@ -124,7 +124,21 @@ class Etat:
         """Juge un document reçu avec la confiance **en vigueur**, puis le garde."""
         droits = verifier_droits(brut, confiance, maintenant)
         self.accepter_droits(droits, brut, _si_revoque(lambda b: verifier_droits(b, confiance, maintenant)))
-        return droits
+        return confirmer(droits, self.identifiants(confiance, maintenant), confiance)
+
+    def droits(self, confiance: Confiance, maintenant: datetime) -> list[Droits]:
+        """Documents en vigueur, prêts pour ``autoriser_*``. À refaire en même temps que ``identifiants``."""
+        vigueur = self.identifiants(confiance, maintenant)
+        return [confirmer(d, vigueur, confiance) for d in self._droits_verifies(confiance, maintenant)]
+
+    def _droits_verifies(self, confiance: Confiance, maintenant: datetime) -> list[Droits]:
+        verifies = []
+        for brut in self.documents("droits"):
+            try:
+                verifies.append(verifier_droits(brut, confiance, maintenant))
+            except ErreurFederation:
+                continue                   # signataire révoqué ou expiré : ce document ne permet plus rien
+        return verifies
 
     def recevoir_attribution(self, brut: str, confiance: Confiance, maintenant: datetime) -> Attribution:
         a = verifier_attribution(brut, confiance, maintenant)
@@ -180,7 +194,8 @@ class Etat:
                                          ).fetchall()
         reglages = self.documents("reglages")
         vigueur = en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant, memoire)[0]
-        a_retenir = vigueur.a_retenir()
+        a_retenir = vigueur.a_retenir((o.organisation, d.zone, o) for d in self._droits_verifies(confiance, maintenant)
+                                      for o in d.ouvertures)
         with self._verrou:
             self._base.execute("BEGIN IMMEDIATE")
             try:

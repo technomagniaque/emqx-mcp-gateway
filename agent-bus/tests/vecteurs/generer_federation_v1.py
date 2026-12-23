@@ -26,6 +26,7 @@ from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.certificats import Signataire, empreinte, lire_certificat
+from mqtt_agent_bus.federation.preuves import empreinte_cle, preuve
 
 SORTIE = Path(__file__).with_name("federation-v1.json")
 A, B, C = "organisation-a", "organisation-b", "organisation-c"
@@ -64,6 +65,7 @@ class Atelier:
             "telephone_g": (A, self.appareils_a.signataire("telephone-mobile-g", groupes=["serveur-g"])),
             "telephone_g_ordres": (A, self.appareils_a.signataire("telephone-mobile-g-ordres", groupes=["serveur-g"])),
             "telephone_b": (B, b.signataire("telephone-mobile-b")),
+            "telephone_b_ordres": (B, b.signataire("telephone-mobile-b-ordres")),
             "serveur_b": (B, b.signataire("agent-serveur-b")),
             "serveur_ab_de_a": (A, a.signataire("agent-serveur-ab")),
             "serveur_ab_de_b": (B, b.signataire("agent-serveur-ab")),
@@ -511,7 +513,7 @@ def mandats(zone: str) -> dict[str, int]:
 
 def corps_droits(zone="zone-a", avec="zone-b", version=3, sortie=(), entree=(), **plus) -> str:
     return l.ecrire_json({"v": 1, "zone": zone, "avec": avec, "mandats": mandats(zone), "version": version, "emis": quand(-3600),
-                          "sortie": list(sortie), "entree": list(entree), **plus})
+                          "sortie": list(sortie), "entree": list(entree), "ouvertures": [], **plus})
 
 
 def corps_interne(*regles, **plus) -> str:
@@ -575,8 +577,8 @@ def documents_droits(at: Atelier) -> tuple[list[dict], dict[str, str]]:
         ("certificat_de_secours", signer(base, "admin_a"), OK),
         ("deux_controleurs", signer(ab, "controleur_ab_de_a", "controleur_ab_de_b"), OK),
         ("un_controleur_et_un_secours", signer(ab, "controleur_ab_de_a", "admin_b"), OK),
-        ("confirmation_en_plus", signer(base, "controleur_a", "telephone_a_ordres"), OK),
-        ("confirmation_seule", signer(base, "telephone_a_ordres"), refus("droits_non_signes")),
+        ("confirmation_en_plus", signer(base, "controleur_a", "telephone_a_ordres"), refus("champ_invalide")),
+        ("confirmation_seule", signer(base, "telephone_a_ordres"), refus("champ_invalide")),
         ("controleur_d_une_autre_zone", signer(corps_droits("zone-b", "zone-a"), "controleur_a"),
          refus("droits_non_signes")),
         ("controleur_d_une_autre_zone_de_la_meme_organisation", signer(base, "controleur_ab_de_a"),
@@ -951,15 +953,94 @@ def autorisation(machine="mobile-g", brule=1, valable=2, organisation=A, zone="z
                           "valable": valable, **plus})
 
 
-def prouver(at: Atelier, texte: str, par="telephone_a_ordres") -> dict:
+def prouver(at: Atelier, texte: str, par="telephone_a_ordres", octets=idf.octets_autorisation) -> dict:
     """``par`` : seconde clé d'un téléphone, « yubikey », ou ``None`` pour une décision du secours, sans signature."""
     if par is None:
-        return idf.preuve(texte)
+        return preuve(texte)
     if par == "yubikey":
         cle = _cle_materielle()
-        return idf.preuve(texte, cle.public_key(), cle.sign(idf.octets_autorisation(texte), ec.ECDSA(hashes.SHA256())))
+        return preuve(texte, cle.public_key(), cle.sign(octets(texte), ec.ECDSA(hashes.SHA256())))
     s = at.s(par)
-    return idf.preuve(texte, lire_certificat(s.cert_pem).public_key(), s.signer(idf.octets_autorisation(texte)))
+    return preuve(texte, lire_certificat(s.cert_pem).public_key(), s.signer(octets(texte)))
+
+
+def accord(regle_, sens="sortie", organisation=A, zone="zone-a", avec="zone-b", **plus) -> str:
+    return l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "avec": avec, "sens": sens, "regle": regle_, **plus})
+
+
+REGLE_DECIDEE = regle(sujets=["decision/*"])
+
+
+def ouvertures(at: Atelier) -> list[dict]:
+    """``attendu`` : pour chaque règle, dans l'ordre, si elle compte aujourd'hui."""
+    ordre = regle(types=["souscontroleur"], ordres=True, signataires_ordres=[f"{A}/souscontroleur-serveur-g"])
+    simple, autre = regle(), regle(destinataires=["*"])
+
+    def p(regle_, *args, par="telephone_a_ordres", **kw):
+        return prouver(at, accord(regle_, *args, **kw), par, d.octets_ouverture)
+
+    def interne(regle_, **kw):
+        return p(regle_, avec="zone-a", **kw)
+
+    def ab(regle_, organisation, par):
+        return p(regle_, organisation=organisation, zone="zone-ab", avec="zone-ab", par=par)
+    bonne, mal = p(simple), refus("champ_invalide")
+    oui, non = ([True], []), ([False], [])
+    zone_ab = {"zone": "zone-ab", "avec": "zone-ab", "reglages": ["zone_a_deux", "zone_a_deux_b"]}
+    cas = [
+        ("autre_zone_sans_preuve", [simple], [], [], {}, non), ("autre_zone", [simple], [], [bonne], {}, oui),
+        ("en_entree_sans_preuve", [], [simple], [bonne], {}, ([], [False])),
+        ("en_entree", [], [simple], [p(simple, "entree")], {}, ([], [True])),
+        ("les_deux_sens", [simple], [simple], [bonne, p(simple, "entree")], {}, ([True], [True])),
+        ("une_regle_sur_deux", [simple, autre], [], [bonne], {}, ([True, False], [])),
+        ("regle_elargie_apres_l_accord", [autre], [], [bonne], {}, non),
+        ("accord_d_une_regle_absente", [], [], [bonne], {}, ([], [])),
+        ("listes_absentes_valent_vides", [{"donnees": True, "ordres": False}], [], [p(regle(
+            types=[], auteurs=[], groupes=[], sujets=[], destinataires=[]))], {}, oui),
+        ("cle_materielle", [simple], [], [p(simple, par="yubikey")], {}, oui),
+        ("cle_materielle_non_acceptee", [simple], [], [p(simple, par="yubikey")], {"reglages": ["telephones_seulement"]}, non),
+        ("par_un_inconnu", [simple], [], [p(simple, par="telephone_g_ordres")], {}, non),
+        ("par_la_cle_de_transport", [simple], [], [p(simple, par="telephone_a")], {}, non),
+        ("sans_signature_ni_decision", [simple], [], [p(simple, par=None)], {}, non),
+        ("decision_du_secours", [REGLE_DECIDEE], [], [p(REGLE_DECIDEE, par=None)], {"reglages": ["decision_d_ouverture"]}, oui),
+        ("administrateur_bloque", [simple], [], [bonne], {"identifiants": ["mobile_g_remplace_administrateur_bloque"]}, non),
+        ("administrateur_suspendu", [simple], [], [bonne], {"identifiants": ["mobile_g_remplace_administrateur_suspendu"]}, non),
+        ("sans_reglages", [simple], [], [bonne], {"reglages": []}, non),
+        ("reglages_d_une_autre_zone", [simple], [], [bonne], {"reglages": ["zone_a_deux"]}, non),
+        ("interne_message", [simple], [], [], {"avec": "zone-a"}, oui),
+        ("interne_message_sans_reglages", [simple], [], [], {"avec": "zone-a", "reglages": []}, oui),
+        ("interne_ordre_sans_preuve", [ordre], [], [], {"avec": "zone-a"}, non),
+        ("interne_ordre", [ordre], [], [interne(ordre)], {"avec": "zone-a"}, oui),
+        ("toujours_sans_preuve", [simple], [], [], {"avec": "zone-a", "reglages": ["ouverture_toujours"]}, non),
+        ("toujours", [simple], [], [interne(simple)], {"avec": "zone-a", "reglages": ["ouverture_toujours"]}, oui),
+        ("jamais", [simple], [], [], {"reglages": ["ouverture_jamais"]}, oui),
+        ("zone_critique_a_deux_sans_preuve", [simple], [], [], zone_ab, non),
+        ("zone_critique_a_deux_un_seul_accord", [simple], [], [ab(simple, A, "telephone_a_ordres")], zone_ab, non),
+        ("zone_critique_a_deux_accord_au_nom_de_l_autre", [simple], [], [
+            ab(simple, A, "telephone_a_ordres"), ab(simple, B, "telephone_a_ordres")], zone_ab, non),
+        ("zone_critique_a_deux", [simple], [], [ab(simple, A, "telephone_a_ordres"), ab(simple, B, "telephone_b_ordres")], zone_ab, oui),
+        ("accord_pour_une_autre_zone_partenaire", [simple], [], [p(simple, avec="zone-ab")], {}, mal),
+        ("accord_d_une_autre_zone", [simple], [], [p(simple, zone="zone-ab")], {}, mal),
+        ("accord_d_une_organisation_etrangere", [simple], [], [p(simple, organisation=B)], {}, mal),
+        ("sens_inconnu", [simple], [], [p(simple, "partout")], {}, mal),
+        ("interne_en_entree", [simple], [], [p(simple, "entree", avec="zone-a")], {"avec": "zone-a"}, mal),
+        ("regle_mal_ecrite", [simple], [], [p({**simple, "note": "x"})], {}, mal),
+        ("champ_en_trop", [simple], [], [p(simple, message="ouvrir la maison")], {}, mal),
+        ("autre_version", [simple], [], [p(simple, v=2)], {}, refus("version_inconnue")),
+        ("texte_change", [autre], [], [{**bonne, "texte": accord(autre)}], {}, refus("signature_invalide")),
+        ("signee_comme_un_remplacement", [simple], [], [prouver(at, accord(simple))], {}, refus("signature_invalide")),
+        ("cle_sans_signature", [simple], [], [{**bonne, "sig": None}], {}, mal),
+    ]
+    sorties = []
+    for nom, sortie, entree, accords, plus, attendu in cas:
+        zone = plus.get("zone", "zone-a")
+        texte = corps_droits(zone, plus.get("avec", "zone-b"), sortie=sortie, entree=entree, ouvertures=accords)
+        qui = [(A, "controleur_a")] if zone == "zone-a" else [(A, "controleur_ab_de_a"), (B, "controleur_ab_de_b")]
+        sorties.append({
+            "nom": nom, "document": d.signer_document(texte, d.octets_droits(texte), [(o, at.s(q)) for o, q in qui]),
+            "reglages": plus.get("reglages", ["complets"]), "identifiants": plus.get("identifiants", []),
+            "attendu": attendu if isinstance(attendu, dict) else {**OK, "sortie": attendu[0], "entree": attendu[1]}})
+    return sorties
 
 
 def preuves(at: Atelier) -> list[tuple]:
@@ -986,14 +1067,14 @@ def preuves(at: Atelier) -> list[tuple]:
         ("texte_change", {**bonne, "texte": autorisation(valable=1)}, sig), ("cle_d_un_autre", {**bonne, "cle": de_yubikey["cle"]}, sig),
         ("signature_sans_prefixe", {**bonne, "sig": b64(at.s("telephone_a_ordres").signer(autorisation().encode()))}, sig),
         ("cle_sans_signature", {**bonne, "sig": None}, mal), ("signature_sans_cle", {**bonne, "cle": None}, mal),
-        ("cle_p384", {**idf.preuve(autorisation(), p384.public_key()), "sig": bonne["sig"]}, cle),
+        ("cle_p384", {**preuve(autorisation(), p384.public_key()), "sig": bonne["sig"]}, cle),
         ("cle_illisible", {**bonne, "cle": b64(b"x" * 91)}, cle),
     ]
 
 
 def documents_reglages(at: Atelier) -> list[tuple]:
     def empreinte_de(qui):
-        return idf.empreinte_cle(_cle_materielle().public_key() if qui == "yubikey" else
+        return empreinte_cle(_cle_materielle().public_key() if qui == "yubikey" else
                                  lire_certificat(at.s(qui).cert_pem).public_key())
 
     def admin(qui, genre="telephone"):
@@ -1021,7 +1102,10 @@ def documents_reglages(at: Atelier) -> list[tuple]:
         ("phrase_acceptee", doc(genres=["phrase"], administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
         ("phrase_non_acceptee", doc(administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
         ("nomination_a_deux", doc(nomination="principal_et_administrateur"), reserve),
-        ("ouverture_toujours", doc(ouverture="toujours"), reserve), ("ouverture_jamais", doc(ouverture="jamais"), reserve),
+        ("ouverture_toujours", doc(ouverture="toujours"), OK), ("ouverture_jamais", doc(ouverture="jamais"), OK),
+        ("ouverture_jamais_b", doc("admin_b", organisation=B, zone="zone-b", administrateurs={}, ouverture="jamais"), OK),
+        ("zone_a_deux_b", doc("admin_b", organisation=B, zone="zone-ab", administrateurs={"mobile-b": admin("telephone_b_ordres")}), OK),
+        ("decision_d_ouverture", doc(administrateurs={}, decisions=[hashlib.sha256(accord(REGLE_DECIDEE).encode()).hexdigest()]), OK),
         ("responsable_d_un_groupe", doc(administrateurs={"mobile-g": {**admin("telephone_g_ordres"), "groupe": "serveur-g"}}), reserve),
         ("signes_par_le_controleur", doc("controleur_a"), non),
         ("secours_et_controleur", doc("admin_a", "controleur_a"), non), ("meme_secours_deux_fois", doc("admin_a", "admin_a"), non),
@@ -1363,7 +1447,7 @@ def construire() -> dict:
                                for o, x in {**at.ac, "appareils-organisation-a": at.appareils_a}.items()},
         "confiances": valides, "confiances_refusees": refusees, "lecture_json": lectures(),
         "octets_signes": octets_signes(at), "droits": droits, "documents_droits": documents,
-        "autorisations": autorisations(at), "attributions": attribuees, "appartenances": appartenances,
+        "ouvertures": ouvertures(at), "autorisations": autorisations(at), "attributions": attribuees, "appartenances": appartenances,
         "preuves": [{"nom": n, "preuve": x, "attendu": a} for n, x, a in preuves(at)],
         "reglages": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_reglages(at)],
         "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,

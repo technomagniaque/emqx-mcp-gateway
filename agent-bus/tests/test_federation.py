@@ -79,7 +79,7 @@ def test_rejeu_impossible_jusqu_a_la_derniere_seconde_acceptee():
 
 def _droits(version, sujets=("*",), mandat=1, avec="zone-b", qui="controleur_a", auteurs=("*",), groupes=("*",)):
     texte = l.ecrire_json({"v": 1, "zone": "zone-a", "avec": avec, "mandats": {"organisation-a": mandat}, "version": version,
-                           "emis": l.ecrire_date(MAINTENANT), "entree": [], "sortie": [
+                           "emis": l.ecrire_date(MAINTENANT), "entree": [], "ouvertures": [], "sortie": [
                                {"types": ["agent"], "auteurs": list(auteurs), "groupes": list(groupes), "donnees": True, "ordres": False,
                                 "signataires_ordres": [], "sujets": list(sujets), "destinataires": ["*"]}]})
     brut = d.signer_droits(texte, [("organisation-a", signataire(qui))])
@@ -139,7 +139,7 @@ def test_un_ancien_mandat_ne_publie_plus_rien(tmp_path):
 def test_chaque_organisation_d_une_zone_a_son_mandat(tmp_path):
     """Un relais chez l'une ne bloque pas les documents de l'autre."""
     def droits(version, a, b):
-        texte = l.ecrire_json({"v": 1, "zone": "zone-ab", "avec": "zone-a", "version": version, "sortie": [], "entree": [],
+        texte = l.ecrire_json({"v": 1, "zone": "zone-ab", "avec": "zone-a", "version": version, "sortie": [], "entree": [], "ouvertures": [],
                                "mandats": {"organisation-a": a, "organisation-b": b}, "emis": l.ecrire_date(MAINTENANT)})
         brut = d.signer_droits(texte, [("organisation-a", signataire("controleur_ab_de_a")),
                                        ("organisation-b", signataire("controleur_ab_de_b"))])
@@ -243,7 +243,8 @@ def test_les_droits_en_vigueur_survivent_a_un_nouveau_mandat(tmp_path):
     droits = d.verifier_droits(brut, confiance(), MAINTENANT)
     etat.accepter_droits(droits, brut)
     c = cas("transit_un_saut")
-    d.autoriser_sortie(droits, verifier(c["enveloppe"], c))
+    d.autoriser_sortie(replace(droits, confirmes=True), verifier(c["enveloppe"], c))
+    assert code_de(lambda: d.autoriser_sortie(droits, verifier(c["enveloppe"], c))) == "droits_non_confirmes"
     assert code_de(lambda: etat.accepter_droits(*_droits(2))) == "mandat_depasse"
 
 
@@ -496,6 +497,67 @@ def test_administrateur_perdu(memoire, perte):
     assert memoire.numero() == 3                                   # le secours la reprend à son compte
 
 
+OUVERTURES = {x["nom"]: x["document"] for x in V["ouvertures"]}
+
+
+def _ouverts(memoire, version, *accords, qui="controleur_a"):
+    """Reçoit un document à une règle vers zone-b, puis redémarre : la règle compte-t-elle ?"""
+    corps = json.loads(json.loads(OUVERTURES["autre_zone"])["corps"])
+    corps |= {"version": version, "ouvertures": [corps["ouvertures"][0] for _ in accords]}
+    brut = d.signer_droits(l.ecrire_json(corps), [("organisation-a", signataire(qui))])
+    recu = memoire._avec(lambda e: e.recevoir_droits(brut, memoire.conf, MAINTENANT))
+    [relu] = memoire._avec(lambda e: e.droits(memoire.conf, MAINTENANT))
+    assert recu == relu and recu.confirmes
+    return bool(relu.sortie)
+
+
+def _encore_ouverts(memoire):
+    return [bool(x.sortie) for x in memoire._avec(lambda e: e.droits(memoire.conf, MAINTENANT))]
+
+
+def test_droit_ouvert_dans_les_deux_ordres(memoire):
+    assert not _ouverts(memoire, 1, "accord")                      # aucun administrateur encore connu
+    memoire.reglages(1)
+    assert _encore_ouverts(memoire) == [True]
+    assert not _ouverts(memoire, 2)                                # le contrôleur recopie la règle sans l'accord
+
+
+@pytest.mark.parametrize("perte", ["bloque", "retire"])
+def test_droit_ouvert_avant_la_perte_de_l_administrateur(memoire, perte):
+    memoire.reglages(1)
+    assert _ouverts(memoire, 1, "accord")
+    if perte == "bloque":
+        memoire.identifiants(1, {"mobile-a": 1})
+    else:
+        memoire.reglages(2, administrateurs={})
+    assert _encore_ouverts(memoire) == [True] and _ouverts(memoire, 2, "accord")
+    memoire.revoquer(_liste(1, "controleur_a", revoques=[], mandat=2)[1])
+    assert _encore_ouverts(memoire) == [True]
+
+
+def test_droit_jamais_vu_apres_la_perte_de_l_administrateur(memoire):
+    memoire.reglages(1)
+    memoire.identifiants(1, {"mobile-a": 1})
+    assert not _ouverts(memoire, 1, "accord")
+
+
+def test_droits_d_un_controleur_revoque_ne_permettent_plus_rien(memoire):
+    memoire.reglages(1)
+    assert _ouverts(memoire, 1, "accord")
+    marque = confiance().verifier(signataire("controleur_a").cert_pem, "organisation-a", MAINTENANT).empreinte
+    memoire.revoquer(_liste(1, "admin_a", revoques=[marque])[1])
+    assert _encore_ouverts(memoire) == []
+
+
+def test_droit_ouvert_par_un_administrateur_que_nommait_un_secours_revoque(memoire):
+    memoire._avec(lambda e: e.recevoir_reglages(_reglages(1, "admin_a_2"), memoire.conf, MAINTENANT))
+    assert _ouverts(memoire, 1, "accord")
+    marque = confiance().verifier(signataire("admin_a_2").cert_pem, "organisation-a", MAINTENANT).empreinte
+    for qui in ("admin_a", "admin_a_1"):
+        memoire.revoquer(_liste(1, qui, revoques=[marque])[1])
+    assert _encore_ouverts(memoire) == [False]
+
+
 def test_passerelle_neuve_apres_la_perte_d_un_administrateur(memoire):
     memoire.reglages(1)
     memoire.identifiants(1, {"mobile-g": 1, "mobile-a": 1}, ["remplacement"])
@@ -731,7 +793,7 @@ def test_origine_non_verifiee_n_a_aucun_droit():
                           deposant=c["deposant"], maintenant=MAINTENANT)
     conf = confiance()
     droits = d.verifier_droits(V["documents_droits"]["b_depuis_a"], conf, MAINTENANT)
-    inverse = replace(droits, zone="zone-a", avec="zone-b")
+    inverse = replace(droits, zone="zone-a", avec="zone-b", confirmes=True)
     assert v.auteur is None and code_de(lambda: d.autoriser_entree(
         inverse, v)) == "origine_non_verifiee"
 
