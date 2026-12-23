@@ -2,12 +2,12 @@ import ca.technomagniaque.agentbus.verification.ControleProduitNeutre
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    id("com.google.devtools.ksp")
 }
 
 android {
     namespace = "ca.technomagniaque.agentbus"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "ca.technomagniaque.agentbus"
@@ -79,10 +79,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     packaging {
         resources {
             excludes += setOf(
@@ -107,7 +103,7 @@ android {
 
     sourceSets {
         getByName("test") {
-            java.srcDir("../buildSrc/src/main/kotlin")
+            kotlin.directories.add("../buildSrc/src/main/kotlin")
         }
     }
 }
@@ -178,6 +174,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.appfunctions:appfunctions:1.0.0")
+    ksp("androidx.appfunctions:appfunctions-compiler:1.0.0")
     implementation("com.google.zxing:core:3.5.3")
 
     implementation("com.hivemq:hivemq-mqtt-client:1.3.3")

@@ -3,10 +3,10 @@
 FROM eclipse-temurin:17-jdk-jammy
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG GRADLE_VERSION=8.11.1
+ARG GRADLE_VERSION=9.3.1
 ARG CMDLINE_TOOLS_VERSION=11076708
-ARG ANDROID_COMPILE_SDK=36
-ARG ANDROID_BUILD_TOOLS=35.0.0
+ARG ANDROID_PLATFORM=android-37.0
+ARG ANDROID_BUILD_TOOLS=36.0.0
 
 ENV ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk \
@@ -36,7 +36,7 @@ RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
     && yes | sdkmanager --licenses >/dev/null \
     && sdkmanager \
         "platform-tools" \
-        "platforms;android-${ANDROID_COMPILE_SDK}" \
+        "platforms;${ANDROID_PLATFORM}" \
         "build-tools;${ANDROID_BUILD_TOOLS}"
 
 WORKDIR /workspace
