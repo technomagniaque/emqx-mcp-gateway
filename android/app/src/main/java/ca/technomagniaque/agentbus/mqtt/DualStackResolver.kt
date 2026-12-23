@@ -150,19 +150,32 @@ object DualStackResolver {
         attemptDelayMs: Long = RESOLUTION_DELAY_MS,
         attemptTimeoutMs: Long = ATTEMPT_TIMEOUT_MS,
         onDiscard: (T) -> Unit = {},
+        onRegisterCancel: (((() -> Unit)) -> Unit)? = null,
         attempt: (InetAddress, isCancelled: () -> Boolean, registerCancel: (() -> Unit) -> Unit) -> Pair<T?, String?>,
     ): AttemptResult<T> {
         require(attemptDelayMs >= 0L) { "délai de décalage négatif : $attemptDelayMs" }
         require(attemptTimeoutMs > 0L) { "délai maximal invalide : $attemptTimeoutMs" }
+        val cancelledExternally = AtomicBoolean(false)
+        val callerThread = Thread.currentThread()
+        onRegisterCancel?.invoke {
+            cancelledExternally.set(true)
+            callerThread.interrupt()
+        }
+        if (cancelledExternally.get()) {
+            return AttemptResult.Failed(listOf("annulé avant résolution"))
+        }
         val addresses = try {
             resolveOrdered(host, resolver)
         } catch (e: Exception) {
             return AttemptResult.Failed(listOf("DNS $host : ${e.javaClass.simpleName}: ${e.message}"))
         }
+        if (cancelledExternally.get()) {
+            return AttemptResult.Failed(listOf("annulé pendant résolution"))
+        }
         if (addresses.isEmpty()) {
             return AttemptResult.Failed(listOf("DNS $host : aucune adresse IPv4 ou IPv6"))
         }
-        return runRace(addresses, attemptDelayMs, attemptTimeoutMs, onDiscard, attempt)
+        return runRace(addresses, attemptDelayMs, attemptTimeoutMs, onDiscard, onRegisterCancel, attempt)
     }
 
     private fun <T> runRace(
@@ -170,6 +183,7 @@ object DualStackResolver {
         attemptDelayMs: Long,
         attemptTimeoutMs: Long,
         onDiscard: (T) -> Unit,
+        onRegisterCancel: (((() -> Unit)) -> Unit)?,
         attempt: (InetAddress, () -> Boolean, (() -> Unit) -> Unit) -> Pair<T?, String?>,
     ): AttemptResult<T> {
         val slots = addresses.mapIndexed { idx, addr -> AttemptSlot(idx, addr) }
@@ -178,6 +192,13 @@ object DualStackResolver {
         val seq = AtomicInteger(0)
         val pool = Executors.newCachedThreadPool { r ->
             Thread(r, "agentbus-happy-${seq.getAndIncrement()}").apply { isDaemon = true }
+        }
+        val raceThread = Thread.currentThread()
+        onRegisterCancel?.invoke {
+            won.set(true)
+            slots.forEach { it.cancel() }
+            pool.shutdownNow()
+            raceThread.interrupt()
         }
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(attemptTimeoutMs)
         val delayNs = TimeUnit.MILLISECONDS.toNanos(attemptDelayMs)
@@ -240,6 +261,7 @@ object DualStackResolver {
         } catch (e: InterruptedException) {
             won.set(true)
             slots.forEach { it.cancel() }
+            pool.shutdownNow()
             Thread.currentThread().interrupt()
             return AttemptResult.Failed(listOf("interrompu : ${e.message}"))
         } finally {

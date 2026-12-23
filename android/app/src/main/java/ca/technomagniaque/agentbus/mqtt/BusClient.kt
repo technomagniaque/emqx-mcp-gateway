@@ -8,6 +8,7 @@ import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.bus.CanonicalJson
 import ca.technomagniaque.agentbus.bus.OrderSignature
 import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
+import com.hivemq.client.mqtt.MqttClientState
 import com.hivemq.client.mqtt.MqttGlobalPublishFilter
 import com.hivemq.client.mqtt.datatypes.MqttQos
 import com.hivemq.client.mqtt.mqtt5.Mqtt5AsyncClient
@@ -75,10 +76,17 @@ class BusClient(
     private val presenceTopic = Addressing.presenceTopic(prefix, me)
     private val inboxFilters = Addressing.inboxTopics(prefix, me)
 
+    private class PendingClose(
+        val client: Mqtt5AsyncClient,
+        var disconnectStarted: Boolean = false,
+        var disconnectFuture: CompletableFuture<Void>? = null,
+    )
+
     private val exec = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "agentbus-connexion").apply { isDaemon = true } }
+    private val closeLock = Any()
     @Volatile private var current: Mqtt5AsyncClient? = null
-    @Volatile private var closingClient: Mqtt5AsyncClient? = null
-    @Volatile private var pendingDisconnect: CompletableFuture<Void>? = null
+    private val pendingCloses = mutableListOf<PendingClose>()
+    @Volatile private var activeConnectCancel: (() -> Unit)? = null
     @Volatile private var currentEndpoint: Endpoint? = null
     private var retry: ScheduledFuture<*>? = null
     private var retryDelayS = MIN_RETRY_S
@@ -86,34 +94,41 @@ class BusClient(
 
     fun connect() {
         stopped = false
-        exec.execute { establish() }
+        if (!exec.isShutdown) {
+            runCatching { exec.execute { establish() } }
+        }
     }
 
     fun onNetworkChanged() {
-        exec.execute {
-            if (stopped) return@execute
-            val best = candidates().firstOrNull()
-            if (current != null && best == currentEndpoint) return@execute
-            log("réseau changé : nouvelle sélection (actuel ${currentEndpoint?.label ?: "aucun"}, meilleur ${best?.label ?: "aucun"})")
-            closeCurrent(graceful = true)
-            retryDelayS = MIN_RETRY_S
-            establish()
+        if (stopped || exec.isShutdown) return
+        runCatching {
+            exec.execute {
+                if (stopped) return@execute
+                val best = candidates().firstOrNull()
+                if (current != null && best == currentEndpoint) return@execute
+                log("réseau changé : nouvelle sélection (actuel ${currentEndpoint?.label ?: "aucun"}, meilleur ${best?.label ?: "aucun"})")
+                closeCurrent(graceful = true)
+                retryDelayS = MIN_RETRY_S
+                establish()
+            }
         }
     }
 
     private fun establish() {
         retry?.cancel(false)
         retry = null
-        if (stopped || current != null) return
+        if (stopped || current != null || Thread.currentThread().isInterrupted) return
         val list = candidates()
         if (list.isEmpty()) {
-            update { it.copy(connection = "pas de réseau", endpoint = "") }
+            updateIfRunning { it.copy(connection = "pas de réseau", endpoint = "") }
             return scheduleRetry()
         }
         val errors = mutableListOf<String>()
         for (endpoint in list) {
-            update { it.copy(connection = "connexion… (${endpoint.label})", endpoint = endpoint.label) }
+            if (stopped || Thread.currentThread().isInterrupted) return
+            updateIfRunning { it.copy(connection = "connexion… (${endpoint.label})", endpoint = endpoint.label) }
             val result = tryEndpoint(endpoint)
+            if (stopped || Thread.currentThread().isInterrupted) return
             if (result == null) {
                 retryDelayS = MIN_RETRY_S
                 return
@@ -121,7 +136,8 @@ class BusClient(
             errors += "${endpoint.label} : $result"
             log("échec ${endpoint.label} : $result")
         }
-        update { it.copy(connection = "échec de connexion", endpoint = "", lastError = errors.joinToString(" ; ")) }
+        if (stopped || Thread.currentThread().isInterrupted) return
+        updateIfRunning { it.copy(connection = "échec de connexion", endpoint = "", lastError = errors.joinToString(" ; ")) }
         scheduleRetry()
     }
 
@@ -138,19 +154,44 @@ class BusClient(
             is InternetAvailability.Unavailable -> return "indisponible — ${net.reason}"
             is InternetAvailability.Ready -> net.access
         }
-        val result = DualStackResolver.connectHappyEyeballs<ConnectedCandidate>(
-            host = endpoint.host,
-            resolver = resolver,
-            attemptDelayMs = DualStackResolver.RESOLUTION_DELAY_MS,
-            attemptTimeoutMs = CONNECT_WAIT_S * 1_000L,
-            onDiscard = { candidate -> candidate.client.disconnect() },
-        ) { target, isCancelled, registerCancel ->
-            tryConnectCandidate(endpoint, access, target, isCancelled, registerCancel)
+        val result = try {
+            DualStackResolver.connectHappyEyeballs<ConnectedCandidate>(
+                host = endpoint.host,
+                resolver = resolver,
+                attemptDelayMs = DualStackResolver.RESOLUTION_DELAY_MS,
+                attemptTimeoutMs = CONNECT_WAIT_S * 1_000L,
+                onDiscard = { candidate ->
+                    if (candidate.client.state != MqttClientState.DISCONNECTED) {
+                        candidate.client.disconnect()
+                    }
+                },
+                onRegisterCancel = { cancel ->
+                    val annulerMaintenant = synchronized(closeLock) {
+                        if (stopped) true else {
+                            activeConnectCancel = cancel
+                            false
+                        }
+                    }
+                    if (annulerMaintenant) cancel()
+                },
+            ) { target, isCancelled, registerCancel ->
+                tryConnectCandidate(endpoint, access, target, isCancelled, registerCancel)
+            }
+        } finally {
+            synchronized(closeLock) { activeConnectCancel = null }
         }
         return when (result) {
             is DualStackResolver.AttemptResult.Connected -> {
-                if (stopped) {
-                    result.value.client.disconnect()
+                val refuseCarArrete = synchronized(closeLock) {
+                    if (stopped) {
+                        pendingCloses += PendingClose(result.value.client)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (refuseCarArrete) {
+                    closeCurrent(graceful = false, disconnectWaitMs = 200L)
                     return null
                 }
                 onConnected(result.value.client, endpoint, result.value.tlsInfo, result.address)
@@ -167,19 +208,28 @@ class BusClient(
         isCancelled: () -> Boolean,
         registerCancel: (() -> Unit) -> Unit,
     ): Pair<ConnectedCandidate?, String?> {
-        if (isCancelled()) return null to "annulé"
+        if (isCancelled() || stopped) return null to "annulé"
         var tlsInfo: TlsHandshakeInfo? = null
         val holder = arrayOfNulls<Mqtt5AsyncClient>(1)
         val onDisconnected: (Throwable) -> Unit = { cause ->
-            exec.execute {
+            val etaitCourant = synchronized(closeLock) {
                 val mine = holder[0]
-                if (mine == null || current !== mine) return@execute
-                current = null
-                currentEndpoint = null
-                log("coupure ${endpoint.label} : ${cause.message}")
-                if (!stopped) {
-                    update { it.copy(connection = "reconnexion…", tls = "", lastError = cause.message) }
-                    scheduleRetry()
+                if (mine != null && current === mine) {
+                    current = null
+                    currentEndpoint = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (etaitCourant && !stopped && !exec.isShutdown) {
+                runCatching {
+                    exec.execute {
+                        if (stopped || current != null) return@execute
+                        log("coupure ${endpoint.label} : ${cause.message}")
+                        updateIfRunning { it.copy(connection = "reconnexion…", tls = "", lastError = cause.message) }
+                        scheduleRetry()
+                    }
                 }
             }
         }
@@ -238,11 +288,23 @@ class BusClient(
         tls: TlsHandshakeInfo?,
         targetAddress: InetAddress?,
     ) {
-        current = client
-        currentEndpoint = endpoint
+        val refuse = synchronized(closeLock) {
+            if (stopped) {
+                pendingCloses += PendingClose(client)
+                true
+            } else {
+                current = client
+                currentEndpoint = endpoint
+                false
+            }
+        }
+        if (refuse) {
+            closeCurrent(graceful = false, disconnectWaitMs = 200L)
+            return
+        }
         val family = targetAddress?.let { " (${DualStackResolver.familyLabel(it)})" } ?: ""
         val tlsText = (tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS") + "$family, certificat client"
-        update { it.copy(connection = "connecté", endpoint = endpoint.label, tls = tlsText, lastError = null) }
+        updateIfRunning { it.copy(connection = "connecté", endpoint = endpoint.label, tls = tlsText, lastError = null) }
         (inboxFilters + Addressing.presenceFilter(prefix)).forEach { f ->
             client.subscribeWith().topicFilter(f).qos(MqttQos.AT_LEAST_ONCE).send()
         }
@@ -250,10 +312,10 @@ class BusClient(
     }
 
     private fun scheduleRetry() {
-        if (stopped) return
+        if (stopped || exec.isShutdown) return
         val delay = retryDelayS
         retryDelayS = (retryDelayS * 2).coerceAtMost(MAX_RETRY_S)
-        retry = exec.schedule({ establish() }, delay, TimeUnit.SECONDS)
+        runCatching { retry = exec.schedule({ establish() }, delay, TimeUnit.SECONDS) }
     }
 
     private fun closeCurrent(
@@ -261,44 +323,66 @@ class BusClient(
         presenceAckMs: Long = PRESENCE_DISCONNECT_ACK_MS,
         disconnectWaitMs: Long = 1_500L,
     ): Boolean {
-        val c = synchronized(this) {
-            val found = current ?: closingClient
+        val toClose = synchronized(closeLock) {
+            val actif = current
             current = null
             currentEndpoint = null
-            if (found != null) closingClient = found
-            found
-        } ?: return true
+            if (actif != null && pendingCloses.none { it.client === actif }) {
+                pendingCloses += PendingClose(actif)
+            }
+            pendingCloses.toList()
+        }
+        if (toClose.isEmpty()) return true
 
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(disconnectWaitMs.coerceAtLeast(50L))
-        if (graceful && pendingDisconnect == null && c.state.isConnected) {
+        for (entry in toClose) {
+            if (entry.client.state == MqttClientState.DISCONNECTED) {
+                synchronized(closeLock) { pendingCloses.removeAll { it === entry } }
+                continue
+            }
+            if (!entry.disconnectStarted) {
+                if (graceful && entry.client.state.isConnected) {
+                    val remPresence = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                        .coerceIn(1L, presenceAckMs.coerceAtLeast(1L))
+                    try {
+                        entry.client.publishWith().topic(presenceTopic).payload(ByteArray(0))
+                            .qos(MqttQos.AT_LEAST_ONCE).retain(true).send().get(remPresence, TimeUnit.MILLISECONDS)
+                    } catch (_: Exception) {
+                        // LWT prend le relais
+                    }
+                }
+                if (entry.client.state == MqttClientState.DISCONNECTED) {
+                    synchronized(closeLock) { pendingCloses.removeAll { it === entry } }
+                    continue
+                }
+                entry.disconnectFuture = entry.client.disconnect()
+                entry.disconnectStarted = true
+            }
+        }
+
+        val restant = synchronized(closeLock) { pendingCloses.toList() }
+        for (entry in restant) {
+            if (entry.client.state == MqttClientState.DISCONNECTED) {
+                synchronized(closeLock) { pendingCloses.removeAll { it === entry } }
+                continue
+            }
+            val fut = entry.disconnectFuture ?: continue
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(1L)
             try {
-                c.publishWith().topic(presenceTopic).payload(ByteArray(0))
-                    .qos(MqttQos.AT_LEAST_ONCE).retain(true).send().get(presenceAckMs, TimeUnit.MILLISECONDS)
+                fut.get(remainingMs, TimeUnit.MILLISECONDS)
+                synchronized(closeLock) { pendingCloses.removeAll { it === entry } }
+            } catch (_: java.util.concurrent.TimeoutException) {
+                // Conserve cet objet PendingClose et SON propre futur pour le prochain essai.
             } catch (_: Exception) {
-                // LWT prend le relais
+                if (entry.client.state == MqttClientState.DISCONNECTED) {
+                    synchronized(closeLock) { pendingCloses.removeAll { it === entry } }
+                } else {
+                    entry.disconnectStarted = false
+                    entry.disconnectFuture = null
+                }
             }
         }
-        val future = synchronized(this) {
-            val existing = pendingDisconnect
-            if (existing != null && !existing.isCompletedExceptionally) {
-                existing
-            } else {
-                val started = c.disconnect()
-                pendingDisconnect = started
-                started
-            }
-        }
-        val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(1L)
-        return try {
-            future.get(remainingMs, TimeUnit.MILLISECONDS)
-            synchronized(this) {
-                closingClient = null
-                pendingDisconnect = null
-            }
-            true
-        } catch (_: Exception) {
-            false
-        }
+        return synchronized(closeLock) { current == null && pendingCloses.isEmpty() }
     }
 
     fun publishPresence(status: String) {
@@ -350,41 +434,58 @@ class BusClient(
     }
 
     fun disconnect() {
-        stopped = true
-        retry?.cancel(false)
-        if (!exec.isShutdown) {
-            exec.execute {
-                if (closeCurrent(graceful = true)) {
-                    update { BusState() }
-                }
-            }
-            exec.shutdown()
+        val cancelHook = synchronized(closeLock) {
+            stopped = true
+            retry?.cancel(false)
+            activeConnectCancel
         }
+        cancelHook?.invoke()
+        if (!exec.isShutdown) {
+            exec.shutdownNow()
+        }
+        val worker = Thread({
+            runCatching { exec.awaitTermination(1_500L, TimeUnit.MILLISECONDS) }
+            if (exec.isTerminated && closeCurrent(graceful = true)) {
+                update { BusState() }
+            }
+        }, "agentbus-client-close")
+        worker.isDaemon = true
+        worker.start()
     }
 
     /**
-     * Arrête la reconnexion, envoie la présence vide dans un délai court (<< [timeoutMs]),
-     * attend la complétion réelle de `c.disconnect()`, et ne passe l'état à `"déconnecté"`
-     * que si l'arrêt est réellement confirmé (A32b, A32c). Conserve le client tant que sa
-     * fermeture n'est pas prouvée pour permettre un nouvel essai (A32a).
+     * Arrête la reconnexion, interrompt et attend la fin de la tentative en cours (`exec`),
+     * ferme TOUS les clients actifs ou en cours de fermeture (A33) sans échouer sur un client
+     * déjà `DISCONNECTED` (A34), et ne passe à `"déconnecté"` que lorsque tout est réellement
+     * arrêté (A35).
      */
     fun disconnectAndWait(timeoutMs: Long = 3_000L): Boolean {
         val budgetMs = timeoutMs.coerceAtLeast(100L)
         val presenceMs = (budgetMs / 5).coerceIn(40L, PRESENCE_DISCONNECT_ACK_MS)
-        stopped = true
-        retry?.cancel(false)
+        val cancelHook = synchronized(closeLock) {
+            stopped = true
+            retry?.cancel(false)
+            activeConnectCancel
+        }
+        cancelHook?.invoke()
         if (!exec.isShutdown) {
-            exec.shutdown()
+            exec.shutdownNow()
         }
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
         val okRef = AtomicBoolean(false)
         val worker = Thread({
-            val restant = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(50L)
-            val ok = closeCurrent(
-                graceful = true,
-                presenceAckMs = presenceMs,
-                disconnectWaitMs = restant,
-            )
+            val execWaitMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(1L)
+            val execTermine = runCatching { exec.awaitTermination(execWaitMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            val ok = if (!execTermine) {
+                false
+            } else {
+                val restant = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(50L)
+                closeCurrent(
+                    graceful = true,
+                    presenceAckMs = presenceMs,
+                    disconnectWaitMs = restant,
+                )
+            }
             okRef.set(ok)
             if (ok) {
                 update { BusState() }
@@ -405,7 +506,7 @@ class BusClient(
             val key = topic.removePrefix("$prefix/presence/")
             val presence = BusProtocol.parsePresence(bytes)
             synchronized(agents) { if (presence == null) agents.remove(key) else agents[key] = presence }
-            update { it.copy(agents = synchronized(agents) { agents.values.sortedBy { a -> a.address } }) }
+            updateIfRunning { it.copy(agents = synchronized(agents) { agents.values.sortedBy { a -> a.address } }) }
             return
         }
         if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return
@@ -416,12 +517,24 @@ class BusClient(
             inbox.addFirst(msg)
             while (inbox.size > MAX_INBOX) inbox.removeLast()
         }
-        update { it.copy(inbox = synchronized(inbox) { inbox.toList() }) }
+        updateIfRunning { it.copy(inbox = synchronized(inbox) { inbox.toList() }) }
     }
 
-    @Synchronized
+    private fun updateIfRunning(f: (BusState) -> BusState) {
+        val snapshot = synchronized(closeLock) {
+            if (stopped) null else {
+                state = f(state)
+                state
+            }
+        } ?: return
+        listener(snapshot)
+    }
+
     private fun update(f: (BusState) -> BusState) {
-        state = f(state)
-        listener(state)
+        val snapshot = synchronized(closeLock) {
+            state = f(state)
+            state
+        }
+        listener(snapshot)
     }
 }

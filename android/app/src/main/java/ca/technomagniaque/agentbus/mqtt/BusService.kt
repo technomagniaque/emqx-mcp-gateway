@@ -62,7 +62,7 @@ class BusService : Service() {
          * de tout ancien client non encore prouvé fermé avant de remettre l'état à zéro (A21, A29, A31, A32a).
          */
         fun stopAndWait(context: Context, timeoutMs: Long = 5_000L): Boolean =
-            arreterAvecLatchPourTest(timeoutMs) {
+            arreterAvecLatch(timeoutMs) {
                 context.stopService(Intent(context, BusService::class.java))
             }
 
@@ -119,7 +119,7 @@ class BusService : Service() {
             return gen
         }
 
-        internal fun arreterAvecLatchPourTest(
+        internal fun arreterAvecLatch(
             timeoutMs: Long = 5_000L,
             declencherStopSysteme: () -> Unit,
         ): Boolean {

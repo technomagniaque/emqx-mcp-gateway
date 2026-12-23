@@ -145,7 +145,7 @@ class BusServiceArretTest {
         val reussirAuTroisiemeAppel = AtomicBoolean(false)
 
         // 1er arrêt : échoue (timeout)
-        val ok1 = BusService.arreterAvecLatchPourTest(timeoutMs = 1_000L) {
+        val ok1 = BusService.arreterAvecLatch(timeoutMs = 1_000L) {
             BusService.declencherDestructionPourTest {
                 val n = appelsFermeture.incrementAndGet()
                 reussirAuTroisiemeAppel.get() && n >= 3
@@ -156,13 +156,13 @@ class BusServiceArretTest {
         Thread.sleep(50)
 
         // 2e essai sans redémarrage : doit retenter la fermeture du client conservé et refuser tant qu'elle échoue
-        val ok2 = BusService.arreterAvecLatchPourTest(timeoutMs = 1_000L) {}
+        val ok2 = BusService.arreterAvecLatch(timeoutMs = 1_000L) {}
         assertEquals("A32a : le 2e essai doit retenter de fermer le client conservé", 2, appelsFermeture.get())
         assertFalse("A32a : le 2e essai ne doit pas renvoyer true tant que le client n'est pas fermé", ok2)
 
         // 3e essai lorsque l'ancien client finit par se fermer -> réussit enfin
         reussirAuTroisiemeAppel.set(true)
-        val ok3 = BusService.arreterAvecLatchPourTest(timeoutMs = 1_000L) {}
+        val ok3 = BusService.arreterAvecLatch(timeoutMs = 1_000L) {}
         assertEquals(3, appelsFermeture.get())
         assertTrue("A32a : le 3e essai doit réussir une fois le client fermé", ok3)
     }
