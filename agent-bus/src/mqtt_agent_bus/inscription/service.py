@@ -13,6 +13,7 @@ from typing import Any
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from ..federation import confiance_appareil as ca
 from ..federation import invitation as inv
 from ..federation import lecture as l
 from ..federation.attributions import Attributions
@@ -155,10 +156,13 @@ class Inscription:
         c, cert, cert_pem = self._signee(brut, octets_demande, confiance, maintenant, {
             "id": l.message_id, "zone": l.identifiant, "type": _type_invite, "groupe": l.machine_origine,
             "identifiant": l.facultatif(l.chaine(64)), "proprietaire": l.chaine(80, vide=True), "emis": l.date_utc,
-            "duree_s": _duree, "invitation": inv.identifiant_public, "cle": l.base64_strict(32, exact=32)})
+            "duree_s": _duree, "invitation": inv.identifiant_public, "cle": l.base64_strict(32, exact=32),
+            "confiance": l.chaine(ca.MAX_APPAREIL), "sceau": l.base64_strict(32, exact=32)})
         self._exiger_chef(confiance, identifiants, cert, c["zone"], c["groupe"])
         if confiance.groupe_exclu(organisation, c["groupe"]):
             raise ErreurFederation("demande_refusee", "ce groupe est révoqué")
+        if not self._confiance_a_jour(confiance, c["confiance"], c["zone"]):
+            raise ErreurFederation("demande_refusee", "la confiance à remettre à l'appareil n'est pas celle de la passerelle")
         expire = maintenant + timedelta(seconds=c["duree_s"])
         with self._registre.transaction(maintenant) as r:
             if not r.demande_nouvelle(f"{cert.nom}/{c['id']}", c["emis"] + VALIDITE_DEMANDE):
@@ -166,7 +170,7 @@ class Inscription:
             machine = self._choisir(c, confiance, attributions, identifiants, r)
             if r.invitation_connue(c["invitation"]):
                 raise ErreurFederation("code_deja_pris", "ce code sert déjà : en tirer un autre, en entier")
-            r.ajouter_invitation(id=c["invitation"], cle=c["cle"], defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
+            r.ajouter_invitation(id=c["invitation"], cle=c["cle"], confiance=c["confiance"], sceau=c["sceau"], defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
                                  groupe=c["groupe"], identifiant=machine, proprietaire=c["proprietaire"],
                                  demandeur=cert.nom, signataire=cert.empreinte, signataire_pem=cert_pem,
                                  cree=int(maintenant.timestamp()), expire=int(expire.timestamp()))
@@ -191,10 +195,10 @@ class Inscription:
                 champs: dict[str, l.Validateur]) -> tuple[dict[str, Any], CertificatVerifie, str]:
         """Demande signée et récente, pour une zone de cette organisation : (champs, signataire, son certificat)."""
         d = l.lire_champs(l.lire_objet(brut, MAX_REQUETE), {
-            "corps": l.chaine(4096), "cert_pem": l.chaine(MAX_CERT_PEM), "sig": l.base64_strict(MAX_SIGNATURE)}, "demande")
+            "corps": l.chaine(MAX_REQUETE), "cert_pem": l.chaine(MAX_CERT_PEM), "sig": l.base64_strict(MAX_SIGNATURE)}, "demande")
         cert = confiance.verifier(d["cert_pem"], self._reglages.organisation, maintenant)
         verifier_signature(cert.cle, d["sig"], octets(d["corps"]))
-        c = l.lire_champs(l.lire_objet(d["corps"], 4096), {"v": l.version_1, **champs}, "demande")
+        c = l.lire_champs(l.lire_objet(d["corps"], MAX_REQUETE), {"v": l.version_1, **champs}, "demande")
         confiance.exiger_gestion(self._reglages.organisation, c["zone"])
         if not maintenant - VALIDITE_DEMANDE < c["emis"] <= maintenant + TOLERANCE_HORLOGE:
             raise ErreurFederation("demande_refusee", "demande trop ancienne ou datée dans le futur")
@@ -256,10 +260,18 @@ class Inscription:
             return exc.code == "identifiant_suspendu"      # suspendre un sous-contrôleur n'arrête pas son groupe
         return True
 
+    def _confiance_a_jour(self, confiance: Confiance, texte: str, zone: str) -> bool:
+        """La passerelle ne peut pas juger le sceau. Elle compare : un sous-contrôleur volé, qui scelle avec son propre code, ne
+        donne donc pas d'autres autorités à un appareil, et personne n'en reçoit de périmées."""
+        remise, nom = ca.lire(texte)
+        return nom == zone and remise.zone(nom) == confiance.zone(nom) and all(
+            o == confiance.organisations[x] for x, o in remise.organisations.items())
+
     def _invitation(self, r: Registre, confiance: Confiance, public: str, maintenant: datetime) -> sqlite3.Row | None:
         """**Seule lecture** d'une invitation présentée par un appareil."""
         i = r.invitation(public)
-        return i if i is not None and self._signataire_valable(confiance, i, maintenant) else None
+        return i if (i is not None and self._signataire_valable(confiance, i, maintenant)
+                     and self._confiance_a_jour(confiance, i["confiance"], i["zone"])) else None
 
     # --- s'inscrire ------------------------------------------------------------------------------
     def ouvrir(self, brut: str | bytes, maintenant: datetime) -> dict[str, str]:
@@ -279,7 +291,7 @@ class Inscription:
             "organisation": reglages.organisation, "nom_organisation": reglages.nom_organisation,
             "criticite": zone.criticite, "controleur": str(zone.controleurs.get(reglages.organisation, "")),
             "acces": list(reglages.acces), "attestations": list(aa.GENRES_ACCEPTES) if type_ is Type.TELEPHONE else [],
-            "roles": list(_ROLES[type_])})
+            "roles": list(_ROLES[type_]), "confiance": i["confiance"], "sceau": base64.b64encode(i["sceau"]).decode("ascii")})
         return {"corps": corps, "preuve": base64.b64encode(inv.preuve_serveur(i["cle"], corps)).decode("ascii")}
 
     def inscrire(self, brut: str | bytes, maintenant: datetime) -> dict[str, Any]:
@@ -405,7 +417,8 @@ class Inscription:
             for i in r.invitations_actives():
                 try:
                     if (confiance.groupe_exclu(self._reglages.organisation, i["groupe"])
-                            or not self._signataire_valable(confiance, i, maintenant)):
+                            or not self._signataire_valable(confiance, i, maintenant)
+                            or not self._confiance_a_jour(confiance, i["confiance"], i["zone"])):
                         raise _revoque()
                     self._exiger_membre(attributions, identifiants, i)
                 except ErreurFederation:

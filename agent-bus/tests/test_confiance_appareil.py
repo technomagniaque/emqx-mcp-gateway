@@ -1,0 +1,164 @@
+"""La confiance d'un appareil vient de celui qui l'invite, jamais de la passerelle."""
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+import pytest
+from cryptography.x509.oid import ExtendedKeyUsageOID as U
+from federation_outils import MAINTENANT, Autorite
+from inscription_outils import ORG, ZONE, Essai, b64
+
+from mqtt_agent_bus.federation import confiance_appareil as ca
+from mqtt_agent_bus.federation import invitation as inv
+from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation.certificats import empreinte, lire_certificat
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
+from mqtt_agent_bus.inscription.service import signer_demande
+
+
+@pytest.fixture
+def e():
+    return Essai()
+
+
+def code_de(action):
+    with pytest.raises(ErreurFederation) as refus:
+        action()
+    return refus.value.code
+
+
+def rendu(e, i):
+    """(corps d'``ouvrir``, K2)"""
+    public, _ = inv.deriver_cle(inv.normaliser_code(i["code"]))
+    r = e.service.ouvrir(l.ecrire_json({"v": 2, "id": public, "nonce": b64(b"n" * 32)}), MAINTENANT)
+    return json.loads(r["corps"]), inv.deriver_temoin(inv.normaliser_code(i["code"]))
+
+
+def juger(corps, k2, **plus):
+    return ca.verifier_ouverture(l.ecrire_json({**corps, **plus}), k2)
+
+
+def test_l_appareil_distingue_les_deux_autorites(e):
+    conf = juger(*rendu(e, e.inviter()))
+    vraie, _ = e.racine.emettre("passerelle-1")
+    assert conf.verifier(vraie, ORG, MAINTENANT).cn == "passerelle-1"
+    fausse, _ = e.appareils.emettre("passerelle-1")
+    assert code_de(lambda: conf.verifier(fausse, ORG, MAINTENANT)) == "autorite_non_permise"
+    assert list(conf.zones) == [ZONE] and list(conf.organisations) == [ORG]
+
+
+def test_agent_et_sous_controleur_aussi(e):
+    juger(*rendu(e, e.inviter(type="agent", identifiant="ia-a1")))
+    juger(*rendu(e, e.inviter_g()))
+
+
+@pytest.mark.parametrize("champ", ["confiance", "sceau"])
+def test_champ_obligatoire(e, champ):
+    corps, k2 = rendu(e, e.inviter())
+    del corps[champ]
+    assert code_de(lambda: juger(corps, k2)) == "champ_invalide"
+    demande = json.loads(e.demande())
+    texte = json.loads(demande["corps"])
+    del texte[champ]
+    assert code_de(lambda: e.service.inviter(signer_demande(l.ecrire_json(texte), e.controleur), MAINTENANT)) == "champ_invalide"
+
+
+def test_passerelle_volee(e):
+    """Elle connaît K et tout ce qui passe par elle, pas K2."""
+    corps, k2 = rendu(e, e.inviter())
+    objet = json.loads(corps["confiance"])
+    faux = Autorite("fausse")
+    objet["organisations"][ORG]["ac_pem"] = faux.pem
+    change = l.ecrire_json(objet)
+    k = inv.deriver_cle(inv.normaliser_code(e.code))[1]
+    for sceau in (corps["sceau"], b64(inv.sceau_confiance(k, ORG, change)), b64(inv.preuve_serveur(k, change)), b64(bytes(32))):
+        assert code_de(lambda s=sceau: juger(corps, k2, confiance=change, sceau=s)) == "sceau_invalide"
+    # Ni un témoin que l'appareil a fait, ni le sceau d'une autre invitation.
+    assert code_de(lambda: juger(corps, k2, sceau=b64(inv.temoin_appareil(k2, corps["confiance"])))) == "sceau_invalide"
+    autre, _ = rendu(e, e.inviter(identifiant="mobile-a2"))
+    assert code_de(lambda: juger(corps, k2, sceau=autre["sceau"])) == "sceau_invalide"
+
+
+def test_annonces_de_la_passerelle(e):
+    corps, k2 = rendu(e, e.inviter())
+    for plus in ({"zone": "zone-b"}, {"criticite": "critique"}, {"controleur": "claude@ailleurs"}, {"ca_pem": Autorite("x").pem},
+                 {"ca_pem": e.racine.pem}):
+        assert code_de(lambda p=plus: juger(corps, k2, **p)) == "confiance_incoherente"
+    assert code_de(lambda: juger(corps, k2, organisation="organisation-b")) == "sceau_invalide"
+
+
+def test_zone_a_deux():
+    """L'organisation de l'appareil est scellée : la passerelle ne le fait pas passer chez l'autre."""
+    a, b, ligne_a, ligne_b = (Autorite(n) for n in "abcd")
+    entiere = l.ecrire_json({
+        "v": 1, "certificats_revoques": ["ab" * 32],
+        "organisations": {o: {"ac_pem": x.pem, "ac_appareils_pem": y.pem, "revoquee": False}
+                          for o, x, y in (("org-a", a, ligne_a), ("org-b", b, ligne_b), ("org-c", Autorite("e"), Autorite("f")))},
+        "zones": {"zone-ab": {"organisations": ["org-a", "org-b"], "criticite": "standard",
+                              "controleurs": {"org-a": "claude@s", "org-b": "claude@s"}},
+                  "zone-c": {"organisations": ["org-c"], "criticite": "standard", "controleurs": {}}}})
+    texte = ca.reduire(entiere, "zone-ab")
+    lue = json.loads(texte)
+    assert set(lue["organisations"]) == {"org-a", "org-b"} and lue["certificats_revoques"] == ["ab" * 32]
+    k2 = b"k" * 32
+    corps = {"organisation": "org-a", "zone": "zone-ab", "criticite": "standard", "controleur": "claude@s", "ca_pem": ligne_a.pem,
+             "confiance": texte, "sceau": ca.sceller(k2, "org-a", texte)}
+    juger(corps, k2)
+    assert code_de(lambda: juger(corps, k2, organisation="org-b", ca_pem=ligne_b.pem)) == "sceau_invalide"
+    assert code_de(lambda: ca.reduire(entiere, "zone-x")) == "zone_inconnue"
+    assert code_de(lambda: ca.lire(entiere)) == "champ_invalide"
+    de_trop = {**json.loads(entiere), "zones": lue["zones"]}
+    assert code_de(lambda: ca.lire(l.ecrire_json(de_trop))) == "champ_invalide"
+    hors = l.ecrire_json({**json.loads(entiere), "certificats_revoques": [f"{n:064x}" for n in range(1000)]})
+    assert code_de(lambda: ca.reduire(hors, "zone-ab")) == "confiance_trop_grande"
+
+
+def _autre(e, **champs):
+    objet = json.loads(ca.reduire(e.texte_confiance, ZONE))
+    objet["organisations"][ORG].update(champs)
+    return l.ecrire_json(objet)
+
+
+def test_un_sous_controleur_vole_ne_change_pas_les_autorites(e):
+    """Il scelle avec son propre code ; la passerelle compare donc à la confiance de l'organisation."""
+    for confiance in (_autre(e, ac_pem=Autorite("fausse").pem), _autre(e, ac_appareils_pem="")):
+        assert code_de(lambda c=confiance: e.inviter_g(confiance=c)) == "demande_refusee"
+    z = json.loads(ca.reduire(e.texte_confiance, ZONE))
+    z["zones"][ZONE]["controleurs"] = {ORG: "claude@ailleurs"}
+    assert code_de(lambda: e.inviter(confiance=l.ecrire_json(z))) == "demande_refusee"
+    assert code_de(lambda: e.inviter(confiance=ca.reduire(e.texte_confiance, "zone-b"))) == "demande_refusee"
+    e.inviter_g()
+
+
+def test_confiance_changee_entre_temps(e):
+    """L'invitation tombe : l'appareil commencerait avec une confiance périmée."""
+    i = e.inviter()
+    objet = json.loads(e.texte_confiance)
+    objet["zones"][ZONE]["controleurs"] = {ORG: "claude@serveur-neuf"}
+    e.confiance = type(e.confiance).lire(l.ecrire_json(objet))
+    assert code_de(lambda: e.ouvrir(i["code"])) == "invitation_inconnue"
+    e.service.suivre_revocations(MAINTENANT)
+    assert ("invitation_annulee", {"zone": ZONE, "groupe": "principal", "machine": "mobile-a1"}) in e.registre.journal()
+
+
+def test_rien_ne_reste_apres_la_fin(e):
+    i = e.inviter()
+    e.inscrire(i["code"])
+    with e.registre.transaction(MAINTENANT + timedelta(hours=2)) as r:
+        ligne = r.invitation_connue(i["code"][:4])
+    assert ligne["cle"] is None and ligne["confiance"] is None and ligne["sceau"] is None
+
+
+def test_serveur_mqtt_de_la_passerelle(e):
+    conf = juger(*rendu(e, e.inviter()))
+    bon, _ = e.racine.emettre("passerelle-1", eku=U.SERVER_AUTH)
+    assert conf.verifier_serveur(bon, ORG, MAINTENANT) == f"{ORG}/passerelle-1"
+    assert code_de(lambda: conf.verifier(bon, ORG, MAINTENANT)) == "certificat_invalide"         # il ne signe aucun saut
+    for pem, code in ((e.racine.emettre("passerelle-1")[0], "certificat_invalide"),
+                      (e.appareils.emettre("passerelle-1", eku=U.SERVER_AUTH)[0], "certificat_non_reconnu"),
+                      (e.racine.emettre("connecteur-zone-a", eku=U.SERVER_AUTH)[0], "type_refuse"),
+                      (e.autre.emettre("passerelle-1", eku=U.SERVER_AUTH)[0], "certificat_non_reconnu")):
+        assert code_de(lambda p=pem: conf.verifier_serveur(p, ORG, MAINTENANT)) == code
+    coupee = conf.avec_revocations(ORG, f"admin-{ORG}", [empreinte(lire_certificat(bon))])
+    assert code_de(lambda: coupee.verifier_serveur(bon, ORG, MAINTENANT)) == "certificat_revoque"

@@ -19,6 +19,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 from federation_outils import DEBUT, MAINTENANT, Autorite, pem_cle
 
 from mqtt_agent_bus.federation import attributions as at_
+from mqtt_agent_bus.federation import confiance_appareil as ca
 from mqtt_agent_bus.federation import cles_ordres as co
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
@@ -1604,6 +1605,67 @@ def octets_signes(at: Atelier) -> dict:
             "saut": saut, "octets_saut_b64": b64(e.octets_saut(texte, sig, saut))}
 
 
+def confiances_d_appareil(at: Atelier) -> dict:
+    """``corps`` : réponse d'``ouvrir``, dont la preuve du serveur est déjà jugée. ``cle_temoin_hex`` : K2, connue de l'appareil."""
+    k, k2 = i.deriver_cle("ABCDEFGHJKMNPQRS")[1], i.deriver_temoin("ABCDEFGHJKMNPQRS")
+    entiere = l.ecrire_json(at.confiance())
+    simple, a_deux = ca.reduire(entiere, "zone-a"), ca.reduire(entiere, "zone-ab")
+
+    def rep(texte=simple, sceau=None, pour=A, **plus) -> str:
+        c = {"id": "ABCD", "nonce": b64(b"n" * 32), "defi": b64(b"d" * 32), "expire": quand(3600), "type": "telephone",
+             "machine": "mobile-a", "ca_pem": at.appareils_a.pem, "zone": "zone-a", "nom_zone": "Zone A", "organisation": A,
+             "nom_organisation": "Organisation A", "criticite": "standard", "controleur": "claude@serveur-a",
+             "acces": [{"hote": "passerelle.exemple.org", "port": 8883, "chemin": "WAN_SANS_VPN", "priorite": 1}],
+             "attestations": ["android"], "roles": ["tls", "ordres"], "confiance": texte,
+             "sceau": sceau or b64(i.sceau_confiance(k2, pour, texte)), **plus}
+        return l.ecrire_json({n: v for n, v in c.items() if v is not None})
+
+    def modifiee(organisation=A, **champs) -> str:
+        c = json.loads(simple)
+        c["organisations"][organisation] = {**c["organisations"][organisation], **champs}
+        return l.ecrire_json(c)
+    volee = modifiee(ac_pem=at.appareils_a.pem, ac_appareils_pem="")
+    ab = {"texte": a_deux, "zone": "zone-ab", "criticite": "critique", "controleur": "claude@serveur-ab"}
+    incoherente, sceau = refus("confiance_incoherente"), refus("sceau_invalide")
+    cas = [
+        ("telephone", rep(), OK), ("agent", rep(type="agent", machine="ia-a", attestations=[], roles=["tls"]), OK),
+        ("zone_a_deux", rep(**ab), OK), ("sans_confiance", rep(confiance=None), refus("champ_invalide")),
+        ("sans_sceau", rep(sceau=b64(bytes(32))).replace('"sceau"', '"sceaux"'), refus("champ_invalide")),
+        ("sceau_trop_court", rep(sceau=b64(bytes(31))), refus("champ_invalide")),
+        ("confiance_changee", rep(volee, b64(i.sceau_confiance(k2, A, simple))), sceau),
+        ("sceau_fait_avec_k", rep(volee, b64(i.sceau_confiance(k, A, volee))), sceau),
+        ("preuve_du_serveur_comme_sceau", rep(volee, b64(i.preuve_serveur(k, volee))), sceau),
+        ("temoin_comme_sceau", rep(sceau=b64(i.temoin_appareil(k2, simple))), sceau),
+        ("sceau_sans_organisation", rep(sceau=b64(i._preuve(k2, b"agentbus-confiance-v1\n", simple))), sceau),
+        ("autre_organisation_de_la_zone", rep(**ab, organisation=B, sceau=b64(i.sceau_confiance(k2, A, a_deux))), sceau),
+        ("organisation_etrangere_scellee", rep(pour=B, organisation=B), refus("organisation_hors_zone")),
+        ("autre_zone_annoncee", rep(zone="zone-b"), incoherente), ("autre_criticite_annoncee", rep(criticite="critique"), incoherente),
+        ("autre_controleur_annonce", rep(controleur="claude@serveur-x"), incoherente),
+        ("autorite_hors_ligne_annoncee", rep(ca_pem=at.ac[A].pem), incoherente),
+        ("autorite_inconnue_annoncee", rep(ca_pem=at.ac[C].pem), incoherente),
+        ("deux_zones", rep(entiere), refus("champ_invalide")),
+        ("organisation_en_trop", rep(l.ecrire_json({**json.loads(simple), "organisations": at.confiance()["organisations"]})),
+         refus("champ_invalide"))]
+    return {"cle_temoin_hex": k2.hex(), "cle_hex": k.hex(), "organisation": A, "confiance": simple,
+            "octets_scelles_b64": b64(f"agentbus-confiance-v1\n{A}\n{simple}".encode()), "sceau": b64(i.sceau_confiance(k2, A, simple)),
+            "reponses": [{"nom": n, "corps": c, "attendu": x} for n, c, x in cas]}
+
+
+def serveurs_mqtt(at: Atelier) -> list[dict]:
+    """Certificat TLS du serveur MQTT de la passerelle, jugé par un téléphone (confiance ``telephone_a``)."""
+    serveur = {"eku": ExtendedKeyUsageOID.SERVER_AUTH}
+    a, en_ligne = at.ac[A], at.appareils_a
+    cas = [("passerelle", a.emettre("passerelle-1", **serveur)[0], {**OK, "nom": f"{A}/passerelle-1"}),
+           ("certificat_qui_signe_les_sauts", at.s("passerelle_1").cert_pem, refus("certificat_invalide")),
+           ("sans_usage", a.emettre("passerelle-1", eku=None)[0], refus("certificat_invalide")),
+           ("emis_en_ligne", en_ligne.emettre("passerelle-1", **serveur)[0], refus("certificat_non_reconnu")),
+           ("service_d_inscription", en_ligne.emettre("inscription", **serveur)[0], refus("certificat_non_reconnu")),
+           ("autre_organisation", at.ac[B].emettre("passerelle-2", **serveur)[0], refus("certificat_non_reconnu")),
+           ("connecteur", a.emettre("connecteur-zone-a", **serveur)[0], refus("type_refuse")),
+           ("expire", a.emettre("passerelle-1", duree=timedelta(days=1), **serveur)[0], refus("certificat_expire"))]
+    return [{"nom": n, "confiance": "telephone_a", "organisation": A, "cert_pem": c, "attendu": x} for n, c, x in cas]
+
+
 def construire(publies: dict) -> dict:
     at = Atelier(publies)
     v = Enveloppes(at)
@@ -1628,7 +1690,7 @@ def construire(publies: dict) -> dict:
         "nominations": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_nominations(at)],
         "cles_ordres": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_cles_ordres(at)],
         "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
-        "invitation": invitations(at)}
+        "invitation": invitations(at), "confiance_appareil": confiances_d_appareil(at), "serveurs_mqtt": serveurs_mqtt(at)}
 
 
 if __name__ == "__main__":

@@ -174,13 +174,26 @@ class Confiance:
     def verifier(self, cert_pem: str, organisation: str, maintenant: datetime,
                  document: str | None = None) -> CertificatVerifie:
         """``document`` : SHA-256 du corps signé, quand c'est un document qui peut survivre à son signataire."""
+        o = self._organisation(organisation)
+        cert = verifier_feuille(cert_pem, organisation, o.ancres, o.ancres_appareils, self.revoques, maintenant)
+        return replace(cert, garde=self._garde(cert, document))
+
+    def verifier_serveur(self, cert_pem: str, organisation: str, maintenant: datetime) -> str:
+        """Nom qualifié de la passerelle qui présente ce certificat TLS : c'est lui que porte le dernier saut des messages qu'elle
+        remet. Émis **hors ligne**, usage serveur seul : la clé du serveur MQTT, volée, ne signe aucun saut."""
+        cert = verifier_feuille(cert_pem, organisation, self._organisation(organisation).ancres, (), self.revoques, maintenant, True)
+        if cert.membre.type is not Type.PASSERELLE:
+            raise ErreurFederation("type_refuse", "ce serveur n'est pas une passerelle")
+        self._garde(cert, None)
+        return cert.nom
+
+    def _organisation(self, organisation: str) -> Organisation:
         o = self.organisations.get(organisation)
         if o is None:
             raise ErreurFederation("organisation_inconnue", f"organisation inconnue : {organisation}")
         if o.revoquee:
             raise ErreurFederation("organisation_revoquee", f"organisation révoquée : {organisation}")
-        cert = verifier_feuille(cert_pem, organisation, o.ancres, o.ancres_appareils, self.revoques, maintenant)
-        return replace(cert, garde=self._garde(cert, document))
+        return o
 
     def _garde(self, cert: CertificatVerifie, document: str | None) -> bool:
         """Lève si une liste écarte ``cert``. Vrai s'il est écarté mais que **toutes** les listes qui comptent gardent

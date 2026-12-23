@@ -14,6 +14,7 @@ from cryptography.x509.oid import NameOID
 import attestation_outils as o
 from federation_outils import MAINTENANT, Autorite, pem_cle
 from mqtt_agent_bus.federation import attributions as at
+from mqtt_agent_bus.federation import confiance_appareil as ca
 from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import invitation as inv
 from mqtt_agent_bus.federation import lecture as l
@@ -48,12 +49,13 @@ class Essai:
         self.controleur = self.racine.signataire("controleur-zone-a")
         self.secours = self.racine.signataire("admin-organisation-a")
         self.chef_g = self.racine.signataire("souscontroleur-serveur-g")
-        self.confiance = Confiance.lire(l.ecrire_json({
+        self.texte_confiance = l.ecrire_json({
             "v": 1, "certificats_revoques": [],
             "organisations": {ORG: {"ac_pem": self.racine.pem, "ac_appareils_pem": self.appareils.pem, "revoquee": False},
                               "organisation-b": {"ac_pem": self.autre.pem, "ac_appareils_pem": "", "revoquee": False}},
             "zones": {ZONE: {"organisations": [ORG], "criticite": "standard", "controleurs": {ORG: "claude@serveur-a"}},
-                      "zone-b": {"organisations": ["organisation-b"], "criticite": "standard", "controleurs": {}}}}))
+                      "zone-b": {"organisations": ["organisation-b"], "criticite": "standard", "controleurs": {}}}})
+        self.confiance = Confiance.lire(self.texte_confiance)
         self.attributions = at.Attributions()
         self.attribuer("serveur-g", telephones=["mobile-g1", "mobile-g2"], agents=["ia-g1"])
         self.attribuer("serveur-h", telephones=["mobile-h1"], agents=[])
@@ -104,10 +106,12 @@ class Essai:
         self.n += 1
         self.code = code or inv.nouveau_code()
         public, cle = inv.deriver_cle(self.code)
+        confiee = plus.pop("confiance", None) or ca.reduire(self.texte_confiance, ZONE)
+        plus.setdefault("sceau", b64(inv.sceau_confiance(inv.deriver_temoin(self.code), ORG, confiee)))
         return signer_demande(l.ecrire_json({
             "v": 1, "id": f"demande-{self.n:04}", "zone": ZONE, "type": "telephone", "groupe": "principal",
             "identifiant": "mobile-a1", "proprietaire": "", "emis": l.ecrire_date(quand), "duree_s": 3600,
-            "invitation": public, "cle": b64(cle), **plus}),
+            "invitation": public, "cle": b64(cle), "confiance": confiee, **plus}),
             qui or self.controleur)
 
     def inviter(self, qui=None, quand=MAINTENANT, **plus) -> dict:
@@ -128,6 +132,7 @@ class Essai:
         assert inv.preuve_serveur(cle, r["corps"]) == base64.b64decode(r["preuve"])
         corps = json.loads(r["corps"])
         assert corps["nonce"] == b64(b"n" * 32)
+        ca.verifier_ouverture(r["corps"], inv.deriver_temoin(inv.normaliser_code(code)))
         return corps
 
     def corps_telephone(self, ouverture, cle_tls=None, cle_ordres=None, **plus) -> dict:

@@ -84,6 +84,11 @@ def temoin_appareil(cle_temoin: bytes, corps: str) -> bytes:
     return _preuve(cle_temoin, b"agentbus-temoin-v1\n", corps)
 
 
+def sceau_confiance(cle_temoin: bytes, organisation: str, confiance: str) -> bytes:
+    """Sceau de la confiance remise à l'appareil de ``organisation`` (``confiance_appareil.py``)."""
+    return _preuve(cle_temoin, b"agentbus-confiance-v1\n", f"{l.identifiant(organisation, 'organisation')}\n{confiance}")
+
+
 def preuve_valide(attendue: bytes, recue: bytes) -> bool:
     return hmac.compare_digest(attendue, recue)
 

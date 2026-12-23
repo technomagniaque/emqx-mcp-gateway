@@ -518,6 +518,9 @@ def test_une_anomalie_n_arrete_pas_le_suivi_des_autres(e):
     orgs = e.confiance.organisations
     orgs[ORG] = replace(orgs[ORG], ancres_appareils=(*orgs[ORG].ancres_appareils, e.appareils.cert))
     e.service = e.demarrer()
+    texte = json.loads(e.texte_confiance)                          # le contrôleur épingle aussi la nouvelle
+    texte["organisations"][ORG]["ac_appareils_pem"] += e.appareils.pem
+    e.texte_confiance = json.dumps(texte)
     r = e.inscrire(e.inviter(identifiant="mobile-a2")["code"])["certificats"]
     e.revoquer(marque(e, r["tls"]))
     orgs[ORG] = replace(orgs[ORG], ancres_appareils=tuple(a for a in orgs[ORG].ancres_appareils if a != ancienne.cert))

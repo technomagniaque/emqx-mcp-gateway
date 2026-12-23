@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from cryptography.x509.oid import NameOID
 
 from mqtt_agent_bus.federation import attributions as at
+from mqtt_agent_bus.federation import confiance_appareil as ca
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import cles_ordres as co
 from mqtt_agent_bus.federation import enveloppe as e
@@ -278,3 +280,22 @@ def test_lien_d_invitation(c):
     lien = juger(c["attendu"], lambda: i.lire_lien(c["lien"]))
     if lien:
         assert lien.code == V["invitation"]["code"]
+
+
+def test_sceau_de_confiance():
+    c = V["confiance_appareil"]
+    k2 = bytes.fromhex(c["cle_temoin_hex"])
+    assert c["cle_temoin_hex"] == V["invitation"]["cle_temoin_hex"] and c["cle_hex"] == V["invitation"]["cle_hex"]
+    assert i.sceau_confiance(k2, c["organisation"], c["confiance"]) == base64.b64decode(c["sceau"])
+    assert hmac.digest(k2, base64.b64decode(c["octets_scelles_b64"]), "sha256") == base64.b64decode(c["sceau"])
+
+
+@cas(V["confiance_appareil"]["reponses"])
+def test_confiance_remise_a_un_appareil(c):
+    juger(c["attendu"], lambda: ca.verifier_ouverture(c["corps"], bytes.fromhex(V["confiance_appareil"]["cle_temoin_hex"])))
+
+
+@cas(V["serveurs_mqtt"])
+def test_serveur_mqtt(c):
+    conf = Confiance.lire(V["confiances"][c["confiance"]])
+    assert juger(c["attendu"], lambda: conf.verifier_serveur(c["cert_pem"], c["organisation"], MAINTENANT)) == c["attendu"].get("nom")

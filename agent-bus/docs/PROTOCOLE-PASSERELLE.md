@@ -55,14 +55,19 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 - **Noms de zone et d'organisation** : uniques dans la fédération, opaques pour le vérificateur, 48 caractères au plus
   (`[a-z0-9._-]`). L'installateur ajoute un suffixe aléatoire (`maison-x7k2m9qd`) et garde un nom affiché à part ; un nom de
   domaine que l'on possède convient aussi. Une passerelle refuse un nom déjà pris par d'autres organisations.
-- **Certificat de lien** : le serveur MQTT de la passerelle ne fait confiance qu'à l'AC de **cette** passerelle ;
-  chaque membre reçoit d'elle un certificat de lien à l'inscription. Deux organisations ne peuvent donc jamais
-  présenter le même nom à la passerelle.
+- **Certificat de lien** : pour ses membres qui ne sont pas des appareils (connecteurs, passerelles voisines), le serveur MQTT de la
+  passerelle ne fait confiance qu'à l'AC de **cette** passerelle, qui leur donne un certificat de lien. Deux organisations ne peuvent
+  donc jamais présenter le même nom à la passerelle.
+- **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
+  l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
+- **Certificat du serveur MQTT d'une passerelle** : CN `passerelle-<id>`, usage `serverAuth` **seul**, émis **hors ligne** par `ac_pem`, avec
+  une autre clé que celle qui signe les sauts. Volée, la clé du serveur ne signe donc aucun saut. Pour couper une passerelle, l'outil
+  révoque **ses deux** certificats.
 - **Certificat d'organisation** : signe les messages de bout en bout ; vérifié par la zone de destination avec
   l'AC de l'organisation d'origine, épinglée dans son fichier de confiance.
 - **Une invitation ou un message ne modifie jamais une organisation ou une zone déjà connue.**
 
-**`confiance.json`** : local, jamais reçu du réseau. Une zone n'y déclare que ce avec quoi elle échange.
+**`confiance.json`** : local, jamais reçu du réseau, sauf par un appareil, qui la reçoit scellée avec son invitation (§ 7). Une zone n'y déclare que ce avec quoi elle échange.
 
 ```json
 { "v": 1,
@@ -401,6 +406,9 @@ l'enveloppe et le document interne signé (exigence de l'étape du relais).
   obligatoirement une passerelle de la **même organisation** que lui, et jamais un connecteur. Ensuite, seulement des passerelles.
 - **Un connecteur refuse** un message dont `zone_destination` n'est pas sa zone.
 - `zone_origine` = `zone_destination` n'est admis en chemin que si l'auteur ou le destinataire est un téléphone.
+- **Nom de sa passerelle** : le téléphone le lit dans le certificat du serveur MQTT auquel il est connecté, vérifié par `ac_pem`
+  (`Confiance.verifier_serveur`, vecteurs `serveurs_mqtt`) : `<organisation>/<CN>`. C'est le « déposant », que le dernier saut doit
+  nommer. L'adresse jointe (`acces`) n'est pas comparée au certificat : elle peut changer, et le nom prouvé suffit.
 - **Chez le téléphone** : le dernier saut est une passerelle de **son** organisation, `zone_destination` est sa zone, `vers` le désigne. Il
   vérifie tout ce qu'il connaît (fausse signature d'une organisation connue, organisation révoquée : refus). Si l'origine lui est inconnue,
   il s'en remet à sa passerelle, dont la signature couvre le corps et la suite des sauts ; il affiche alors « **attesté par ta
@@ -460,7 +468,7 @@ HTTPS, TLS 1.3 (`X25519MLKEM768` quand l'appareil le permet), port **8443** par 
 **Code d'invitation** : 16 caractères de `ABCDEFGHJKMNPQRSTVWXYZ23456789`, groupés par 4. Les **4 premiers** sont
 l'identifiant public, les **12 derniers** le secret. Clé dérivée des deux côtés :
 `K = PBKDF2-HMAC-SHA256(secret, sel="agentbus-invitation-v1:"+identifiant, 600000, 32 octets)`.
-Seconde clé, même calcul : `K2`, avec le sel `"agentbus-temoin-v1:"+identifiant`.
+Seconde clé, même calcul : `K2`, avec le sel `"agentbus-temoin-v1:"+identifiant`. Elle sert au témoin de l'appareil et au sceau de la confiance.
 
 **Le contrôleur** (ou le sous-contrôleur, pour son groupe) tire le code en entier et construit lui-même le lien et le QR. La passerelle ne reçoit que
 l'identifiant public et `K`, jamais le code ni `K2`. Trouver le secret à partir de `K` demande d'essayer jusqu'à 30^12 codes (environ 2^59), à
@@ -481,10 +489,11 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
 
 1. `POST /v1/invitation/ouvrir` `{"v":2,"id":"ABCD","nonce":"<b64, 32 octets>"}` →
    `{"corps":"<chaîne JSON>","preuve":"<b64>"}`, `corps` =
-   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","machine","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","acces":[{"hote","port","chemin","priorite"}],"attestations":["android"],"roles":["tls","ordres"]}` ;
+   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","machine","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","acces":[{"hote","port","chemin","priorite"}],"attestations":["android"],"roles":["tls","ordres"],"confiance":"<chaîne JSON>","sceau":"<b64>"}` ;
    `preuve` = `HMAC-SHA256(K, "agentbus-serveur-v1\n" + corps)`.
    L'appareil vérifie la preuve, son `nonce`, l'empreinte `a` si le lien la donne, **et que l'AC reçue a bien émis
-   le certificat TLS de la connexion**. Ensuite seulement, il affiche le résumé et demande l'accord de l'utilisateur.
+   le certificat TLS de la connexion**, puis la **confiance scellée** (ci-dessous). Ensuite seulement, il affiche le résumé, demande
+   l'accord de l'utilisateur et crée ses clés.
 2. `POST /v1/invitation/inscrire` `{"corps":"<chaîne JSON>","preuve":"<b64>","temoin":"<b64>"}`, `corps` =
    `{"id","defi","appareil":{"nom"},"cles":[{"role":"tls","csr_pem","attestation"},{"role":"ordres","attestation"}]}`,
    `preuve` = `HMAC-SHA256(K, "agentbus-appareil-v1\n" + corps)`, `temoin` = `HMAC-SHA256(K2, "agentbus-temoin-v1\n" + corps)` →
@@ -514,7 +523,7 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    car un voleur a pu renouveler juste avant. Certificats de 90 jours, renouvelés à partir de 45 jours avant la fin ; plus tôt, la
    passerelle redonne ceux déjà émis.
 4. `POST /v1/invitation/creer`, sans certificat client : la demande est signée. `{"corps","cert_pem","sig"}`, `corps` =
-   `{"v":1,"id","zone","type":"telephone"|"agent","groupe","identifiant":"<nom>"|null,"proprietaire","emis","duree_s","invitation":"ABCD","cle":"<K, b64>"}` ;
+   `{"v":1,"id","zone","type":"telephone"|"agent","groupe","identifiant":"<nom>"|null,"proprietaire","emis","duree_s","invitation":"ABCD","cle":"<K, b64>","confiance":"<chaîne JSON>","sceau":"<b64>"}` ;
    signature ECDSA-SHA256 (DER) de `agentbus-invitation-v1\n` + `corps` → `{"machine","expire","ac"}`. `ac` : empreinte de l'autorité des appareils,
    pour le champ `a` du lien ; le contrôleur vérifie qu'elle est dans son `confiance.json`.
    - Identifiant public déjà pris : `code_deja_pris`. Le contrôleur tire un autre code **en entier** et signe une nouvelle demande.
@@ -553,6 +562,33 @@ qu'il a noté en tirant le code (`K2`, zone, type, groupe, machine, fin).
   suspendue, ou plus de sept jours après la fin : refusée. Une réponse retenue puis rendue plus tard ne vaut donc rien de plus.
 - *Limite* : le témoin prouve que la clé vient d'un appareil **qui connaissait le code**. Qui photographie le QR avant son destinataire peut donc
   s'inscrire à sa place ; le vrai appareil échoue alors avec `invitation_inconnue`, ce qui doit alerter.
+
+**Confiance de l'appareil** (`federation/confiance_appareil.py`, vecteurs `confiance_appareil`). L'appareil vérifie lui-même les messages : il lui
+faut l'autorité hors ligne de son organisation, que la passerelle ne doit pas pouvoir choisir à sa place.
+
+- `confiance` : même forme que `confiance.json`, réduite à **une** zone et aux organisations qui la gèrent, 32 Kio au plus. Les certificats
+  révoqués y restent **tous** ; s'il y en a trop (`confiance_trop_grande`), les publier dans une liste signée.
+- `sceau` = `HMAC-SHA256(K2, "agentbus-confiance-v1\n" + organisation + "\n" + confiance)`, fait par celui qui tire le code. `organisation` est celle
+  de l'appareil : dans une zone gérée à deux, le texte seul ne la dirait pas.
+- L'appareil, téléphone ou agent, vérifie dans l'ordre : `sceau` (`sceau_invalide`) ; forme ; `zone`, `criticite` et `controleur` annoncés égaux à
+  ceux du texte ; `ca_pem` présent dans `ac_appareils_pem` de son organisation, jamais dans `ac_pem` (`confiance_incoherente`). Un champ absent ou un
+  refus : pas d'inscription, aucune clé créée. Il garde ce texte comme son `confiance.json`.
+- Il vérifie ensuite chaque certificat reçu, à l'inscription et au renouvellement, avec **cette** confiance : sa propre clé, le CN attendu. `ca_pem`
+  n'ajoute jamais une autorité. Au renouvellement, un refus laisse les certificats en place et avertit.
+- La saisie à la main suffit : le sceau ne dépend que du code. Un préfixe par usage : ni un témoin, ni une preuve du serveur ne vaut sceau.
+- Pour chercher le code hors ligne, `K`, `preuve`, `temoin` et `sceau` se valent : un essai coûte 600 000 tours, sur environ 2^59 codes.
+- La passerelle ne peut pas juger le sceau. Elle **compare** le texte à sa propre confiance (autorités, zone) et refuse une différence
+  (`demande_refusee`) : un sous-contrôleur volé, qui scelle avec son propre code, ne donne donc pas de fausses autorités à son groupe.
+  Si la confiance de la passerelle change avant l'inscription, l'invitation tombe. *Limite* : un sous-contrôleur **et** une passerelle volés
+  ensemble trompent les nouveaux appareils de ce groupe.
+
+**Changements après l'inscription** :
+
+- **Autorité, adresse du contrôleur, criticité : nouvelle invitation**, dans cette version. Aucun message reçu n'ajoute ni ne remplace une ancre.
+  *Limite* : renouveler l'autorité des appareils demande de réinviter les téléphones de l'organisation ; la prévoir longue.
+- **Révocations — PRÉVU, NON CODÉ** (avec le relais) : la passerelle remet sur `descente`, à chaque connexion et à chaque changement,
+  `{"v":1,"revocations":["<liste signée, texte exact>",…]}`. L'appareil les juge comme tout membre (§ 2), avec les mêmes numéros de mandat et de version, et les
+  garde au redémarrage. *Limite* : une passerelle volée peut les **retenir**, jamais les inventer ; l'appareil affiche la date de la dernière reçue.
 
 **Limites** (valeurs de départ, par minute) : 30 demandes par adresse IPv4 ou /64, 60 par /48, 300 en tout. Un appareil qui présente un
 certificat de l'autorité a sa **propre** limite, par certificat (30) et sur une réserve à part (300) : une attaque sur les invitations n'use

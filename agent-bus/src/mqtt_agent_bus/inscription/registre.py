@@ -17,7 +17,7 @@ from pathlib import Path
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS invitations (
-    num INTEGER PRIMARY KEY, id TEXT NOT NULL, cle BLOB, defi BLOB NOT NULL, zone TEXT NOT NULL, type TEXT NOT NULL,
+    num INTEGER PRIMARY KEY, id TEXT NOT NULL, cle BLOB, confiance TEXT, sceau BLOB, defi BLOB NOT NULL, zone TEXT NOT NULL, type TEXT NOT NULL,
     groupe TEXT NOT NULL, identifiant TEXT NOT NULL, proprietaire TEXT NOT NULL, demandeur TEXT NOT NULL,
     signataire TEXT NOT NULL, signataire_pem TEXT NOT NULL, cree INTEGER NOT NULL, expire INTEGER NOT NULL, etat TEXT NOT NULL DEFAULT 'active', demande TEXT, reponse TEXT,
     corps TEXT, temoin BLOB);
@@ -64,8 +64,8 @@ class Registre:
             self._base.execute("BEGIN IMMEDIATE")
             try:
                 self._base.execute("UPDATE invitations SET etat = 'expiree' WHERE etat = 'active' AND expire <= ?", (instant,))
-                self._base.execute("UPDATE invitations SET cle = NULL, reponse = NULL WHERE cle IS NOT NULL AND expire <= ?",
-                                   (instant,))
+                self._base.execute("UPDATE invitations SET cle = NULL, confiance = NULL, sceau = NULL, reponse = NULL "
+                                   "WHERE cle IS NOT NULL AND expire <= ?", (instant,))
                 self._base.execute("UPDATE invitations SET corps = NULL, temoin = NULL WHERE corps IS NOT NULL AND expire + ? <= ?",
                                    (GARDE_S, instant))
                 self._base.execute("UPDATE membres SET etat = 'expire' WHERE etat = 'actif' AND NOT EXISTS (SELECT 1 FROM "
@@ -124,7 +124,8 @@ class Registre:
                            (demande, reponse, corps, temoin, num))
 
     def annuler(self, num: int) -> None:
-        self._base.execute("UPDATE invitations SET etat = 'annulee', cle = NULL, reponse = NULL WHERE num = ?", (num,))
+        self._base.execute("UPDATE invitations SET etat = 'annulee', cle = NULL, confiance = NULL, sceau = NULL, reponse = NULL "
+                           "WHERE num = ?", (num,))
 
     def ajouter_membre(self, **champs: object) -> int:
         self._base.execute("UPDATE membres SET suspendu = 0 WHERE zone = ? AND identifiant = ?", (champs["zone"], champs["identifiant"]))
@@ -157,7 +158,8 @@ class Registre:
 
     def revoquer(self, membre: int) -> None:
         self._base.execute("UPDATE membres SET etat = 'revoque' WHERE num = ?", (membre,))
-        self._base.execute("UPDATE invitations SET cle = NULL, reponse = NULL, corps = NULL, temoin = NULL WHERE etat = 'utilisee' AND "
+        self._base.execute("UPDATE invitations SET cle = NULL, confiance = NULL, sceau = NULL, reponse = NULL, corps = NULL, "
+                           "temoin = NULL WHERE etat = 'utilisee' AND "
                            "(zone, identifiant) = (SELECT zone, identifiant FROM membres WHERE num = ?)", (membre,))
 
     def journal(self) -> list[tuple[str, dict[str, str]]]:

@@ -96,7 +96,7 @@ def valide_a(cert: x509.Certificate, instant: datetime) -> bool:
     return cert.not_valid_before_utc <= instant <= cert.not_valid_after_utc
 
 
-def _controler_feuille(cert: x509.Certificate) -> tuple[str, ec.EllipticCurvePublicKey]:
+def _controler_feuille(cert: x509.Certificate, serveur: bool = False) -> tuple[str, ec.EllipticCurvePublicKey]:
     try:
         contraintes = _extension(cert, x509.BasicConstraints)
         usage = _extension(cert, x509.KeyUsage)
@@ -110,7 +110,10 @@ def _controler_feuille(cert: x509.Certificate) -> tuple[str, ec.EllipticCurvePub
         raise ErreurFederation("cle_refusee", "clé ECDSA P-256 obligatoire")
     if contraintes is not None and contraintes.ca:
         raise ErreurFederation("certificat_invalide", "une autorité ne signe pas de message")
-    if usages is None or ExtendedKeyUsageOID.CLIENT_AUTH not in usages:
+    if serveur:
+        if usages is None or list(usages) != [ExtendedKeyUsageOID.SERVER_AUTH]:
+            raise ErreurFederation("certificat_invalide", "usage serverAuth seul attendu")
+    elif usages is None or ExtendedKeyUsageOID.CLIENT_AUTH not in usages:
         raise ErreurFederation("certificat_invalide", "usage clientAuth absent")
     if usage is not None and not usage.digital_signature:
         raise ErreurFederation("certificat_invalide", "usage signature absent")
@@ -150,7 +153,8 @@ def emis_par(cert: x509.Certificate, ac: x509.Certificate) -> bool:
 
 
 def verifier_feuille(pem: str, organisation: str, ancres: tuple[x509.Certificate, ...],
-                     ancres_appareils: tuple[x509.Certificate, ...], revoques: frozenset[str], maintenant: datetime) -> CertificatVerifie:
+                     ancres_appareils: tuple[x509.Certificate, ...], revoques: frozenset[str], maintenant: datetime,
+                     serveur: bool = False) -> CertificatVerifie:
     """Certificat émis **directement** par une des ancres épinglées de ``organisation``. Celles des appareils sont en ligne, donc
     plus faciles à voler : elles n'émettent que des agents et des téléphones, jamais un contrôleur ni un secours."""
     cert = lire_certificat(pem)
@@ -158,7 +162,7 @@ def verifier_feuille(pem: str, organisation: str, ancres: tuple[x509.Certificate
     emetteurs = hors_ligne or [ac for ac in ancres_appareils if emis_par(cert, ac)]
     if not emetteurs:
         raise ErreurFederation("certificat_non_reconnu", "certificat d'une autre autorité")
-    cn, cle = _controler_feuille(cert)
+    cn, cle = _controler_feuille(cert, serveur)
     if not hors_ligne and not _de_groupe(cn):
         raise ErreurFederation("autorite_non_permise", "l'autorité des appareils n'émet que des agents et des téléphones")
     marque, marques_ac = empreinte(cert), frozenset(empreinte(ac) for ac in emetteurs)
