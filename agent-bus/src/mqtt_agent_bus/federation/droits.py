@@ -14,7 +14,7 @@ from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, Signataire, verifier_signa
 from .confiance import Confiance
 from .enveloppe import TOLERANCE_HORLOGE, EnveloppeVerifiee, Message
 from .erreurs import ErreurFederation
-from .membres import CLIENTS, PRINCIPAL, Type, lire_cn, nom_de_membre
+from .membres import CLIENTS, PRINCIPAL, Membre, Type, lire_cn, nom_de_membre
 
 MAX_DROITS = 256 * 1024
 PREAVIS_SIGNATURE = timedelta(days=60)
@@ -51,6 +51,7 @@ class Droits:
     entree: tuple[Regle, ...]
     empreinte: str                # SHA-256 du corps : deux textes pour une même version se voient
     fin_signatures: datetime | None = None    # premier certificat d'administrateur à expirer : tout s'arrête là
+    garde: bool = False           # signataire révoqué, document gardé par le secours
 
     def a_resigner(self, maintenant: datetime) -> bool:
         """Avertissement, chez cette zone comme chez ses partenaires, 60 jours avant l'arrêt des échanges."""
@@ -66,7 +67,9 @@ def _destinataire(valeur: Any, nom: str) -> Adresse | str:
 
 
 def _motif_groupe(valeur: Any, nom: str) -> str:
-    return "*" if valeur == "*" else l.nom_qualifie(valeur, nom)
+    if valeur != "*":
+        l.machine_origine(l.nom_qualifie(valeur, nom).partition("/")[2], nom)
+    return valeur
 
 
 def _type(valeur: Any, nom: str) -> Type:
@@ -129,7 +132,7 @@ def signer_document(corps: str, octets: bytes, signatures: list[tuple[str, Signa
 
 
 def signer_droits(corps: str, signatures: list[tuple[str, Signataire]]) -> str:
-    """``signatures`` : (organisation, ``controleur-<zone>`` ou, en secours, ``admin-<organisation>``)."""
+    """``signatures`` : (organisation, ``controleur-<zone>`` ou, en secours, un certificat de secours)."""
     lire_corps_droits(corps)
     return signer_document(corps, octets_droits(corps), signatures)
 
@@ -152,9 +155,9 @@ def lire_document(brut: str | bytes, maximum: int, contexte: str) -> tuple[str, 
 
 
 def verifier_autorites(signatures: tuple[dict[str, Any], ...], octets: bytes, confiance: Confiance, zone: str,
-                       mandats: Mapping[str, int], maintenant: datetime) -> datetime:
+                       mandats: Mapping[str, int], maintenant: datetime, document: str) -> tuple[datetime, bool]:
     """Exige la signature de **chaque** organisation de ``zone``, sans doublon ni tiers. Renvoie la première date
-    d'expiration de leurs certificats."""
+    d'expiration de leurs certificats, et si le document ne tient que parce que le secours le garde."""
     gestionnaires = sorted(confiance.zone(zone).organisations)
     # « confirmation » : place gardée pour l'accord d'une personne. En v1, elle n'est ni comptée ni vérifiée.
     autorites = [s for s in signatures if s["role"] == "autorite"]
@@ -163,13 +166,15 @@ def verifier_autorites(signatures: tuple[dict[str, Any], ...], octets: bytes, co
     if sorted(mandats) != gestionnaires:
         raise ErreurFederation("champ_invalide", "il faut le mandat de chaque organisation de la zone, sans autre")
     fins: list[datetime] = []
+    garde = False
     for s in autorites:
-        cert = confiance.verifier(s["cert_pem"], s["organisation"], maintenant)
+        cert = confiance.verifier(s["cert_pem"], s["organisation"], maintenant, document)
         if not confiance.signe_pour(cert, zone, mandats[s["organisation"]]):
             raise ErreurFederation("droits_non_signes", "signature ni du contrôleur de la zone ni du secours")
         verifier_signature(cert.cle, s["sig"], octets)
         fins.append(cert.fin)
-    return min(fins)
+        garde = garde or cert.garde
+    return min(fins), garde
 
 
 def controler_dates(emis: datetime, maintenant: datetime, *numeros: int) -> None:
@@ -182,9 +187,10 @@ def verifier_droits(brut: str | bytes, confiance: Confiance, maintenant: datetim
     """Vérifie les signatures ; le retour à un ancien mandat ou à une ancienne version : ``etat.py``."""
     corps, signatures = lire_document(brut, MAX_DROITS, "document de droits")
     droits = lire_corps_droits(corps)
-    fin = verifier_autorites(signatures, octets_droits(corps), confiance, droits.zone, droits.mandats, maintenant)
+    fin, garde = verifier_autorites(signatures, octets_droits(corps), confiance, droits.zone, droits.mandats, maintenant,
+                                    droits.empreinte)
     controler_dates(droits.emis, maintenant, droits.version, *droits.mandats.values())
-    return replace(droits, fin_signatures=fin)
+    return replace(droits, fin_signatures=fin, garde=garde)
 
 
 def _sujet_permis(motifs: tuple[str, ...], sujet: str) -> bool:
@@ -250,50 +256,56 @@ def _sous_controleur(groupe: str | None) -> tuple[str, str] | None:
 
 
 def _autoriser(droits: Droits | None, zone: str, avec: str, sens: str, e: EnveloppeVerifiee,
-               groupe_destinataire: str | None) -> None:
+               interne_ou_entree: bool) -> None:
     if droits is None or (droits.zone, droits.avec) != (zone, avec):
         raise ErreurFederation("droits_absents", f"aucun document de droits de {zone} avec {avec}")
     if e.auteur is None:
         raise ErreurFederation("origine_non_verifiee", "la signature d'origine n'a pas été vérifiée")
-    m, regles, membre = e.message, getattr(droits, sens), e.auteur.membre
+    if interne_ou_entree and not e.situe:
+        raise ErreurFederation("destinataire_non_juge", "le groupe et le numéro du destinataire n'ont pas été jugés")
+    groupe_destinataire = e.groupe_destinataire if interne_ou_entree else None
+    m, regles, type_, vers = e.message, getattr(droits, sens), e.auteur.membre.type, e.vers
     # Une zone ne connaît que ses propres groupes : celui d'un auteur étranger n'est pas jugé ici.
     de_l_auteur = frozenset({e.auteur.groupe} if e.auteur.groupe and zone == m.zone_origine else ())
     du_destinataire = frozenset({groupe_destinataire} if groupe_destinataire else ())
-    nom = f"{e.auteur.organisation}/{membre.cn}"
+    nom = f"{e.auteur.organisation}/{Membre(type_, e.origine).cn}"     # les droits visent le nom d'origine
     chef_auteur, chef_destinataire = _sous_controleur(e.auteur.groupe), _sous_controleur(groupe_destinataire)
-    chef = nom if membre.type is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[0]
-    machine_du_chef = membre.nom if membre.type is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[1]
-    dans_son_groupe = chef is not None and (m.vers.machine == machine_du_chef or
+    chef = nom if type_ is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[0]
+    machine_du_chef = e.origine if type_ is Type.SOUSCONTROLEUR else chef_auteur and chef_auteur[1]
+    dans_son_groupe = chef is not None and (vers.machine == machine_du_chef or
                                             chef_destinataire is not None and chef == chef_destinataire[0])
-    directe = _Demande(membre.type, nom, m.vers, de_l_auteur | du_destinataire, False, dans_son_groupe)
+    directe = _Demande(type_, nom, vers, de_l_auteur | du_destinataire, False, dans_son_groupe)
     refus = _refus(regles, m, directe)
     if refus:
         raise refus
     # Héritage : un membre d'un groupe n'a jamais plus de droits que son sous-contrôleur, sauf avec lui.
     heritees: list[_Demande] = []
-    if chef_auteur and not (zone == avec and m.vers.machine == chef_auteur[1]):
+    if chef_auteur and not (zone == avec and vers.machine == chef_auteur[1]):
         heritees.append(replace(directe, type=Type.SOUSCONTROLEUR, nom=chef_auteur[0], groupes=du_destinataire))
     if chef_destinataire and nom != chef_destinataire[0]:
-        heritees.append(replace(directe, vers=Adresse(m.vers.kind, chef_destinataire[1], None), groupes=de_l_auteur,
+        heritees.append(replace(directe, vers=Adresse(vers.kind, chef_destinataire[1], None), groupes=de_l_auteur,
                                 machine_seule=True))
     for demande in heritees:
         refus = _refus(regles, m, demande)
         if refus:
             raise ErreurFederation("heritage_refuse", f"le sous-contrôleur du groupe n'a pas ce droit : {refus}")
+    # En dernier : le nom valable d'une machine remplacée n'est donné qu'à qui a le droit de lui écrire.
+    if e.refus_destinataire:
+        raise e.refus_destinataire
 
 
 def autoriser_sortie(droits: Droits | None, e: EnveloppeVerifiee) -> None:
     """Droits de la zone d'origine avec une autre zone."""
-    _autoriser(droits, e.message.zone_origine, e.message.zone_destination, "sortie", e, None)
+    _autoriser(droits, e.message.zone_origine, e.message.zone_destination, "sortie", e, False)
 
 
-def autoriser_entree(droits: Droits | None, e: EnveloppeVerifiee, *, groupe_destinataire: str | None) -> None:
-    """Droits de la zone de destination. ``groupe_destinataire`` : voir ``Attributions.groupe_destinataire``."""
-    _autoriser(droits, e.message.zone_destination, e.message.zone_origine, "entree", e, groupe_destinataire)
+def autoriser_entree(droits: Droits | None, e: EnveloppeVerifiee) -> None:
+    """Droits de la zone de destination. ``e`` est passée par ``Attributions.situer``."""
+    _autoriser(droits, e.message.zone_destination, e.message.zone_origine, "entree", e, True)
 
 
-def autoriser_interne(droits: Droits | None, e: EnveloppeVerifiee, *, groupe_destinataire: str | None) -> None:
-    """Droits à l'intérieur d'une zone : téléphones, sous-contrôleurs et leurs agents."""
+def autoriser_interne(droits: Droits | None, e: EnveloppeVerifiee) -> None:
+    """Droits à l'intérieur d'une zone : téléphones, sous-contrôleurs et leurs agents. Même préalable."""
     if e.message.zone_origine != e.message.zone_destination:
         raise ErreurFederation("zone_non_representee", "ce message va vers une autre zone")
-    _autoriser(droits, e.message.zone_origine, e.message.zone_origine, "sortie", e, groupe_destinataire)
+    _autoriser(droits, e.message.zone_origine, e.message.zone_origine, "sortie", e, True)

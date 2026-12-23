@@ -444,6 +444,115 @@ def test_un_telephone_ne_prend_pas_le_nom_de_la_machine_du_controleur(e):
     e.inviter(identifiant="serveur-a", type="agent")               # l'agent de cette machine, lui, existe bien
 
 
+# --- identifiants volés, levés, suspendus ---------------------------------------------------------------
+def test_telephone_vole_puis_remplace_sans_refaire_les_droits(e):
+    vole = e.inscrire(e.inviter_g(identifiant="mobile-g1")["code"])["certificats"]
+    e.declarer({"mobile-g1": 2})
+    # Avant même le passage du suivi, le voleur ne renouvelle rien.
+    assert code_de(lambda: e.renouveler(vole["tls"])) == "appareil_revoque"
+    assert set(e.service.suivre_revocations(MAINTENANT)) == {marque(e, x) for x in vole.values()}
+    nouveau = e.inviter_g(identifiant="mobile-g1")                 # l'attribution n'a pas changé
+    assert nouveau["machine"] == "mobile-g1.r2"
+    r = e.inscrire(nouveau["code"])
+    tls = e.confiance.verifier(r["certificats"]["tls"], ORG, MAINTENANT)
+    assert (r["machine"], tls.cn, tls.groupe) == ("mobile-g1.r2", "telephone-mobile-g1.r2", f"{ORG}/serveur-g")
+    assert e.confiance.verifier(r["certificats"]["ordres"], ORG, MAINTENANT).cn == "telephone-mobile-g1.r2-ordres"
+    assert e.renouveler(r["certificats"]["tls"])["certificats"] == r["certificats"]
+    assert code_de(lambda: e.inviter_g(identifiant="mobile-g1")) == "aucun_identifiant_libre"
+    assert code_de(lambda: e.inviter(identifiant="mobile-a1.r2")) == "champ_invalide"      # jamais choisi à la main
+
+
+def test_vol_sans_remplacant_autorise(e):
+    """Bloquer agit tout de suite ; réinscrire attend la preuve."""
+    r = e.inscrire(e.inviter()["code"])["certificats"]
+    e.declarer(bloques={"mobile-a1": 1})
+    assert code_de(lambda: e.renouveler(r["tls"])) == "appareil_revoque"
+    assert len(e.service.suivre_revocations(MAINTENANT)) == 2
+    assert code_de(e.inviter) == "aucun_identifiant_libre"
+    e.declarer({"mobile-a1": 2})
+    assert e.inviter()["machine"] == "mobile-a1.r2"
+
+
+def test_nom_d_une_cle_d_administrateur_jamais_inscrit(e):
+    e.declarer()
+    assert code_de(lambda: e.inviter(identifiant="cle-bureau")) == "aucun_identifiant_libre"
+
+
+def test_vol_declare_entre_l_invitation_et_l_inscription(e):
+    i = e.inviter()
+    corps = e.corps_telephone(e.ouvrir(i["code"]))
+    e.declarer({"mobile-a1": 2})
+    assert code_de(lambda: e.inscrire(i["code"], corps)) == "identifiant_perime"
+    e.service.suivre_revocations(MAINTENANT)
+    assert code_de(lambda: e.ouvrir(i["code"])) == "invitation_inconnue"
+    assert e.inviter()["machine"] == "mobile-a1.r2"
+
+
+def test_vol_leve_le_remplacant_tombe(e):
+    e.declarer({"mobile-a1": 2})
+    r = e.inscrire(e.inviter()["code"])["certificats"]
+    e.declarer(leves={"mobile-a1": 2})
+    assert len(e.service.suivre_revocations(MAINTENANT)) == 2
+    assert code_de(lambda: e.renouveler(r["tls"])) == "appareil_revoque"
+    assert e.inviter()["machine"] == "mobile-a1"
+
+
+def test_suspension_garde_l_identifiant_et_les_cles(e):
+    r = e.inscrire(e.inviter_g()["code"])["certificats"]
+    e.declarer(suspendus=["mobile-g1"])
+    assert e.service.suivre_revocations(MAINTENANT) == []
+    assert code_de(lambda: e.renouveler(r["tls"])) == "identifiant_suspendu"
+    assert code_de(lambda: e.inviter_g(identifiant="mobile-g1")) == "aucun_identifiant_libre"
+    e.declarer()
+    e.service.suivre_revocations(MAINTENANT)
+    assert e.renouveler(r["tls"])["certificats"] == r
+
+
+def test_suspension_plus_longue_que_les_certificats(e):
+    """L'identifiant reste réservé, pendant et après : jamais donné d'office à un autre, seulement s'il est demandé."""
+    e.attribuer("serveur-g", telephones=[], agents=["ia-g1", "ia-g2"], version=2)
+
+    def inviter(quand=MAINTENANT, **plus):
+        return e.inviter_g(quand=quand, type="agent", **plus)
+
+    def inscrire(i, quand=MAINTENANT):
+        e.inscrire(i["code"], e.corps_agent(e.ouvrir(i["code"], quand)), quand)
+    inscrire(inviter())
+    e.declarer(suspendus=["ia-g1"])
+    e.service.suivre_revocations(MAINTENANT)
+    tard = MAINTENANT + 100 * JOUR
+    assert inviter(tard)["machine"] == "ia-g2"
+    assert code_de(lambda: inviter(tard, identifiant="ia-g1")) == "aucun_identifiant_libre"
+    e.declarer()
+    e.service.suivre_revocations(tard)
+    assert code_de(lambda: inviter(tard)) == "aucun_identifiant_libre"
+    i = inviter(tard, identifiant="ia-g1")
+    assert i["machine"] == "ia-g1"
+    inscrire(i, tard)
+    tres_tard = tard + 100 * JOUR                                  # la réservation ne survit pas au retour du téléphone
+    e.service.suivre_revocations(tres_tard)
+    assert inviter(tres_tard)["machine"] == "ia-g1"
+
+
+def test_souscontroleur_vole_ou_suspendu_n_invite_plus(e):
+    i = e.inviter_g()
+    e.declarer(suspendus=["serveur-g"])
+    assert code_de(e.inviter_g) == "identifiant_suspendu"
+    e.ouvrir(i["code"])                                            # suspendre arrête ses ordres, pas son groupe
+    e.declarer({"serveur-g": 2})
+    assert code_de(e.inviter_g) == "identifiant_perime"
+    assert code_de(lambda: e.ouvrir(i["code"])) == "invitation_inconnue"
+    e.chef_g = e.racine.signataire("souscontroleur-serveur-g.r2")
+    assert e.inviter_g(identifiant="mobile-g2")["machine"] == "mobile-g2"
+
+
+def test_nom_trop_long_pour_un_futur_remplacant(e):
+    assert code_de(lambda: e.inviter(identifiant="a" * 42)) == "champ_invalide"
+    e.declarer({"a" * 41: 9999})
+    r = e.inscrire(e.inviter(identifiant="a" * 41)["code"])
+    assert len(e.confiance.verifier(r["certificats"]["ordres"], ORG, MAINTENANT).cn) == 64
+
+
 # --- secrets, fichiers, démarrage -----------------------------------------------------------------------
 def test_ni_code_ni_cle_gardes_apres_usage(tmp_path):
     chemin = tmp_path / "r.sqlite"

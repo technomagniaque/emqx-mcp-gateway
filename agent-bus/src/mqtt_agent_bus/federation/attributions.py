@@ -16,9 +16,10 @@ from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import controler_dates, lire_document, lire_mandats, signer_document, verifier_autorites
-from .enveloppe import EnveloppeVerifiee, Message
+from .enveloppe import EnveloppeVerifiee
 from .erreurs import ErreurFederation
-from .membres import DE_GROUPE, PRINCIPAL, SUFFIXE_ORDRES, Type, nom_de_membre
+from .membres import DE_GROUPE, PRINCIPAL, SUFFIXE_ORDRES, Type, exiger_nom_creable, nom_de_membre
+from .numeros import Identifiants
 
 MAX_ATTRIBUTION = 1024 * 1024
 MAX_IDENTIFIANTS = 10000          # téléphones et agents ensemble
@@ -36,25 +37,29 @@ class Attribution:
     agents: tuple[str, ...]
     empreinte: str
     fin_signatures: datetime | None = None
+    garde: bool = False
 
 
-def _identifiant(valeur: Any, nom: str) -> str:
-    if l.machine(valeur, nom) == PRINCIPAL or valeur.endswith(SUFFIXE_ORDRES):
-        raise ErreurFederation("champ_invalide", f"{nom} : nom réservé")
-    return valeur
+def _identifiant(type_: Type) -> l.Validateur:
+    def valider(valeur: Any, nom: str) -> str:
+        if exiger_nom_creable(valeur, type_, nom) == PRINCIPAL or valeur.endswith(SUFFIXE_ORDRES):
+            raise ErreurFederation("champ_invalide", f"{nom} : nom réservé")
+        return valeur
+    return valider
 
 
 def _souscontroleur(valeur: Any, nom: str) -> str:
     organisation, _, machine = l.nom_qualifie(valeur, nom).partition("/")
     nom_de_membre((Type.SOUSCONTROLEUR,))(f"{organisation}/{Type.SOUSCONTROLEUR.value}-{machine}", nom)
+    exiger_nom_creable(machine, Type.SOUSCONTROLEUR, nom)
     return valeur
 
 
 def _lire_corps(corps: str) -> Attribution:
-    identifiants = l.liste(_identifiant, MAX_IDENTIFIANTS)
+    telephones, agents = (l.liste(_identifiant(t), MAX_IDENTIFIANTS) for t in (Type.TELEPHONE, Type.AGENT))
     c = l.lire_champs(l.lire_objet(corps, MAX_ATTRIBUTION), {
         "v": l.version_1, "zone": l.identifiant, "souscontroleur": _souscontroleur, "mandats": lire_mandats,
-        "version": l.entier_positif, "emis": l.date_utc, "telephones": identifiants, "agents": identifiants},
+        "version": l.entier_positif, "emis": l.date_utc, "telephones": telephones, "agents": agents},
         "attribution")
     del c["v"]
     tous = [*c["telephones"], *c["agents"]]
@@ -79,9 +84,10 @@ def verifier_attribution(brut: str | bytes, confiance: Confiance, maintenant: da
     corps, signatures = lire_document(brut, MAX_ATTRIBUTION, "attribution")
     a = _lire_corps(corps)
     confiance.exiger_gestion(a.souscontroleur.partition("/")[0], a.zone)
-    fin = verifier_autorites(signatures, octets_attribution(corps), confiance, a.zone, a.mandats, maintenant)
+    fin, garde = verifier_autorites(signatures, octets_attribution(corps), confiance, a.zone, a.mandats, maintenant,
+                                    a.empreinte)
     controler_dates(a.emis, maintenant, a.version, *a.mandats.values())
-    return replace(a, fin_signatures=fin)
+    return replace(a, fin_signatures=fin, garde=garde)
 
 
 class Attributions:
@@ -119,16 +125,24 @@ class Attributions:
         """À chaque message, dans la zone d'origine et à sa passerelle : elles seules ont ces documents."""
         if e.auteur is None:
             raise ErreurFederation("origine_non_verifiee", "la signature d'origine n'a pas été vérifiée")
-        membre = e.auteur.membre
-        if membre.type in DE_GROUPE:
-            self.exiger(e.message.zone_origine, membre.nom, membre.type, e.auteur.groupe or "")
+        if e.auteur.membre.type in DE_GROUPE:
+            self.exiger(e.message.zone_origine, e.origine, e.auteur.membre.type, e.auteur.groupe or "")
 
-    def groupe_destinataire(self, m: Message, telephone: str | None = None) -> str | None:
-        """Groupe qualifié du destinataire, pour juger les droits. ``telephone`` : groupe inscrit dans la table des
-        membres de la passerelle si ``vers`` est un téléphone. ``None`` : ni téléphone ni membre d'un groupe
-        attribué ; seul le champ « destinataires » le juge alors."""
+    def situer(self, e: EnveloppeVerifiee, confiance: Confiance, identifiants: Identifiants,
+               telephone: str | None = None) -> EnveloppeVerifiee:
+        """À faire dans la zone de destination et à sa passerelle, avant ``autoriser_entree`` ou ``autoriser_interne`` :
+        trouve le groupe du destinataire et tranche son numéro. ``telephone`` : groupe inscrit dans la table des membres
+        de la passerelle si ``vers`` est un téléphone. Groupe ``None`` : ni téléphone ni membre d'un groupe attribué ;
+        seul le champ « destinataires » le juge alors."""
+        zone, origine = e.message.zone_destination, e.vers.machine
+        groupe = telephone
         if telephone is not None:
-            self.exiger(m.zone_destination, m.vers.machine, Type.TELEPHONE, telephone)
-            return telephone
-        attribue = self._par_machine.get((m.zone_destination, m.vers.machine))
-        return attribue[1] if attribue else None
+            self.exiger(zone, origine, Type.TELEPHONE, telephone)
+        elif (zone, origine) in self._par_machine:
+            groupe = self._par_machine[zone, origine][1]
+        chefs = [g.partition("/")[0] for z, g in self.documents if z == zone and g.partition("/")[2] == origine]
+        gestion = confiance.zone(zone)
+        organisations = chefs or [o for o in gestion.organisations if gestion.est_controleur(e.vers, o)] or gestion.organisations
+        possibles = [groupe] if groupe else [f"{o}/{PRINCIPAL}" for o in organisations]
+        verdict = identifiants.juger(zone, e.message.vers.machine, possibles, trancher=True)
+        return replace(e, groupe_destinataire=groupe, refus_destinataire=verdict.refus, situe=True)

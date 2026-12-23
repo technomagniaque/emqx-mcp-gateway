@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..addressing import _ALIASES_ALL, AddressError, sanitize_segment
+from . import lecture as l
 from .erreurs import ErreurFederation
 
 JOKER = "*"
@@ -42,6 +43,8 @@ def _lire(valeur: Any, nom: str, joker: bool) -> Adresse:
     machine, barre, instance = reste.partition("/")
     if not arobase or (barre and not instance):
         raise ErreurFederation("champ_invalide", f"{nom} : forme kind@machine/instance attendue")
+    if machine != JOKER and l.separer_numero(machine)[1] != 1 and joker:
+        raise ErreurFederation("champ_invalide", f"{nom} : nom d'origine attendu, sans numéro de remplaçant")
     return Adresse(_segment(kind, nom, joker), _segment(machine, nom, joker),
                    _segment(instance, nom, joker) if barre else None)
 

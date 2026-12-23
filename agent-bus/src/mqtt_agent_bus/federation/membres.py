@@ -40,6 +40,10 @@ class Membre:
         """CN du membre : les deux clés d'un téléphone désignent le même membre."""
         return f"{self.type.value}-{self.nom}"
 
+    @property
+    def machine(self) -> bool:
+        return self.type in _MACHINES
+
 
 def lire_cn(cn: str, permis: tuple[Type, ...] = tuple(Type)) -> Membre:
     prefixe, tiret, nom = cn.partition("-")
@@ -53,19 +57,36 @@ def lire_cn(cn: str, permis: tuple[Type, ...] = tuple(Type)) -> Membre:
         raise ErreurFederation("type_inconnu", "nom de téléphone réservé")
     if type_ is Type.SOUSCONTROLEUR and nom == PRINCIPAL:
         raise ErreurFederation("type_inconnu", "« principal » désigne le contrôleur de la zone")
-    if type_ in _MACHINES:
+    if type_ in _MACHINES or type_ is Type.ADMIN:       # un secours porte aussi un numéro : un peu plus long
         l.machine(nom, "machine")
     else:
         l.identifiant(nom, "membre")
     return Membre(type_, nom, ordres)
 
 
-def nom_de_membre(permis: tuple[Type, ...]) -> l.Validateur:
-    """Validateur d'un nom qualifié ``<organisation>/<CN>`` limité à certains types, sans clé d'ordres."""
+def est_secours(cn: str, organisation: str) -> bool:
+    """``admin-<organisation>``, ou un des secours numérotés d'une organisation qui a des successeurs."""
+    base = f"{Type.ADMIN.value}-{organisation}"
+    return cn in (base, f"{base}-1", f"{base}-2", f"{base}-3")
+
+
+def exiger_nom_creable(origine: str, type_: Type, nom: str) -> str:
+    """Le plus long certificat de ce membre, dernier remplaçant compris, doit tenir dans un CN X.509 (64 caractères)."""
+    l.machine_origine(origine, nom)
+    suffixe = SUFFIXE_ORDRES if type_ is Type.TELEPHONE else ""
+    if len(f"{type_.value}-{origine}.r{l.NUMERO_MAX}{suffixe}") > 64:
+        raise ErreurFederation("champ_invalide", f"{nom} : nom trop long")
+    return origine
+
+
+def nom_de_membre(permis: tuple[Type, ...], *, numero: bool = False) -> l.Validateur:
+    """Validateur d'un nom qualifié ``<organisation>/<CN>`` limité à certains types, sans clé d'ordres. ``numero`` : admet
+    un remplaçant (chemin d'un message) ; sinon, nom d'origine seulement."""
     def valider(valeur, nom: str) -> str:
         organisation, _, cn = l.nom_qualifie(valeur, nom).partition("/")
         try:
-            if lire_cn(cn, permis).cn == cn:
+            membre = lire_cn(cn, permis)
+            if membre.cn == cn and (numero or not membre.machine or l.separer_numero(membre.nom)[1] == 1):
                 return f"{organisation}/{cn}"
         except ErreurFederation:
             pass

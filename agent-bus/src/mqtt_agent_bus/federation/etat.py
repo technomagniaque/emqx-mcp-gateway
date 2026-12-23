@@ -9,17 +9,20 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 
-from .attributions import Attribution
+from .attributions import Attribution, verifier_attribution
 from .confiance import Confiance
-from .droits import Droits
+from .droits import Droits, verifier_droits
 from .enveloppe import Message
 from .erreurs import ErreurFederation
+from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
 from .membres import Type, lire_cn
-from .revocations import Revocations, appliquer, verifier_revocations
+from .numeros import Identifiants
+from .reglages import empreinte_document, verifier_reglages
+from .revocations import Revocations, appliquer, juger, verifier_revocations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
@@ -27,12 +30,28 @@ CREATE INDEX IF NOT EXISTS vus_fin ON vus (fin);
 CREATE TABLE IF NOT EXISTS documents (
     document TEXT PRIMARY KEY, mandats TEXT NOT NULL, version INTEGER NOT NULL, empreinte TEXT NOT NULL,
     brut TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reglages_vus (empreinte TEXT PRIMARY KEY, brut TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS preuves_admises (
+    preuve TEXT NOT NULL, reglages TEXT NOT NULL REFERENCES reglages_vus, PRIMARY KEY (preuve, reglages)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mandats (titulaire TEXT PRIMARY KEY, mandat INTEGER NOT NULL);
 """
 
 
 def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
     return {f"{zone}/{organisation}": mandat for organisation, mandat in mandats.items()}
+
+
+_ECARTE = {"certificat_revoque", "groupe_revoque"}
+
+
+def _si_revoque(juge: Callable[[str], object]) -> Callable[[str], bool]:
+    def refuse(brut: str) -> bool:
+        try:
+            juge(brut)
+        except ErreurFederation as exc:
+            return exc.code in _ECARTE
+        return False
+    return refuse
 
 
 class Etat:
@@ -57,26 +76,38 @@ class Etat:
         if not ajoute:
             raise ErreurFederation("rejeu", "message déjà reçu")
 
-    def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str) -> None:
-        """``mandats`` : titulaire -> mandat. Le dernier vu est retenu par titulaire, tous documents confondus :
-        un ancien contrôleur ne peut plus rien publier, même un document que l'on n'avait jamais vu."""
+    def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str,
+                  reprend: Callable[[str], bool] | None = None, controle: Callable[[str], None] | None = None) -> None:
+        """``controle`` : dernier contrôle, qui reçoit le texte en place.
+
+        ``mandats`` : titulaire -> mandat. Le dernier vu est retenu par titulaire, tous documents confondus :
+        un ancien contrôleur ne peut plus rien publier, même un document que l'on n'avait jamais vu.
+
+        ``reprend`` : donné seulement pour un document gardé par le secours. Dit si le texte en place est refusé parce que
+        son signataire est révoqué : le document gardé reprend alors sa place, malgré le numéro plus grand du voleur."""
         with self._verrou:
-            connu = self._base.execute("SELECT mandats, version, empreinte FROM documents WHERE document = ?",
+            connu = self._base.execute("SELECT mandats, version, empreinte, brut FROM documents WHERE document = ?",
                                        (document,)).fetchone()
             if connu and empreinte == connu[2]:
                 return
             vus = {t: self._mandat(t) for t in mandats}
-            if any(mandats[t] < vus[t] for t in mandats):
+            if reprend and (connu is None or reprend(connu[3])):
+                connu, nouveaux = None, {t: max(m, vus[t]) for t, m in mandats.items()}
+            elif any(mandats[t] < vus[t] for t in mandats):
                 raise ErreurFederation("mandat_depasse", "document signé sous un mandat qui n'a plus cours")
+            else:
+                nouveaux = dict(mandats)
             # Un mandat plus grand repart avec sa propre suite de versions.
             if connu and mandats == json.loads(connu[0]):
                 if version < connu[1]:
                     raise ErreurFederation("document_ancien", "document plus ancien que le dernier vu")
                 if version == connu[1]:
                     raise ErreurFederation("document_contradictoire", "deux documents différents portent la même version")
+            if connu and controle:
+                controle(connu[3])
             self._base.execute("BEGIN IMMEDIATE")
             try:
-                self._base.executemany("INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", mandats.items())
+                self._base.executemany("INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", nouveaux.items())
                 self._base.execute("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) "
                                    "VALUES (?, ?, ?, ?, ?)",
                                    (document, json.dumps(dict(mandats)), version, empreinte, brut))
@@ -89,35 +120,95 @@ class Etat:
         ligne = self._base.execute("SELECT mandat FROM mandats WHERE titulaire = ?", (titulaire,)).fetchone()
         return ligne[0] if ligne else 0
 
-    def accepter_droits(self, droits: Droits, brut: str) -> None:
+    def recevoir_droits(self, brut: str, confiance: Confiance, maintenant: datetime) -> Droits:
+        """Juge un document reçu avec la confiance **en vigueur**, puis le garde."""
+        droits = verifier_droits(brut, confiance, maintenant)
+        self.accepter_droits(droits, brut, _si_revoque(lambda b: verifier_droits(b, confiance, maintenant)))
+        return droits
+
+    def recevoir_attribution(self, brut: str, confiance: Confiance, maintenant: datetime) -> Attribution:
+        a = verifier_attribution(brut, confiance, maintenant)
+        self.accepter_attribution(a, brut, _si_revoque(lambda b: verifier_attribution(b, confiance, maintenant)))
+        return a
+
+    def accepter_droits(self, droits: Droits, brut: str, reprend: Callable[[str], bool] | None = None) -> None:
         """(mandat, version) ne fait que croître ; deux textes pour un même numéro sont refusés."""
         self._accepter(f"droits/{droits.zone}/{droits.avec}", _titulaires(droits.zone, droits.mandats),
-                       droits.version, droits.empreinte, brut)
+                       droits.version, droits.empreinte, brut, reprend if droits.garde else None)
 
-    def accepter_attribution(self, a: Attribution, brut: str) -> None:
+    def accepter_attribution(self, a: Attribution, brut: str, reprend: Callable[[str], bool] | None = None) -> None:
         self._accepter(f"attributions/{a.zone}/{a.souscontroleur}", _titulaires(a.zone, a.mandats), a.version,
-                       a.empreinte, brut)
+                       a.empreinte, brut, reprend if a.garde else None)
 
-    def accepter_revocations(self, liste: Revocations, brut: str) -> None:
-        """La liste d'un contrôleur suit le mandat de sa zone ; secours et sous-contrôleurs n'en exercent aucun :
-        la leur n'est comparée qu'à elle-même."""
-        auteur = lire_cn(liste.signataire)
-        titulaire = (f"{auteur.nom}/{liste.organisation}" if auteur.type is Type.CONTROLEUR
-                     else f"revocations/{liste.organisation}/{liste.signataire}")
-        self._accepter(f"revocations/{liste.organisation}/{liste.signataire}", {titulaire: liste.mandat},
-                       liste.version, liste.empreinte, brut)
+    def accepter_revocations(self, liste: Revocations, brut: str, reprend: Callable[[str], bool] | None = None) -> None:
+        """Une liste publiée au nom d'une zone suit le mandat de cette zone. En son propre nom, un signataire n'en exerce
+        aucun : sa liste n'est comparée qu'à elle-même. Ce sont deux documents distincts."""
+        document = f"revocations/{liste.organisation}/{liste.signataire}/{liste.pour_zone or ''}"
+        titulaire = f"{liste.pour_zone}/{liste.organisation}" if liste.pour_zone else document
+        self._accepter(document, {titulaire: liste.mandat}, liste.version, liste.empreinte, brut,
+                       reprend if liste.garde else None)
+
+    def recevoir_identifiants(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
+        """Garde le document, puis rend tout ce qui est en vigueur. Contrôleur et secours partagent une même suite de versions
+        par zone ; un sous-contrôleur a la sienne, sous le nom de son certificat."""
+        d = verifier_identifiants(brut, confiance, maintenant)
+        refuse = _si_revoque(lambda b: verifier_identifiants(b, confiance, maintenant))
+
+        def suite(ancien: str) -> None:
+            if not refuse(ancien):           # d'un signataire volé, rien n'est à respecter
+                exiger_suite(d, lire_identifiants(ancien))
+
+        document = f"identifiants/{d.organisation}/{d.zone}/{d.signataire if d.groupe else ''}"
+        titulaire = document if d.groupe else f"{d.zone}/{d.organisation}"
+        self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, refuse if d.garde else None, suite)
+        return self.identifiants(confiance, maintenant)
+
+    def recevoir_reglages(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
+        """Sans mandat : seul le numéro de version compte. Après le vol d'un secours, la suite prend donc un numéro plus
+        grand, ce qui est toujours possible puisqu'il ne dépasse jamais la date."""
+        r = verifier_reglages(brut, confiance, maintenant)
+        document = f"reglages/{r.organisation}/{r.zone}"
+        self._accepter(document, {document: 1}, r.version, r.empreinte, brut,
+                       _si_revoque(lambda b: verifier_reglages(b, confiance, maintenant)) if r.garde else None)
+        return self.identifiants(confiance, maintenant)
+
+    def identifiants(self, confiance: Confiance, maintenant: datetime) -> Identifiants:
+        """Tout ce qui est en vigueur. À refaire au démarrage et après chaque révocation. Note au passage les preuves
+        admises, pour qu'elles survivent à la perte de l'administrateur qui les a signées."""
+        with self._verrou:
+            memoire = self._base.execute("SELECT preuve, brut FROM preuves_admises JOIN reglages_vus ON empreinte = reglages"
+                                         ).fetchall()
+        reglages = self.documents("reglages")
+        vigueur = en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant, memoire)[0]
+        a_retenir = vigueur.a_retenir()
+        with self._verrou:
+            self._base.execute("BEGIN IMMEDIATE")
+            try:
+                self._base.executemany("INSERT OR IGNORE INTO reglages_vus (empreinte, brut) VALUES (?, ?)",
+                                       [(empreinte_document(b), b) for b in reglages])
+                self._base.executemany("INSERT OR IGNORE INTO preuves_admises (preuve, reglages) VALUES (?, ?)", a_retenir)
+            except BaseException:
+                self._base.execute("ROLLBACK")
+                raise
+            self._base.execute("COMMIT")
+        return vigueur
 
     def recevoir_revocations(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Juge et garde une liste reçue, puis rend la confiance à utiliser. ``locale`` : celle du fichier, sans
         aucune liste. La juger avec la confiance déjà réduite ferait dépendre le résultat de l'ordre d'arrivée."""
-        _, ecartees = appliquer(locale, [*self.documents("revocations"), brut], maintenant)
-        if brut in ecartees:
-            raise ecartees[brut]
-        self.accepter_revocations(verifier_revocations(brut, locale, maintenant), brut)
+        j = juger(locale, [*self.documents("revocations"), brut], maintenant)
+        liste = j.retenues.get(brut)
+        if liste is None:
+            # La liste d'un secours révoqué est gardée sans agir : elle compte pour juger les autres secours, et la
+            # refuser ici ferait dépendre ce jugement de l'ordre d'arrivée.
+            liste = verifier_revocations(brut, locale, maintenant)
+            if lire_cn(liste.signataire).type is not Type.ADMIN:
+                raise j.ecartees[brut]
+        self.accepter_revocations(liste, brut, lambda b: b in j.ecartees and j.ecartees[b].code in _ECARTE)
         return appliquer(locale, self.documents("revocations"), maintenant)[0]
 
     def documents(self, genre: str) -> list[str]:
-        """Textes complets gardés (``droits``, ``attributions`` ou ``revocations``), à revérifier au démarrage."""
+        """Textes complets gardés (``droits``, ``attributions``, ``identifiants``, ``reglages`` ou ``revocations``), à revérifier au démarrage."""
         with self._verrou:
             return [ligne[0] for ligne in self._base.execute(
                 "SELECT brut FROM documents WHERE document LIKE ? ORDER BY document", (f"{genre}/%",))]

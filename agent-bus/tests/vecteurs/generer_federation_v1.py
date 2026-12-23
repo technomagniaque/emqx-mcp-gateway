@@ -7,6 +7,7 @@ Chaque lancement en crée de nouvelles. Lancement (dans le conteneur d'essai, de
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -19,8 +20,10 @@ from federation_outils import DEBUT, MAINTENANT, Autorite, pem_cle
 from mqtt_agent_bus.federation import attributions as at_
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
+from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.certificats import Signataire, empreinte, lire_certificat
 
@@ -76,6 +79,16 @@ class Atelier:
             "passerelle_2": (B, b.signataire("passerelle-2")),
             "admin_a": (A, a.signataire("admin-organisation-a", duree=timedelta(days=730))),
             "admin_b": (B, b.signataire("admin-organisation-b", duree=timedelta(days=730))),
+            **{f"admin_a_{n}": (A, a.signataire(f"admin-organisation-a-{n}", duree=timedelta(days=730))) for n in (1, 2, 3, 4)},
+            "telephone_g_r2": (A, self.appareils_a.signataire("telephone-mobile-g.r2", groupes=["serveur-g"])),
+            "telephone_g_r3": (A, self.appareils_a.signataire("telephone-mobile-g.r3", groupes=["serveur-g"])),
+            "telephone_g_r2_ordres": (A, self.appareils_a.signataire("telephone-mobile-g.r2-ordres", groupes=["serveur-g"])),
+            "souscontroleur_g_r2": (A, a.signataire("souscontroleur-serveur-g.r2")),
+            "serveur_a_r2": (A, a.signataire("agent-serveur-a.r2")),
+            "serveur_a_r02": (A, a.signataire("agent-serveur-a.r02")),
+            "serveur_ab_r2_de_a": (A, a.signataire("agent-serveur-ab.r2")),
+            "groupe_numerote": (A, a.signataire("agent-ia-g", groupes=["serveur-g.r2"])),
+            "souscontroleur_h": (A, a.signataire("souscontroleur-serveur-h")),
             "connecteur_a_emis_par_b": (B, b.signataire("connecteur-zone-a")),
             "agent_revoque": (A, a.signataire("agent-vole")),
             "souscontroleur_principal": (A, a.signataire("souscontroleur-principal")),
@@ -801,9 +814,13 @@ def listes_revocation(at: Atelier) -> list[dict]:
     def marque(qui: str) -> str:
         return empreinte(lire_certificat(at.s(qui).cert_pem))
 
-    def liste(qui="admin_a", organisation=A, revoques=(vole,), emis=-3600, version=1, mandat=1, groupes=()) -> str:
+    def liste(qui="admin_a", organisation=A, revoques=(vole,), emis=-3600, version=1, mandat=1, groupes=(), pour_zone="",
+              gardes=()) -> str:
+        if pour_zone == "":
+            pour_zone = at.s(qui).cn.removeprefix("controleur-") if qui.startswith("controleur") else None
         texte = l.ecrire_json({"v": 1, "organisation": organisation, "mandat": mandat, "version": version,
-                               "emis": quand(emis), "revoques": list(revoques), "groupes": list(groupes)})
+                               "emis": quand(emis), "revoques": list(revoques), "groupes": list(groupes),
+                               "pour_zone": pour_zone, "documents_gardes": list(gardes)})
         return l.ecrire_json({"corps": texte, "cert_pem": at.s(qui).cert_pem,
                               "sig": b64(at.s(qui).signer(r.octets_revocations(texte)))})
     valide = liste()
@@ -828,6 +845,20 @@ def listes_revocation(at: Atelier) -> list[dict]:
         ("mandat_plus_grand_que_la_date", liste(mandat=2**62), None, refus("version_excessive")),
         ("signee_par_un_agent", liste("serveur_a"), None, refus("revocations_non_signees")),
         ("au_nom_d_une_autre_organisation", liste("admin_b", A), None, refus("certificat_non_reconnu")),
+        ("d_un_secours_numerote", liste("admin_a_3"), False, OK),
+        ("d_un_secours_numero_quatre", liste("admin_a_4"), None, refus("revocations_non_signees")),
+        ("d_un_controleur_en_son_nom", liste("controleur_a", pour_zone=None), None, refus("revocations_non_signees")),
+        ("d_un_controleur_pour_une_autre_zone", liste("controleur_a", pour_zone="zone-ab"), None,
+         refus("revocations_non_signees")),
+        ("d_un_controleur_pour_une_zone_inconnue", liste("controleur_a", pour_zone="zone-x"), None,
+         refus("revocations_non_signees")),
+        ("du_secours_pour_une_zone", liste(pour_zone="zone-a"), None, refus("revocations_non_signees")),
+        ("d_un_souscontroleur_pour_la_zone", liste("souscontroleur_g", revoques=(), pour_zone="zone-a"), None,
+         refus("revocations_non_signees")),
+        ("documents_gardes_par_le_secours", liste(gardes=["ab" * 32]), False, OK),
+        ("documents_gardes_par_un_controleur", liste("controleur_a", gardes=["ab" * 32]), False, OK),
+        ("documents_gardes_par_un_souscontroleur", liste("souscontroleur_g", revoques=(), gardes=["ab" * 32]), None,
+         refus("revocations_non_signees")),
         ("modifiee", valide.replace(vole, "0" * 64), None, refus("signature_invalide")),
         ("empreinte_en_majuscules", liste(revoques=("A" * 64,)), None, refus("champ_invalide")),
         ("du_futur", liste(emis=121), None, refus("dates_incoherentes"))]]
@@ -908,6 +939,280 @@ def attributions(at: Atelier) -> tuple[list[dict], list[dict]]:
             "enveloppe": enveloppe_brute(at.s(qui), l.ecrire_json(corps(**remplace))),
             "attendu": refus(resultat[0]) if isinstance(resultat, tuple) else {**OK, "groupe_destinataire": resultat}})
     return [{"nom": n, "document": x, "attendu": a} for n, x, a in documents], appartenances
+
+
+def _cle_materielle() -> ec.EllipticCurvePrivateKey:
+    """YubiKey d'un administrateur : une clé nue, sans certificat."""
+    return ec.derive_private_key(int.from_bytes(b"cle materielle d'essai"), ec.SECP256R1())
+
+
+def autorisation(machine="mobile-g", brule=1, valable=2, organisation=A, zone="zone-a", **plus) -> str:
+    return l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "machine": machine, "brule": brule,
+                          "valable": valable, **plus})
+
+
+def prouver(at: Atelier, texte: str, par="telephone_a_ordres") -> dict:
+    """``par`` : seconde clé d'un téléphone, « yubikey », ou ``None`` pour une décision du secours, sans signature."""
+    if par is None:
+        return idf.preuve(texte)
+    if par == "yubikey":
+        cle = _cle_materielle()
+        return idf.preuve(texte, cle.public_key(), cle.sign(idf.octets_autorisation(texte), ec.ECDSA(hashes.SHA256())))
+    s = at.s(par)
+    return idf.preuve(texte, lire_certificat(s.cert_pem).public_key(), s.signer(idf.octets_autorisation(texte)))
+
+
+def preuves(at: Atelier) -> list[tuple]:
+    mal, cle, sig = refus("champ_invalide"), refus("cle_refusee"), refus("signature_invalide")
+    bonne, de_yubikey = prouver(at, autorisation()), prouver(at, autorisation(), "yubikey")
+    p384 = ec.generate_private_key(ec.SECP384R1())
+    return [
+        ("remplacement", bonne, OK), ("remplacement_par_cle_materielle", de_yubikey, OK),
+        ("vol_leve", prouver(at, autorisation(valable=1)), OK), ("decision_du_secours", prouver(at, autorisation(), None), OK),
+        ("deuxieme_remplacement", prouver(at, autorisation(brule=2, valable=3)), OK),
+        ("dernier_remplacement", prouver(at, autorisation(brule=9998, valable=9999)), OK),
+        ("au_dela_du_dernier", prouver(at, autorisation(brule=9999, valable=10000)), mal),
+        ("dernier_leve", prouver(at, autorisation(brule=9999, valable=1)), OK),
+        ("numero_mort", prouver(at, autorisation(brule=2, valable=2)), mal),
+        ("numero_saute", prouver(at, autorisation(brule=1, valable=3)), mal),
+        ("rien_de_bloque", prouver(at, autorisation(brule=0, valable=1)), mal),
+        ("numero_booleen", prouver(at, autorisation(brule=True)), mal),
+        ("machine_avec_numero", prouver(at, autorisation("mobile-g.r2")), mal),
+        ("champ_en_trop", prouver(at, autorisation(message="autoriser la maison")), mal),
+        ("champ_absent", prouver(at, l.ecrire_json({"v": 1, "organisation": A, "zone": "zone-a", "machine": "mobile-g", "brule": 1})),
+         mal),
+        ("autre_version", prouver(at, autorisation(v=2)), refus("version_inconnue")), ("texte_trop_long", prouver(at, autorisation("a" * 1100)), mal),
+        ("cle_en_double", prouver(at, autorisation()[:-1] + ',"valable":2}'), refus("cle_en_double")),
+        ("texte_change", {**bonne, "texte": autorisation(valable=1)}, sig), ("cle_d_un_autre", {**bonne, "cle": de_yubikey["cle"]}, sig),
+        ("signature_sans_prefixe", {**bonne, "sig": b64(at.s("telephone_a_ordres").signer(autorisation().encode()))}, sig),
+        ("cle_sans_signature", {**bonne, "sig": None}, mal), ("signature_sans_cle", {**bonne, "cle": None}, mal),
+        ("cle_p384", {**idf.preuve(autorisation(), p384.public_key()), "sig": bonne["sig"]}, cle),
+        ("cle_illisible", {**bonne, "cle": b64(b"x" * 91)}, cle),
+    ]
+
+
+def documents_reglages(at: Atelier) -> list[tuple]:
+    def empreinte_de(qui):
+        return idf.empreinte_cle(_cle_materielle().public_key() if qui == "yubikey" else
+                                 lire_certificat(at.s(qui).cert_pem).public_key())
+
+    def admin(qui, genre="telephone"):
+        return {"genre": genre, "cle": empreinte_de(qui), "groupe": None}
+    mobile, yubikey = {"mobile-a": admin("telephone_a_ordres")}, {"cle-bureau": admin("yubikey", "cle_materielle")}
+
+    def doc(*qui, administrateurs=None, decisions=(), zone="zone-a", version=1, organisation=A, signe_pour=None, **plus) -> str:
+        texte = l.ecrire_json({
+            "v": 1, "organisation": organisation, "zone": zone, "version": version, "emis": quand(-3600), "levee": True,
+            "ouverture": "sensible", "nomination": "secours", "genres": ["telephone", "cle_materielle"],
+            "administrateurs": {**mobile, **yubikey} if administrateurs is None else administrateurs,
+            "decisions": list(decisions), **plus})
+        return d.signer_document(texte, rg.octets_reglages(texte), [
+            (signe_pour or organisation, at.s(q)) for q in qui or ("admin_a",)])
+    mal, non, reserve = refus("champ_invalide"), refus("reglages_non_signes"), refus("reglage_non_pris_en_charge")
+    decide = [hashlib.sha256(autorisation(valable=v).encode()).hexdigest() for v in (1, 2)]
+    return [
+        ("complets", doc(), OK), ("sans_levee", doc(levee=False, version=2), OK), ("telephones_seulement", doc(genres=["telephone"]), OK),
+        ("cles_seulement", doc(genres=["cle_materielle"]), OK), ("decision_de_levee", doc(administrateurs={}, decisions=decide[:1]), OK),
+        ("decision_de_remplacement", doc(administrateurs={}, decisions=decide[1:]), OK), ("sans_telephone", doc(administrateurs=yubikey), OK),
+        ("administrateur_remplace", doc(administrateurs={"mobile-a.r2": mobile["mobile-a"]}), OK),
+        ("b", doc("admin_b", organisation=B, zone="zone-b", administrateurs={}, decisions=[hashlib.sha256(
+            autorisation("serveur-b", organisation=B, zone="zone-b").encode()).hexdigest()]), OK),
+        ("deux_secours", doc("admin_a", "admin_a_2"), OK), ("zone_a_deux", doc(zone="zone-ab"), OK),
+        ("phrase_acceptee", doc(genres=["phrase"], administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
+        ("phrase_non_acceptee", doc(administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
+        ("nomination_a_deux", doc(nomination="principal_et_administrateur"), reserve),
+        ("ouverture_toujours", doc(ouverture="toujours"), reserve), ("ouverture_jamais", doc(ouverture="jamais"), reserve),
+        ("responsable_d_un_groupe", doc(administrateurs={"mobile-g": {**admin("telephone_g_ordres"), "groupe": "serveur-g"}}), reserve),
+        ("signes_par_le_controleur", doc("controleur_a"), non),
+        ("secours_et_controleur", doc("admin_a", "controleur_a"), non), ("meme_secours_deux_fois", doc("admin_a", "admin_a"), non),
+        ("signes_par_un_souscontroleur", doc("souscontroleur_g"), non),
+        ("signes_par_un_administrateur", doc("telephone_a_ordres"), non),
+        ("sans_signature", l.ecrire_json({**json.loads(doc()), "signatures": []}), non),
+        ("au_nom_d_une_autre_organisation", doc("admin_b", signe_pour=B), non),
+        ("secours_d_une_autre_organisation", doc("admin_b"), refus("certificat_non_reconnu")),
+        ("organisation_hors_zone", doc("admin_b", organisation=B), refus("organisation_hors_zone")),
+        ("aucun_genre", doc(genres=[]), mal), ("genre_inconnu", doc(genres=["carte"]), mal),
+        ("administrateur_de_genre_inconnu", doc(administrateurs={"mobile-a": admin("telephone_a_ordres", "carte")}), mal),
+        ("nomination_inconnue", doc(nomination="principal"), mal), ("ouverture_inconnue", doc(ouverture="parfois"), mal),
+        ("une_cle_sous_deux_noms", doc(administrateurs={**mobile, "mobile-z": admin("telephone_a_ordres")}), mal),
+        ("cle_sans_genre", doc(administrateurs={"mobile-a": empreinte_de("telephone_a_ordres")}), mal),
+        ("machine_du_controleur", doc(administrateurs={"serveur-a.r2": mobile["mobile-a"]}), mal),
+        ("numero_mal_ecrit", doc(administrateurs={"mobile-a.r02": mobile["mobile-a"]}), mal), ("champ_en_trop", doc(note="x"), mal),
+        ("version_plus_grande_que_la_date", doc(version=2**62), refus("version_excessive")),
+        ("modifies", doc(levee=False).replace('levee\\":false', 'levee\\":true'), refus("signature_invalide")),
+    ]
+
+
+def documents_identifiants(at: Atelier) -> list[tuple]:
+    def doc(qui="controleur_a", organisation=A, zone="zone-a", groupe=None, brules=None, preuves=(), suspendus=(),
+            version=1, mandat=1, **plus) -> str:
+        texte = l.ecrire_json({
+            "v": 1, "organisation": organisation, "zone": zone, "groupe": groupe, "mandat": mandat, "version": version,
+            "emis": quand(-3600), "brules": brules or {}, "preuves": list(preuves), "suspendus": list(suspendus), **plus})
+        return l.ecrire_json({"corps": texte, "cert_pem": at.s(qui).cert_pem,
+                              "sig": b64(at.s(qui).signer(idf.octets_identifiants(texte)))})
+
+    def p(machine="mobile-g", brule=1, valable=2, par="telephone_a_ordres", **plus):
+        return prouver(at, autorisation(machine, brule, valable, **plus), par)
+    mal, non = refus("champ_invalide"), refus("identifiants_non_signes")
+    g, vole = {"groupe": "serveur-g"}, {"brules": {"mobile-g": 1}}
+    valide = doc(**vole, preuves=[p()])
+    fausse = {**p(), "texte": autorisation(valable=1)}
+    return [
+        ("vide", doc(), OK), ("mobile_g_bloque", doc(**vole), OK), ("mobile_g_remplace", valide, OK),
+        ("mobile_g_remplace_par_yubikey", doc(**vole, preuves=[p(par="yubikey")]), OK),
+        ("mobile_g_remplace_par_decision", doc(**vole, preuves=[p(par=None)]), OK),
+        ("mobile_g_remplace_par_un_inconnu", doc(**vole, preuves=[p(par="telephone_g_ordres")]), OK),
+        ("mobile_g_bloque_deux_fois", doc(brules={"mobile-g": 2}, preuves=[p()]), OK),
+        ("mobile_g_remplace_deux_fois", doc(brules={"mobile-g": 2}, preuves=[p(), p(brule=2, valable=3)]), OK),
+        ("mobile_g_leve", doc(**vole, preuves=[p(valable=1)]), OK),
+        ("mobile_g_leve_par_decision", doc(**vole, preuves=[p(valable=1, par=None)]), OK),
+        ("mobile_g_remplace_puis_leve", doc(brules={"mobile-g": 2}, preuves=[p(), p(brule=2, valable=1)]), OK),
+        ("mobile_g_leve_et_remplace", doc(**vole, preuves=[p(valable=1), p()]), OK),
+        ("mobile_g_remplace_administrateur_bloque", doc(brules={"mobile-g": 1, "mobile-a": 1}, preuves=[p()]), OK),
+        ("mobile_g_remplace_administrateur_suspendu", doc(**vole, preuves=[p()], suspendus=["mobile-a"]), OK),
+        ("preuve_sans_blocage", doc(preuves=[p()]), OK), ("preuve_d_une_autre_machine", doc(**vole, preuves=[p("mobile-h")]), OK),
+        ("mobile_g_suspendu", doc(suspendus=["mobile-g"]), OK), ("signe_par_le_secours", doc("admin_a_2", version=2), OK),
+        ("serveur_b_remplace", doc("controleur_b", B, "zone-b", brules={"serveur-b": 1},
+                                   preuves=[p("serveur-b", organisation=B, zone="zone-b", par=None)]), OK),
+        ("serveur_a_remplace", doc(brules={"serveur-a": 1}, preuves=[p("serveur-a")]), OK),
+        ("serveur_g_remplace", doc(brules={"serveur-g": 1}, preuves=[p("serveur-g")]), OK),
+        ("serveur_g_suspendu", doc(suspendus=["serveur-g"]), OK),
+        ("ab_bloque_selon_a", doc("controleur_ab_de_a", A, "zone-ab", brules={"serveur-ab": 1, "partage": 1}), OK),
+        ("ab_bloque_selon_b", doc("controleur_ab_de_b", B, "zone-ab", brules={"partage": 1}), OK),
+        ("groupe_g_mobile_bloque", doc("souscontroleur_g", **g, **vole), OK),
+        ("groupe_g_mobile_remplace", doc("souscontroleur_g", **g, **vole, preuves=[p()]), OK),
+        ("groupe_g_mobile_remplace_par_le_groupe", doc("souscontroleur_g", **g, **vole, preuves=[p(par="telephone_g_ordres")]), OK),
+        ("groupe_g_mobile_bloque_deux_fois", doc("souscontroleur_g", **g, brules={"mobile-g": 2}), OK),
+        ("groupe_g_mobile_suspendu", doc("souscontroleur_g", **g, suspendus=["mobile-g"]), OK),
+        ("groupe_g_bloque_l_administrateur", doc("souscontroleur_g", **g, brules={"mobile-a": 1}), OK),
+        ("groupe_g_signe_par_le_remplacant", doc("souscontroleur_g_r2", **g, **vole), OK),
+        ("groupe_h_vise_un_autre_groupe",
+         doc("souscontroleur_h", groupe="serveur-h", brules={"mobile-g": 5, "serveur-a": 1}, suspendus=["serveur-b"]), OK),
+        ("groupe_signe_par_un_autre_souscontroleur", doc("souscontroleur_h", **g), non),
+        ("groupe_signe_par_le_controleur", doc(**g), non), ("zone_signee_par_un_souscontroleur", doc("souscontroleur_g"), non),
+        ("controleur_d_une_autre_zone", doc("controleur_ab_de_a"), non), ("signe_par_un_agent", doc("serveur_a"), non),
+        ("signe_par_un_administrateur", doc("telephone_a_ordres"), non),
+        ("organisation_hors_zone", doc("controleur_b", B), refus("organisation_hors_zone")),
+        ("signe_par_une_autre_organisation", doc("controleur_b"), refus("certificat_non_reconnu")),
+        ("groupe_principal", doc("souscontroleur_g", groupe="principal"), mal),
+        ("groupe_avec_numero", doc("souscontroleur_g_r2", groupe="serveur-g.r2"), mal),
+        ("nom_avec_numero", doc(brules={"mobile-g.r2": 3}), mal), ("suspendu_avec_numero", doc(suspendus=["mobile-g.r2"]), mal),
+        ("numero_zero", doc(brules={"mobile-g": 0}), mal), ("numero_booleen", doc(brules={"mobile-g": True}), mal),
+        ("numero_dix_mille", doc(brules={"mobile-g": 10000}), mal), ("numero_maximal", doc(brules={"mobile-g": 9999}), OK),
+        ("suspendu_en_double", doc(suspendus=["mobile-g", "mobile-g"]), OK), ("champ_en_trop", doc(note="x"), mal),
+        ("brules_en_liste", doc(brules=["mobile-g"]), mal), ("controleur_suspendu", doc(suspendus=["serveur-a"]), mal),
+        ("preuve_d_une_autre_zone", doc(**vole, preuves=[p(zone="zone-ab")]), mal),
+        ("preuve_d_une_autre_organisation", doc(**vole, preuves=[p(organisation=B)]), mal),
+        ("preuve_falsifiee", doc(**vole, preuves=[fausse]), refus("signature_invalide")),
+        ("version_plus_grande_que_la_date", doc(version=2**62), refus("version_excessive")),
+        ("modifie", valide.replace('mobile-g\\":1', 'mobile-g\\":2'), refus("signature_invalide")),
+    ]
+
+
+def numeros(at: Atelier) -> list[dict]:
+    """Un message, jugé de bout en bout : numéro de l'auteur, attribution, groupe et numéro du destinataire, droits."""
+    g1 = {"qui": "telephone_g", "de": "agent@mobile-g/app", "zone_destination": "zone-a", "vers": "claude@serveur-x"}
+    g2, g3 = ({**g1, "qui": f"telephone_g_r{n}", "de": f"agent@mobile-g.r{n}/app"} for n in (2, 3))
+    vers = {"zone_destination": "zone-a"}
+    a1, a2 = {**vers, "vers": "claude@serveur-x"}, {**vers, "qui": "serveur_a_r2", "de": "claude@serveur-a.r2/x1",
+                                                       "vers": "claude@serveur-x"}
+    ab = {"qui": "serveur_ab_de_a", "de": "claude@serveur-ab/x", "zone_origine": "zone-ab"}
+    ordre_g = {**g1, "qui": "telephone_g_ordres", "nature": "ordre"}
+    vieux, inconnu, suspendu = "identifiant_perime", "identifiant_indetermine", "identifiant_suspendu"
+    ordre_g2 = {**ordre_g, "qui": "telephone_g_r2_ordres", "de": "agent@mobile-g.r2/app"}
+    admin2 = {**a1, "qui": "telephone_a", "de": "agent@mobile-a/app"}
+    # nom, documents, message, groupe inscrit du téléphone destinataire, code du refus ; « reglages » : « complets » sinon.
+    cas = [
+        ("sans_document", [], g1, None, None), ("bloque", ["mobile_g_bloque"], g1, None, vieux),
+        ("bloque_sans_remplacant_autorise", ["mobile_g_bloque"], g2, None, vieux),
+        ("ancien_refuse", ["mobile_g_remplace"], g1, None, vieux), ("remplacant_accepte", ["mobile_g_remplace"], g2, None, None),
+        ("remplacant_autorise_par_yubikey", ["mobile_g_remplace_par_yubikey"], g2, None, None),
+        ("numero_trop_grand", ["mobile_g_remplace"], g3, None, vieux),
+        ("ancienne_preuve_apres_un_second_vol", ["mobile_g_bloque_deux_fois"], g2, None, vieux),
+        ("second_remplacant", ["mobile_g_remplace_deux_fois"], g3, None, None),
+        ("preuve_sans_blocage", ["preuve_sans_blocage"], g2, None, vieux), ("preuve_en_avance", ["preuve_sans_blocage"], g1, None, None),
+        ("preuve_d_une_autre_machine", ["preuve_d_une_autre_machine"], g2, None, vieux),
+        ("preuve_d_un_inconnu", ["mobile_g_remplace_par_un_inconnu"], g2, None, vieux),
+        ("preuve_d_un_administrateur_bloque", ["mobile_g_remplace_administrateur_bloque"], g2, None, vieux),
+        ("preuve_d_un_administrateur_suspendu", ["mobile_g_remplace_administrateur_suspendu"], g2, None, vieux),
+        ("preuve_d_un_administrateur_remplace", ["mobile_g_remplace_administrateur_bloque"],
+         {**g2, "reglages": ["administrateur_remplace"]}, None, None),
+        ("un_souscontroleur_ne_bloque_pas_un_administrateur", ["mobile_g_remplace", "groupe_g_bloque_l_administrateur"], g2, None, None),
+        ("sans_reglages", ["mobile_g_remplace"], {**g2, "reglages": []}, None, vieux),
+        ("sans_reglages_levee", ["mobile_g_leve"], {**g1, "reglages": []}, None, vieux),
+        ("reglages_d_une_autre_zone", ["mobile_g_remplace"], {**g2, "reglages": ["zone_a_deux"]}, None, vieux),
+        ("yubikey_non_acceptee", ["mobile_g_remplace_par_yubikey"], {**g2, "reglages": ["telephones_seulement"]}, None, vieux),
+        ("phrase_acceptee", ["mobile_g_remplace_par_yubikey"], {**g2, "reglages": ["phrase_acceptee"]}, None, None),
+        ("phrase_non_acceptee", ["mobile_g_remplace_par_yubikey"], {**g2, "reglages": ["phrase_non_acceptee"]}, None, vieux),
+        ("destinataire_nomme_comme_une_phrase", [], {**a1, "reglages": ["phrase_acceptee"], "vers": "claude@phrase-bureau"}, None,
+         "nom_de_cle"),
+        ("telephone_non_accepte", ["mobile_g_remplace"], {**g2, "reglages": ["cles_seulement"]}, None, vieux),
+        ("decision_du_secours", ["mobile_g_remplace_par_decision"], {**g2, "reglages": ["decision_de_remplacement"]}, None, None),
+        ("decision_du_secours_preuve_signee", ["mobile_g_remplace"], {**g2, "reglages": ["decision_de_remplacement"]}, None, None),
+        ("sans_signature_ni_decision", ["mobile_g_remplace_par_decision"], g2, None, vieux),
+        ("decision_pour_autre_chose", ["mobile_g_remplace_par_decision"], {**g2, "reglages": ["decision_de_levee"]}, None, vieux),
+        ("vol_leve", ["mobile_g_leve"], g1, None, None), ("vol_leve_remplacant_refuse", ["mobile_g_leve"], g2, None, vieux),
+        ("vol_leve_par_decision", ["mobile_g_leve_par_decision"], {**g1, "reglages": ["decision_de_levee"]}, None, None),
+        ("levee_interdite_dans_cette_zone", ["mobile_g_leve"], {**g1, "reglages": ["sans_levee"]}, None, vieux),
+        ("remplacement_permis_sans_levee", ["mobile_g_remplace"], {**g2, "reglages": ["sans_levee"]}, None, None),
+        ("remplace_puis_leve", ["mobile_g_remplace_puis_leve"], g1, None, None),
+        ("remplace_puis_leve_remplacant_refuse", ["mobile_g_remplace_puis_leve"], g2, None, vieux),
+        ("leve_et_remplace_le_remplacant_l_emporte", ["mobile_g_leve_et_remplace"], g2, None, None),
+        ("leve_et_remplace_l_ancien_reste_mort", ["mobile_g_leve_et_remplace"], g1, None, vieux),
+        ("vol_declare_par_le_souscontroleur", ["groupe_g_mobile_bloque"], g1, None, vieux),
+        ("preuve_publiee_par_le_souscontroleur", ["groupe_g_mobile_remplace"], g2, None, None),
+        ("preuve_d_un_membre_du_groupe", ["groupe_g_mobile_remplace_par_le_groupe"], g2, None, vieux),
+        ("bloque_par_l_un_remplace_par_l_autre", ["groupe_g_mobile_bloque", "mobile_g_remplace"], g2, None, None),
+        ("plus_grand_blocage_des_deux", ["groupe_g_mobile_bloque_deux_fois", "mobile_g_remplace"], g2, None, vieux),
+        ("levee_depassee_par_le_groupe", ["groupe_g_mobile_bloque_deux_fois", "mobile_g_leve"], g1, None, vieux),
+        ("suspendu", ["mobile_g_suspendu"], g1, None, suspendu),
+        ("suspendu_par_le_souscontroleur", ["groupe_g_mobile_suspendu", "vide"], g1, None, suspendu),
+        ("souscontroleur_d_un_autre_groupe_sans_effet", ["groupe_h_vise_un_autre_groupe"], g1, None, None),
+        ("souscontroleur_sans_effet_sur_le_principal", ["groupe_h_vise_un_autre_groupe"], a1, None, None),
+        ("agent_vole", ["serveur_a_remplace"], a1, None, vieux), ("agent_remplace", ["serveur_a_remplace"], a2, None, None),
+        ("controleur_sur_la_machine_remplacante", ["serveur_a_remplace"],
+         {**a2, "qui": "controleur_a", "nature": "ordre"}, None, None),
+        ("controleur_sous_l_ancien_nom_de_machine", ["serveur_a_remplace"], {**a1, "qui": "controleur_a"}, None, vieux),
+        ("numero_mal_ecrit", ["serveur_a_remplace"], {**a2, "qui": "serveur_a_r02", "de": "claude@serveur-a.r02/x1"}, None,
+         "champ_invalide"),
+        ("groupe_avec_numero", [], {**a1, "qui": "groupe_numerote", "de": "claude@ia-g/x"}, None, "groupe_invalide"),
+        ("administrateur_membre_ordinaire", [], admin2, None, None),
+        ("destinataire_nomme_comme_une_cle", [], {**a1, "vers": "claude@cle-bureau"}, None, "nom_de_cle"),
+        ("destinataire_nomme_comme_une_cle_numerotee", [], {**a1, "vers": "claude@cle-bureau.r2"}, None, "nom_de_cle"),
+        ("machine_de_b_bloquee_par_a", ["ab_bloque_selon_a"], {**ab, "qui": "serveur_ab_de_b", "organisation": B}, None, None),
+        ("machine_de_a_bloquee_par_a", ["ab_bloque_selon_a"], ab, None, vieux),
+        ("bloque_dans_une_autre_zone_seulement", ["serveur_a_remplace", "ab_bloque_selon_b"], ab, None, None),
+        ("groupe_garde_apres_remplacement_de_son_souscontroleur", ["serveur_g_remplace"], g1, None, None),
+        ("ordre_au_souscontroleur_remplacant", ["serveur_g_remplace"], {**ordre_g, "vers": "claude@serveur-g.r2"}, None, None),
+        ("ordre_a_l_ancien_souscontroleur", ["serveur_g_remplace"], {**ordre_g, "vers": "claude@serveur-g"}, None, vieux),
+        ("remplacant_ordonne_avec_sa_seconde_cle", ["mobile_g_remplace"], {**ordre_g2, "vers": "claude@serveur-g"}, None, None),
+        ("souscontroleur_suspendu", ["serveur_g_suspendu"], {**vers, "qui": "souscontroleur_g", "de": "claude@serveur-g/x",
+                                                          "vers": "claude@ia-g"}, None, suspendu),
+        ("groupe_d_un_souscontroleur_suspendu", ["serveur_g_suspendu"], g1, None, None),
+        ("destinataire_vole", ["mobile_g_remplace"], {**a1, "vers": "agent@mobile-g"}, G, vieux),
+        ("destinataire_remplacant", ["mobile_g_remplace"], {**a1, "vers": "agent@mobile-g.r2"}, G, None),
+        ("destinataire_suspendu", ["mobile_g_suspendu"], {**a1, "vers": "agent@mobile-g"}, G, suspendu),
+        ("destinataire_etranger_vole", ["serveur_b_remplace"], {"reglages": ["b"]}, None, vieux),
+        ("destinataire_etranger_remplacant", ["serveur_b_remplace"], {"reglages": ["b"], "vers": "claude@serveur-b.r2"}, None, None),
+        ("destinataire_vole_sans_droit_de_lui_ecrire", ["serveur_b_remplace"], {"reglages": ["b"], "sujet": "ventes/prix"}, None,
+         "sujet_refuse"),
+        ("destinataire_d_une_zone_a_deux_non_tranche", ["ab_bloque_selon_a"],
+         {"zone_destination": "zone-ab", "vers": "claude@partage"}, None, inconnu),
+        ("destinataire_d_une_zone_a_deux_meme_avis", ["ab_bloque_selon_a", "ab_bloque_selon_b"],
+         {"zone_destination": "zone-ab", "vers": "claude@partage"}, None, vieux),
+        ("destinataire_controleur_d_une_zone_a_deux", ["ab_bloque_selon_a"],
+         {"zone_destination": "zone-ab", "vers": "codex@serveur-ab"}, None, None),
+    ]
+    sorties = []
+    for nom, documents, remplace, telephone, code in cas:
+        remplace = dict(remplace)
+        qui, reglages = remplace.pop("qui", "serveur_a"), remplace.pop("reglages", ["complets"])
+        interne = remplace.get("zone_destination") == "zone-a" and "zone_origine" not in remplace
+        sorties.append({
+            "nom": nom, "identifiants": documents, "reglages": reglages, "groupe_inscrit": telephone, "sens": "interne" if interne else "entree",
+            "enveloppe": enveloppe_brute(at.s(qui), l.ecrire_json(corps(**remplace))), "attendu": refus(code) if code else OK})
+    return sorties
 
 
 def confiances(at: Atelier) -> tuple[dict[str, str], list[dict]]:
@@ -1042,6 +1347,7 @@ def construire() -> dict:
     droits, documents = documents_droits(at)
     valides, refusees = confiances(at)
     attribuees, appartenances = attributions(at)
+    identifies = [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_identifiants(at)]
     return {
         "avertissement": "CLÉS JETABLES D'ESSAI, sans aucune valeur : ne jamais les utiliser hors de ces essais.",
         "protocole": "agent-bus/docs/PROTOCOLE-PASSERELLE.md", "v": 1, "maintenant": quand(0),
@@ -1052,7 +1358,9 @@ def construire() -> dict:
         "confiances": valides, "confiances_refusees": refusees, "lecture_json": lectures(),
         "octets_signes": octets_signes(at), "droits": droits, "documents_droits": documents,
         "autorisations": autorisations(at), "attributions": attribuees, "appartenances": appartenances,
-        "revocations": listes_revocation(at), "enveloppes": v.cas,
+        "preuves": [{"nom": n, "preuve": x, "attendu": a} for n, x, a in preuves(at)],
+        "reglages": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_reglages(at)],
+        "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
         "invitation": invitations(at)}
 
 

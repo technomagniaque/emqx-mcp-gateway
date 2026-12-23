@@ -20,6 +20,8 @@ MAX_PROFONDEUR = 16
 MAX_ID = 48                       # « connecteur-<zone> » doit tenir dans un CN X.509 (64 caractères)
 _ENTIER_MIN, _ENTIER_MAX = -(2**63), 2**63 - 1
 _IDENTIFIANT_RE = re.compile(r"[a-z0-9](?:[a-z0-9._-]*[a-z0-9_])?")
+_NUMERO_RE = re.compile(r"(.*)\.r([0-9]+)")
+NUMERO_MAX = 9999
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
 _MESSAGE_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _SUJET_RE = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
@@ -180,10 +182,30 @@ def identifiant(valeur: Any, nom: str) -> str:
     return valeur
 
 
+def separer_numero(machine: str) -> tuple[str, int]:
+    """``mobile-g.r2`` -> ``("mobile-g", 2)`` : remplaçant n° 2 de ``mobile-g``. Une seule écriture par numéro : toute autre
+    fin en ``.r<chiffres>`` est refusée, jamais lue comme un nom ordinaire."""
+    m = _NUMERO_RE.fullmatch(machine)
+    if m is None:
+        return machine, 1
+    origine, chiffres = m.groups()
+    if len(chiffres) > 4 or chiffres.startswith("0") or int(chiffres) < 2 or _NUMERO_RE.fullmatch(origine):
+        raise _refus("fin de nom réservée aux remplaçants, et mal écrite")
+    return origine, int(chiffres)
+
+
+def machine_origine(valeur: Any, nom: str) -> str:
+    """Nom de machine sans numéro : le seul admis dans les droits, les attributions et les réglages."""
+    if separer_numero(machine(valeur, nom))[1] != 1:
+        raise _refus(f"{nom} : nom d'origine attendu, sans numéro de remplaçant")
+    return valeur
+
+
 def machine(valeur: Any, nom: str) -> str:
     """Nom de machine d'une adresse : 64 caractères au plus, comme dans une zone."""
     if not isinstance(valeur, str) or len(valeur) > 64 or not _IDENTIFIANT_RE.fullmatch(valeur):
         raise _refus(f"{nom} : nom de machine invalide")
+    separer_numero(valeur)
     return valeur
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,11 +14,14 @@ from mqtt_agent_bus.federation import attributions as at
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
+from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation.certificats import lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
+from mqtt_agent_bus.federation.numeros import Identifiants
 from mqtt_agent_bus.federation.revocations import appliquer, verifier_revocations
 
 V = json.loads((Path(__file__).parent / "vecteurs" / "federation-v1.json").read_text(encoding="utf-8"))
@@ -67,8 +71,8 @@ def test_liste_de_revocation(c):
 def _verifier(c, conf):
     a = {"maintenant": l.date_utc(c["maintenant"], "maintenant")}
     if c["reception"] == "depot":
-        return e.verifier_depot(c["enveloppe"], conf, zone=c["zone"], telephone=c["telephone"], **a)
-    return e.verifier(c["enveloppe"], conf, moi=c["moi"], deposant=c["deposant"], zone=c["zone"],
+        return e.verifier_depot(c["enveloppe"], conf, Identifiants(), zone=c["zone"], telephone=c["telephone"], **a)
+    return e.verifier(c["enveloppe"], conf, Identifiants(), moi=c["moi"], deposant=c["deposant"], zone=c["zone"],
                       vers_telephone=c["vers_telephone"], **a)
 
 
@@ -93,11 +97,11 @@ def test_enveloppe(c):
         assert verifiee.message.texte.startswith("Bonjour, « ça » marche ? 🙂\n")
 
 
-def depot(enveloppe, conf):
+def depot(enveloppe, conf, identifiants=Identifiants()):
     corps = json.loads(json.loads(enveloppe)["corps"])
     auteur = lire_certificat(json.loads(enveloppe)["signature"]["cert_pem"])
     cn = auteur.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value.removesuffix("-ordres")
-    return e.verifier_depot(enveloppe, conf, zone=corps["zone_origine"], maintenant=MAINTENANT,
+    return e.verifier_depot(enveloppe, conf, identifiants, zone=corps["zone_origine"], maintenant=MAINTENANT,
                             telephone=f"{corps['organisation']}/{cn}" if cn.startswith("telephone-") else None)
 
 
@@ -116,7 +120,7 @@ def test_appartenance(c):
         for nom in c["attributions"]:
             registre = registre.avec(at.verifier_attribution(documents[nom], conf, MAINTENANT))
         registre.controler_auteur(env)
-        return registre, registre.groupe_destinataire(env.message, c["groupe_inscrit"])
+        return registre, registre.situer(env, conf, Identifiants(), c["groupe_inscrit"]).groupe_destinataire
     resultat = juger(c["attendu"], tout)
     if resultat:
         assert resultat[1] == c["attendu"]["groupe_destinataire"]
@@ -126,7 +130,7 @@ def test_appartenance(c):
 def test_autorisation(c):
     conf = confiance()
     env = depot(c["enveloppe"], conf)
-    groupe = c["groupe_destinataire"]
+    situee = replace(env, groupe_destinataire=c["groupe_destinataire"], situe=True)
 
     def document(nom):
         return None if nom == "absent" else d.verifier_droits(V["documents_droits"][nom], conf, MAINTENANT)
@@ -135,11 +139,59 @@ def test_autorisation(c):
         if c["sortie"]:
             d.autoriser_sortie(document(c["sortie"]), env)
         if c["entree"]:
-            d.autoriser_entree(document(c["entree"]), env, groupe_destinataire=groupe)
+            d.autoriser_entree(document(c["entree"]), situee)
         if c["interne"]:
-            d.autoriser_interne(document(c["interne"]), env, groupe_destinataire=groupe)
+            d.autoriser_interne(document(c["interne"]), situee)
         return True
     juger(c["attendu"], tout)
+
+
+@cas(V["identifiants"])
+def test_document_d_identifiants(c):
+    juger(c["attendu"], lambda: idf.verifier_identifiants(c["document"], confiance(), MAINTENANT))
+
+
+@cas(V["preuves"])
+def test_preuve_d_administrateur(c):
+    juger(c["attendu"], lambda: idf.lire_preuve(c["preuve"]))
+
+
+@cas(V["reglages"])
+def test_document_de_reglages(c):
+    juger(c["attendu"], lambda: rg.verifier_reglages(c["document"], confiance(), MAINTENANT))
+
+
+def droits_de(zone, avec, orgs):
+    """Tout est permis sur « questions/* », pour isoler ce que jugent les numéros."""
+    regle = {"types": ["agent", "controleur", "souscontroleur", "telephone"], "auteurs": ["*"], "groupes": ["*"], "donnees": True,
+             "ordres": True, "sujets": ["questions/*"], "destinataires": ["*"],
+             "signataires_ordres": ["organisation-a/controleur-zone-a"]}
+    return d.lire_corps_droits(l.ecrire_json({"v": 1, "zone": zone, "avec": avec, "mandats": {o: 1 for o in orgs}, "version": 1,
+                                              "emis": l.ecrire_date(MAINTENANT), "sortie": [regle], "entree": [] if zone == avec else [regle]}))
+
+
+@cas(V["numeros"])
+def test_numero(c):
+    conf = confiance()
+    documents = {x["nom"]: x["document"] for x in V["identifiants"]}
+    reglages = [x["document"] for x in V["reglages"] if x["nom"] in c["reglages"]]
+    assert len(reglages) == len(c["reglages"])
+    groupe_g = next(x["document"] for x in V["attributions"] if x["nom"] == "groupe_g")
+    attribuees = at.Attributions().avec(at.verifier_attribution(groupe_g, conf, MAINTENANT))
+    for ordre in (c["identifiants"], c["identifiants"][::-1]):
+        vigueur, ecartes = idf.en_vigueur([documents[n] for n in ordre], reglages, conf, MAINTENANT)
+        assert ecartes == {}
+
+        def tout():
+            env = depot(c["enveloppe"], conf, vigueur)
+            m = env.message
+            if m.zone_origine == "zone-a":
+                attribuees.controler_auteur(env)
+            env = attribuees.situer(env, conf, vigueur, c["groupe_inscrit"])
+            droits = droits_de(m.zone_destination, m.zone_origine, conf.zone(m.zone_destination).organisations)
+            (d.autoriser_interne if c["sens"] == "interne" else d.autoriser_entree)(droits, env)
+            return True
+        juger(c["attendu"], tout)
 
 
 def test_octets_signes():

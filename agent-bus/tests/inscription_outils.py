@@ -1,6 +1,7 @@
 """Organisation, zone et appareils fictifs pour essayer l'inscription de bout en bout, sans réseau."""
 from __future__ import annotations
 
+import hashlib
 import base64
 import json
 from datetime import timedelta
@@ -13,9 +14,12 @@ from cryptography.x509.oid import NameOID
 import attestation_outils as o
 from federation_outils import MAINTENANT, Autorite, pem_cle
 from mqtt_agent_bus.federation import attributions as at
+from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import invitation as inv
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation.confiance import Confiance
+from mqtt_agent_bus.federation.numeros import Identifiants
 from mqtt_agent_bus.inscription import attestation as aa
 from mqtt_agent_bus.inscription.autorite import AutoriteAppareils
 from mqtt_agent_bus.inscription.registre import Registre
@@ -48,6 +52,7 @@ class Essai:
         self.attributions = at.Attributions()
         self.attribuer("serveur-g", telephones=["mobile-g1", "mobile-g2"], agents=["ia-g1"])
         self.attribuer("serveur-h", telephones=["mobile-h1"], agents=[])
+        self.identifiants = Identifiants()
         self.telephone = o.Telephone()
         self.statut = {"entries": {}}
         self.registre = Registre(chemin)
@@ -60,13 +65,31 @@ class Essai:
                             aa.Politique({o.PAQUET: frozenset({o.EMPREINTE})}, frozenset({aa.TEE, aa.STRONGBOX})))
         return Inscription(kw.get("registre", self.registre), kw.get("autorite") or
                            AutoriteAppareils(self.appareils.pem, pem_cle(self.appareils.cle)), reglages,
-                           lambda: (self.confiance, self.attributions), lambda: ([self.telephone.racine], self.statut))
+                           lambda: (self.confiance, self.attributions, self.identifiants), lambda: ([self.telephone.racine], self.statut))
 
     def attribuer(self, chef, *, telephones, agents, version=1):
         texte = l.ecrire_json({"v": 1, "zone": ZONE, "souscontroleur": f"{ORG}/{chef}", "mandats": {ORG: 1}, "version": version,
                                "emis": l.ecrire_date(MAINTENANT), "telephones": list(telephones), "agents": list(agents)})
         brut = at.signer_attribution(texte, [(ORG, self.controleur)])
         self.attributions = self.attributions.avec(at.verifier_attribution(brut, self.confiance, MAINTENANT))
+
+    def declarer(self, remplaces=(), leves=(), suspendus=(), bloques=()):
+        """Dernier document du contrôleur, avec l'accord du secours pour chaque numéro remis en service.
+
+        ``remplaces`` : nom -> numéro valable ; ``leves`` et ``bloques`` : nom -> plus grand numéro mort."""
+        remplaces, leves = dict(remplaces), dict(leves)
+        textes = [l.ecrire_json({"v": 1, "organisation": ORG, "zone": ZONE, "machine": m, "brule": b, "valable": v})
+                  for m, b, v in [*((m, n - 1, n) for m, n in remplaces.items()), *((m, n, 1) for m, n in leves.items())]]
+        commun = {"v": 1, "organisation": ORG, "zone": ZONE, "version": 1, "emis": l.ecrire_date(MAINTENANT)}
+        document = idf.signer_identifiants(l.ecrire_json({
+            **commun, "groupe": None, "mandat": 1, "suspendus": list(suspendus), "preuves": [idf.preuve(x) for x in textes],
+            "brules": {**{m: n - 1 for m, n in remplaces.items()}, **leves, **dict(bloques)}}), self.controleur)
+        reglages = rg.signer_reglages(l.ecrire_json({
+            **commun, "levee": True, "ouverture": "sensible", "nomination": "secours", "genres": ["phrase"],
+            "administrateurs": {"cle-bureau": {"genre": "phrase", "cle": "0" * 64, "groupe": None}},
+            "decisions": [hashlib.sha256(x.encode()).hexdigest() for x in textes]}), [self.racine.signataire(f"admin-{ORG}")])
+        self.identifiants, ecartes = idf.en_vigueur([document], [reglages], self.confiance, MAINTENANT)
+        assert ecartes == {}
 
     def revoquer(self, *empreintes, groupes=(), par="admin-organisation-a"):
         self.confiance = self.confiance.avec_revocations(ORG, par, empreintes, groupes)

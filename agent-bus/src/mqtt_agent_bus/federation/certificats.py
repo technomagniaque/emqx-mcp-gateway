@@ -33,6 +33,7 @@ class CertificatVerifie:
     fin: datetime
     cle: ec.EllipticCurvePublicKey
     ou: str | None = None         # groupe d'un téléphone ou d'un agent, sans son organisation
+    garde: bool = False           # certificat révoqué, mais le secours garde le document jugé
 
     @property
     def groupe(self) -> str | None:
@@ -124,7 +125,7 @@ def _groupe(cert: x509.Certificate, cn: str) -> str | None:
     valeurs = cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
     try:
         if len(valeurs) == 1:
-            return l.machine(valeurs[0].value, "groupe")
+            return l.machine_origine(valeurs[0].value, "groupe")
     except ErreurFederation:
         pass
     raise ErreurFederation("groupe_invalide", "ce membre appartient à un groupe, et à un seul")

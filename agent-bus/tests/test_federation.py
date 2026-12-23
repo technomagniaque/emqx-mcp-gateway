@@ -1,6 +1,8 @@
 """Mémoire durable, altérations systématiques et neutralité du code livré."""
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import os
 import re
@@ -11,20 +13,24 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from test_federation_vecteurs import MAINTENANT, V, confiance
+from federation_outils import Autorite
+from test_federation_vecteurs import MAINTENANT, V, confiance, depot, droits_de
 
 from mqtt_agent_bus.federation import attributions as at
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
+from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import revocations as r
-from mqtt_agent_bus.federation.adresses import lire_adresse
+from mqtt_agent_bus.federation.adresses import lire_adresse, lire_motif
 from mqtt_agent_bus.federation.certificats import Signataire
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
-from mqtt_agent_bus.federation.membres import lire_cn
+from mqtt_agent_bus.federation.membres import Type, exiger_nom_creable, lire_cn
+from mqtt_agent_bus.federation.numeros import Identifiants
 
 RACINE = Path(__file__).parents[1]
 
@@ -39,7 +45,7 @@ def cas(nom):
 
 
 def verifier(brut, c, conf=None):
-    return e.verifier(brut, conf or confiance(), moi=c["moi"], deposant=c["deposant"], maintenant=MAINTENANT)
+    return e.verifier(brut, conf or confiance(), Identifiants(), moi=c["moi"], deposant=c["deposant"], maintenant=MAINTENANT)
 
 
 def code_de(action):
@@ -67,16 +73,16 @@ def test_rejeu_impossible_jusqu_a_la_derniere_seconde_acceptee():
     etat = Etat(":memory:")
     etat.marquer(message, MAINTENANT)
     limite = message.expire + e.TOLERANCE_HORLOGE
-    e.verifier(c["enveloppe"], confiance(), moi=c["moi"], deposant=c["deposant"], maintenant=limite)
+    e.verifier(c["enveloppe"], confiance(), Identifiants(), moi=c["moi"], deposant=c["deposant"], maintenant=limite)
     assert code_de(lambda: etat.marquer(message, limite)) == "rejeu"
 
 
-def _droits(version, sujets=("*",), mandat=1, avec="zone-b"):
+def _droits(version, sujets=("*",), mandat=1, avec="zone-b", qui="controleur_a", auteurs=("*",), groupes=("*",)):
     texte = l.ecrire_json({"v": 1, "zone": "zone-a", "avec": avec, "mandats": {"organisation-a": mandat}, "version": version,
                            "emis": l.ecrire_date(MAINTENANT), "entree": [], "sortie": [
-                               {"types": ["agent"], "auteurs": ["*"], "groupes": ["*"], "donnees": True, "ordres": False,
-                                "sujets": list(sujets), "destinataires": ["*"]}]})
-    brut = d.signer_droits(texte, [("organisation-a", signataire("controleur_a"))])
+                               {"types": ["agent"], "auteurs": list(auteurs), "groupes": list(groupes), "donnees": True, "ordres": False,
+                                "signataires_ordres": [], "sujets": list(sujets), "destinataires": ["*"]}]})
+    brut = d.signer_droits(texte, [("organisation-a", signataire(qui))])
     return d.verifier_droits(brut, confiance(), MAINTENANT), brut
 
 
@@ -92,9 +98,11 @@ def test_droits_jamais_en_arriere(tmp_path):
     assert [d.verifier_droits(b, confiance(), MAINTENANT).version for b in etat.documents("droits")] == [5]
 
 
-def _liste(version, qui="admin_a", mandat=1, revoques=("ab" * 32,), groupes=(), conf=None):
+def _liste(version, qui="admin_a", mandat=1, revoques=("ab" * 32,), groupes=(), conf=None, gardes=()):
     texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": mandat, "version": version,
-                           "emis": l.ecrire_date(MAINTENANT), "revoques": list(revoques), "groupes": list(groupes)})
+                           "emis": l.ecrire_date(MAINTENANT), "revoques": list(revoques), "groupes": list(groupes),
+                           "pour_zone": signataire(qui).cn.removeprefix("controleur-") if "controleur_a" == qui[:12] else None,
+                           "documents_gardes": list(gardes)})
     brut = r.signer_revocations(texte, signataire(qui))
     return r.verifier_revocations(brut, conf or confiance(), MAINTENANT), brut
 
@@ -249,8 +257,375 @@ def test_un_controleur_vole_ne_revoque_pas_le_secours():
     marque = Confiance.lire(V["confiances"]["complete"]).verifier(secours, "organisation-a", MAINTENANT).empreinte
     par_controleur = confiance().avec_revocations("organisation-a", "controleur-zone-a", [marque])
     assert par_controleur.verifier(secours, "organisation-a", MAINTENANT).cn == "admin-organisation-a"
-    par_secours = confiance().avec_revocations("organisation-a", "admin-organisation-a", [marque])
-    assert code_de(lambda: par_secours.verifier(secours, "organisation-a", MAINTENANT)) == "certificat_revoque"
+    assert _refus_de(confiance().avec_revocations("organisation-a", "admin-organisation-a", [marque]), "admin_a") is None
+
+
+def _par_ordres(tmp_path, listes):
+    """Confiance finale pour chaque ordre d'arrivée, avant et après redémarrage."""
+    for n, ordre in enumerate(itertools.permutations(listes)):
+        etat = Etat(tmp_path / f"{n}.sqlite")
+        for brut in ordre:
+            try:
+                conf = etat.recevoir_revocations(brut, confiance(), MAINTENANT)
+            except ErreurFederation:
+                conf = r.appliquer(confiance(), etat.documents("revocations"), MAINTENANT)[0]
+        etat.fermer()
+        etat = Etat(tmp_path / f"{n}.sqlite")
+        yield conf
+        yield r.appliquer(confiance(), etat.documents("revocations"), MAINTENANT)[0]
+
+
+def test_un_secours_vole_n_ecarte_personne_seul(tmp_path):
+    """Le n° 3 est volé : il nomme les deux autres et un agent honnête. Les deux autres le révoquent."""
+    a, b, c = "admin_a_1", "admin_a_2", "admin_a_3"
+    listes = [_liste(1, a, revoques=[_marque(c)])[1], _liste(1, b, revoques=[_marque(c)])[1],
+              _liste(1, c, revoques=[_marque(a), _marque(b), _marque("serveur_a")])[1]]
+    for conf in _par_ordres(tmp_path, listes):
+        assert [_refus_de(conf, x) for x in (a, b, c, "serveur_a")] == [None, None, "certificat_revoque", None]
+    seul = r.appliquer(confiance(), listes[1:], MAINTENANT)[0]      # une seule voix contre lui : il agit encore
+    assert [_refus_de(seul, x) for x in (b, c, "serveur_a")] == [None, None, "certificat_revoque"]
+
+
+def test_le_secours_sans_numero_compte_comme_un_autre(tmp_path):
+    listes = [_liste(1, q, revoques=[_marque("admin_a_1")])[1] for q in ("admin_a", "admin_a_2")]
+    for conf in _par_ordres(tmp_path, listes):
+        assert _refus_de(conf, "admin_a_1") == "certificat_revoque"
+
+
+def test_secours_croises_meme_resultat_dans_tous_les_ordres(tmp_path):
+    """1 et 3 nomment 2 ; 1 et 2 nomment 3 : jugés ensemble, 2 et 3 sont révoqués et 1 reste."""
+    listes = [_liste(1, "admin_a_1", revoques=[_marque("admin_a_2"), _marque("admin_a_3")])[1],
+              _liste(1, "admin_a_2", revoques=[_marque("admin_a_3"), _marque("serveur_a")])[1],
+              _liste(1, "admin_a_3", revoques=[_marque("admin_a_2"), _marque("agent_revoque")])[1]]
+    for conf in _par_ordres(tmp_path, listes):
+        assert [_refus_de(conf, x) for x in ("admin_a_1", "admin_a_2", "admin_a_3", "serveur_a", "agent_revoque")] == [
+            None, "certificat_revoque", "certificat_revoque", None, None]
+
+
+def test_deux_noms_pas_deux_certificats():
+    """Une même clé de secours, avec deux certificats ou deux listes, ne fait toujours qu'une voix."""
+    marque = _marque("admin_a_2")
+    conf = confiance().avec_revocations("organisation-a", "admin-organisation-a-1", [marque])
+    conf = conf.avec_revocations("organisation-a", "admin-organisation-a-1", [marque], pour_zone="zone-a")
+    assert _refus_de(conf, "admin_a_2") is None
+    conf = conf.avec_revocations("organisation-a", "controleur-zone-a", [marque], pour_zone="zone-a")
+    assert _refus_de(conf, "admin_a_2") is None
+
+
+# --- principal volé, documents gardés --------------------------------------------------------------
+def _secours_garde(*gardes, qui="admin_a", version=1):
+    return _liste(version, qui, revoques=[_marque("controleur_a")], gardes=gardes)[1]
+
+
+@pytest.mark.parametrize("secours_d_abord", [False, True])
+def test_principal_vole_documents_honnetes_gardes(tmp_path, secours_d_abord):
+    """Un seul texte révoque le principal et garde ses documents : aucun moment sans droits, même au redémarrage."""
+    (droits, bon), (attribution, liste_g) = _droits(3), _attribution(1)
+    revocation, brut_revocation = _liste(1, "controleur_a", revoques=[_marque("agent_revoque")])
+    secours = _secours_garde(droits.empreinte, attribution.empreinte, revocation.empreinte)
+    etat = Etat(tmp_path / "e.sqlite")
+    conf = etat.recevoir_revocations(secours, confiance(), MAINTENANT) if secours_d_abord else confiance()
+    etat.recevoir_droits(bon, conf, MAINTENANT)
+    etat.recevoir_attribution(liste_g, conf, MAINTENANT)
+    conf = etat.recevoir_revocations(brut_revocation, confiance(), MAINTENANT)
+    if not secours_d_abord:
+        conf = etat.recevoir_revocations(secours, confiance(), MAINTENANT)
+    etat.fermer()
+    etat = Etat(tmp_path / "e.sqlite")
+    relue = r.appliquer(confiance(), etat.documents("revocations"), MAINTENANT)[0]
+    for c in (conf, relue):
+        assert d.verifier_droits(etat.documents("droits")[0], c, MAINTENANT).garde
+        assert at.verifier_attribution(etat.documents("attributions")[0], c, MAINTENANT).garde
+        # Sa liste d'avant le vol agit encore : un appareil volé qu'il avait révoqué ne revient pas.
+        assert _refus_de(c, "agent_revoque") == _refus_de(c, "controleur_a") == "certificat_revoque"
+        assert code_de(lambda: etat.recevoir_droits(_droits(4)[1], c, MAINTENANT)) == "certificat_revoque"
+
+
+def test_document_du_voleur_remplace_par_le_document_garde(tmp_path):
+    """Le voleur a publié plus haut, en version et en mandat : le document gardé reprend sa place, une seule fois."""
+    etat, (droits, bon) = Etat(tmp_path / "e.sqlite"), _droits(3)
+    etat.recevoir_droits(bon, confiance(), MAINTENANT)
+    etat.recevoir_droits(_droits(9, ["vol"], mandat=5)[1], confiance(), MAINTENANT)
+    assert code_de(lambda: etat.recevoir_droits(bon, confiance(), MAINTENANT)) == "mandat_depasse"
+    conf = etat.recevoir_revocations(_secours_garde(droits.empreinte), confiance(), MAINTENANT)
+    assert etat.recevoir_droits(bon, conf, MAINTENANT).version == 3
+    assert etat.documents("droits") == [bon] and etat._mandat("zone-a/organisation-a") == 5
+    # Un document neuf, signé par une clé saine, n'est pas délogé par le document gardé qu'on rejouerait.
+    neuf = _droits(1, mandat=6, qui="admin_a")[1]
+    etat.recevoir_droits(neuf, conf, MAINTENANT)
+    assert code_de(lambda: etat.recevoir_droits(bon, conf, MAINTENANT)) == "mandat_depasse"
+    assert etat.documents("droits") == [neuf]
+
+
+def test_liste_du_voleur_remplacee_par_la_liste_gardee(tmp_path):
+    """Le voleur vide la liste de révocation du principal : celle d'avant revient."""
+    etat = Etat(tmp_path / "e.sqlite")
+    bonne, brut = _liste(1, "controleur_a", revoques=[_marque("agent_revoque")])
+    etat.recevoir_revocations(brut, confiance(), MAINTENANT)
+    conf = etat.recevoir_revocations(_liste(2, "controleur_a", revoques=())[1], confiance(), MAINTENANT)
+    assert _refus_de(conf, "agent_revoque") is None
+    etat.recevoir_revocations(_secours_garde(bonne.empreinte), confiance(), MAINTENANT)
+    conf = etat.recevoir_revocations(brut, confiance(), MAINTENANT)
+    assert _refus_de(conf, "agent_revoque") == "certificat_revoque"
+
+
+def test_garde_seulement_si_tous_les_secours_le_disent(tmp_path):
+    droits, brut = _droits(3)
+    un, deux = _secours_garde(droits.empreinte, qui="admin_a_1"), _secours_garde(qui="admin_a_2")
+    for conf in _par_ordres(tmp_path, [un, deux]):
+        assert code_de(lambda: d.verifier_droits(brut, conf, MAINTENANT)) == "certificat_revoque"
+    accord = _secours_garde(droits.empreinte, qui="admin_a_2", version=2)
+    assert d.verifier_droits(brut, r.appliquer(confiance(), [un, accord], MAINTENANT)[0], MAINTENANT).garde
+
+
+def test_document_garde_reste_soumis_a_tout_le_reste():
+    droits, brut = _droits(3)
+    conf = r.appliquer(confiance(), [_secours_garde(droits.empreinte)], MAINTENANT)[0]
+    assert code_de(lambda: d.verifier_droits(brut, conf, MAINTENANT + timedelta(days=800))) == "certificat_expire"
+    objet = json.loads(brut)
+    objet["signatures"][0]["sig"] = json.loads(_droits(4)[1])["signatures"][0]["sig"]
+    assert code_de(lambda: d.verifier_droits(json.dumps(objet), conf, MAINTENANT)) == "signature_invalide"
+    # Le fichier de confiance local prime sur le secours.
+    locale = Confiance.lire(json.dumps({**json.loads(V["confiances"]["complete"]),
+                                       "certificats_revoques": [_marque("controleur_a")]}))
+    conf = r.appliquer(locale, [_secours_garde(droits.empreinte)], MAINTENANT)[0]
+    assert code_de(lambda: d.verifier_droits(brut, conf, MAINTENANT)) == "certificat_revoque"
+
+
+# --- identifiants : mémoire durable -----------------------------------------------------------------
+PREUVES = {x["nom"]: x["preuve"] for x in V["preuves"]}
+REGLAGES = {x["nom"]: x["document"] for x in V["reglages"]}
+G_ = "organisation-a/serveur-g"
+
+
+def _identifiants(version, brules=(), preuves=(), suspendus=(), qui="controleur_a", groupe=None, mandat=1):
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": "zone-a", "groupe": groupe, "mandat": mandat,
+                           "version": version, "emis": l.ecrire_date(MAINTENANT), "brules": dict(brules),
+                           "preuves": [PREUVES[p] for p in preuves], "suspendus": list(suspendus)})
+    brut = idf.signer_identifiants(texte, signataire(qui))
+    return idf.verifier_identifiants(brut, confiance(), MAINTENANT), brut
+
+
+def _reglages(version, *qui, administrateurs=None, decisions=()):
+    corps = {**json.loads(json.loads(REGLAGES["complets"])["corps"]), "version": version, "decisions": list(decisions)}
+    if administrateurs is not None:
+        corps["administrateurs"] = administrateurs
+    return rg.signer_reglages(l.ecrire_json(corps), [signataire(q) for q in qui or ("admin_a",)])
+
+
+class Memoire:
+    """État durable d'une passerelle, qui redémarre à chaque demande."""
+
+    def __init__(self, chemin, conf=None):
+        self.chemin, self.conf = chemin, conf or confiance()
+
+    def _avec(self, action):
+        etat = Etat(self.chemin)
+        try:
+            return action(etat)
+        finally:
+            etat.fermer()
+
+    def identifiants(self, *a, **k):
+        return self._avec(lambda e: e.recevoir_identifiants(_identifiants(*a, **k)[1], self.conf, MAINTENANT))
+
+    def reglages(self, *a, **k):
+        return self._avec(lambda e: e.recevoir_reglages(_reglages(*a, **k), self.conf, MAINTENANT))
+
+    def revoquer(self, liste):
+        self.conf = self._avec(lambda e: e.recevoir_revocations(liste, confiance(), MAINTENANT))
+
+    def numero(self, machine="mobile-g", groupe=G_):
+        return self._avec(lambda e: e.identifiants(self.conf, MAINTENANT)).numero("zone-a", groupe, machine)
+
+
+@pytest.fixture
+def memoire(tmp_path):
+    return Memoire(tmp_path / "e.sqlite")
+
+
+def test_un_blocage_ne_s_oublie_pas(memoire):
+    memoire.identifiants(1, {"mobile-g": 2})
+    for brules in ({}, {"mobile-g": 1}, {"autre": 2}):
+        assert code_de(lambda: memoire.identifiants(2, brules, ["vol_leve"])) == "identifiant_oublie"
+        assert code_de(lambda: memoire.identifiants(1, brules, mandat=2, qui="admin_a")) == "identifiant_oublie"
+    memoire.identifiants(2, {"mobile-g": 3})
+    assert memoire.numero() is None
+
+
+def test_suspension_reversible_et_groupe_separe(memoire):
+    def recevoir(*a, **k):
+        return memoire.identifiants(*a, **k).suspendu("zone-a", G_, "mobile-g")
+    chef = {"qui": "souscontroleur_g", "groupe": "serveur-g"}
+    assert recevoir(1, suspendus=["mobile-g"]) and recevoir(1, **chef)       # il ne réactive pas ce que le principal suspend
+    assert not recevoir(2)
+    assert recevoir(2, suspendus=["mobile-g"], **chef) and not recevoir(3, **chef)
+
+
+@pytest.mark.parametrize("reglages_d_abord", [True, False])
+def test_preuve_et_reglages_dans_les_deux_ordres(memoire, reglages_d_abord):
+    actions = [lambda: memoire.reglages(1), lambda: memoire.identifiants(1, {"mobile-g": 1}, ["remplacement"])]
+    actions[not reglages_d_abord]()
+    assert memoire.numero() == (1 if reglages_d_abord else None)
+    actions[reglages_d_abord]()
+    assert memoire.numero() == 2
+
+
+@pytest.mark.parametrize("perte", ["bloque", "suspendu", "retire", "genre_refuse"])
+def test_administrateur_perdu(memoire, perte):
+    """Ce qu'il a déjà autorisé tient, même après un redémarrage ; plus rien de neuf n'est accepté de sa clé."""
+    memoire.reglages(1)
+    memoire.identifiants(1, {"mobile-g": 1}, ["remplacement"])
+    brules, suspendus = {"mobile-g": 1}, []
+    if perte == "bloque":
+        brules["mobile-a"] = 1
+    elif perte == "suspendu":
+        suspendus = ["mobile-a"]
+    elif perte == "retire":
+        memoire.reglages(2, administrateurs={})
+    else:
+        corps = {**json.loads(json.loads(REGLAGES["cles_seulement"])["corps"]), "version": 2}
+        memoire._avec(lambda e: e.recevoir_reglages(rg.signer_reglages(l.ecrire_json(corps), [signataire("admin_a")]),
+                                                    memoire.conf, MAINTENANT))
+    memoire.identifiants(2, brules, ["remplacement"], suspendus)
+    assert memoire.numero() == 2
+    memoire.identifiants(3, {**brules, "mobile-g": 2}, ["remplacement", "deuxieme_remplacement"], suspendus)
+    assert memoire.numero() is None                                # preuve jamais vue avant, et l'ancienne ne vaut plus
+    empreinte = hashlib.sha256(PREUVES["deuxieme_remplacement"]["texte"].encode()).hexdigest()
+    memoire.reglages(5, decisions=[empreinte], administrateurs={})
+    assert memoire.numero() == 3                                   # le secours la reprend à son compte
+
+
+def test_passerelle_neuve_apres_la_perte_d_un_administrateur(memoire):
+    memoire.reglages(1)
+    memoire.identifiants(1, {"mobile-g": 1, "mobile-a": 1}, ["remplacement"])
+    assert memoire.numero() is None
+
+
+def _secours_revoque(gardes=()):
+    """Deux autres secours révoquent « admin_a »."""
+    return [_liste(1, q, revoques=[_marque("admin_a")], gardes=gardes)[1] for q in ("admin_a_2", "admin_a_3")]
+
+
+def test_secours_revoque_tout_ce_qu_il_a_permis_tombe(memoire):
+    """Le voleur d'un secours nomme son propre administrateur et remet en service une machine volée."""
+    memoire.reglages(1)
+    memoire.identifiants(1, {"mobile-g": 1}, ["remplacement"])
+    assert memoire.numero() == 2
+    for liste in _secours_revoque():
+        memoire.revoquer(liste)
+    assert memoire.numero() is None
+    memoire.reglages(2, "admin_a_2", administrateurs={})           # des réglages honnêtes ne ressuscitent pas ses preuves
+    assert memoire.numero() is None
+    memoire.reglages(3, "admin_a_2")
+    assert memoire.numero() == 2                                   # le même administrateur, nommé par un secours valable
+
+
+def test_secours_revoque_reglages_honnetes_gardes(memoire):
+    honnetes = _reglages(1)
+    memoire._avec(lambda e: e.recevoir_reglages(honnetes, memoire.conf, MAINTENANT))
+    memoire.identifiants(1, {"mobile-g": 1}, ["remplacement"])
+    memoire.reglages(9, administrateurs={})                        # le voleur retire l'administrateur
+    for liste in _secours_revoque([rg.empreinte_document(honnetes)]):
+        memoire.revoquer(liste)
+    assert code_de(lambda: memoire.reglages(10)) == "certificat_revoque"
+    memoire._avec(lambda e: e.recevoir_reglages(honnetes, memoire.conf, MAINTENANT))
+    assert memoire.numero() == 2
+
+
+def test_reglages_jamais_en_arriere(memoire):
+    memoire.reglages(3)
+    assert code_de(lambda: memoire.reglages(2)) == "document_ancien"
+    assert code_de(lambda: memoire.reglages(3, administrateurs={})) == "document_contradictoire"
+    memoire.reglages(4, "admin_a_2")                               # même suite pour tous les secours
+
+
+@pytest.mark.parametrize("par", ["controleur_a", "admin_a"])
+def test_vols_declares_par_un_souscontroleur_revoque(tmp_path, par):
+    """Gardé, son document continue d'agir ; tout autre document de lui est refusé."""
+    etat, chef = Etat(tmp_path / "e.sqlite"), {"qui": "souscontroleur_g", "groupe": "serveur-g"}
+    honnete, brut = _identifiants(1, {"mobile-g": 1}, **chef)
+    etat.recevoir_identifiants(brut, confiance(), MAINTENANT)
+    etat.recevoir_identifiants(_identifiants(9, {"mobile-g": 8, "ia-g": 4}, **chef)[1], confiance(), MAINTENANT)
+    conf = etat.recevoir_revocations(_liste(1, par, revoques=[_marque("souscontroleur_g")], gardes=[honnete.empreinte])[1],
+                                     confiance(), MAINTENANT)
+    assert etat.identifiants(conf, MAINTENANT).documents == ()
+    assert etat.recevoir_identifiants(brut, conf, MAINTENANT).brule("zone-a", G_, "mobile-g") == 1
+    suivant = _identifiants(10, {"mobile-g": 1}, **chef)[1]
+    assert code_de(lambda: etat.recevoir_identifiants(suivant, conf, MAINTENANT)) == "certificat_revoque"
+    sans = r.appliquer(confiance(), [_liste(1, par, revoques=[_marque("souscontroleur_g")])[1]], MAINTENANT)[0]
+    assert idf.en_vigueur([brut], [], sans, MAINTENANT)[0].documents == ()
+
+
+def test_un_controleur_ne_garde_pas_les_documents_d_un_controleur():
+    droits, brut = _droits(3)
+    liste = _liste(1, "controleur_a", revoques=[_marque("controleur_a")], gardes=[droits.empreinte])[1]
+    conf = r.appliquer(confiance(), [liste], MAINTENANT)[0]
+    assert code_de(lambda: d.verifier_droits(brut, conf, MAINTENANT)) == "certificat_revoque"
+
+
+def test_faux_vols_d_un_principal_vole_abandonnes(memoire):
+    """Le voleur bloque des machines honnêtes : le document suivant n'a pas à les reprendre."""
+    memoire.identifiants(5, {"serveur-x": 6})
+    memoire.revoquer(_secours_garde())
+    memoire.identifiants(1, {"mobile-g": 1}, qui="admin_a", mandat=2)
+    assert memoire.numero("serveur-x") == 1 and memoire.numero() is None
+
+
+@pytest.mark.parametrize("fin", ["r0", "r1", "r02", "r10000", "r2.r3", "r00002"])
+def test_fins_reservees_refusees_partout(fin):
+    nom = f"mobile-g.{fin}"
+    for lecture in (lambda: l.machine(nom, "x"), lambda: l.machine_origine(nom, "x"), lambda: lire_adresse(f"agent@{nom}", "x"),
+                    lambda: lire_motif(f"agent@{nom}", "x"), lambda: lire_cn(f"telephone-{nom}")):
+        assert code_de(lecture) == "champ_invalide"
+
+
+def test_noms_ordinaires_et_noms_avec_numero():
+    for nom in ("serveur.rack2", "pc.r2d2", "x.r", "r2", "x-r2"):
+        assert l.separer_numero(nom) == (nom, 1) and l.machine_origine(nom, "x") == nom
+    assert l.separer_numero("mobile-g.r9999") == ("mobile-g", 9999) and lire_cn("telephone-mobile-g.r2-ordres").nom == "mobile-g.r2"
+    for lecture in (lambda: lire_motif("agent@mobile-g.r2", "x"), lambda: _droits(1, avec="zone-b", auteurs=[
+            "organisation-a/telephone-mobile-g.r2"]), lambda: _droits(1, groupes=["organisation-a/serveur-g.r2"]),
+            lambda: Confiance.lire(V["confiances"]["complete"].replace("claude@serveur-a", "claude@serveur-a.r2")),
+            lambda: _liste(1, "admin_a", groupes=["serveur-g.r2"])):
+        assert code_de(lecture) == "champ_invalide"
+
+
+@pytest.mark.parametrize("type_, longueur", [(Type.TELEPHONE, 41), (Type.AGENT, 52), (Type.SOUSCONTROLEUR, 43)])
+def test_le_dernier_remplacant_tient_dans_un_certificat(type_, longueur):
+    nom = "a" * longueur
+    assert exiger_nom_creable(nom, type_, "x") == nom
+    cn = f"{type_.value}-{nom}.r9999" + ("-ordres" if type_ is Type.TELEPHONE else "")
+    assert len(cn) == 64 and lire_cn(cn).nom == f"{nom}.r9999"
+    Autorite("ac").signataire(cn)
+    assert code_de(lambda: exiger_nom_creable(nom + "a", type_, "x")) == "champ_invalide"
+
+
+def test_nom_valable_dit_seulement_a_qui_peut_ecrire():
+    c = {x["nom"]: x for x in V["numeros"]}
+    documents = {x["nom"]: x["document"] for x in V["identifiants"]}
+    vigueur = idf.en_vigueur([documents["serveur_b_remplace"]], [REGLAGES["b"]], confiance(), MAINTENANT)[0]
+    for nom, dit in (("destinataire_etranger_vole", True), ("destinataire_vole_sans_droit_de_lui_ecrire", False)):
+        env = depot(c[nom]["enveloppe"], confiance(), vigueur)
+        with pytest.raises(ErreurFederation) as refus:
+            d.autoriser_sortie(droits_de("zone-a", "zone-b", ["organisation-a"]), env)
+        assert ("serveur-b.r2" in str(refus.value)) is dit
+    vigueur = idf.en_vigueur([documents["mobile_g_remplace"]], [REGLAGES["complets"]], confiance(), MAINTENANT)[0]
+    with pytest.raises(ErreurFederation) as refus:                 # l'auteur périmé est peut-être le voleur
+        depot(c["ancien_refuse"]["enveloppe"], confiance(), vigueur)
+    assert ".r2" not in str(refus.value)
+
+
+def test_destinataire_jamais_juge_refuse_a_l_arrivee():
+    env = depot(next(x for x in V["numeros"] if x["nom"] == "sans_document")["enveloppe"], confiance())
+    assert code_de(lambda: d.autoriser_interne(droits_de("zone-a", "zone-a", ["organisation-a"]), env)) == "destinataire_non_juge"
+
+
+def test_zone_a_deux_laissee_passer_en_route():
+    c = next(x for x in V["numeros"] if x["nom"] == "destinataire_d_une_zone_a_deux_non_tranche")
+    vole = next(x["document"] for x in V["identifiants"] if x["nom"] == "ab_bloque_selon_a")
+    env = depot(c["enveloppe"], confiance(), idf.en_vigueur([vole], [], confiance(), MAINTENANT)[0])
+    d.autoriser_sortie(droits_de("zone-a", "zone-ab", ["organisation-a"]), env)
 
 
 def test_listes_de_revocation_s_additionnent():
@@ -352,13 +727,13 @@ def test_neuvieme_saut_refuse_a_l_ecriture():
 
 def test_origine_non_verifiee_n_a_aucun_droit():
     c = cas("d_une_autre_zone_origine_inconnue")
-    v = e.verifier(c["enveloppe"], confiance(c["confiance"]), zone="zone-a", moi=c["moi"],
+    v = e.verifier(c["enveloppe"], confiance(c["confiance"]), Identifiants(), zone="zone-a", moi=c["moi"],
                           deposant=c["deposant"], maintenant=MAINTENANT)
     conf = confiance()
     droits = d.verifier_droits(V["documents_droits"]["b_depuis_a"], conf, MAINTENANT)
     inverse = replace(droits, zone="zone-a", avec="zone-b")
     assert v.auteur is None and code_de(lambda: d.autoriser_entree(
-        inverse, v, groupe_destinataire=None)) == "origine_non_verifiee"
+        inverse, v)) == "origine_non_verifiee"
 
 
 def test_creer_refuse_une_diffusion():

@@ -16,11 +16,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from ..federation import invitation as inv
 from ..federation import lecture as l
 from ..federation.attributions import Attributions
-from ..federation.certificats import MAX_CERT_PEM, MAX_SIGNATURE, Signataire, empreinte, lire_certificat, verifier_signature
+from ..federation.certificats import (MAX_CERT_PEM, MAX_SIGNATURE, CertificatVerifie, Signataire, empreinte, lire_certificat,
+                                     verifier_signature)
 from ..federation.confiance import Confiance
 from ..federation.enveloppe import TOLERANCE_HORLOGE
 from ..federation.erreurs import ErreurFederation
-from ..federation.membres import DE_GROUPE, PRINCIPAL, SUFFIXE_ORDRES, Type
+from ..federation.membres import DE_GROUPE, PRINCIPAL, SUFFIXE_ORDRES, Type, exiger_nom_creable
+from ..federation.numeros import Identifiants
 from . import attestation as aa
 from .autorite import AutoriteAppareils, cle_de_csr, exiger_p256
 from .registre import Registre
@@ -31,10 +33,11 @@ VALIDITE_DEMANDE = timedelta(minutes=10)
 DUREE_MIN_S, DUREE_MAX_S = 300, 7 * 24 * 3600
 RENOUVELER_SOUS = timedelta(days=45)      # au-dessus, on redonne le certificat déjà émis
 _ROLES = {Type.TELEPHONE: ("tls", "ordres"), Type.AGENT: ("tls",)}
-_REVOQUE = {"certificat_revoque", "groupe_revoque", "organisation_revoquee"}
+_REVOQUE = {"certificat_revoque", "groupe_revoque", "organisation_revoquee", "identifiant_perime"}
 # Seuls ces codes sortent du service ; tout autre refus devient « requete_invalide ».
 CODES_PUBLICS = {"invitation_inconnue", "preuve_invalide", "attestation_refusee", "cle_refusee", "trop_de_demandes",
-                 "appareil_revoque", "requete_invalide", "aucun_identifiant_libre", "demande_refusee"}
+                 "appareil_revoque", "requete_invalide", "aucun_identifiant_libre", "demande_refusee",
+                 "identifiant_suspendu"}
 
 
 @dataclass(frozen=True)
@@ -87,10 +90,10 @@ def _revoque() -> ErreurFederation:
 
 
 class Inscription:
-    """``contexte`` rend la confiance et les attributions **en vigueur** : une révocation agit à la demande suivante."""
+    """``contexte`` rend la confiance, les attributions et les identifiants **en vigueur** : une révocation agit à la demande suivante."""
 
     def __init__(self, registre: Registre, autorite: AutoriteAppareils, reglages: Reglages,
-                 contexte: Callable[[], tuple[Confiance, Attributions]],
+                 contexte: Callable[[], tuple[Confiance, Attributions, Identifiants]],
                  google: Callable[[], tuple[list[x509.Certificate], Any]]):
         inv.valider_serveur(reglages.serveur)
         if empreinte(autorite.cert) not in contexte()[0].empreintes(reglages.organisation):
@@ -101,19 +104,19 @@ class Inscription:
     # --- inviter ---------------------------------------------------------------------------------
     def inviter(self, brut: str | bytes, maintenant: datetime) -> dict[str, Any]:
         """Demande signée du contrôleur de la zone, ou d'un sous-contrôleur pour **son** groupe."""
-        confiance, attributions = self._contexte()
+        confiance, attributions, identifiants = self._contexte()
         organisation = self._reglages.organisation
         d = l.lire_champs(l.lire_objet(brut, MAX_REQUETE), {
             "corps": l.chaine(4096), "cert_pem": l.chaine(MAX_CERT_PEM), "sig": l.base64_strict(MAX_SIGNATURE)}, "demande")
         cert = confiance.verifier(d["cert_pem"], organisation, maintenant)
         verifier_signature(cert.cle, d["sig"], octets_demande(d["corps"]))
         c = l.lire_champs(l.lire_objet(d["corps"], 4096), {
-            "v": l.version_1, "id": l.message_id, "zone": l.identifiant, "type": _type_invite, "groupe": l.machine,
-            "identifiant": l.facultatif(l.machine), "proprietaire": l.chaine(80, vide=True), "emis": l.date_utc,
+            "v": l.version_1, "id": l.message_id, "zone": l.identifiant, "type": _type_invite, "groupe": l.machine_origine,
+            "identifiant": l.facultatif(l.chaine(64)), "proprietaire": l.chaine(80, vide=True), "emis": l.date_utc,
             "duree_s": _duree}, "demande")
         confiance.exiger_gestion(organisation, c["zone"])
-        if not confiance.signe_pour(cert, c["zone"], 1) and not (
-                cert.membre.type is Type.SOUSCONTROLEUR and cert.membre.nom == c["groupe"]):
+        chef = self._chef(identifiants, cert, c["zone"])
+        if not confiance.signe_pour(cert, c["zone"], 1) and chef != c["groupe"]:
             raise ErreurFederation("demande_refusee", "ce membre n'invite pas dans ce groupe")
         if not maintenant - VALIDITE_DEMANDE < c["emis"] <= maintenant + TOLERANCE_HORLOGE:
             raise ErreurFederation("demande_refusee", "demande trop ancienne ou datée dans le futur")
@@ -123,7 +126,7 @@ class Inscription:
         with self._registre.transaction(maintenant) as r:
             if not r.demande_nouvelle(f"{cert.nom}/{c['id']}", c["emis"] + VALIDITE_DEMANDE):
                 raise ErreurFederation("demande_refusee", "demande déjà reçue")
-            machine = self._choisir(c, confiance, attributions, r.occupes(c["zone"]))
+            machine = self._choisir(c, confiance, attributions, identifiants, r)
             code = inv.nouveau_code()
             while r.id_pris(code[:4]):
                 code = inv.nouveau_code()
@@ -136,8 +139,17 @@ class Inscription:
         return {"machine": machine, "code": inv.afficher_code(code), "expire": l.ecrire_date(expire),
                 "lien": inv.creer_lien(self._reglages.serveur, code, empreinte(self._autorite.cert))}
 
-    def _choisir(self, c: dict[str, Any], confiance: Confiance, attributions: Attributions, occupes: set[str]) -> str:
-        demande, groupe = c["identifiant"], f"{self._reglages.organisation}/{c['groupe']}"
+    def _chef(self, identifiants: Identifiants, cert: CertificatVerifie, zone: str) -> str | None:
+        """Groupe que dirige ce signataire, si c'est un sous-contrôleur ni remplacé ni suspendu."""
+        if cert.membre.type is not Type.SOUSCONTROLEUR:
+            return None
+        return identifiants.exiger(zone, cert.membre.nom, f"{cert.organisation}/{PRINCIPAL}")
+
+    def _choisir(self, c: dict[str, Any], confiance: Confiance, attributions: Attributions, identifiants: Identifiants,
+                 r: Registre) -> str:
+        """Choisit un nom d'origine, puis rend le nom à inscrire : celui de son remplaçant s'il a été volé."""
+        demande = c["identifiant"] and exiger_nom_creable(c["identifiant"], c["type"], "identifiant")
+        groupe = f"{self._reglages.organisation}/{c['groupe']}"
         if c["groupe"] == PRINCIPAL:
             chefs = {g.partition("/")[2] for z, g in attributions.documents if z == c["zone"]}
             if demande is None or demande == PRINCIPAL or demande.endswith(SUFFIXE_ORDRES) or demande in chefs:
@@ -152,19 +164,30 @@ class Inscription:
         reservees = machines if c["type"] is Type.TELEPHONE or c["groupe"] != PRINCIPAL else set[str]()
         if demande in reservees:
             raise ErreurFederation("requete_invalide", "identifiant réservé à la machine d'un contrôleur")
-        libre = next((x for x in candidats if x not in occupes | reservees), None)
-        if libre is None:
+        zone = c["zone"]
+        pris = r.occupes(zone) | (r.reserves(zone) if demande is None else set[str]())
+        noms = {x: identifiants.nom_en_vigueur(zone, groupe, x) for x in candidats
+                if x not in reservees and not identifiants.suspendu(zone, groupe, x)
+                and not identifiants.est_une_cle(zone, groupe, x)}
+        libre, nom = next(((x, nom) for x, nom in noms.items() if nom and nom not in pris), ("", ""))
+        if not nom:
             raise ErreurFederation("aucun_identifiant_libre", "aucun identifiant libre pour ce groupe et ce type")
-        attributions.exiger(c["zone"], libre, c["type"], groupe)
-        return libre
+        attributions.exiger(zone, libre, c["type"], groupe)
+        return nom
+
+    def _exiger_membre(self, attributions: Attributions, identifiants: Identifiants, m: sqlite3.Row) -> None:
+        """Le numéro d'abord, puis l'attribution du nom d'origine. ``m`` : ligne d'une invitation ou d'un membre."""
+        groupe = f"{self._reglages.organisation}/{m['groupe']}"
+        attributions.exiger(m["zone"], identifiants.exiger(m["zone"], m["identifiant"], groupe), Type(m["type"]), groupe)
 
     def _signataire_valable(self, confiance: Confiance, i: sqlite3.Row, maintenant: datetime) -> bool:
         """Une invitation tombe avec le **certificat** qui l'a signée ; le nom ne suffit pas, un contrôleur restauré garde
         le sien. Jugé à la date de l'invitation : un certificat simplement expiré depuis ne l'annule pas."""
         try:
-            confiance.verifier(i["signataire_pem"], self._reglages.organisation, _instant(i["cree"], maintenant))
-        except ErreurFederation:
-            return False
+            cert = confiance.verifier(i["signataire_pem"], self._reglages.organisation, _instant(i["cree"], maintenant))
+            self._chef(self._contexte()[2], cert, i["zone"])
+        except ErreurFederation as exc:
+            return exc.code == "identifiant_suspendu"      # suspendre un sous-contrôleur n'arrête pas son groupe
         return True
 
     def _invitation(self, r: Registre, confiance: Confiance, public: str, maintenant: datetime) -> sqlite3.Row | None:
@@ -251,12 +274,11 @@ class Inscription:
     def _enregistrer(self, i: sqlite3.Row, marque: str, appareil: str, cles: dict[str, ec.EllipticCurvePublicKey],
                      maintenant: datetime) -> None:
         with self._registre.transaction(maintenant) as r:
-            confiance, attributions = self._contexte()
+            confiance, attributions, identifiants = self._contexte()
             courante = self._invitation(r, confiance, i["id"], maintenant)
             if courante is None or courante["num"] != i["num"] or courante["etat"] != "active":
                 return             # utilisée ou annulée entre-temps : l'appelant relit et compare les marques
-            groupe = f"{self._reglages.organisation}/{i['groupe']}"
-            attributions.exiger(i["zone"], i["identifiant"], Type(i["type"]), groupe)
+            self._exiger_membre(attributions, identifiants, i)
             membre = r.ajouter_membre(zone=i["zone"], identifiant=i["identifiant"], type=i["type"], groupe=i["groupe"],
                                       proprietaire=i["proprietaire"], demandeur=i["demandeur"], signataire=i["signataire"],
                                       appareil=appareil, depuis=int(maintenant.timestamp()))
@@ -281,14 +303,16 @@ class Inscription:
     def renouveler(self, cert_pem: str, brut: str | bytes, maintenant: datetime) -> dict[str, Any]:
         """``cert_pem`` : certificat présenté dans la connexion mTLS. Mêmes clés, nouvelles dates."""
         roles = l.lire_champs(l.lire_objet(brut, MAX_REQUETE), {"roles": _roles}, "renouvellement")["roles"]
-        confiance, attributions = self._contexte()
+        confiance, attributions, identifiants = self._contexte()
         with self._registre.transaction(maintenant) as r:
             m = r.membre_de(empreinte(lire_certificat(cert_pem)))
             if m is None or m["role"] != "tls" or self._est_revoque(r, confiance, m, maintenant):
                 raise _revoque()
             try:
-                attributions.exiger(m["zone"], m["identifiant"], Type(m["type"]), f"{self._reglages.organisation}/{m['groupe']}")
+                self._exiger_membre(attributions, identifiants, m)
             except ErreurFederation as exc:
+                if exc.code == "identifiant_suspendu":
+                    raise                  # réversible : ses clés, son identifiant et ses droits restent
                 raise _revoque() from exc
             derniers: dict[str, sqlite3.Row] = {}
             for c in r.certificats_valides(m["num"], maintenant):
@@ -326,11 +350,14 @@ class Inscription:
         """À appeler après chaque nouvelle liste ou attribution : libère les identifiants des membres révoqués et annule
         les invitations devenues impossibles. Rend, **à chaque appel**, les empreintes encore valides des membres révoqués
         que les listes en vigueur ne couvrent pas : à publier toutes. Un membre illisible est signalé sans arrêter le reste."""
-        confiance, attributions = self._contexte()
+        confiance, attributions, identifiants = self._contexte()
         with self._registre.transaction(maintenant) as r:
             for m in r.membres_actifs():
+                groupe = f"{self._reglages.organisation}/{m['groupe']}"
+                refus = identifiants.juger(m["zone"], m["identifiant"], [groupe], trancher=True).refus
+                r.suspendre(m["num"], refus is not None and refus.code == "identifiant_suspendu")
                 try:
-                    revoque = self._est_revoque(r, confiance, m, maintenant)
+                    revoque = refus is not None and refus.code in _REVOQUE or self._est_revoque(r, confiance, m, maintenant)
                 except ErreurFederation as exc:
                     r.signaler(maintenant, "anomalie", zone=m["zone"], machine=m["identifiant"], raison=exc.code)
                     continue
@@ -342,8 +369,7 @@ class Inscription:
                     if (confiance.groupe_exclu(self._reglages.organisation, i["groupe"])
                             or not self._signataire_valable(confiance, i, maintenant)):
                         raise _revoque()
-                    attributions.exiger(i["zone"], i["identifiant"], Type(i["type"]),
-                                        f"{self._reglages.organisation}/{i['groupe']}")
+                    self._exiger_membre(attributions, identifiants, i)
                 except ErreurFederation:
                     r.annuler(i["num"])
                     r.journaliser(maintenant, "invitation_annulee", zone=i["zone"], groupe=i["groupe"], machine=i["identifiant"])

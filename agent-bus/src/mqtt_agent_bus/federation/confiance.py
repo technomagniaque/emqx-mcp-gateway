@@ -15,8 +15,8 @@ révocation signées (``revocations.py``) s'ajoutent en mémoire à ``certificat
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ from . import lecture as l
 from .adresses import Adresse, correspond, lire_adresse
 from .certificats import CertificatVerifie, controler_ac, empreinte, lire_certificat, verifier_feuille
 from .erreurs import ErreurFederation
-from .membres import Type, lire_cn
+from .membres import Type, est_secours, lire_cn
 
 MAX_CONFIANCE = 1024 * 1024
 CRITICITES = ("standard", "critique", "production_critique")
@@ -40,6 +40,8 @@ class Exclusions:
 
     revoques: frozenset[str]       # empreintes de certificats
     groupes: frozenset[str]        # sous-contrôleurs révoqués : eux et tout leur groupe
+    gardes: frozenset[str] = frozenset()     # documents qui survivent à la révocation de leur signataire
+    agit: bool = True              # faux pour un secours révoqué : sa liste ne compte plus que pour juger un secours
 
 
 @dataclass(frozen=True)
@@ -75,27 +77,42 @@ def _criticite(valeur: Any, nom: str) -> str:
     return valeur
 
 
+def _controleur(valeur: Any, nom: str) -> Adresse:
+    adresse = lire_adresse(valeur, nom)
+    l.machine_origine(adresse.machine, nom)
+    return adresse
+
+
 def _table(valeur: Any, nom: str) -> dict[str, Any]:
     if not isinstance(valeur, dict):
         raise ErreurFederation("champ_invalide", f"{nom} : objet attendu")
     return {l.identifiant(cle, nom): v for cle, v in valeur.items()}
 
 
+def _ecarte(cert: CertificatVerifie, signataire: str, liste: Exclusions) -> bool:
+    auteur = lire_cn(signataire)
+    if auteur.type is Type.SOUSCONTROLEUR and cert.ou != l.separer_numero(auteur.nom)[0]:
+        return False               # il ne révoque que dans son groupe : ni lui-même, ni un contrôleur
+    chef = l.separer_numero(cert.membre.nom)[0] if cert.membre.type is Type.SOUSCONTROLEUR else None
+    return cert.empreinte in liste.revoques or cert.ou in liste.groupes or chef in liste.groupes
+
+
 class Confiance:
     def __init__(self, organisations: dict[str, Organisation], zones: dict[str, Zone], revoques: frozenset[str],
-                 listes: Mapping[tuple[str, str], Exclusions] | None = None):
+                 listes: Mapping[tuple[str, str, str | None], Exclusions] | None = None):
         self.organisations = organisations
         self.zones = zones
         self.revoques = revoques
         self.listes = dict(listes or {})
 
     def avec_revocations(self, organisation: str, signataire: str, revoques: Iterable[str],
-                         groupes: Iterable[str] = ()) -> Confiance:
+                         groupes: Iterable[str] = (), *, gardes: Iterable[str] = (), pour_zone: str | None = None,
+                         agit: bool = True) -> Confiance:
         """Copie qui tient compte d'une liste **déjà vérifiée**. Elle n'agit que sur les certificats de
         ``organisation`` : une organisation ne peut pas exclure les membres d'une autre."""
         return Confiance(self.organisations, self.zones, self.revoques,
-                         {**self.listes, (organisation, signataire): Exclusions(
-                             frozenset(revoques), frozenset(groupes))})
+                         {**self.listes, (organisation, signataire, pour_zone): Exclusions(
+                             frozenset(revoques), frozenset(groupes), frozenset(gardes), agit)})
 
     @classmethod
     def lire(cls, brut: str | bytes) -> Confiance:
@@ -124,7 +141,7 @@ class Confiance:
             if not z["controleurs"].keys() <= set(gestionnaires):
                 raise ErreurFederation("organisation_hors_zone", f"zone {nom} : contrôleur d'une autre organisation")
             zones[nom] = Zone(gestionnaires, z["criticite"], {
-                o: lire_adresse(a, f"zone {nom}.controleurs") for o, a in z["controleurs"].items()})
+                o: _controleur(a, f"zone {nom}.controleurs") for o, a in z["controleurs"].items()})
         return cls(organisations, zones, frozenset(champs["certificats_revoques"]))
 
     @classmethod
@@ -140,39 +157,69 @@ class Confiance:
             raise ErreurFederation("zone_inconnue", f"zone inconnue : {nom}")
         return self.zones[nom]
 
-    def verifier(self, cert_pem: str, organisation: str, maintenant: datetime) -> CertificatVerifie:
+    def verifier(self, cert_pem: str, organisation: str, maintenant: datetime,
+                 document: str | None = None) -> CertificatVerifie:
+        """``document`` : SHA-256 du corps signé, quand c'est un document qui peut survivre à son signataire."""
         o = self.organisations.get(organisation)
         if o is None:
             raise ErreurFederation("organisation_inconnue", f"organisation inconnue : {organisation}")
         if o.revoquee:
             raise ErreurFederation("organisation_revoquee", f"organisation révoquée : {organisation}")
         cert = verifier_feuille(cert_pem, organisation, o.ancres, self.revoques, maintenant)
-        for (org, signataire), liste in self.listes.items():
-            if org == organisation:
-                self._exclure(cert, signataire, liste)
-        return cert
+        return replace(cert, garde=self._garde(cert, document))
 
-    @staticmethod
-    def _exclure(cert: CertificatVerifie, signataire: str, liste: Exclusions) -> None:
-        auteur, secours = lire_cn(signataire), f"admin-{cert.organisation}"
-        if auteur.type is Type.SOUSCONTROLEUR and cert.ou != auteur.nom:
-            return                 # il ne révoque que dans son groupe : ni lui-même, ni un contrôleur
-        if cert.cn == secours and signataire != secours:
-            return                 # un contrôleur volé n'écarte pas le certificat qui sert à le révoquer
-        if cert.empreinte in liste.revoques:
-            raise ErreurFederation("certificat_revoque", "certificat révoqué par son organisation")
-        if cert.ou in liste.groupes or any(cert.cn == f"{Type.SOUSCONTROLEUR.value}-{g}" for g in liste.groupes):
-            raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
+    def _garde(self, cert: CertificatVerifie, document: str | None) -> bool:
+        """Lève si une liste écarte ``cert``. Vrai s'il est écarté mais que **toutes** les listes qui comptent gardent
+        ``document`` : une seule ne suffit pas, sinon une clé volée ferait garder les documents du voleur.
+
+        Le secours passe avant les contrôleurs. Il faut deux **autres** noms de secours pour révoquer un secours, et un
+        contrôleur volé n'écarte donc pas ce qui sert à le révoquer."""
+        listes = [(s, x) for (o, s, _), x in self.listes.items() if o == cert.organisation]
+        du_secours = [(s, x) for s, x in listes if est_secours(s, cert.organisation)]
+        if est_secours(cert.cn, cert.organisation):
+            contre = [(s, x) for s, x in du_secours if s != cert.cn and cert.empreinte in x.revoques]
+            if len({s for s, _ in contre}) < 2:
+                return False
+        else:
+            contre = [(s, x) for s, x in du_secours if x.agit and _ecarte(cert, s, x)]
+            if not contre:
+                contre = [(s, x) for s, x in listes if x.agit and _ecarte(cert, s, x)]
+                if contre and cert.membre.type is not Type.SOUSCONTROLEUR:
+                    document = None         # un contrôleur ne garde que les documents d'un sous-contrôleur
+        for _, liste in contre:
+            if document is None or document not in liste.gardes:
+                if cert.empreinte in liste.revoques:
+                    raise ErreurFederation("certificat_revoque", "certificat révoqué par son organisation")
+                raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
+        return bool(contre)
 
     def groupe_exclu(self, organisation: str, groupe: str) -> bool:
-        return any(o == organisation and groupe in x.groupes for (o, _), x in self.listes.items())
+        return any(o == organisation and x.agit and groupe in x.groupes for (o, _, _), x in self.listes.items())
 
     def signe_pour(self, cert: CertificatVerifie, zone: str, mandat: int) -> bool:
         """**Seul endroit** qui dit qui signe au nom de ``zone`` sous ce mandat : son contrôleur, ou le certificat
         de secours, pour leur organisation. ``mandat`` ne change rien en v1 ; il servira au relais d'un contrôleur
         en panne, et d'ici là un sous-contrôleur est toujours refusé."""
         return (cert.organisation in self.zone(zone).organisations
-                and cert.cn in (f"controleur-{zone}", f"admin-{cert.organisation}"))
+                and (cert.cn == f"controleur-{zone}" or est_secours(cert.cn, cert.organisation)))
+
+    def revoque_pour(self, cert: CertificatVerifie, pour_zone: str | None) -> bool:
+        """**Seul endroit** qui dit qui publie une liste de révocation : au nom d'une zone, son contrôleur ; en son
+        propre nom, un secours ou un sous-contrôleur. Le relais d'un contrôleur s'ouvrira ici."""
+        if pour_zone is None:
+            return est_secours(cert.cn, cert.organisation) or cert.membre.type is Type.SOUSCONTROLEUR
+        zone = self.zones.get(pour_zone)
+        return zone is not None and cert.organisation in zone.organisations and cert.cn == f"controleur-{pour_zone}"
+
+    def garde_des_documents(self, cert: CertificatVerifie) -> bool:
+        """**Seul endroit** qui dit qui peut garder les documents d'un signataire révoqué : le secours, et un contrôleur
+        pour ceux d'un sous-contrôleur (``_garde`` ignore le reste)."""
+        return est_secours(cert.cn, cert.organisation) or cert.membre.type is Type.CONTROLEUR
+
+    def regle_la_zone(self, certs: Sequence[CertificatVerifie]) -> bool:
+        """**Seul endroit** qui dit quels secours, ensemble, fixent les réglages d'une zone. En v1, un suffit ; avec un
+        contrôleur primaire, il en faudra deux, sans changer le document."""
+        return bool(certs) and all(est_secours(c.cn, c.organisation) for c in certs) and len({c.cn for c in certs}) == len(certs)
 
     def exiger_gestion(self, organisation: str, zone: str) -> None:
         if organisation not in self.zone(zone).organisations:

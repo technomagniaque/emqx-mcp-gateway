@@ -25,7 +25,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS invitation_machine ON invitations (zone, ident
 CREATE TABLE IF NOT EXISTS membres (
     num INTEGER PRIMARY KEY, zone TEXT NOT NULL, identifiant TEXT NOT NULL, type TEXT NOT NULL, groupe TEXT NOT NULL,
     proprietaire TEXT NOT NULL, demandeur TEXT NOT NULL, signataire TEXT NOT NULL, appareil TEXT NOT NULL,
-    depuis INTEGER NOT NULL, etat TEXT NOT NULL DEFAULT 'actif');
+    depuis INTEGER NOT NULL, suspendu INTEGER NOT NULL DEFAULT 0, etat TEXT NOT NULL DEFAULT 'actif');
 CREATE UNIQUE INDEX IF NOT EXISTS membre_machine ON membres (zone, identifiant) WHERE etat = 'actif';
 CREATE TABLE IF NOT EXISTS certificats (
     empreinte TEXT PRIMARY KEY, membre INTEGER NOT NULL REFERENCES membres (num), role TEXT NOT NULL, pem TEXT NOT NULL,
@@ -90,6 +90,14 @@ class Registre:
             "SELECT identifiant FROM invitations WHERE zone = ? AND etat = 'active' UNION "
             "SELECT identifiant FROM membres WHERE zone = ? AND etat = 'actif'", (zone, zone))}
 
+    def reserves(self, zone: str) -> set[str]:
+        """Noms des membres dont les certificats ont expiré pendant une suspension : à eux, donc jamais donnés d'office."""
+        return {r[0] for r in self._base.execute(
+            "SELECT identifiant FROM membres WHERE zone = ? AND etat = 'expire' AND suspendu = 1", (zone,))}
+
+    def suspendre(self, membre: int, suspendu: bool) -> None:
+        self._base.execute("UPDATE membres SET suspendu = ? WHERE num = ?", (suspendu, membre))
+
     def id_pris(self, identifiant_public: str) -> bool:
         return self.invitation(identifiant_public) is not None
 
@@ -111,6 +119,7 @@ class Registre:
         self._base.execute("UPDATE invitations SET etat = 'annulee', cle = NULL, reponse = NULL WHERE num = ?", (num,))
 
     def ajouter_membre(self, **champs: object) -> int:
+        self._base.execute("UPDATE membres SET suspendu = 0 WHERE zone = ? AND identifiant = ?", (champs["zone"], champs["identifiant"]))
         return self._inserer("membres", champs)
 
     def ajouter_certificat(self, **champs: object) -> None:

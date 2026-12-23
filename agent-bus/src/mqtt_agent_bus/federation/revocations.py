@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
@@ -33,8 +33,11 @@ class Revocations:
     emis: datetime
     revoques: tuple[str, ...]
     groupes: tuple[str, ...]      # sous-contrôleurs révoqués : tout leur groupe est coupé avec eux
+    pour_zone: str | None         # zone au nom de laquelle la liste est publiée ; ``None`` : au nom du signataire seul
+    documents_gardes: tuple[str, ...]        # SHA-256 des corps qui survivent à la révocation de leur signataire
     empreinte: str
     signataire: str = ""          # CN de l'auteur de la liste, prouvé par son certificat
+    garde: bool = False           # signataire révoqué, liste gardée par le secours
 
     def silencieuse(self, maintenant: datetime) -> bool:
         """Vraie si l'organisation n'a rien republié depuis 30 jours : une passerelle retient peut-être la suite."""
@@ -44,13 +47,14 @@ class Revocations:
 def _groupe(valeur: object, nom: str) -> str:
     if valeur == PRINCIPAL:
         raise ErreurFederation("champ_invalide", f"{nom} : le groupe principal ne se révoque pas en bloc")
-    return l.machine(valeur, nom)
+    return l.machine_origine(valeur, nom)
 
 
 def _lire_corps(corps: str) -> Revocations:
     c = l.lire_champs(l.lire_objet(corps, MAX_REVOCATIONS), {
         "v": l.version_1, "organisation": l.identifiant, "mandat": l.entier_positif, "version": l.entier_positif, "emis": l.date_utc,
-        "revoques": l.liste(l.empreinte_sha256, MAX_EMPREINTES), "groupes": l.liste(_groupe, 1000)}, "révocations")
+        "revoques": l.liste(l.empreinte_sha256, MAX_EMPREINTES), "groupes": l.liste(_groupe, 1000),
+        "pour_zone": l.facultatif(l.identifiant), "documents_gardes": l.liste(l.empreinte_sha256, 1000)}, "révocations")
     del c["v"]
     return Revocations(**c, empreinte=hashlib.sha256(corps.encode("utf-8")).hexdigest())
 
@@ -70,39 +74,72 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
         "corps": l.chaine(MAX_REVOCATIONS), "cert_pem": l.chaine(MAX_CERT_PEM),
         "sig": l.base64_strict(MAX_SIGNATURE)}, "liste de révocation")
     liste = _lire_corps(c["corps"])
-    cert = confiance.verifier(c["cert_pem"], liste.organisation, maintenant)
-    zones = [z for z, d in confiance.zones.items() if liste.organisation in d.organisations]
-    if cert.cn.startswith(f"{Type.SOUSCONTROLEUR.value}-"):
-        if liste.groupes:
-            raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne révoque aucun groupe")
-    elif cert.cn != f"admin-{liste.organisation}" and not any(confiance.signe_pour(cert, z, liste.mandat) for z in zones):
-        raise ErreurFederation("revocations_non_signees", "signature ni d'un contrôleur ni du certificat de secours")
+    cert = confiance.verifier(c["cert_pem"], liste.organisation, maintenant, liste.empreinte)
+    if not confiance.revoque_pour(cert, liste.pour_zone):
+        raise ErreurFederation("revocations_non_signees", "ce signataire ne publie pas cette liste")
+    if liste.groupes and cert.membre.type is Type.SOUSCONTROLEUR:
+        raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne révoque aucun groupe")
+    if liste.documents_gardes and not confiance.garde_des_documents(cert):
+        raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne garde aucun document")
     verifier_signature(cert.cle, c["sig"], octets_revocations(c["corps"]))
     controler_dates(liste.emis, maintenant, liste.version, liste.mandat)
-    return replace(liste, signataire=cert.cn)
+    return replace(liste, signataire=cert.cn, garde=cert.garde)
 
 
-def appliquer(confiance: Confiance, documents: Iterable[str], maintenant: datetime) -> tuple[
-        Confiance, dict[str, ErreurFederation]]:
+@dataclass(frozen=True)
+class Jugement:
+    confiance: Confiance
+    retenues: dict[str, Revocations]
+    ecartees: dict[str, ErreurFederation]
+
+
+def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[Revocations], bool]) -> Confiance:
+    for x in listes:
+        confiance = confiance.avec_revocations(x.organisation, x.signataire, x.revoques, x.groupes,
+                                               gardes=x.documents_gardes, pour_zone=x.pour_zone, agit=agit(x))
+    return confiance
+
+
+def juger(confiance: Confiance, documents: Iterable[str], maintenant: datetime) -> Jugement:
     """Confiance qui tient compte de toutes les listes gardées, et raison de chaque liste écartée.
 
     À refaire en entier à chaque nouvelle liste, à partir de la confiance locale : celle d'un signataire révoqué
     cesse ainsi d'agir aussitôt. Le secours passe d'abord, puis les contrôleurs, puis les sous-contrôleurs.
     Un rang n'agit que sur les rangs suivants : deux contrôleurs qui se révoquent l'un l'autre restent révoqués tous
-    les deux, quel que soit l'ordre d'arrivée ; seul le secours rend la liste d'un contrôleur inactive.
+    les deux, quel que soit l'ordre d'arrivée ; seul le secours rend la liste d'un contrôleur inactive. Les secours
+    se jugent entre eux tous ensemble, avant d'en exclure aucun.
     """
     restants, raisons = list(documents), dict[str, ErreurFederation]()
-    for type_ in (Type.ADMIN, Type.CONTROLEUR, Type.SOUSCONTROLEUR):
-        retenues: dict[str, Revocations] = {}
-        for brut in restants:
+    toutes: dict[str, Revocations] = {}
+
+    def lire(textes: list[str], conf: Confiance, type_: Type) -> dict[str, Revocations]:
+        lues = {}
+        for brut in textes:
             try:
-                liste = verifier_revocations(brut, confiance, maintenant)
+                liste = verifier_revocations(brut, conf, maintenant)
             except ErreurFederation as exc:
                 raisons[brut] = exc
                 continue
             if lire_cn(liste.signataire).type is type_:
-                retenues[brut] = liste
-        for liste in retenues.values():
-            confiance = confiance.avec_revocations(liste.organisation, liste.signataire, liste.revoques, liste.groupes)
+                lues[brut] = liste
+        return lues
+
+    for type_ in (Type.ADMIN, Type.CONTROLEUR, Type.SOUSCONTROLEUR):
+        retenues = lire(restants, confiance, type_)
         restants = [b for b in restants if b not in retenues]
-    return confiance, {b: raisons[b] for b in restants}
+        if type_ is Type.ADMIN:
+            lues = retenues
+            retenues = lire(list(lues), _avec(confiance, lues.values(), lambda _: True), type_)
+            actives = {x.empreinte for x in retenues.values()}
+            confiance = _avec(confiance, lues.values(), lambda x: x.empreinte in actives)
+            restants += [b for b in lues if b not in retenues]
+        else:
+            confiance = _avec(confiance, retenues.values(), lambda _: True)
+        toutes |= retenues
+    return Jugement(confiance, toutes, {b: raisons[b] for b in restants})
+
+
+def appliquer(confiance: Confiance, documents: Iterable[str], maintenant: datetime) -> tuple[
+        Confiance, dict[str, ErreurFederation]]:
+    j = juger(confiance, documents, maintenant)
+    return j.confiance, j.ecartees

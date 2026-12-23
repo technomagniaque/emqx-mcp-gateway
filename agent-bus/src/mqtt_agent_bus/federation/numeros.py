@@ -1,0 +1,189 @@
+"""Numéros des machines remplacées, et suspensions (§ 3) : qui porte aujourd'hui les droits d'un nom d'origine.
+
+Bloquer et remplacer sont deux gestes séparés. Un signataire bloque seul, tout de suite : le numéro est **mort**. Remettre
+un numéro en service demande la **preuve** d'un administrateur, vérifiée partout : un contrôleur volé ne le peut pas.
+
+Une machine volée garde un nom bloqué. Sa remplaçante s'appelle ``<nom>.r2``, puis ``.r3`` : les droits,
+écrits pour le nom d'origine, passent au nouveau numéro sans être refaits. Le nom contient l'ancien, donc un
+signataire ne peut pas déclarer « remplaçante » la machine d'un autre groupe.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+
+from .erreurs import ErreurFederation
+from .lecture import separer_numero
+from .membres import PRINCIPAL
+
+
+@dataclass(frozen=True)
+class Preuve:
+    """Accord d'un administrateur pour **une** machine et **un** numéro. Le vol suivant la rend sans effet."""
+
+    machine: str                  # nom d'origine
+    brule: int                    # plus grand numéro mort au moment de l'accord
+    valable: int                  # brule + 1 : remplacement ; 1 : vol levé
+    empreinte: str                # SHA-256 du texte
+    cle: str | None = None        # SHA-256 de la clé publique qui l'a signée ; ``None`` : décision du secours
+
+
+TELEPHONE, CLE_MATERIELLE, PHRASE = "telephone", "cle_materielle", "phrase"
+
+
+@dataclass(frozen=True)
+class Administrateur:
+    """Une personne : son téléphone, une clé matérielle, ou une clé gardée dans un fichier ouvert par une phrase. Les deux
+    dernières ne sont pas membres du réseau : elles ne signent que des preuves, de la même façon qu'un téléphone. ``genre``
+    est déclaré par le secours."""
+
+    genre: str
+    cle: str                      # SHA-256 de la clé publique
+
+
+@dataclass(frozen=True)
+class Reglages:
+    """Réglages d'une zone pour une organisation, signés par le secours seulement (``reglages.py``)."""
+
+    organisation: str
+    zone: str
+    version: int
+    emis: datetime
+    levee: bool                   # un vol peut-il être levé ?
+    ouverture: str                # preuve exigée pour ouvrir un droit : **pas encore appliqué**
+    nomination: str               # qui nomme un administrateur : le secours seul pour l'instant
+    genres: frozenset[str]        # genres d'administrateur dont la preuve compte
+    administrateurs: Mapping[str, Administrateur]       # par nom exact, numéro compris
+    decisions: frozenset[str]     # SHA-256 des textes de preuve que le secours accepte lui-même
+    empreinte: str
+    fin_signatures: datetime | None = None
+    garde: bool = False
+
+
+@dataclass(frozen=True)
+class Document:
+    organisation: str
+    zone: str
+    groupe: str | None            # ``None`` : toute la zone ; sinon le groupe du sous-contrôleur qui signe
+    mandat: int
+    version: int
+    emis: datetime
+    brules: Mapping[str, int]     # nom d'origine -> plus grand numéro mort
+    preuves: tuple[Preuve, ...]
+    suspendus: frozenset[str]
+    empreinte: str
+    signataire: str = ""
+    garde: bool = False
+
+
+@dataclass(frozen=True)
+class Verdict:
+    origine: str
+    refus: ErreurFederation | None
+
+
+class Identifiants:
+    """Documents en vigueur, tous signataires réunis. L'ordre d'arrivée ne compte pas."""
+
+    def __init__(self, documents: Iterable[Document] = (), reglages: Iterable[Reglages] = (),
+                 deja_admises: Iterable[tuple[str, str, str]] = ()):
+        """``deja_admises`` : (organisation, zone, empreinte) des preuves acceptées avant la perte de leur administrateur."""
+        self.documents = tuple(documents)
+        self.reglages = {(r.organisation, r.zone): r for r in reglages}
+        self._deja_admises = frozenset(deja_admises)
+
+    # --- une machine dont on connaît l'organisation et le groupe -----------------------------------
+    def _concernes(self, zone: str, groupe: str) -> list[Document]:
+        organisation, _, nom = groupe.partition("/")
+        return [d for d in self.documents if (d.organisation, d.zone) == (organisation, zone) and d.groupe in (None, nom)]
+
+    def brule(self, zone: str, groupe: str, origine: str) -> int:
+        """Plus grand numéro mort, 0 si aucun."""
+        return max((d.brules.get(origine, 0) for d in self._concernes(zone, groupe)), default=0)
+
+    def numero(self, zone: str, groupe: str, origine: str) -> int | None:
+        """Seul numéro valable ; ``None`` tant qu'aucune preuve ne le désigne. Entre un remplacement et une levée du même
+        numéro, le remplacement l'emporte : la première machine reste morte."""
+        brule = self.brule(zone, groupe, origine)
+        if not brule:
+            return 1
+        reglages = self.reglages.get((groupe.partition("/")[0], zone))
+        if reglages is None:
+            return None
+        return max((p.valable for d in self._concernes(zone, groupe) for p in d.preuves
+                    if (p.machine, p.brule) == (origine, brule) and (p.valable != 1 or reglages.levee)
+                    and self._admise(reglages, p)), default=None)
+
+    def _admise(self, r: Reglages, p: Preuve) -> bool:
+        return (p.empreinte in r.decisions or self._d_un_administrateur(r, p)
+                or (r.organisation, r.zone, p.empreinte) in self._deja_admises)
+
+    def _d_un_administrateur(self, r: Reglages, p: Preuve) -> bool:
+        """Un administrateur se juge sur les blocages et les suspensions **seulement**, jamais sur une preuve : sinon, il
+        pourrait se rétablir lui-même. Seul le secours rétablit un administrateur, sous un nouveau numéro."""
+        groupe = f"{r.organisation}/{PRINCIPAL}"
+        for nom, a in r.administrateurs.items():
+            if a.cle == p.cle and a.genre in r.genres:
+                origine, numero = separer_numero(nom)
+                return numero > self.brule(r.zone, groupe, origine) and not self.suspendu(r.zone, groupe, origine)
+        return False
+
+    def a_retenir(self) -> set[tuple[str, str]]:
+        """(empreinte de la preuve, empreinte des réglages) admises aujourd'hui grâce à un administrateur en règle."""
+        return {(p.empreinte, r.empreinte) for d in self.documents for p in d.preuves
+                if (r := self.reglages.get((d.organisation, d.zone))) and self._d_un_administrateur(r, p)}
+
+    def nom_en_vigueur(self, zone: str, groupe: str, origine: str) -> str | None:
+        numero = self.numero(zone, groupe, origine)
+        return origine if numero == 1 else numero and f"{origine}.r{numero}"
+
+    def suspendu(self, zone: str, groupe: str, origine: str) -> bool:
+        return any(origine in d.suspendus for d in self._concernes(zone, groupe))
+
+    # --- seul passage d'un nom reçu à son nom d'origine ----------------------------------------------
+    def juger(self, zone: str, nom: str, groupes: Iterable[str], *, trancher: bool) -> Verdict:
+        """**Seule fonction** qui rend le nom d'origine d'un membre, donc ses droits, et juge son numéro avec lui.
+
+        ``groupes`` : groupes qualifiés possibles de cette machine, un seul quand on le connaît. S'ils ne donnent pas
+        tous la même réponse, ``trancher`` refuse (zone de destination) ; sinon la zone de destination tranchera."""
+        origine = separer_numero(nom)[0]
+        refus = [self._refus(zone, g, origine, nom) for g in groupes]
+        if refus and all(refus):
+            return Verdict(origine, refus[0])
+        return Verdict(origine, _indetermine() if trancher and (any(refus) or not refus) else None)
+
+    def est_une_cle(self, zone: str, groupe: str, origine: str) -> bool:
+        """Nom d'une clé d'administrateur sans téléphone : aucune machine ne le porte."""
+        r = self.reglages.get((groupe.partition("/")[0], zone))
+        return r is not None and any(a.genre != TELEPHONE and separer_numero(nom)[0] == origine
+                                     for nom, a in r.administrateurs.items())
+
+    def _refus(self, zone: str, groupe: str, origine: str, nom: str) -> ErreurFederation | None:
+        if self.est_une_cle(zone, groupe, origine):
+            return ErreurFederation("nom_de_cle", "ce nom désigne une clé d'administrateur, pas une machine")
+        valable = self.nom_en_vigueur(zone, groupe, origine)
+        if nom != valable:
+            suite = f"il a été remplacé par {valable}" if valable else "aucun remplaçant n'est encore autorisé"
+            return ErreurFederation("identifiant_perime", f"cet identifiant n'est plus valable ; {suite}")
+        if self.suspendu(zone, groupe, origine):
+            return ErreurFederation("identifiant_suspendu", "cet identifiant est suspendu")
+        return None
+
+    def exiger(self, zone: str, nom: str, groupe: str) -> str:
+        """Nom d'origine d'un membre dont le certificat donne le groupe. Le refus ne dit pas le nom valable : l'auteur
+        d'un message refusé est peut-être le voleur."""
+        verdict = self.juger(zone, nom, [groupe], trancher=True)
+        if verdict.refus:
+            message = "cet identifiant n'est plus valable" if verdict.refus.code == "identifiant_perime" else verdict.refus.message
+            raise ErreurFederation(verdict.refus.code, message)
+        return verdict.origine
+
+    def groupes_possibles(self, zone: str, organisations: Iterable[str]) -> list[str]:
+        """Vu de l'extérieur, on ne sait pas dans quel groupe est une machine."""
+        return [f"{o}/{g}" for o in organisations for g in
+                sorted({PRINCIPAL, *(d.groupe for d in self.documents if d.groupe and (d.organisation, d.zone) == (o, zone))})]
+
+
+def _indetermine() -> ErreurFederation:
+    return ErreurFederation("identifiant_indetermine", "impossible de dire à quelle organisation est cette machine")
