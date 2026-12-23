@@ -230,6 +230,12 @@ class Confiance:
         pour ceux d'un sous-contrôleur (``_garde`` ignore le reste)."""
         return est_secours(cert.cn, cert.organisation) or cert.membre.type is Type.CONTROLEUR
 
+    def signe_pour_groupe(self, cert: CertificatVerifie, zone: str, groupe: str | None, mandat: int) -> bool:
+        """Toute la zone (``None``) : le contrôleur ou le secours. Un groupe : son sous-contrôleur seulement."""
+        if groupe is None:
+            return self.signe_pour(cert, zone, mandat)
+        return cert.membre.type is Type.SOUSCONTROLEUR and l.separer_numero(cert.membre.nom)[0] == groupe
+
     def regle_la_zone(self, certs: Sequence[CertificatVerifie]) -> bool:
         """**Seul endroit** qui dit qui fixe les réglages d'une zone : des secours, sous des noms différents. Combien il en
         faut : ``reglages.exiger_seuil``."""

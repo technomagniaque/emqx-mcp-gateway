@@ -19,11 +19,13 @@ from datetime import datetime
 from typing import Any
 
 from . import lecture as l
+from .attributions import verifier_attribution
 from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, CertificatVerifie, Signataire, verifier_signature
+from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance
 from .droits import controler_dates
 from .erreurs import ErreurFederation
-from .membres import Type, lire_groupe
+from .membres import lire_groupe
 from .numeros import Document, Identifiants, Preuve
 from .nominations import verifier_nominations
 from .preuves import empreinte_texte, lire_signee
@@ -104,11 +106,7 @@ def signer_identifiants(corps: str, signataire: Signataire) -> str:
 
 
 def _exiger_signataire(d: Document, cert: CertificatVerifie, confiance: Confiance) -> None:
-    if d.groupe is None:
-        permis = confiance.signe_pour(cert, d.zone, d.mandat)
-    else:
-        permis = cert.membre.type is Type.SOUSCONTROLEUR and l.separer_numero(cert.membre.nom)[0] == d.groupe
-    if not permis:
+    if not confiance.signe_pour_groupe(cert, d.zone, d.groupe, d.mandat):
         raise ErreurFederation("identifiants_non_signes", "ce signataire ne décide pas pour ces machines")
 
 
@@ -136,7 +134,8 @@ def exiger_suite(nouveau: Document, ancien: Document) -> None:
 
 
 def en_vigueur(documents: Iterable[str], reglages: Iterable[str], confiance: Confiance, maintenant: datetime,
-               memoire: Iterable[tuple[str, str, str]] = (), nominations: Iterable[str] = ()) -> tuple[Identifiants, dict[str, ErreurFederation]]:
+               memoire: Iterable[tuple[str, str, str]] = (), nominations: Iterable[str] = (),
+               cles_ordres: Iterable[str] = (), attributions: Iterable[str] = ()) -> tuple[Identifiants, dict[str, ErreurFederation]]:
     """À refaire à chaque nouveau document **et** à chaque nouvelle révocation.
 
     ``memoire`` : (empreinte d'une preuve déjà admise, sa portée, réglages de ce moment-là). Perdre un administrateur ne coupe pas les
@@ -160,4 +159,5 @@ def en_vigueur(documents: Iterable[str], reglages: Iterable[str], confiance: Con
             continue
         admises.append((r.organisation, r.zone, empreinte, portee))
     return Identifiants(retenir(documents, verifier_identifiants), retenir(reglages, verifier_reglages), admises,
-                        retenir(nominations, verifier_nominations)), ecartes
+                        retenir(nominations, verifier_nominations), retenir(cles_ordres, verifier_cles_ordres),
+                        [(a.zone, a.souscontroleur, t) for a in retenir(attributions, verifier_attribution) for t in a.telephones]), ecartes

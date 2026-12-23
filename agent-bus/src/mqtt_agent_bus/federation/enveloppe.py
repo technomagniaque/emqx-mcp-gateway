@@ -14,6 +14,7 @@ from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .membres import CLIENTS, PRINCIPAL, RELAIS, Type, lire_cn, nom_de_membre
 from .numeros import Identifiants
+from .preuves import empreinte_cle
 
 MAX_ENVELOPPE = 60 * 1024
 MAX_SAUTS = 8
@@ -238,13 +239,13 @@ def _verifier_signature_auteur(b: _Brute, noms: _Noms, confiance: Confiance,
     if zone and not zone.est_controleur(replace(m.de, machine=origine), m.organisation):
         raise ErreurFederation("auteur_incoherent", "cette machine n'est pas celle du contrôleur de la zone")
     if m.nature == "ordre":
-        _verifier_ordre(m, noms.vers, auteur, confiance)
+        _verifier_ordre(m, noms, auteur, confiance)
     return auteur, membre.nom if membre.type is Type.CONTROLEUR else origine
 
 
-def _verifier_ordre(m: Message, vers: Adresse, auteur: CertificatVerifie, confiance: Confiance) -> None:
+def _verifier_ordre(m: Message, noms: _Noms, auteur: CertificatVerifie, confiance: Confiance) -> None:
     """Qui peut donner un ordre, et à qui. Les droits signés disent ensuite si cet ordre-là est permis."""
-    membre, zone = auteur.membre, confiance.zone(m.zone_destination)
+    membre, zone, vers = auteur.membre, confiance.zone(m.zone_destination), noms.vers
     if m.zone_origine != m.zone_destination:
         permis, destinataire = membre.type is Type.CONTROLEUR, zone.est_controleur(vers)
     elif membre.type is Type.TELEPHONE:
@@ -258,6 +259,8 @@ def _verifier_ordre(m: Message, vers: Adresse, auteur: CertificatVerifie, confia
         raise ErreurFederation("signataire_refuse", "cet auteur ne peut pas donner cet ordre")
     if not destinataire:
         raise ErreurFederation("pas_controleur", "un ordre va seulement au contrôleur concerné")
+    if membre.type is Type.TELEPHONE:
+        noms.identifiants.exiger_cle_ordres(m.zone_origine, m.de.machine, auteur.groupe, empreinte_cle(auteur.cle))
 
 
 def _verifier_sauts(b: _Brute, m: Message, confiance: Confiance, maintenant: datetime,

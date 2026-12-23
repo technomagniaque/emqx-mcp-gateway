@@ -34,6 +34,7 @@ VALIDITE_DEMANDE = timedelta(minutes=10)
 DUREE_MIN_S, DUREE_MAX_S = 300, 7 * 24 * 3600
 RENOUVELER_SOUS = timedelta(days=45)      # au-dessus, on redonne le certificat déjà émis
 _ROLES = {Type.TELEPHONE: ("tls", "ordres"), Type.AGENT: ("tls",)}
+Google = Callable[[], tuple[list[x509.Certificate], Any]]      # racines, état de révocation
 _REVOQUE = {"certificat_revoque", "groupe_revoque", "organisation_revoquee", "identifiant_perime"}
 # Seuls ces codes sortent du service ; tout autre refus devient « requete_invalide ».
 CODES_PUBLICS = {"invitation_inconnue", "preuve_invalide", "attestation_refusee", "cle_refusee", "trop_de_demandes",
@@ -101,12 +102,43 @@ def _revoque() -> ErreurFederation:
     return ErreurFederation("appareil_revoque", "cet appareil n'est plus autorisé ; il faut une nouvelle invitation")
 
 
+def lire_inscription(objet: dict[str, Any], type_: Type, politique: aa.Politique, google: Google,
+                     maintenant: datetime) -> tuple[str, dict[str, ec.EllipticCurvePublicKey]]:
+    """(libellé, clé par rôle). Même jugement à la passerelle et chez le contrôleur, qui ne croit pas la première."""
+    c = l.lire_champs(objet, {
+        "id": l.quelconque, "defi": l.base64_strict(32, exact=32), "appareil": l.quelconque,
+        "cles": l.liste(l.quelconque, 2)}, "inscription")
+    appareil = l.lire_champs(c["appareil"], {"nom": l.chaine(80)}, "appareil")["nom"]
+    cles: dict[str, ec.EllipticCurvePublicKey] = {}
+    for brute, role in zip(c["cles"], _ROLES[type_]):
+        schema = {"role": l.chaine(16)}
+        if role == "tls":
+            schema["csr_pem"] = l.quelconque
+        if type_ is Type.TELEPHONE:
+            schema["attestation"] = l.quelconque
+        k = l.lire_champs(brute, schema, f"clé {role}")
+        if k["role"] != role:
+            raise ErreurFederation("requete_invalide", "clés absentes ou dans un autre ordre que « roles »")
+        cle = cle_de_csr(k["csr_pem"]) if role == "tls" else None
+        if type_ is Type.TELEPHONE:
+            racines, statut = google()
+            attestee = aa.verifier(k["attestation"], role, defi=c["defi"], politique=politique,
+                                   racines=racines, statut=statut, maintenant=maintenant).cle
+            if cle is not None and cle != attestee:
+                raise ErreurFederation("cle_refusee", "l'attestation porte sur une autre clé")
+            cle = attestee
+        cles[role] = exiger_p256(cle)
+    if len(c["cles"]) != len(_ROLES[type_]) or len(set(map(aa.spki, cles.values()))) != len(cles):
+        raise ErreurFederation("cle_refusee", "il faut une clé distincte par rôle")
+    return appareil, cles
+
+
 class Inscription:
     """``contexte`` rend la confiance, les attributions et les identifiants **en vigueur** : une révocation agit à la demande suivante."""
 
     def __init__(self, registre: Registre, autorite: AutoriteAppareils, reglages: Reglages,
                  contexte: Callable[[], tuple[Confiance, Attributions, Identifiants]],
-                 google: Callable[[], tuple[list[x509.Certificate], Any]]):
+                 google: Google):
         rang = contexte()[0].ancre_des_appareils(reglages.organisation, empreinte(autorite.cert))
         if rang is None:
             raise ValueError("l'autorité des appareils n'est pas épinglée pour cette organisation (ac_appareils_pem)")
@@ -265,7 +297,9 @@ class Inscription:
             raise ErreurFederation("preuve_invalide", "le code d'invitation ne correspond pas")
         marque = hashlib.sha256(d["corps"].encode("utf-8")).hexdigest()
         if i["etat"] == "active":
-            appareil, cles = self._lire_inscription(objet, i, maintenant)
+            if objet.get("defi") != base64.b64encode(i["defi"]).decode("ascii"):
+                raise ErreurFederation("requete_invalide", "réponse au défi d'une autre invitation")
+            appareil, cles = lire_inscription(objet, Type(i["type"]), self._reglages.politique, self._google, maintenant)
             self._enregistrer(i, marque, appareil, cles, d, maintenant)
         with self._registre.transaction(maintenant) as r:
             i = self._invitation(r, self._contexte()[0], public, maintenant)
@@ -273,38 +307,6 @@ class Inscription:
         if i is None or i["demande"] != marque:
             raise _inconnue()
         return l.lire_objet(i["reponse"], 256 * 1024)
-
-    def _lire_inscription(self, objet: dict[str, Any], i: sqlite3.Row,
-                          maintenant: datetime) -> tuple[str, dict[str, ec.EllipticCurvePublicKey]]:
-        c = l.lire_champs(objet, {
-            "id": l.quelconque, "defi": l.base64_strict(32, exact=32), "appareil": l.quelconque,
-            "cles": l.liste(l.quelconque, 2)}, "inscription")
-        appareil = l.lire_champs(c["appareil"], {"nom": l.chaine(80)}, "appareil")["nom"]
-        if c["defi"] != i["defi"]:
-            raise ErreurFederation("requete_invalide", "réponse au défi d'une autre invitation")
-        type_ = Type(i["type"])
-        cles: dict[str, ec.EllipticCurvePublicKey] = {}
-        for brute, role in zip(c["cles"], _ROLES[type_]):
-            schema = {"role": l.chaine(16)}
-            if role == "tls":
-                schema["csr_pem"] = l.quelconque
-            if type_ is Type.TELEPHONE:
-                schema["attestation"] = l.quelconque
-            k = l.lire_champs(brute, schema, f"clé {role}")
-            if k["role"] != role:
-                raise ErreurFederation("requete_invalide", "clés absentes ou dans un autre ordre que « roles »")
-            cle = cle_de_csr(k["csr_pem"]) if role == "tls" else None
-            if type_ is Type.TELEPHONE:
-                racines, statut = self._google()
-                attestee = aa.verifier(k["attestation"], role, defi=i["defi"], politique=self._reglages.politique,
-                                       racines=racines, statut=statut, maintenant=maintenant).cle
-                if cle is not None and cle != attestee:
-                    raise ErreurFederation("cle_refusee", "l'attestation porte sur une autre clé")
-                cle = attestee
-            cles[role] = exiger_p256(cle)
-        if len(c["cles"]) != len(_ROLES[type_]) or len(set(map(aa.spki, cles.values()))) != len(cles):
-            raise ErreurFederation("cle_refusee", "il faut une clé distincte par rôle")
-        return appareil, cles
 
     def _enregistrer(self, i: sqlite3.Row, marque: str, appareil: str, cles: dict[str, ec.EllipticCurvePublicKey],
                      recu: dict[str, Any], maintenant: datetime) -> None:

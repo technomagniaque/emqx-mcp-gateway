@@ -118,6 +118,22 @@ class Document:
     garde: bool = False
 
 
+@dataclass(frozen=True)
+class ClesOrdres:
+    """Clé d'ordres que chaque téléphone doit avoir (``cles_ordres.py``)."""
+
+    organisation: str
+    zone: str
+    groupe: str | None
+    mandat: int
+    version: int
+    emis: datetime
+    cles: Mapping[str, str]       # nom exact, numéro compris -> SHA-256 de la clé publique
+    empreinte: str
+    signataire: str = ""
+    garde: bool = False
+
+
 _Place = tuple[str, str, "str | None", str]        # organisation, zone, groupe du document, nom d'origine
 
 
@@ -131,15 +147,22 @@ class Identifiants:
     """Documents en vigueur, tous signataires réunis. L'ordre d'arrivée ne compte pas."""
 
     def __init__(self, documents: Iterable[Document] = (), reglages: Iterable[Reglages] = (),
-                 deja_admises: Iterable[tuple[str, str, str, str]] = (), nominations: Iterable[Nominations] = ()):
+                 deja_admises: Iterable[tuple[str, str, str, str]] = (), nominations: Iterable[Nominations] = (),
+                 cles_ordres: Iterable[ClesOrdres] = (),
+                 telephones_attribues: Iterable[tuple[str, str, str]] = ()):
         """``deja_admises`` : (organisation, zone, empreinte, portée) des preuves acceptées avant la perte de leur
         administrateur. Portée : son groupe, vide pour toute la zone ; sans elle, recopier la preuve d'un responsable perdu
-        l'étendrait à toute la zone."""
+        l'étendrait à toute la zone. ``telephones_attribues`` : (zone, groupe qualifié, nom d'origine). Le document de clés d'un
+        sous-contrôleur est ignoré pour tout autre téléphone."""
         self.documents = tuple(documents)
         self.reglages = {(r.organisation, r.zone): r for r in reglages}
         self._deja_admises: dict[tuple[str, str, str], set[str | None]] = {}
         for organisation, zone, empreinte, portee in deja_admises:
             self._deja_admises.setdefault((organisation, zone, empreinte), set()).add(portee or None)
+        attribues = set(telephones_attribues)
+        self._cles_ordres: dict[_Place, tuple[str, str]] = {             # ici le nom exact -> (clé, signataire)
+            (k.organisation, k.zone, k.groupe, m): (cle, k.signataire) for k in cles_ordres for m, cle in k.cles.items()
+            if k.groupe is None or (k.zone, f"{k.organisation}/{k.groupe}", separer_numero(m)[0]) in attribues}
         self._nominations = {(n.organisation, n.zone): n for n in nominations}
         # Tables faites une fois : chaque message ne coûte que quelques recherches, quel que soit le nombre de documents.
         self._brules: dict[_Place, int] = {}
@@ -265,6 +288,20 @@ class Identifiants:
 
     def suspendu(self, zone: str, groupe: str, origine: str) -> bool:
         return any(p in self._suspendus for p in self._places(zone, groupe, origine))
+
+    def exiger_cle_ordres(self, zone: str, nom: str, groupe: str, empreinte: str) -> None:
+        """Clé qui signe un ordre de ce téléphone. Celle que retient le contrôleur l'emporte sur celle du sous-contrôleur."""
+        du_controleur, du_groupe = (self._cles_ordres.get(p, ("", ""))[0] for p in self._places(zone, groupe, nom))
+        if (du_controleur or du_groupe) == empreinte:
+            return
+        if du_groupe == empreinte:
+            raise ErreurFederation("cle_ordres_inconnue", "le contrôleur nomme encore une autre clé ; il doit retirer ce téléphone de son document")
+        raise ErreurFederation("cle_ordres_inconnue", "le contrôleur n'a pas retenu cette clé d'ordres pour ce téléphone")
+
+    def desaccords_de_cles(self) -> list[tuple[str, str, str, str, str]]:
+        """(organisation, zone, téléphone, signataire qui l'emporte, sous-contrôleur) : à signaler, jamais à taire."""
+        return sorted((o, z, m, autre[1], signataire) for (o, z, groupe, m), (cle, signataire) in self._cles_ordres.items()
+                      if groupe and (autre := self._cles_ordres.get((o, z, None, m))) and autre[0] != cle)
 
     # --- seul passage d'un nom reçu à son nom d'origine ----------------------------------------------
     def juger(self, zone: str, nom: str, groupes: Iterable[str], *, trancher: bool) -> Verdict:

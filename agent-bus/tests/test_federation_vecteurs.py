@@ -12,6 +12,7 @@ from cryptography.x509.oid import NameOID
 
 from mqtt_agent_bus.federation import attributions as at
 from mqtt_agent_bus.federation import droits as d
+from mqtt_agent_bus.federation import cles_ordres as co
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import identifiants as idf
@@ -69,11 +70,19 @@ def test_liste_de_revocation(c):
         assert liste.silencieuse(MAINTENANT) is c["silencieuse"]
 
 
+# Clés d'ordres que les contrôleurs des vecteurs ont retenues : celles des téléphones a et g.
+CLES_ORDRES = [c["document"] for c in V["cles_ordres"] if c["nom"] in ("zone_a", "zone_ab", "groupe_g")]
+TELEPHONES_ATTRIBUES = [("zone-a", "organisation-a/serveur-g", "mobile-g")]
+AVEC_CLES = Identifiants(cles_ordres=[co.verifier_cles_ordres(x, confiance(), MAINTENANT) for x in CLES_ORDRES],
+                         telephones_attribues=TELEPHONES_ATTRIBUES)
+GROUPE_G = [c["document"] for c in V["attributions"] if c["nom"] == "groupe_g"]
+
+
 def _verifier(c, conf):
     a = {"maintenant": l.date_utc(c["maintenant"], "maintenant")}
     if c["reception"] == "depot":
-        return e.verifier_depot(c["enveloppe"], conf, Identifiants(), zone=c["zone"], telephone=c["telephone"], **a)
-    return e.verifier(c["enveloppe"], conf, Identifiants(), moi=c["moi"], deposant=c["deposant"], zone=c["zone"],
+        return e.verifier_depot(c["enveloppe"], conf, AVEC_CLES, zone=c["zone"], telephone=c["telephone"], **a)
+    return e.verifier(c["enveloppe"], conf, AVEC_CLES, moi=c["moi"], deposant=c["deposant"], zone=c["zone"],
                       vers_telephone=c["vers_telephone"], **a)
 
 
@@ -98,7 +107,7 @@ def test_enveloppe(c):
         assert verifiee.message.texte.startswith("Bonjour, « ça » marche ? 🙂\n")
 
 
-def depot(enveloppe, conf, identifiants=Identifiants()):
+def depot(enveloppe, conf, identifiants=AVEC_CLES):
     corps = json.loads(json.loads(enveloppe)["corps"])
     auteur = lire_certificat(json.loads(enveloppe)["signature"]["cert_pem"])
     cn = auteur.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value.removesuffix("-ordres")
@@ -165,6 +174,11 @@ def test_document_de_reglages(c):
     juger(c["attendu"], lambda: rg.verifier_reglages(c["document"], confiance(), MAINTENANT))
 
 
+@cas(V["cles_ordres"])
+def test_document_de_cles_ordres(c):
+    juger(c["attendu"], lambda: co.verifier_cles_ordres(c["document"], confiance(), MAINTENANT))
+
+
 @cas(V["nominations"])
 def test_document_de_nominations(c):
     juger(c["attendu"], lambda: nm.verifier_nominations(c["document"], confiance(), MAINTENANT))
@@ -191,7 +205,7 @@ def test_ouverture_d_un_droit(c):
     conf = confiance()
     vigueur, ecartes = idf.en_vigueur([x["document"] for x in V["identifiants"] if x["nom"] in c["identifiants"]],
                                       [x["document"] for x in V["reglages"] if x["nom"] in c["reglages"]], conf, MAINTENANT,
-                                      nominations=nominations_de(c))
+                                      nominations=nominations_de(c), cles_ordres=CLES_ORDRES, attributions=GROUPE_G)
     assert ecartes == {} and len(vigueur.reglages) == len(c["reglages"]) and len(vigueur.documents) == len(c["identifiants"])
     droits = juger(c["attendu"], lambda: d.verifier_droits(c["document"], conf, MAINTENANT))
     if droits:
@@ -213,7 +227,7 @@ def test_numero(c):
     groupe_g = next(x["document"] for x in V["attributions"] if x["nom"] == "groupe_g")
     attribuees = at.Attributions().avec(at.verifier_attribution(groupe_g, conf, MAINTENANT))
     for ordre in (c["identifiants"], c["identifiants"][::-1]):
-        vigueur, ecartes = idf.en_vigueur([documents[n] for n in ordre], reglages, conf, MAINTENANT, nominations=nominations_de(c))
+        vigueur, ecartes = idf.en_vigueur([documents[n] for n in ordre], reglages, conf, MAINTENANT, nominations=nominations_de(c), cles_ordres=CLES_ORDRES, attributions=GROUPE_G)
         assert ecartes == {}
 
         def tout():

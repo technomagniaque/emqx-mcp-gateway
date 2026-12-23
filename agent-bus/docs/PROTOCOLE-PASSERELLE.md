@@ -264,7 +264,8 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
   - Le seuil **en place** juge le document suivant, même pour revenir à `1`. Monter à `2` demande aussi les deux clés : sinon une zone qui n'en a
     qu'une se fermerait elle-même.
   - Aucune révocation ne le fait descendre. Si les réglages en place tombent avec leur secours, leur seuil reste, mais leurs administrateurs ne
-    comptent plus : il faut alors deux secours.
+    comptent plus : il faut alors deux secours. S'il n'en reste qu'**un** de valable, il peut encore révoquer, mais plus régler la zone : il faut
+    d'abord un nouveau certificat de secours, fait avec l'AC hors ligne. L'outil l'annonce **avant** la révocation.
   - Révoquer un contrôleur demande toujours un seul secours.
   - *Limite* : une passerelle qui n'a jamais vu les réglages croit les premiers reçus. Les partenaires s'échangent donc les réglages en
     vigueur en même temps que `confiance.json`.
@@ -304,6 +305,26 @@ nominations au plus, signé par le contrôleur ou un secours (`nominations_non_s
   avec, jusqu'à ce que son remplaçant ou le secours le reprenne. L'outil montre alors chaque nommé avant de le reprendre.
 - *Limite* : contrôleur **et** administrateur volés ensemble nomment un complice. Révoquer le contrôleur le retire, avec tout
   ce qu'il a signé. L'outil ne reprend donc un nommé qu'après avoir demandé qui il est.
+
+**Clés d'ordres des téléphones** : `{"corps","cert_pem","sig"}`, préfixe `agentbus-cles-ordres-v1\n`, 1 Mio et 5 000 téléphones au plus.
+`corps` = `{"v":1,"organisation","zone","groupe":null,"mandat","version","emis","cles":{"<nom exact>":{"cle":"<SHA-256 de la clé publique DER>","depuis"}}}`.
+`groupe` : `null`, signé par le contrôleur ou un secours ; sinon le groupe du **sous-contrôleur** qui signe (`cles_ordres_non_signees`).
+
+- L'autorité des appareils est en ligne : son certificat ne suffit pas pour un ordre. Un ordre signé par un téléphone dont la clé n'est pas ici est
+  refusé (`cle_ordres_inconnue`). Le **destinataire** le vérifie toujours lui-même ; la passerelle aussi, sans que cela le remplace.
+- Le contrôleur n'inscrit qu'une clé dont il a vérifié le témoin (§ 7). Pour un téléphone certifié hors ligne, l'outil d'administration l'ajoute.
+- Le document d'un sous-contrôleur ne compte que pour les téléphones de **sa liste d'attribution en vigueur** ; il est ignoré pour tout autre nom.
+  Sans cette liste, il ne compte pour aucun : le destinataire doit donc l'avoir aussi.
+- Un téléphone nommé dans les deux documents : la clé du **contrôleur** l'emporte. Si elles diffèrent, c'est une alerte qui nomme la machine et les
+  deux signataires (`desaccords_de_cles`). Un sous-contrôleur qui réinscrit son téléphone peut être bloqué par une vieille entrée du
+  contrôleur : le refus le dit, et le contrôleur la retire en publiant son document suivant sans ce téléphone.
+- **Une clé ne change que par une nouvelle invitation.** Le renouvellement garde la même clé. Mais la clé d'ordres d'un téléphone Android meurt quand on
+  y ajoute une empreinte ou un visage : il faut alors une nouvelle invitation.
+- Contrôleur éteint pendant l'inscription : l'appareil est inscrit, ses ordres sont refusés jusqu'à la publication de sa clé.
+- Contrôleur révoqué : son document tombe. L'outil montre chaque clé, avec sa date, avant de la reprendre. Les listes d'attribution qu'il a signées
+  tombent aussi : les ordres des téléphones de chaque groupe attendent que le secours ou le nouveau contrôleur les reprenne.
+- *Limite* : seuls les **ordres** sont protégés. Qui vole l'autorité des appareils peut encore envoyer des **données** au nom d'un agent ou d'un
+  téléphone, jusqu'à la révocation de cette autorité.
 
 **Groupes et héritage** : un téléphone ou un agent n'a jamais plus de droits que le sous-contrôleur de son groupe.
 
@@ -460,7 +481,7 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
 
 1. `POST /v1/invitation/ouvrir` `{"v":2,"id":"ABCD","nonce":"<b64, 32 octets>"}` →
    `{"corps":"<chaîne JSON>","preuve":"<b64>"}`, `corps` =
-   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","acces":[{"hote","port","chemin","priorite"}],"attestations":["android"],"roles":["tls","ordres"]}` ;
+   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","machine","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","acces":[{"hote","port","chemin","priorite"}],"attestations":["android"],"roles":["tls","ordres"]}` ;
    `preuve` = `HMAC-SHA256(K, "agentbus-serveur-v1\n" + corps)`.
    L'appareil vérifie la preuve, son `nonce`, l'empreinte `a` si le lien la donne, **et que l'AC reçue a bien émis
    le certificat TLS de la connexion**. Ensuite seulement, il affiche le résumé et demande l'accord de l'utilisateur.
@@ -518,14 +539,16 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    - Gardé jusqu'à **sept jours après la fin de l'invitation** : un contrôleur éteint pendant l'inscription se rétablit seul à son retour.
      L'identifiant public reste pris pendant ce temps. La révocation de l'appareil ou du signataire l'efface.
 
-**Ce que le contrôleur vérifie — À CODER avec l'outil d'administration.** Il ne croit rien de ce que la passerelle dit de l'invitation : il compare à ce
+**Ce que le contrôleur vérifie** (`inscription/temoin.py`) avant d'inscrire la clé dans son document de clés d'ordres (§ 3). Il ne croit rien de ce que la passerelle dit de l'invitation : il compare à ce
 qu'il a noté en tirant le code (`K2`, zone, type, groupe, machine, fin).
 
-- `temoin` juste, calculé sur le `corps` reçu ; même `id`. Il couvre toutes les clés et leurs attestations. Absent ou faux : clé refusée et alerte.
+- `temoin` juste, calculé sur le `corps` reçu ; même `id`. Il couvre toutes les clés et leurs attestations. Absent ou faux (`temoin_invalide`) : clé refusée et alerte.
 - Forme du `corps` et attestations jugées par lui-même, selon le type **qu'il a demandé**, avec le `defi` du `corps`. L'appareil a signé ce `defi` avec
   ses clés : une passerelle qui en choisit un autre n'y gagne rien.
 - **Machine** : si la demande laissait `identifiant` à `null`, le nom rendu par la passerelle doit être dans la liste d'attribution du groupe et ne
-  désigner aucune machine déjà connue de lui. Remplacer la clé d'une machine existante demande de la **nommer** dans l'invitation.
+  désigner aucune machine déjà connue de lui (`machine_inattendue`). Remplacer la clé d'une machine existante demande de la **nommer** dans l'invitation.
+- **À coder avec l'outil d'administration** : garder ces notes sur disque, les effacer après la première inscription juste ou l'annulation, publier
+  le document, alerter.
 - Une seule inscription par invitation, la première juste. Invitation annulée ou remplacée par une autre pour la même machine, machine bloquée ou
   suspendue, ou plus de sept jours après la fin : refusée. Une réponse retenue puis rendue plus tard ne vaut donc rien de plus.
 - *Limite* : le témoin prouve que la clé vient d'un appareil **qui connaissait le code**. Qui photographie le QR avant son destinataire peut donc

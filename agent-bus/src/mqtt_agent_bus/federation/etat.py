@@ -16,6 +16,7 @@ from functools import cache
 from pathlib import Path
 
 from .attributions import Attribution, verifier_attribution
+from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance
 from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
 from .enveloppe import Message
@@ -260,6 +261,15 @@ class Etat:
                        brut, _si_revoque(lambda b: verifier_nominations(b, confiance, maintenant)) if n.garde else None)
         return self.identifiants(confiance, maintenant)
 
+    def recevoir_cles_ordres(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
+        """Même partage que ``recevoir_identifiants`` : une suite par zone, et une par sous-contrôleur."""
+        k = verifier_cles_ordres(brut, confiance, maintenant)
+        document = f"cles-ordres/{k.organisation}/{k.zone}/{k.signataire if k.groupe else ''}"
+        titulaire = document if k.groupe else f"{k.zone}/{k.organisation}"
+        self._accepter(document, {titulaire: k.mandat}, k.version, k.empreinte, brut,
+                       _si_revoque(lambda b: verifier_cles_ordres(b, confiance, maintenant)) if k.garde else None)
+        return self.identifiants(confiance, maintenant)
+
     def identifiants(self, confiance: Confiance, maintenant: datetime) -> Identifiants:
         """Tout ce qui est en vigueur. À refaire au démarrage et après chaque révocation. Note au passage les preuves
         admises, pour qu'elles survivent à la perte de l'administrateur qui les a signées."""
@@ -276,7 +286,8 @@ class Etat:
 
         def juger_ici() -> Identifiants:
             return en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant,
-                              [(p, portee, brut) for p, portee, n, brut in memoire if n in tenues], self.documents("nominations"))[0]
+                              [(p, portee, brut) for p, portee, n, brut in memoire if n in tenues], self.documents("nominations"),
+                              self.documents("cles-ordres"), self.documents("attributions"))[0]
         vigueur = juger_ici()
         nommes = [(n, *_certificats([(d.organisation, d.cert_pem)]), d.empreinte) for n, d in vigueur.nommes()]
         if not tenues.issuperset(n for n, *_ in nommes):
@@ -316,7 +327,7 @@ class Etat:
         return appliquer(locale, self.documents("revocations"), maintenant)[0]
 
     def documents(self, genre: str) -> list[str]:
-        """Textes complets gardés (``droits``, ``attributions``, ``identifiants``, ``reglages``, ``nominations`` ou ``revocations``), à revérifier au démarrage."""
+        """Textes complets gardés (``droits``, ``attributions``, ``identifiants``, ``reglages``, ``nominations``, ``cles-ordres`` ou ``revocations``), à revérifier au démarrage."""
         with self._verrou:
             return [ligne[0] for ligne in self._base.execute(
                 "SELECT brut FROM documents WHERE document LIKE ? ORDER BY document", (f"{genre}/%",))]

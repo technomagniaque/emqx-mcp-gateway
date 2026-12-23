@@ -19,6 +19,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 from federation_outils import DEBUT, MAINTENANT, Autorite, pem_cle
 
 from mqtt_agent_bus.federation import attributions as at_
+from mqtt_agent_bus.federation import cles_ordres as co
 from mqtt_agent_bus.federation import droits as d
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import identifiants as idf
@@ -1143,6 +1144,42 @@ def documents_nominations(at: Atelier) -> list[tuple]:
     ]
 
 
+def documents_cles_ordres(at: Atelier) -> list[tuple]:
+    def cle(qui, depuis=-7200):
+        return {"cle": administrateur(at, qui)["cle"], "depuis": quand(depuis)}
+
+    def doc(cles, qui="controleur_a", organisation=A, zone="zone-a", groupe=None, version=1, mandat=1, octets=co.octets_cles_ordres,
+            **plus) -> str:
+        texte = l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "groupe": groupe, "mandat": mandat, "version": version,
+                               "emis": quand(-3600), "cles": cles, **plus})
+        return l.ecrire_json({"corps": texte, "cert_pem": at.s(qui).cert_pem, "sig": b64(at.s(qui).signer(octets(texte)))})
+    a, g = {"mobile-a": cle("telephone_a_ordres")}, {"mobile-g": cle("telephone_g_ordres")}
+    mal, non = refus("champ_invalide"), refus("cles_ordres_non_signees")
+    return [
+        ("zone_a", doc(a), OK), ("groupe_g", doc({**g, "mobile-g.r2": cle("telephone_g_r2_ordres")}, "souscontroleur_g", groupe="serveur-g"), OK),
+        ("zone_ab", doc(a, "controleur_ab_de_a", zone="zone-ab"), OK), ("vide", doc({}), OK),
+        ("zone_a_par_le_secours", doc({**a, **g}, "admin_a", version=2), OK),
+        ("groupe_g_autre_cle_par_le_controleur", doc({**a, "mobile-g": cle("telephone_a")}, version=2), OK),
+        ("groupe_g_retire_par_le_controleur", doc(a, version=3), OK),
+        ("ancienne_cle", doc({"mobile-a": cle("telephone_a")}), OK),
+        ("nom_d_un_remplacant", doc({"mobile-g.r2": cle("telephone_g_ordres")}), OK),
+        ("groupe_g_signe_par_le_controleur", doc(g, groupe="serveur-g"), non),
+        ("zone_signee_par_un_souscontroleur", doc(g, "souscontroleur_g"), non),
+        ("groupe_h_signe_par_le_souscontroleur_g", doc(g, "souscontroleur_g", groupe="serveur-h"), non),
+        ("signees_par_le_telephone", doc(a, "telephone_a_ordres"), non), ("controleur_d_une_autre_zone", doc(a, "controleur_ab_de_a"), non),
+        ("signees_par_une_autre_organisation", doc(a, "controleur_b"), refus("certificat_non_reconnu")),
+        ("organisation_hors_zone", doc({}, "controleur_b", organisation=B), refus("organisation_hors_zone")),
+        ("une_cle_sous_deux_noms", doc({**a, "mobile-z": cle("telephone_a_ordres")}), mal),
+        ("groupe_principal", doc(a, groupe="principal"), mal), ("nom_mal_ecrit", doc({"mobile-a.r02": cle("telephone_a_ordres")}), mal),
+        ("cles_en_liste", doc([]), mal),
+        ("cle_sans_date", doc({"mobile-a": cle("telephone_a_ordres")["cle"]}), mal), ("champ_en_trop", doc(a, note="x"), mal),
+        ("cle_datee_apres_le_document", doc({"mobile-a": cle("telephone_a_ordres", -3600 + 121)}), refus("dates_incoherentes")),
+        ("version_plus_grande_que_la_date", doc(a, version=2**62), refus("version_excessive")),
+        ("signees_comme_des_identifiants", doc(a, octets=idf.octets_identifiants), refus("signature_invalide")),
+        ("modifiees", doc(a).replace('version\\":1', 'version\\":2'), refus("signature_invalide")),
+    ]
+
+
 def documents_reglages(at: Atelier) -> list[tuple]:
     def empreinte_de(qui):
         return administrateur(at, qui)["cle"]
@@ -1589,6 +1626,7 @@ def construire(publies: dict) -> dict:
         "preuves": [{"nom": n, "preuve": x, "attendu": a} for n, x, a in preuves(at)],
         "reglages": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_reglages(at)],
         "nominations": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_nominations(at)],
+        "cles_ordres": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_cles_ordres(at)],
         "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
         "invitation": invitations(at)}
 
