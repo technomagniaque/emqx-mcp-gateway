@@ -577,15 +577,21 @@ faut l'autorité hors ligne de son organisation, que la passerelle ne doit pas p
   n'ajoute jamais une autorité. Au renouvellement, un refus laisse les certificats en place et avertit.
 - La saisie à la main suffit : le sceau ne dépend que du code. Un préfixe par usage : ni un témoin, ni une preuve du serveur ne vaut sceau.
 - Pour chercher le code hors ligne, `K`, `preuve`, `temoin` et `sceau` se valent : un essai coûte 600 000 tours, sur environ 2^59 codes.
-- La passerelle ne peut pas juger le sceau. Elle **compare** le texte à sa propre confiance (autorités, zone) et refuse une différence
-  (`demande_refusee`) : un sous-contrôleur volé, qui scelle avec son propre code, ne donne donc pas de fausses autorités à son groupe.
+- La passerelle ne peut pas juger le sceau. Elle **compare** le texte à sa propre confiance et refuse une différence d'autorité ou de zone, ou
+  un certificat révoqué qu'elle connaît et que le texte oublie (`demande_refusee`) : un sous-contrôleur volé, qui scelle avec son propre code, ne donne donc pas de fausses autorités à son groupe.
   Si la confiance de la passerelle change avant l'inscription, l'invitation tombe. *Limite* : un sous-contrôleur **et** une passerelle volés
   ensemble trompent les nouveaux appareils de ce groupe.
 
 **Changements après l'inscription** :
 
 - **Autorité, adresse du contrôleur, criticité : nouvelle invitation**, dans cette version. Aucun message reçu n'ajoute ni ne remplace une ancre.
-  *Limite* : renouveler l'autorité des appareils demande de réinviter les téléphones de l'organisation ; la prévoir longue.
+- **Autorité des appareils suivante, épinglée d'avance** : l'installateur en crée **deux** dès le départ, dans `ac_appareils_pem`. La clé de la
+  seconde reste **hors ligne**. Pour un renouvellement prévu, le service passe à la seconde : les appareils se renouvellent sans nouvelle
+  invitation, et le service TLS admet pendant ce temps les certificats des deux (`Confiance.pem_des_appareils`).
+  - La première **volée** : l'outil révoque son empreinte et met la seconde en service. Les appareils qu'elle a émis sont à réinviter, car rien ne
+    distingue les vrais des faux ; tout le reste continue.
+  - *Limite* : une troisième autorité n'est connue que des appareils invités après sa création. L'installateur propose donc de la créer dès
+    que la seconde entre en service.
 - **Révocations — PRÉVU, NON CODÉ** (avec le relais) : la passerelle remet sur `descente`, à chaque connexion et à chaque changement,
   `{"v":1,"revocations":["<liste signée, texte exact>",…]}`. L'appareil les juge comme tout membre (§ 2), avec les mêmes numéros de mandat et de version, et les
   garde au redémarrage. *Limite* : une passerelle volée peut les **retenir**, jamais les inventer ; l'appareil affiche la date de la dernière reçue.

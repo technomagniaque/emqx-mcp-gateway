@@ -35,7 +35,8 @@ _REPIT_S = 1.0                    # pour que l'appareil lise la réponse avant l
 
 
 def contexte_tls(cert: str | Path, cle: str | Path, ac_appareils_pem: str) -> ssl.SSLContext:
-    """TLS 1.3 seulement. Le certificat client est facultatif, mais s'il est présenté, il vient de cette autorité.
+    """TLS 1.3 seulement. Le certificat client est facultatif, mais s'il est présenté, il vient d'une des autorités
+    d'appareils de l'organisation (``Confiance.pem_des_appareils`` : celle du moment et la suivante).
     L'échange hybride X25519MLKEM768 est celui qu'OpenSSL 3.5 propose d'office."""
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     c.minimum_version = ssl.TLSVersion.TLSv1_3

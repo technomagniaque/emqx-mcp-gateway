@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 from . import lecture as l
 from .adresses import Adresse, correspond, lire_adresse
@@ -264,3 +265,7 @@ class Confiance:
         if marque in map(empreinte, o.ancres):
             return False
         return True if marque in map(empreinte, o.ancres_appareils) else None
+
+    def pem_des_appareils(self, organisation: str) -> str:
+        """Toutes les autorités d'appareils épinglées : pendant le passage à la suivante, les certificats des deux sont présentés."""
+        return "".join(a.public_bytes(serialization.Encoding.PEM).decode("ascii") for a in self._organisation(organisation).ancres_appareils)
