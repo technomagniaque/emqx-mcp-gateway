@@ -200,7 +200,7 @@ class _Noms:
     @classmethod
     def lire(cls, m: Message, confiance: Confiance, identifiants: Identifiants) -> _Noms:
         zone = confiance.zones.get(m.zone_destination)
-        possibles = identifiants.groupes_possibles(m.zone_destination, zone.organisations if zone else ())
+        possibles = identifiants.groupes_possibles(m.zone_destination, zone.organisations if zone else (), m.vers.machine)
         v = identifiants.juger(m.zone_destination, m.vers.machine, possibles, trancher=False)
         return cls(m, identifiants, replace(m.vers, machine=v.origine), v.refus)
 

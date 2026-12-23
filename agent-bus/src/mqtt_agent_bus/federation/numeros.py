@@ -89,6 +89,9 @@ class Document:
     garde: bool = False
 
 
+_Place = tuple[str, str, "str | None", str]        # organisation, zone, groupe du document, nom d'origine
+
+
 @dataclass(frozen=True)
 class Verdict:
     origine: str
@@ -104,15 +107,41 @@ class Identifiants:
         self.documents = tuple(documents)
         self.reglages = {(r.organisation, r.zone): r for r in reglages}
         self._deja_admises = frozenset(deja_admises)
+        # Tables faites une fois : chaque message ne coûte que quelques recherches, quel que soit le nombre de documents.
+        self._brules: dict[_Place, int] = {}
+        self._suspendus: set[_Place] = set()
+        self._groupes: dict[tuple[str, str, str], set[str]] = {}         # groupes dont le document cite cette machine
+        self._valables: dict[tuple[_Place, int], int] = {}               # (place, numéro mort) -> numéro valable
+        for d in self.documents:
+            for m, n in d.brules.items():
+                place = self._place(d, m)
+                self._brules[place] = max(n, self._brules.get(place, 0))
+            self._suspendus.update(self._place(d, m) for m in d.suspendus)
+        self._cles = {(r.organisation, r.zone): self._cles_en_regle(r) for r in self.reglages.values()}
+        self._noms_de_cle = {(r.organisation, r.zone, separer_numero(nom)[0]) for r in self.reglages.values()
+                             for nom, a in r.administrateurs.items() if a.genre != TELEPHONE}
+        for d in self.documents:
+            r = self.reglages.get((d.organisation, d.zone))
+            for p in d.preuves:
+                if r is not None and (p.valable != 1 or r.levee) and self._admise(r, p):
+                    vise = self._place(d, p.machine), p.brule
+                    self._valables[vise] = max(p.valable, self._valables.get(vise, 0))
+
+    def _place(self, d: Document, machine: str) -> _Place:
+        if d.groupe:
+            self._groupes.setdefault((d.organisation, d.zone, machine), set()).add(d.groupe)
+        return d.organisation, d.zone, d.groupe, machine
 
     # --- une machine dont on connaît l'organisation et le groupe -----------------------------------
-    def _concernes(self, zone: str, groupe: str) -> list[Document]:
+    @staticmethod
+    def _places(zone: str, groupe: str, origine: str) -> tuple[_Place, _Place]:
+        """Les deux documents qui décident d'elle : celui de toute la zone, et celui de son groupe."""
         organisation, _, nom = groupe.partition("/")
-        return [d for d in self.documents if (d.organisation, d.zone) == (organisation, zone) and d.groupe in (None, nom)]
+        return (organisation, zone, None, origine), (organisation, zone, nom, origine)
 
     def brule(self, zone: str, groupe: str, origine: str) -> int:
         """Plus grand numéro mort, 0 si aucun."""
-        return max((d.brules.get(origine, 0) for d in self._concernes(zone, groupe)), default=0)
+        return max(self._brules.get(p, 0) for p in self._places(zone, groupe, origine))
 
     def numero(self, zone: str, groupe: str, origine: str) -> int | None:
         """Seul numéro valable ; ``None`` tant qu'aucune preuve ne le désigne. Entre un remplacement et une levée du même
@@ -120,12 +149,7 @@ class Identifiants:
         brule = self.brule(zone, groupe, origine)
         if not brule:
             return 1
-        reglages = self.reglages.get((groupe.partition("/")[0], zone))
-        if reglages is None:
-            return None
-        return max((p.valable for d in self._concernes(zone, groupe) for p in d.preuves
-                    if (p.machine, p.brule) == (origine, brule) and (p.valable != 1 or reglages.levee)
-                    and self._admise(reglages, p)), default=None)
+        return max(self._valables.get((p, brule), 0) for p in self._places(zone, groupe, origine)) or None
 
     def admise(self, organisation: str, zone: str, p: Signee) -> bool:
         r = self.reglages.get((organisation, zone))
@@ -136,14 +160,17 @@ class Identifiants:
                 or (r.organisation, r.zone, p.empreinte) in self._deja_admises)
 
     def _d_un_administrateur(self, r: Reglages, p: Signee) -> bool:
+        return p.cle in self._cles[r.organisation, r.zone]
+
+    def _cles_en_regle(self, r: Reglages) -> frozenset[str]:
         """Un administrateur se juge sur les blocages et les suspensions **seulement**, jamais sur une preuve : sinon, il
         pourrait se rétablir lui-même. Seul le secours rétablit un administrateur, sous un nouveau numéro."""
-        groupe = f"{r.organisation}/{PRINCIPAL}"
+        groupe, cles = f"{r.organisation}/{PRINCIPAL}", set[str]()
         for nom, a in r.administrateurs.items():
-            if a.cle == p.cle and a.genre in r.genres:
-                origine, numero = separer_numero(nom)
-                return numero > self.brule(r.zone, groupe, origine) and not self.suspendu(r.zone, groupe, origine)
-        return False
+            origine, numero = separer_numero(nom)
+            if a.genre in r.genres and numero > self.brule(r.zone, groupe, origine) and not self.suspendu(r.zone, groupe, origine):
+                cles.add(a.cle)
+        return frozenset(cles)
 
     def a_retenir(self, ouvertures: Iterable[tuple[str, str, Signee]] = ()) -> set[tuple[str, str]]:
         """(empreinte de la preuve, empreinte des réglages) admises aujourd'hui grâce à un administrateur en règle.
@@ -157,7 +184,7 @@ class Identifiants:
         return origine if numero == 1 else numero and f"{origine}.r{numero}"
 
     def suspendu(self, zone: str, groupe: str, origine: str) -> bool:
-        return any(origine in d.suspendus for d in self._concernes(zone, groupe))
+        return any(p in self._suspendus for p in self._places(zone, groupe, origine))
 
     # --- seul passage d'un nom reçu à son nom d'origine ----------------------------------------------
     def juger(self, zone: str, nom: str, groupes: Iterable[str], *, trancher: bool) -> Verdict:
@@ -173,9 +200,7 @@ class Identifiants:
 
     def est_une_cle(self, zone: str, groupe: str, origine: str) -> bool:
         """Nom d'une clé d'administrateur sans téléphone : aucune machine ne le porte."""
-        r = self.reglages.get((groupe.partition("/")[0], zone))
-        return r is not None and any(a.genre != TELEPHONE and separer_numero(nom)[0] == origine
-                                     for nom, a in r.administrateurs.items())
+        return (groupe.partition("/")[0], zone, origine) in self._noms_de_cle
 
     def _refus(self, zone: str, groupe: str, origine: str, nom: str) -> ErreurFederation | None:
         if self.est_une_cle(zone, groupe, origine):
@@ -197,10 +222,11 @@ class Identifiants:
             raise ErreurFederation(verdict.refus.code, message)
         return verdict.origine
 
-    def groupes_possibles(self, zone: str, organisations: Iterable[str]) -> list[str]:
-        """Vu de l'extérieur, on ne sait pas dans quel groupe est une machine."""
-        return [f"{o}/{g}" for o in organisations for g in
-                sorted({PRINCIPAL, *(d.groupe for d in self.documents if d.groupe and (d.organisation, d.zone) == (o, zone))})]
+    def groupes_possibles(self, zone: str, organisations: Iterable[str], nom: str) -> list[str]:
+        """Vu de l'extérieur, on ne sait pas dans quel groupe est une machine. Un groupe dont le document ne la cite pas
+        donnerait la même réponse que le groupe principal : il est inutile de le juger."""
+        origine = separer_numero(nom)[0]
+        return [f"{o}/{g}" for o in organisations for g in sorted({PRINCIPAL, *self._groupes.get((o, zone, origine), ())})]
 
 
 def _indetermine() -> ErreurFederation:

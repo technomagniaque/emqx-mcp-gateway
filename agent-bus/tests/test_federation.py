@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import json
 import os
+import random
 import re
 import sqlite3
 import stat
@@ -30,7 +31,7 @@ from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.membres import Type, exiger_nom_creable, lire_cn
-from mqtt_agent_bus.federation.numeros import Identifiants
+from mqtt_agent_bus.federation.numeros import Document, Identifiants, Preuve
 
 RACINE = Path(__file__).parents[1]
 
@@ -845,3 +846,71 @@ def test_aucune_adresse_privee_ni_nom_reel_dans_le_produit():
     trouves = [f"{f.name}:{n}" for f in fichiers
                for n, ligne in enumerate(f.read_text(encoding="utf-8").splitlines(), 1) if interdits.search(ligne)]
     assert len(fichiers) > 8 and trouves == []
+
+
+# --- numéros : les tables rendent la même chose que la règle écrite naïvement ----------------------------------
+def _numero_naif(documents, reglages, groupe, machine):
+    """La règle du contrat, relue dans tous les documents."""
+    organisation, _, nom = groupe.partition("/")
+
+    def miens(g):
+        return [x for x in documents if x.organisation == organisation and x.groupe in (None, g)]
+
+    def mort(g, m):
+        return max([x.brules.get(m, 0) for x in miens(g)], default=0)
+    n = mort(nom, machine)
+    suspendu = any(machine in x.suspendus for x in miens(nom))
+    if not n:
+        return 1, suspendu
+    cles = {a.cle for m, a in reglages.administrateurs.items() if mort("principal", m) == 0
+            and not any(m in x.suspendus for x in miens("principal"))}
+    return max([p.valable for x in miens(nom) for p in x.preuves if (p.machine, p.brule) == (machine, n)
+                and p.cle in cles and (p.valable != 1 or reglages.levee)], default=None), suspendu
+
+
+def test_tables_des_numeros_comparees_a_la_regle_naive():
+    hasard = random.Random(7)
+    base = rg.verifier_reglages(REGLAGES["complets"], confiance(), MAINTENANT)
+    bonne = base.administrateurs["mobile-a"].cle
+    base = replace(base, administrateurs={"mobile-a": base.administrateurs["mobile-a"]})
+    machines, vus = ["mobile-a", "m1", "m2", "m3"], set()
+    for _ in range(3000):
+        documents = []
+        for groupe in hasard.sample([None, "g1", "g2", "g3"], hasard.randrange(5)):
+            preuves = tuple(Preuve(m, n, hasard.choice([1, n + 1]), "0" * 64, hasard.choice([bonne, bonne, "f" * 64, None]))
+                            for m in machines for n in (1, 2) if hasard.random() < 0.6)
+            documents.append(Document("organisation-a", "zone-a", groupe, 1, 1, MAINTENANT,
+                                      {m: hasard.choice([1, 2]) for m in machines if hasard.random() < 0.3}, preuves,
+                                      frozenset(m for m in machines if hasard.random() < 0.1), "0" * 64))
+        reglages = replace(base, levee=hasard.random() < 0.7)
+        x = Identifiants(documents, [reglages])
+        for m in machines:
+            avis = {}
+            for g in ("principal", "g1", "g2", "g3"):
+                groupe = f"organisation-a/{g}"
+                avis[groupe] = _numero_naif(documents, reglages, groupe, m)
+                assert (x.numero("zone-a", groupe, m), x.suspendu("zone-a", groupe, m)) == avis[groupe]
+                vus.add(avis[groupe])
+            # Les groupes écartés ne changent jamais le verdict.
+            reduits = x.groupes_possibles("zone-a", ["organisation-a"], m + ".r2")
+            assert {avis[g] for g in reduits} == set(avis.values())
+    assert vus == {(n, s) for n in (1, 2, 3, None) for s in (True, False)}
+
+
+def test_un_message_ne_coute_pas_plus_cher_avec_cent_groupes():
+    """Un sous-contrôleur volé remplit son document de preuves sans valeur : personne d'autre ne ralentit."""
+    class Compte(tuple):
+        lectures = 0
+
+        def __iter__(self):
+            Compte.lectures += 1
+            return super().__iter__()
+    preuves = [Preuve(f"m{n}", 1, 2, "0" * 64, "f" * 64) for n in range(200)]
+    documents = [Document("organisation-a", "zone-a", f"g{k}", 1, 1, MAINTENANT, {f"m{n}": 1 for n in range(200)}, Compte(preuves),
+                          frozenset(), "0" * 64) for k in range(100)]
+    x = Identifiants(documents, [rg.verifier_reglages(REGLAGES["complets"], confiance(), MAINTENANT)])
+    avant = Compte.lectures
+    assert x.groupes_possibles("zone-a", ["organisation-a"], "sain") == ["organisation-a/principal"]
+    for groupe in x.groupes_possibles("zone-a", ["organisation-a"], "m7"):
+        x.juger("zone-a", "m7", [groupe], trancher=False)
+    assert avant > 0 and Compte.lectures == avant
