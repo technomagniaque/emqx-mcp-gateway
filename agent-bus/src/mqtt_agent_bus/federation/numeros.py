@@ -77,6 +77,7 @@ class Nominations:
     nominations: tuple[Nomination, ...]
     empreinte: str
     garde: bool = False
+    cert_pem: str = ""            # certificat du signataire : ses nommés tombent avec lui
 
 
 @dataclass(frozen=True)
@@ -149,11 +150,14 @@ class Identifiants:
             self._suspendus.update(self._place(d, m) for m in d.suspendus)
         self._nominateurs: dict[tuple[str, str], frozenset[str]] = {}
         self._cles: dict[tuple[str, str], dict[str, str | None]] = {}    # clé -> portée
+        self._nommes_en_vigueur: dict[tuple[str, str], dict[str, str]] = {}   # clé nommée à deux -> empreinte de sa nomination
         self._noms_de_cle: set[tuple[str, str, str]] = set()
         for lieu, r in self.reglages.items():
             cles = self._cles_en_regle(r, r.administrateurs)
             self._nominateurs[lieu] = frozenset(c for c, portee in cles.items() if portee is None)
-            nommes = self._nommes(r)
+            nominations = self._nommes(r)
+            nommes = {nom: x.administrateur for nom, x in nominations.items()}
+            self._nommes_en_vigueur[lieu] = {x.administrateur.cle: x.empreinte for x in nominations.values()}
             self._cles[lieu] = {**cles, **self._cles_en_regle(r, nommes)}
             self._noms_de_cle |= {(*lieu, separer_numero(nom)[0]) for nom, a in (*r.administrateurs.items(), *nommes.items())
                                   if a.genre != TELEPHONE}
@@ -173,7 +177,7 @@ class Identifiants:
             self._groupes.setdefault((d.organisation, d.zone, machine), set()).add(groupe)
         return d.organisation, d.zone, groupe, machine
 
-    def _nommes(self, r: Reglages) -> dict[str, Administrateur]:
+    def _nommes(self, r: Reglages) -> dict[str, Nomination]:
         """Administrateurs ajoutés à deux. L'accord vient d'un administrateur nommé par le secours pour toute la zone : pas de
         chaîne. Un nom ou une clé que le secours a déjà nommés ne reviennent que par lui."""
         n = self._nominations.get((r.organisation, r.zone))
@@ -181,7 +185,7 @@ class Identifiants:
             return {}
         origines = {separer_numero(nom)[0] for nom in r.administrateurs}
         cles = {a.cle for a in r.administrateurs.values()}
-        return {x.nom: x.administrateur for x in n.nominations
+        return {x.nom: x for x in n.nominations
                 if separer_numero(x.nom)[0] not in origines and x.administrateur.cle not in cles
                 and (x.empreinte in r.decisions or self._nomme(r, x)
                      or (r.organisation, r.zone, x.empreinte) in self._deja_admises)}
@@ -234,14 +238,19 @@ class Identifiants:
                 cles[a.cle] = a.groupe
         return cles
 
-    def a_retenir(self, ouvertures: Iterable[tuple[str, str, Signee]] = ()) -> set[tuple[str, str, str]]:
-        """(empreinte de la preuve, portée, empreinte des réglages) admises aujourd'hui grâce à un administrateur en règle.
+    def a_retenir(self, ouvertures: Iterable[tuple[str, str, Signee]] = ()) -> set[tuple[str, str, str, str]]:
+        """(empreinte de la preuve, portée, nomination, empreinte des réglages) admises aujourd'hui grâce à un administrateur
+        en règle. Nomination : empreinte de celle qui l'a ajouté, vide s'il vient du secours ; la preuve tombe avec elle.
         ``ouvertures`` : (organisation, zone, accord) des documents de droits."""
         toutes = [*((d.organisation, d.zone, p) for d in self.documents for p in d.preuves), *ouvertures]
-        retenues = {(p.empreinte, self._cles[o, z][p.cle] or "", self.reglages[o, z].empreinte) for o, z, p in toutes
+        retenues = {(p.empreinte, self._cles[o, z][p.cle] or "", self._nommes_en_vigueur[o, z].get(p.cle, ""), self.reglages[o, z].empreinte) for o, z, p in toutes
                     if p.cle is not None and p.cle in self._cles.get((o, z), {})}
-        return retenues | {(x.empreinte, "", r.empreinte) for lieu, n in self._nominations.items()
+        return retenues | {(x.empreinte, "", "", r.empreinte) for lieu, n in self._nominations.items()
                            if (r := self.reglages.get(lieu)) and r.nomination == A_DEUX for x in n.nominations if self._nomme(r, x)}
+
+    def nommes(self) -> list[tuple[str, Nominations]]:
+        """(empreinte de la nomination, document qui la porte) de chaque administrateur ajouté à deux."""
+        return [(x, self._nominations[lieu]) for lieu, cles in self._nommes_en_vigueur.items() for x in cles.values()]
 
     def nom_en_vigueur(self, zone: str, groupe: str, origine: str) -> str | None:
         numero = self.numero(zone, groupe, origine)

@@ -273,9 +273,13 @@ nominations au plus, signé par le contrôleur ou un secours (`nominations_non_s
 - Le document **ajoute** seulement. Un nom d'origine ou une clé déjà nommés par le secours y sont ignorés : un administrateur bloqué ne revient
   que par le secours. Un nom ou une clé cités deux fois font refuser le document.
 - **Retirer** un nommé : bloquer son nom. L'enlever du document ne suffit pas contre un contrôleur volé, qui peut le remettre.
+- **Ce qu'un nommé a signé tombe avec sa nomination.** Preuves et accords admis grâce à lui ne comptent que tant qu'un document qui le nommait
+  tient : signataire non révoqué, ou document gardé. La même nomination reprise par le secours ou par le nouveau contrôleur les fait
+  compter de nouveau. Un nommé seulement perdu ou bloqué garde ses anciennes signatures, comme tout administrateur.
 - Administrateur qui a accepté, puis perdu : le nommé reste, comme pour une preuve. Contrôleur révoqué : son document tombe, et tous les nommés
   avec, jusqu'à ce que son remplaçant ou le secours le reprenne. L'outil montre alors chaque nommé avant de le reprendre.
-- *Limite* : contrôleur **et** administrateur volés ensemble nomment un complice. Révoquer le contrôleur le retire.
+- *Limite* : contrôleur **et** administrateur volés ensemble nomment un complice. Révoquer le contrôleur le retire, avec tout
+  ce qu'il a signé. L'outil ne reprend donc un nommé qu'après avoir demandé qui il est.
 
 **Groupes et héritage** : un téléphone ou un agent n'a jamais plus de droits que le sous-contrôleur de son groupe.
 

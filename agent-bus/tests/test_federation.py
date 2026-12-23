@@ -702,6 +702,52 @@ def test_nombre_d_accords_retenus_borne(memoire, monkeypatch):
     assert _encore_ouverts(memoire) == [True]
 
 
+@pytest.mark.parametrize("suite", ["garde", "secours", "nouveau_controleur", "sans_lui"])
+@pytest.mark.parametrize("revocation_d_abord", [True, False])
+def test_signatures_d_un_nomme_tombent_avec_sa_nomination(memoire, monkeypatch, suite, revocation_d_abord):
+    """Complice nommé par un contrôleur et un administrateur volés : révoquer le contrôleur retire aussi ce qu'il a signé."""
+    monkeypatch.setitem(PREUVES, "du_nomme", _yubikey()[0])
+    memoire.reglages(1, base="nomination_a_deux")
+    memoire.nominations("cle_c")
+    memoire.identifiants(1, {"mobile-g": 1}, ["du_nomme"])
+    memoire.nominations("cle_c_nommee_par_un_nomme", 2)            # mobile-z, puis un accord de sa main
+    accord = _accord(par="telephone_g_ordres")
+    _publier(memoire, 1, accord)
+    assert _encore_ouverts(memoire) == [True] and memoire.numero() == 2   # sorti du document, un nommé garde ses preuves
+    empreinte = nm.verifier_nominations(memoire._avec(lambda e: e.documents("nominations"))[0], memoire.conf, MAINTENANT).empreinte
+    liste = _liste(1, "admin_a", revoques=[_marque("controleur_a")], gardes=[empreinte] if suite == "garde" else [])[1]
+    actions = [lambda: memoire.revoquer(liste), lambda: (_publier(memoire, 2, accord, qui="admin_a"),
+                                                         memoire.identifiants(2, {"mobile-g": 1}, ["du_nomme"], qui="admin_a"))]
+    for action in actions if revocation_d_abord else actions[::-1]:
+        action()
+    # Le document gardé porte aussi la nomination de cle-c, au même texte, déjà admise.
+    assert (_encore_ouverts(memoire), memoire.numero()) == (([True], 2) if suite == "garde" else ([False], None))
+    if suite != "garde":
+        nom = "vide" if suite == "sans_lui" else "cle_c_nommee_par_un_nomme"
+        qui = "controleur_a_suivant" if suite == "nouveau_controleur" else "admin_a"
+        neuf = Autorite.relire(*V["autorites_jetables"]["organisation-a"].values()).signataire("controleur-zone-a")
+        monkeypatch.setitem(V["identites"], "controleur_a_suivant", {
+            "organisation": "organisation-a", "cn": neuf.cn, "cert_pem": neuf.cert_pem, "cle_privee_jetable_pem": neuf.cle_pem})
+        memoire.nominations(nom, 3, qui)
+        assert (_encore_ouverts(memoire), memoire.numero()) == (([False], None) if suite == "sans_lui" else ([True], 2))
+        # Le nommé repris puis perdu : ses signatures restent, comme celles de tout administrateur.
+        memoire.identifiants(3, {"mobile-g": 1, "mobile-z": 1}, qui="admin_a")
+        assert _encore_ouverts(memoire) == [suite != "sans_lui"]
+
+
+def test_nomination_reprise_alors_que_le_nomme_est_bloque(memoire, monkeypatch):
+    """Ses anciennes preuves comptent dès la réception, sans attendre un redémarrage."""
+    monkeypatch.setitem(PREUVES, "du_nomme", _yubikey()[0])
+    memoire.reglages(1, base="nomination_a_deux")
+    memoire.nominations("cle_c")
+    memoire.identifiants(1, {"mobile-g": 1}, ["du_nomme"])
+    memoire.identifiants(2, {"mobile-g": 1, "cle-c": 1}, ["du_nomme"], qui="admin_a")
+    assert memoire.numero() == 2
+    memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")])[1])
+    assert memoire.numero() is None
+    assert memoire.nominations("cle_c", 2, "admin_a").numero("zone-a", "organisation-a/serveur-g", "mobile-g") == 2
+
+
 @pytest.mark.parametrize("perte", ["bloque", "retire"])
 def test_droit_ouvert_avant_la_perte_de_l_administrateur(memoire, perte):
     memoire.reglages(1)

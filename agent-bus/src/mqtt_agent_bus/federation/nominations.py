@@ -90,4 +90,4 @@ def verifier_nominations(brut: str | bytes, confiance: Confiance, maintenant: da
     controler_dates(n.emis, maintenant, n.version, n.mandat)
     if {l.separer_numero(x.nom)[0] for x in n.nominations} & {a.machine for a in confiance.zone(n.zone).controleurs.values()}:
         raise ErreurFederation("champ_invalide", "la machine d'un contrôleur n'est pas un administrateur")
-    return replace(n, garde=cert.garde)
+    return replace(n, garde=cert.garde, cert_pem=c["cert_pem"])

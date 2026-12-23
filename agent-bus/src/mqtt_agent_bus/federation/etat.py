@@ -10,7 +10,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -35,8 +35,11 @@ CREATE TABLE IF NOT EXISTS documents (
     brut TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reglages_vus (empreinte TEXT PRIMARY KEY, brut TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS preuves_admises (
-    preuve TEXT NOT NULL, portee TEXT NOT NULL, reglages TEXT NOT NULL REFERENCES reglages_vus,
-    PRIMARY KEY (preuve, portee, reglages)) WITHOUT ROWID;
+    preuve TEXT NOT NULL, portee TEXT NOT NULL, nomination TEXT NOT NULL, reglages TEXT NOT NULL REFERENCES reglages_vus,
+    PRIMARY KEY (preuve, portee, nomination, reglages)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS nommes (
+    nomination TEXT NOT NULL, signataires TEXT NOT NULL REFERENCES signataires, document TEXT NOT NULL,
+    PRIMARY KEY (nomination, signataires)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS signataires (id TEXT PRIMARY KEY, certificats TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS accords (
     document TEXT NOT NULL, accord TEXT NOT NULL, signataires TEXT NOT NULL REFERENCES signataires, retrait TEXT NOT NULL,
@@ -61,6 +64,12 @@ def _si_revoque(juge: Callable[[str], object]) -> Callable[[str], bool]:
             return exc.code in _ECARTE
         return False
     return refuse
+
+
+def _certificats(signataires: Iterable[tuple[str, str]]) -> tuple[str, str]:
+    """(identifiant, texte) de la table ``signataires``, depuis des couples (organisation, certificat)."""
+    texte = json.dumps(sorted(signataires))
+    return hashlib.sha256(texte.encode("utf-8")).hexdigest(), texte
 
 
 def _signataires_revoques(confiance: Confiance, maintenant: datetime) -> Callable[[str, str], bool]:
@@ -162,8 +171,7 @@ class Etat:
     def _noter_accords(self, document: str, droits: Droits, brut: str, revoques: Callable[[str, str], bool]) -> None:
         """Chaque document redit, au nom de ses signataires, le retrait de **tous** les accords qu'il ne contient plus. Le
         successeur d'un contrôleur révoqué reprend donc ses retraits honnêtes avec son premier document."""
-        certificats = json.dumps(sorted((s["organisation"], s["cert_pem"]) for s in lire_document(brut, MAX_DROITS, "droits")[1]))
-        ident = hashlib.sha256(certificats.encode("utf-8")).hexdigest()
+        ident, certificats = _certificats((s["organisation"], s["cert_pem"]) for s in lire_document(brut, MAX_DROITS, "droits")[1])
         lignes = self._base.execute("SELECT accord, certificats, retrait FROM accords JOIN signataires ON id = signataires "
                                     "WHERE document = ?", (document,)).fetchall()
         presents, connus = {o.empreinte for o in droits.ouvertures}, {a for a, _, _ in lignes}
@@ -251,11 +259,24 @@ class Etat:
         """Tout ce qui est en vigueur. À refaire au démarrage et après chaque révocation. Note au passage les preuves
         admises, pour qu'elles survivent à la perte de l'administrateur qui les a signées."""
         with self._verrou:
-            memoire = self._base.execute("SELECT preuve, portee, brut FROM preuves_admises JOIN reglages_vus ON empreinte = reglages"
-                                         ).fetchall()
+            memoire = self._base.execute("SELECT preuve, portee, nomination, brut FROM preuves_admises "
+                                         "JOIN reglages_vus ON empreinte = reglages").fetchall()
+            vus = self._base.execute("SELECT nomination, certificats, document FROM nommes JOIN signataires ON id = signataires"
+                                     ).fetchall()
         reglages = self.documents("reglages")
-        vigueur = en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant, memoire,
-                             self.documents("nominations"))[0]
+        revoques = _signataires_revoques(confiance, maintenant)
+        # Une nomination vaut tant qu'un document qui la portait n'est pas tombé avec son signataire. Celle du document en place
+        # n'est pas encore dans la table si on la voit pour la première fois : ce qu'elle permet se juge alors sans mémoire.
+        tenues = {"", *(n for n, certificats, document in vus if not revoques(certificats, document))}
+
+        def juger_ici() -> Identifiants:
+            return en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant,
+                              [(p, portee, brut) for p, portee, n, brut in memoire if n in tenues], self.documents("nominations"))[0]
+        vigueur = juger_ici()
+        nommes = [(n, *_certificats([(d.organisation, d.cert_pem)]), d.empreinte) for n, d in vigueur.nommes()]
+        if not tenues.issuperset(n for n, *_ in nommes):
+            tenues |= {n for n, *_ in nommes}                      # reprise par un autre signataire : ses anciennes preuves reviennent
+            vigueur = juger_ici()
         a_retenir = vigueur.a_retenir((o.organisation, d.zone, o) for d in self._droits_verifies(confiance, maintenant)
                                       for o in d.ouvertures)
         with self._verrou:
@@ -263,7 +284,12 @@ class Etat:
             try:
                 self._base.executemany("INSERT OR IGNORE INTO reglages_vus (empreinte, brut) VALUES (?, ?)",
                                        [(empreinte_document(b), b) for b in reglages])
-                self._base.executemany("INSERT OR IGNORE INTO preuves_admises (preuve, portee, reglages) VALUES (?, ?, ?)", a_retenir)
+                self._base.executemany("INSERT OR IGNORE INTO preuves_admises (preuve, portee, nomination, reglages) "
+                                       "VALUES (?, ?, ?, ?)", a_retenir)
+                self._base.executemany("INSERT OR IGNORE INTO signataires (id, certificats) VALUES (?, ?)",
+                                       [(ident, certificats) for _, ident, certificats, _ in nommes])
+                self._base.executemany("INSERT OR REPLACE INTO nommes (nomination, signataires, document) VALUES (?, ?, ?)",
+                                       [(n, ident, document) for n, ident, _, document in nommes])
             except BaseException:
                 self._base.execute("ROLLBACK")
                 raise
