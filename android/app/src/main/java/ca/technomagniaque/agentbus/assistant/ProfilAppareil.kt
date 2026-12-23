@@ -85,9 +85,19 @@ data class CapacitesAndroid(
                 false
             }
             val sdk = Build.VERSION.SDK_INT
+            val appFunctionsDispo = if (sdk >= API_APP_FUNCTIONS) {
+                try {
+                    androidx.appfunctions.AppFunctionManager.getInstance(context)
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            } else {
+                false
+            }
             return CapacitesAndroid(
                 sdkInt = sdk,
-                appFunctionsDisponible = sdk >= API_APP_FUNCTIONS,
+                appFunctionsDisponible = appFunctionsDispo,
                 etatGeminiNano = if (aicoreInstalle) EtatGeminiNano.NON_VERIFIE else EtatGeminiNano.INDISPONIBLE,
                 functionCallingSupporte = false,
                 niveauSecuriteCles = niveauCles,

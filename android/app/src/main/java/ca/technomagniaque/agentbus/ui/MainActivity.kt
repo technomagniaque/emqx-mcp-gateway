@@ -65,6 +65,13 @@ import java.time.Instant
  */
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val ACTION_PREPARER_ORDRE_BIOMETRIQUE = "ca.technomagniaque.agentbus.action.PREPARER_ORDRE_BIOMETRIQUE"
+        const val EXTRA_ORDRE_DESTINATAIRE = "ordre_destinataire"
+        const val EXTRA_ORDRE_TEXTE = "ordre_texte"
+        const val EXTRA_ORDRE_ZONE = "ordre_zone"
+    }
+
     private lateinit var joinSection: LinearLayout
     private lateinit var zoneSection: LinearLayout
     private lateinit var simpleStatus: TextView
@@ -199,6 +206,7 @@ class MainActivity : AppCompatActivity() {
         actualiserEtatZone()
         restaurerEtatInvitation(savedInstanceState)
         traiterIntentInvitation(intent, estRecreation = savedInstanceState != null)
+        traiterIntentOrdreAssistant(intent)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -301,6 +309,33 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         traiterIntentInvitation(intent, estRecreation = false)
+        traiterIntentOrdreAssistant(intent)
+    }
+
+    private fun traiterIntentOrdreAssistant(intent: Intent?) {
+        if (intent?.action != ACTION_PREPARER_ORDRE_BIOMETRIQUE) return
+        val zone = zoneCourante ?: run {
+            toast("aucune zone configurée")
+            return
+        }
+        val dest = intent.getStringExtra(EXTRA_ORDRE_DESTINATAIRE)?.trim().orEmpty()
+        val texte = intent.getStringExtra(EXTRA_ORDRE_TEXTE)?.trim().orEmpty()
+        val zoneDemande = intent.getStringExtra(EXTRA_ORDRE_ZONE)?.trim()?.takeIf { it.isNotEmpty() }
+        if (zoneDemande != null && zoneDemande != zone.zoneId) {
+            toast("ordre refusé : zone '$zoneDemande' différente de '${zone.zoneId}'")
+            return
+        }
+        if (dest.isEmpty() || texte.isEmpty()) return
+        try {
+            OrdreSigne.checkDestination(dest, zone)
+        } catch (e: IllegalArgumentException) {
+            toast(e.message ?: "destination refusée")
+            return
+        }
+        orderTo.setText(dest)
+        orderText.setText(texte)
+        orderStatus.text = "Demande d'ordre depuis l'assistant — vérifiez le texte exact et confirmez par empreinte : $texte"
+        orderTo.post { onSendOrder() }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

@@ -42,5 +42,17 @@
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
 
+        <service
+            android:name=".assistant.AgentBusAppFunctionsService"
+            android:exported="true"
+            android:permission="android.permission.BIND_APP_FUNCTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.app.appfunctions.AppFunctionService" />
+            </intent-filter>
+            <property
+                android:name="android.app.appfunctions.v2"
+                android:value="app_functions.xml" />
+        </service>
+
     </application>
 </manifest>

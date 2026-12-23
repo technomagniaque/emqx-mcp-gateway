@@ -170,3 +170,17 @@ Dès le **premier envoi** d'un `.aab` (ou `.apk`) dans une fiche d'application G
   2. **Sans Connected Apps, côté assistant système Gemini global** :
      - L'application ne sera **pas enregistrée / découverte publiquement dans les surfaces Google (app Gemini / Recherche Google)** via le registre **Connected Apps / Android MCP** pour que l'utilisateur appelle AgentBus directement depuis l'interface système Gemini en production sans passer par l'application ou des tests développeur locaux (*AppFunctions Testing Agent* / préversion).
      - Sources : [Overview of AppFunctions](https://developer.android.com/ai/appfunctions), [Connected Apps Platform](https://developers.google.com/connected-apps) (consultées le 2026-12-22).
+
+---
+
+## Partie III — Chaîne de compilation AppFunctions retenue au lot 4e (2026-12-23)
+
+Écart par rapport à l'état précédent (`compileSdk = 36`, AGP `8.9.1`, Gradle `8.11.1`) :
+
+- **`compileSdk = 37`** (`platforms;android-37.0`, `build-tools;36.0.0`), **`minSdk = 35` et `targetSdk = 36` inchangés** : `targetSdk = 36` reste conforme aux exigences Google Play actuelles (question 2 ci-dessus) et `minSdk = 35` préserve la compatibilité sans AppFunctions sur Android 15 ; seul `compileSdk` est monté à `37` parce que l'AAR stable `androidx.appfunctions:appfunctions:1.0.0` déclare `minCompileSdk=37` et `minAndroidGradlePluginVersion=9.1.0` dans son `aar-metadata.properties`.
+- **Android Gradle Plugin `9.1.1`** (série 9.1 exigée >= `9.1.0`), **Gradle `9.3.1`** (version minimale officielle pour AGP 9.1) et **KSP `2.3.6`** (`com.google.devtools.ksp`) avec Kotlin intégré d'AGP 9.1.
+- **`androidx.appfunctions:appfunctions:1.0.0` et `androidx.appfunctions:appfunctions-compiler:1.0.0`** (sortis en version stable le 2026-11-18) : l'artefact alpha `appfunctions-service` n'existe plus en `1.0.0` (retiré à partir d'`alpha10` en juillet 2026 et fusionné dans `androidx.appfunctions:appfunctions` via `@AppFunctionServiceEntryPoint` / `AppFunctionService` / `@AppFunctionDeclaration`).
+- Sources consultées le **2026-12-23** :
+  - [Jetpack AppFunctions releases (1.0.0)](https://developer.android.com/jetpack/androidx/releases/appfunctions#1.0.0) (et métadonnées Maven `dl.google.com/dl/android/maven2/androidx/appfunctions/appfunctions/1.0.0/appfunctions-1.0.0.pom`)
+  - [Android Gradle plugin 9.1 release notes](https://developer.android.com/build/releases/gradle-plugin)
+  - [KSP Gradle Plugin Portal (`com.google.devtools.ksp`)](https://plugins.gradle.org/plugin/com.google.devtools.ksp)
