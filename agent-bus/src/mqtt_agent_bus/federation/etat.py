@@ -110,22 +110,27 @@ class Etat:
             raise ErreurFederation("rejeu", "message déjà reçu")
 
     def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str,
-                  reprend: Callable[[str], bool] | None = None, controle: Callable[[str], None] | None = None,
+                  revoque: Callable[[str], bool] | None = None, garde: bool = False, controle: Callable[[str], None] | None = None,
                   avec: Callable[[], None] | None = None) -> None:
         """``controle`` : dernier contrôle, qui reçoit le texte en place. ``avec`` : ce qui s'écrit en même temps ou pas du tout.
 
         ``mandats`` : titulaire -> mandat. Le dernier vu est retenu par titulaire, tous documents confondus :
         un ancien contrôleur ne peut plus rien publier, même un document que l'on n'avait jamais vu.
 
-        ``reprend`` : donné seulement pour un document gardé par le secours. Dit si le texte en place est refusé parce que
-        son signataire est révoqué : le document gardé reprend alors sa place, malgré le numéro plus grand du voleur."""
+        ``revoque`` : dit si le texte en place est refusé parce que son signataire est révoqué. Un document gardé par le secours
+        (``garde``) reprend alors sa place, malgré le numéro plus grand du voleur ; le même texte, signé par un autre, remplace
+        le sien sans rien changer d'autre."""
         with self._verrou:
             connu = self._base.execute("SELECT mandats, version, empreinte, brut FROM documents WHERE document = ?",
                                        (document,)).fetchone()
             if connu and empreinte == connu[2]:
+                if brut != connu[3] and revoque and revoque(connu[3]):
+                    if controle:
+                        controle(connu[3])
+                    self._ecrire([("UPDATE documents SET brut = ? WHERE document = ?", [(brut, document)])], avec)
                 return
             vus = {t: self._mandat(t) for t in mandats}
-            if reprend and (connu is None or reprend(connu[3])):
+            if garde and revoque and (connu is None or revoque(connu[3])):
                 connu, nouveaux = None, {t: max(m, vus[t]) for t, m in mandats.items()}
             elif any(mandats[t] < vus[t] for t in mandats):
                 raise ErreurFederation("mandat_depasse", "document signé sous un mandat qui n'a plus cours")
@@ -139,18 +144,23 @@ class Etat:
                     raise ErreurFederation("document_contradictoire", "deux documents différents portent la même version")
             if connu and controle:
                 controle(connu[3])
-            self._base.execute("BEGIN IMMEDIATE")
-            try:
-                self._base.executemany("INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", nouveaux.items())
-                self._base.execute("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) "
-                                   "VALUES (?, ?, ?, ?, ?)",
-                                   (document, json.dumps(dict(mandats)), version, empreinte, brut))
-                if avec:
-                    avec()
-            except BaseException:
-                self._base.execute("ROLLBACK")
-                raise
-            self._base.execute("COMMIT")
+            self._ecrire([
+                ("INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", nouveaux.items()),
+                ("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) VALUES (?, ?, ?, ?, ?)",
+                 [(document, json.dumps(dict(mandats)), version, empreinte, brut)])], avec)
+
+    def _ecrire(self, ordres: Iterable[tuple[str, Iterable[tuple]]], avec: Callable[[], None] | None = None) -> None:
+        """Tout, ou rien. Le verrou est déjà pris."""
+        self._base.execute("BEGIN IMMEDIATE")
+        try:
+            for sql, lignes in ordres:
+                self._base.executemany(sql, lignes)
+            if avec:
+                avec()
+        except BaseException:
+            self._base.execute("ROLLBACK")
+            raise
+        self._base.execute("COMMIT")
 
     def _mandat(self, titulaire: str) -> int:
         ligne = self._base.execute("SELECT mandat FROM mandats WHERE titulaire = ?", (titulaire,)).fetchone()
@@ -207,24 +217,24 @@ class Etat:
         self.accepter_attribution(a, brut, _si_revoque(lambda b: verifier_attribution(b, confiance, maintenant)))
         return a
 
-    def accepter_droits(self, droits: Droits, brut: str, reprend: Callable[[str], bool] | None = None,
+    def accepter_droits(self, droits: Droits, brut: str, revoque: Callable[[str], bool] | None = None,
                         revoques: Callable[[str, str], bool] = lambda certificats, document: False) -> None:
         """(mandat, version) ne fait que croître ; deux textes pour un même numéro sont refusés."""
         document = f"droits/{droits.zone}/{droits.avec}"
         self._accepter(document, _titulaires(droits.zone, droits.mandats), droits.version, droits.empreinte, brut,
-                       reprend if droits.garde else None, avec=lambda: self._noter_accords(document, droits, brut, revoques))
+                       revoque, droits.garde, avec=lambda: self._noter_accords(document, droits, brut, revoques))
 
-    def accepter_attribution(self, a: Attribution, brut: str, reprend: Callable[[str], bool] | None = None) -> None:
+    def accepter_attribution(self, a: Attribution, brut: str, revoque: Callable[[str], bool] | None = None) -> None:
         self._accepter(f"attributions/{a.zone}/{a.souscontroleur}", _titulaires(a.zone, a.mandats), a.version,
-                       a.empreinte, brut, reprend if a.garde else None)
+                       a.empreinte, brut, revoque, a.garde)
 
-    def accepter_revocations(self, liste: Revocations, brut: str, reprend: Callable[[str], bool] | None = None) -> None:
+    def accepter_revocations(self, liste: Revocations, brut: str, revoque: Callable[[str], bool] | None = None) -> None:
         """Une liste publiée au nom d'une zone suit le mandat de cette zone. En son propre nom, un signataire n'en exerce
         aucun : sa liste n'est comparée qu'à elle-même. Ce sont deux documents distincts."""
         document = f"revocations/{liste.organisation}/{liste.signataire}/{liste.pour_zone or ''}"
         titulaire = f"{liste.pour_zone}/{liste.organisation}" if liste.pour_zone else document
         self._accepter(document, {titulaire: liste.mandat}, liste.version, liste.empreinte, brut,
-                       reprend if liste.garde else None)
+                       revoque, liste.garde)
 
     def recevoir_identifiants(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
         """Garde le document, puis rend tout ce qui est en vigueur. Contrôleur et secours partagent une même suite de versions
@@ -238,7 +248,7 @@ class Etat:
 
         document = f"identifiants/{d.organisation}/{d.zone}/{d.signataire if d.groupe else ''}"
         titulaire = document if d.groupe else f"{d.zone}/{d.organisation}"
-        self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, refuse if d.garde else None, suite)
+        self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, refuse, d.garde, suite)
         return self.identifiants(confiance, maintenant)
 
     def recevoir_reglages(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
@@ -252,13 +262,13 @@ class Etat:
             en_place = lire_reglages(ancien)
             # Un secours révoqué a pu nommer un complice : ses administrateurs ne comptent plus, son seuil reste.
             exiger_seuil(r, en_place, frozenset() if revoque(ancien) else vigueur.administrateurs_du_secours(en_place))
-        self._accepter(document, {document: 1}, r.version, r.empreinte, brut, revoque if r.garde else None, suite)
+        self._accepter(document, {document: 1}, r.version, r.empreinte, brut, revoque, r.garde, suite)
         return self.identifiants(confiance, maintenant)
 
     def recevoir_nominations(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
         n = verifier_nominations(brut, confiance, maintenant)
         self._accepter(f"nominations/{n.organisation}/{n.zone}", {f"{n.zone}/{n.organisation}": n.mandat}, n.version, n.empreinte,
-                       brut, _si_revoque(lambda b: verifier_nominations(b, confiance, maintenant)) if n.garde else None)
+                       brut, _si_revoque(lambda b: verifier_nominations(b, confiance, maintenant)), n.garde)
         return self.identifiants(confiance, maintenant)
 
     def recevoir_cles_ordres(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
@@ -267,7 +277,7 @@ class Etat:
         document = f"cles-ordres/{k.organisation}/{k.zone}/{k.signataire if k.groupe else ''}"
         titulaire = document if k.groupe else f"{k.zone}/{k.organisation}"
         self._accepter(document, {titulaire: k.mandat}, k.version, k.empreinte, brut,
-                       _si_revoque(lambda b: verifier_cles_ordres(b, confiance, maintenant)) if k.garde else None)
+                       _si_revoque(lambda b: verifier_cles_ordres(b, confiance, maintenant)), k.garde)
         return self.identifiants(confiance, maintenant)
 
     def identifiants(self, confiance: Confiance, maintenant: datetime) -> Identifiants:
@@ -296,20 +306,13 @@ class Etat:
         a_retenir = vigueur.a_retenir((o.organisation, d.zone, o) for d in self._droits_verifies(confiance, maintenant)
                                       for o in d.ouvertures)
         with self._verrou:
-            self._base.execute("BEGIN IMMEDIATE")
-            try:
-                self._base.executemany("INSERT OR IGNORE INTO reglages_vus (empreinte, brut) VALUES (?, ?)",
-                                       [(empreinte_document(b), b) for b in reglages])
-                self._base.executemany("INSERT OR IGNORE INTO preuves_admises (preuve, portee, nomination, reglages) "
-                                       "VALUES (?, ?, ?, ?)", a_retenir)
-                self._base.executemany("INSERT OR IGNORE INTO signataires (id, certificats) VALUES (?, ?)",
-                                       [(ident, certificats) for _, ident, certificats, _ in nommes])
-                self._base.executemany("INSERT OR REPLACE INTO nommes (nomination, signataires, document) VALUES (?, ?, ?)",
-                                       [(n, ident, document) for n, ident, _, document in nommes])
-            except BaseException:
-                self._base.execute("ROLLBACK")
-                raise
-            self._base.execute("COMMIT")
+            self._ecrire([
+                ("INSERT OR IGNORE INTO reglages_vus (empreinte, brut) VALUES (?, ?)", [(empreinte_document(b), b) for b in reglages]),
+                ("INSERT OR IGNORE INTO preuves_admises (preuve, portee, nomination, reglages) VALUES (?, ?, ?, ?)", a_retenir),
+                ("INSERT OR IGNORE INTO signataires (id, certificats) VALUES (?, ?)",
+                 [(ident, certificats) for _, ident, certificats, _ in nommes]),
+                ("INSERT OR REPLACE INTO nommes (nomination, signataires, document) VALUES (?, ?, ?)",
+                 [(n, ident, document) for n, ident, _, document in nommes])])
         return vigueur
 
     def recevoir_revocations(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
