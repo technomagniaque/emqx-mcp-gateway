@@ -27,7 +27,7 @@ from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.adresses import lire_adresse, lire_motif
-from mqtt_agent_bus.federation.certificats import Signataire, lire_certificat
+from mqtt_agent_bus.federation.certificats import Signataire, empreinte, lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
@@ -262,6 +262,87 @@ def test_un_controleur_vole_ne_revoque_pas_le_secours():
     par_controleur = confiance().avec_revocations("organisation-a", "controleur-zone-a", [marque])
     assert par_controleur.verifier(secours, "organisation-a", MAINTENANT).cn == "admin-organisation-a"
     assert _refus_de(confiance().avec_revocations("organisation-a", "admin-organisation-a", [marque]), "admin_a") is None
+
+
+def _emis(autorite, cn):
+    """Certificat émis pour l'essai par une des autorités jetables."""
+    return Autorite.relire(*V["autorites_jetables"][autorite].values()).signataire(cn)
+
+
+APPAREILS = "appareils-organisation-a"
+HORS_LIGNE_SEULEMENT = ["controleur-zone-a", "souscontroleur-serveur-g", "connecteur-zone-a", "passerelle-1", "admin-organisation-a",
+                        "admin-organisation-a-2", "robot-x"]
+
+
+@pytest.mark.parametrize("cn", HORS_LIGNE_SEULEMENT)
+def test_l_autorite_des_appareils_n_emet_que_des_appareils(cn):
+    faux = _emis(APPAREILS, cn)
+    assert code_de(lambda: confiance().verifier(faux.cert_pem, "organisation-a", MAINTENANT)) == "autorite_non_permise"
+
+
+@pytest.mark.parametrize("autorite", [APPAREILS, "organisation-a"])
+def test_les_deux_autorites_emettent_des_appareils(autorite):
+    for cn in ("agent-serveur-z", "telephone-mobile-z", "telephone-mobile-z-ordres"):
+        assert confiance().verifier(_emis(autorite, cn).cert_pem, "organisation-a", MAINTENANT).cn == cn
+
+
+def test_autorite_des_appareils_volee_ne_signe_aucun_document():
+    """Reglages, droits et listes de révocation d'un faux secours ou d'un faux contrôleur."""
+    secours, chef = _emis(APPAREILS, "admin-organisation-a-2"), _emis(APPAREILS, "controleur-zone-a")
+    reglages = json.loads(REGLAGES["complets"])["corps"]
+    droits = json.loads(OUVERTURES["autre_zone"])["corps"]
+    for faux in (secours, chef):
+        assert code_de(lambda: d.verifier_droits(d.signer_droits(droits, [("organisation-a", faux)]), confiance(), MAINTENANT)) \
+            == "autorite_non_permise"
+        liste = json.loads(_liste(1, "admin_a")[1])["corps"]
+        assert code_de(lambda: r.verifier_revocations(r.signer_revocations(liste, faux), confiance(), MAINTENANT)) \
+            == "autorite_non_permise"
+    assert code_de(lambda: rg.verifier_reglages(rg.signer_reglages(reglages, [secours]), confiance(), MAINTENANT)) == "autorite_non_permise"
+
+
+def _marque_ac(nom):
+    return empreinte(lire_certificat(V["autorites_jetables"][nom]["cert_pem"]))
+
+
+@pytest.mark.parametrize("qui, effet", [("admin_a", True), ("controleur_a", True), ("souscontroleur_g", False)])
+def test_revoquer_l_autorite_des_appareils(qui, effet):
+    """Le secours ou le contrôleur coupe d'un coup tout ce qu'elle a émis, même jamais vu ; un sous-contrôleur, rien."""
+    listes = [_liste(1, qui, revoques=[_marque_ac(APPAREILS)])[1]]
+    conf = r.appliquer(confiance(), listes, MAINTENANT)[0]
+    for cert in (V["identites"]["telephone_g"]["cert_pem"], _emis(APPAREILS, "agent-jamais-vu").cert_pem):
+        if effet:
+            assert code_de(lambda: conf.verifier(cert, "organisation-a", MAINTENANT)) == "certificat_revoque"
+        else:
+            conf.verifier(cert, "organisation-a", MAINTENANT)
+    conf.verifier(V["identites"]["serveur_a"]["cert_pem"], "organisation-a", MAINTENANT)      # émis hors ligne
+
+
+@pytest.mark.parametrize("qui", ["admin_a", "controleur_a"])
+def test_une_liste_signee_ne_touche_pas_l_autorite_hors_ligne(qui):
+    """Sinon, un seul signataire volé couperait toute l'organisation, secours compris."""
+    conf = r.appliquer(confiance(), [_liste(1, qui, revoques=[_marque_ac("organisation-a")])[1]], MAINTENANT)[0]
+    for nom in ("serveur_a", "controleur_a", "admin_a", "telephone_a"):
+        conf.verifier(V["identites"][nom]["cert_pem"], "organisation-a", MAINTENANT)
+
+
+def test_autorite_des_appareils_revoquee_dans_le_fichier_local():
+    conf = confiance("ac_appareils_revoquee")
+    assert code_de(lambda: conf.verifier(V["identites"]["telephone_a"]["cert_pem"], "organisation-a", MAINTENANT)) == "certificat_revoque"
+    conf.verifier(V["identites"]["serveur_a"]["cert_pem"], "organisation-a", MAINTENANT)
+
+
+def test_autorite_renouvelee_avec_la_meme_cle_revoquee_quand_meme():
+    """La clé volée est la même : révoquer l'un des deux certificats suffit."""
+    ancienne = Autorite.relire(*V["autorites_jetables"][APPAREILS].values())
+    bis = Autorite("AC jetable appareils organisation-a", cle=ancienne.cle)
+    texte = json.loads(V["confiances"]["complete"])
+    texte["organisations"]["organisation-a"]["ac_appareils_pem"] += bis.pem
+    cert = V["identites"]["telephone_a"]["cert_pem"]
+    for marque in (_marque_ac(APPAREILS), empreinte(bis.cert)):
+        liste = _liste(1, "admin_a", revoques=[marque])[1]
+        for conf in (Confiance.lire(json.dumps({**texte, "certificats_revoques": [marque]})),
+                     r.appliquer(Confiance.lire(json.dumps(texte)), [liste], MAINTENANT)[0]):
+            assert code_de(lambda: conf.verifier(cert, "organisation-a", MAINTENANT)) == "certificat_revoque"
 
 
 def _par_ordres(tmp_path, listes):

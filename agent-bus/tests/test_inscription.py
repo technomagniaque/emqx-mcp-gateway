@@ -432,16 +432,33 @@ def test_une_anomalie_n_arrete_pas_le_suivi_des_autres(e):
     e.inscrire(e.inviter()["code"])
     ancienne, e.appareils = e.appareils, Autorite("appareils a bis")
     orgs = e.confiance.organisations
-    orgs[ORG] = replace(orgs[ORG], ancres=(*orgs[ORG].ancres, e.appareils.cert))
+    orgs[ORG] = replace(orgs[ORG], ancres_appareils=(*orgs[ORG].ancres_appareils, e.appareils.cert))
     e.service = e.demarrer()
     r = e.inscrire(e.inviter(identifiant="mobile-a2")["code"])["certificats"]
     e.revoquer(marque(e, r["tls"]))
-    orgs[ORG] = replace(orgs[ORG], ancres=tuple(a for a in orgs[ORG].ancres if a != ancienne.cert))
+    orgs[ORG] = replace(orgs[ORG], ancres_appareils=tuple(a for a in orgs[ORG].ancres_appareils if a != ancienne.cert))
     e.service.suivre_revocations(MAINTENANT)
     assert e.service.suivre_revocations(MAINTENANT) == [marque(e, r["ordres"])]
     signal = ("anomalie", {"zone": "zone-a", "machine": "mobile-a1", "raison": "certificat_non_reconnu"})
     assert e.registre.journal().count(signal) == 1                 # deux passages, un seul signalement
     assert [m["identifiant"] for m in e.registre.membres_actifs()] == ["mobile-a1"]
+
+
+def test_le_service_refuse_une_autorite_mal_rangee(e):
+    """Rangée avec l'autorité hors ligne, la sienne pourrait émettre un contrôleur : il ne démarre pas."""
+    orgs = e.confiance.organisations
+    bonne = orgs[ORG]
+    orgs[ORG] = replace(bonne, ancres=(*bonne.ancres, e.appareils.cert), ancres_appareils=())
+    with pytest.raises(ValueError, match="hors ligne"):
+        e.demarrer()
+    orgs[ORG] = replace(bonne, ancres_appareils=())
+    with pytest.raises(ValueError, match="pas épinglée"):
+        e.demarrer()
+    orgs[ORG] = replace(bonne, ancres=(*bonne.ancres, e.appareils.cert))
+    with pytest.raises(ValueError, match="hors ligne"):
+        e.demarrer()
+    orgs[ORG] = bonne
+    e.demarrer()
 
 
 def test_un_telephone_ne_prend_pas_le_nom_de_la_machine_du_controleur(e):

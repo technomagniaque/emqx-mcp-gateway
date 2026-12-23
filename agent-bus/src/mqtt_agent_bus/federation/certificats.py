@@ -34,6 +34,7 @@ class CertificatVerifie:
     cle: ec.EllipticCurvePublicKey
     ou: str | None = None         # groupe d'un téléphone ou d'un agent, sans son organisation
     garde: bool = False           # certificat révoqué, mais le secours garde le document jugé
+    ac_appareils: frozenset[str] = frozenset()     # ses émetteurs, s'il vient de l'autorité des appareils
 
     @property
     def groupe(self) -> str | None:
@@ -118,9 +119,13 @@ def _controler_feuille(cert: x509.Certificate) -> tuple[str, ec.EllipticCurvePub
     return noms[0].value, cle
 
 
+def _de_groupe(cn: str) -> bool:
+    return cn.partition("-")[0] in {t.value for t in DE_GROUPE}
+
+
 def _groupe(cert: x509.Certificate, cn: str) -> str | None:
     """Groupe d'un téléphone ou d'un agent : une seule valeur ``OU``, écrite par l'organisation à l'inscription."""
-    if cn.partition("-")[0] not in {t.value for t in DE_GROUPE}:
+    if not _de_groupe(cn):
         return None
     valeurs = cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
     try:
@@ -145,19 +150,24 @@ def emis_par(cert: x509.Certificate, ac: x509.Certificate) -> bool:
 
 
 def verifier_feuille(pem: str, organisation: str, ancres: tuple[x509.Certificate, ...],
-                     revoques: frozenset[str], maintenant: datetime) -> CertificatVerifie:
-    """Certificat émis **directement** par une des ancres épinglées de ``organisation``."""
+                     ancres_appareils: tuple[x509.Certificate, ...], revoques: frozenset[str], maintenant: datetime) -> CertificatVerifie:
+    """Certificat émis **directement** par une des ancres épinglées de ``organisation``. Celles des appareils sont en ligne, donc
+    plus faciles à voler : elles n'émettent que des agents et des téléphones, jamais un contrôleur ni un secours."""
     cert = lire_certificat(pem)
-    emetteurs = [ac for ac in ancres if emis_par(cert, ac)]
+    hors_ligne = [ac for ac in ancres if emis_par(cert, ac)]
+    emetteurs = hors_ligne or [ac for ac in ancres_appareils if emis_par(cert, ac)]
     if not emetteurs:
         raise ErreurFederation("certificat_non_reconnu", "certificat d'une autre autorité")
     cn, cle = _controler_feuille(cert)
-    marque = empreinte(cert)
-    if marque in revoques or all(empreinte(ac) in revoques for ac in emetteurs):
+    if not hors_ligne and not _de_groupe(cn):
+        raise ErreurFederation("autorite_non_permise", "l'autorité des appareils n'émet que des agents et des téléphones")
+    marque, marques_ac = empreinte(cert), frozenset(empreinte(ac) for ac in emetteurs)
+    if marque in revoques or marques_ac & revoques:        # plusieurs émetteurs : une seule clé, renouvelée
         raise ErreurFederation("certificat_revoque", "certificat révoqué")
     if not valide_a(cert, maintenant) or not any(valide_a(ac, maintenant) for ac in emetteurs):
         raise ErreurFederation("certificat_expire", "certificat expiré ou pas encore valide")
-    return CertificatVerifie(cn, organisation, marque, cert.not_valid_after_utc, cle, _groupe(cert, cn))
+    return CertificatVerifie(cn, organisation, marque, cert.not_valid_after_utc, cle, _groupe(cert, cn),
+                             ac_appareils=frozenset() if hors_ligne else marques_ac)
 
 
 def verifier_signature(cle: ec.EllipticCurvePublicKey, signature: bytes, message: bytes) -> None:

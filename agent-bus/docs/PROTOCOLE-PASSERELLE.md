@@ -23,8 +23,16 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 - Chaque **organisation** a sa propre autorité de certification (AC). Aucune AC commune : deux organisations qui déclarent
   la même AC sont refusées.
 - Certificats de membres : **ECDSA P-256**, usage `clientAuth`. Autorités : **ECDSA P-256 ou P-384**. Jamais RSA.
-- Un certificat doit être émis **directement** par une ancre épinglée. Une organisation peut épingler plusieurs ancres
-  (racine et intermédiaire « appareils ») ; aucune chaîne reçue du réseau n'est suivie.
+- Un certificat doit être émis **directement** par une ancre épinglée ; aucune chaîne reçue du réseau n'est suivie. Une organisation a
+  deux rangs d'autorités, dans deux champs, avec des clés différentes (`ac_partagee` sinon) :
+
+  | Champ de `confiance.json` | Où est la clé | Ce qu'elle émet |
+  |---|---|---|
+  | `ac_pem` | **hors ligne**, jamais sur une machine de la zone | tout membre ; aussi des appareils, pour une petite zone sans service d'inscription |
+  | `ac_appareils_pem` (obligatoire, `""` s'il n'y en a pas) | en ligne, avec le service d'inscription | `agent-*` et `telephone-*` **seulement** ; tout autre CN : `autorite_non_permise` |
+
+  Le service d'inscription ne démarre pas si son autorité est dans `ac_pem`, ou absente de `ac_appareils_pem`. Contrôleur, sous-contrôleur,
+  secours, passerelle et connecteur demandent donc toujours un geste hors ligne.
 - **Le type d'un membre est prouvé par le préfixe du CN**, jamais déclaré par le client ni lu dans un message :
 
 | CN | Type | Rôle |
@@ -58,7 +66,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 
 ```json
 { "v": 1,
-  "organisations": { "organisation-a": { "ac_pem": "…", "revoquee": false } },
+  "organisations": { "organisation-a": { "ac_pem": "…", "ac_appareils_pem": "…", "revoquee": false } },
   "zones": { "zone-a": { "organisations": ["organisation-a"], "criticite": "standard|critique|production_critique",
                          "controleurs": { "organisation-a": "claude@serveur-a" } } },
   "certificats_revoques": ["<SHA-256 hex>"] }
@@ -86,6 +94,10 @@ ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
 - `groupes` : sous-contrôleurs révoqués. Le sous-contrôleur nommé **et tout son groupe** sont refusés aussitôt, partout, zones
   partenaires comprises (`groupe_revoque`). Une empreinte seule ne dirait pas quel groupe couper : pour révoquer un sous-contrôleur,
   l'outil écrit toujours les deux. `principal` y est interdit.
+- **Autorité des appareils volée** : un secours ou un contrôleur écrit son empreinte dans `revoques`, et tout ce qu'elle a émis est refusé
+  aussitôt, même ce que personne n'a encore vu. Un sous-contrôleur ne le peut pas. L'empreinte d'une ancre de `ac_pem` n'a aucun effet dans
+  une liste signée : elle ne s'écarte que dans `confiance.json`. *Coût* : tous les appareils de cette autorité sont à réinscrire, et chaque
+  partenaire doit recevoir la nouvelle ancre.
 - Chaque signataire a **sa** liste. Elles s'additionnent, et s'ajoutent à `certificats_revoques` sans rien en retirer. Une liste n'agit
   que sur les certificats de **sa** organisation.
 - **Un seul résultat, quel que soit l'ordre d'arrivée** : à chaque nouvelle liste, on repart du fichier local et on applique le secours,
@@ -391,6 +403,15 @@ rattaché à une seule zone ; un nom de machine n'y sert qu'une fois par zone, t
 organisation changent ses réglages (membres, coupures, limites), par demande signée, avec anti-rejeu et journal. Le contrôleur
 d'une autre organisation n'y dépose que **ses** documents signés.
 
+**Le type se lie aussi à l'autorité sur les serveurs MQTT — PRÉVU, NON CODÉ** (étapes 3 à 5, avec un essai sur un vrai serveur). Une ACL par `%u`
+ne regarde que le CN, pas l'autorité qui l'a donné. Donc :
+
+- un serveur MQTT de zone n'accepte jamais les deux autorités sur la même écoute avec les mêmes droits : une écoute par autorité, et celle des
+  appareils n'admet que les CN `agent-*` et `telephone-*` ;
+- le serveur de la passerelle, qui n'admet que ses propres certificats de lien (§ 2), n'en émet un que pour le CN et le type déjà
+  prouvés par le certificat d'organisation ;
+- le hub n'accepte un signataire d'ordres que si l'autorité **hors ligne** a émis son certificat.
+
 ## 6. Arrivée dans la zone
 
 Le connecteur vérifie tout (§ 3, § 4), puis dépose le message dans la boîte de l'agent, signé par lui, avec
@@ -520,7 +541,8 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
 - **Défaut trouvé dans ce vérificateur, à corriger dans la reprise et dans l'original** : une clé attestée peut signer un
   faux certificat ajouté en tête de chaîne, avec une fausse description. Il faut refuser toute chaîne où l'extension
   d'attestation apparaît ailleurs que dans la feuille, et exiger `BasicConstraints` AC pour les émetteurs quand elle existe.
-- **AC de la passerelle** : créée à l'installation, ou intermédiaire « appareils » signée par l'AC de l'organisation ;
+- **AC de la passerelle** : créée à l'installation, ou intermédiaire « appareils » signée par l'AC de l'organisation, épinglée dans
+  `ac_appareils_pem` seulement ;
   certificats courts (90 jours) renouvelés seuls.
 - **Durcissement** : utilisateur dédié sans droits, unités systemd fermées, fichiers secrets `0600`, limites de débit par
   adresse et par membre, double pile IPv4 et IPv6, journal d'audit sans texte de message ni code.

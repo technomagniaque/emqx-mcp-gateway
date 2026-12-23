@@ -1,13 +1,13 @@
 """``confiance.json`` : qui l'on connaît. Fichier local, jamais reçu du réseau (§ 2).
 
     {"v": 1,
-     "organisations": {"organisation-a": {"ac_pem": "…", "revoquee": false}},
+     "organisations": {"organisation-a": {"ac_pem": "…", "ac_appareils_pem": "…", "revoquee": false}},
      "zones": {"zone-a": {"organisations": ["organisation-a"], "criticite": "standard",
                           "controleurs": {"organisation-a": "claude@serveur-a"}}},
      "certificats_revoques": ["<SHA-256 hex>"]}
 
-``ac_pem`` contient une ou plusieurs ancres (par exemple l'AC racine et l'intermédiaire « appareils ») :
-chacune est épinglée, aucune chaîne reçue du réseau n'est suivie.
+``ac_pem`` : ancres hors ligne, qui émettent tout membre. ``ac_appareils_pem`` : ancres en ligne du service d'inscription, qui
+n'émettent que des agents et des téléphones ; vide si l'organisation n'en a pas. Chacune est épinglée, aucune chaîne reçue du réseau n'est suivie.
 
 Une zone ne déclare ici que les zones et les organisations avec lesquelles elle échange. Les listes de
 révocation signées (``revocations.py``) s'ajoutent en mémoire à ``certificats_revoques``, sans rien en retirer.
@@ -46,7 +46,8 @@ class Exclusions:
 
 @dataclass(frozen=True)
 class Organisation:
-    ancres: tuple[x509.Certificate, ...]
+    ancres: tuple[x509.Certificate, ...]                  # hors ligne
+    ancres_appareils: tuple[x509.Certificate, ...]        # en ligne : agents et téléphones seulement
     revoquee: bool
 
 
@@ -71,6 +72,14 @@ def _ancres(valeur: Any, nom: str) -> tuple[x509.Certificate, ...]:
     return ancres
 
 
+def _ancres_ou_rien(valeur: Any, nom: str) -> tuple[x509.Certificate, ...]:
+    return () if valeur == "" else _ancres(valeur, nom)
+
+
+def _cles(ancres: Iterable[x509.Certificate]) -> set[bytes]:
+    return {x509.SubjectKeyIdentifier.from_public_key(a.public_key()).digest for a in ancres}
+
+
 def _criticite(valeur: Any, nom: str) -> str:
     if valeur not in CRITICITES:
         raise ErreurFederation("champ_invalide", f"{nom} : criticité inconnue")
@@ -91,10 +100,11 @@ def _table(valeur: Any, nom: str) -> dict[str, Any]:
 
 def _ecarte(cert: CertificatVerifie, signataire: str, liste: Exclusions) -> bool:
     auteur = lire_cn(signataire)
-    if auteur.type is Type.SOUSCONTROLEUR and cert.ou != l.separer_numero(auteur.nom)[0]:
-        return False               # il ne révoque que dans son groupe : ni lui-même, ni un contrôleur
+    if auteur.type is Type.SOUSCONTROLEUR:
+        # Il ne révoque que dans son groupe, un appareil à la fois : ni lui-même, ni un contrôleur, ni une autorité.
+        return cert.ou == l.separer_numero(auteur.nom)[0] and cert.empreinte in liste.revoques
     chef = l.separer_numero(cert.membre.nom)[0] if cert.membre.type is Type.SOUSCONTROLEUR else None
-    return cert.empreinte in liste.revoques or cert.ou in liste.groupes or chef in liste.groupes
+    return bool(({cert.empreinte} | cert.ac_appareils) & liste.revoques) or cert.ou in liste.groupes or chef in liste.groupes
 
 
 class Confiance:
@@ -122,13 +132,17 @@ class Confiance:
         organisations: dict[str, Organisation] = {}
         cles_vues: set[bytes] = set()
         for nom, brute in champs["organisations"].items():
-            o = l.lire_champs(brute, {"ac_pem": _ancres, "revoquee": l.booleen}, f"organisation {nom}")
-            cles = {x509.SubjectKeyIdentifier.from_public_key(a.public_key()).digest for a in o["ac_pem"]}
+            o = l.lire_champs(brute, {"ac_pem": _ancres, "ac_appareils_pem": _ancres_ou_rien,
+                                       "revoquee": l.booleen}, f"organisation {nom}")
+            cles, cles_appareils = _cles(o["ac_pem"]), _cles(o["ac_appareils_pem"])
+            if cles & cles_appareils:
+                raise ErreurFederation("ac_partagee", "l'autorité hors ligne et celle des appareils ont chacune leur clé")
+            cles |= cles_appareils
             if cles & cles_vues:
                 # Une AC commune permettrait à une organisation de signer au nom de l'autre.
                 raise ErreurFederation("ac_partagee", "deux organisations ne partagent jamais une autorité")
             cles_vues |= cles
-            organisations[nom] = Organisation(o["ac_pem"], o["revoquee"])
+            organisations[nom] = Organisation(o["ac_pem"], o["ac_appareils_pem"], o["revoquee"])
         zones: dict[str, Zone] = {}
         for nom, brute in champs["zones"].items():
             z = l.lire_champs(brute, {"organisations": l.liste(l.identifiant, 16), "criticite": _criticite,
@@ -165,7 +179,7 @@ class Confiance:
             raise ErreurFederation("organisation_inconnue", f"organisation inconnue : {organisation}")
         if o.revoquee:
             raise ErreurFederation("organisation_revoquee", f"organisation révoquée : {organisation}")
-        cert = verifier_feuille(cert_pem, organisation, o.ancres, self.revoques, maintenant)
+        cert = verifier_feuille(cert_pem, organisation, o.ancres, o.ancres_appareils, self.revoques, maintenant)
         return replace(cert, garde=self._garde(cert, document))
 
     def _garde(self, cert: CertificatVerifie, document: str | None) -> bool:
@@ -188,7 +202,7 @@ class Confiance:
                     document = None         # un contrôleur ne garde que les documents d'un sous-contrôleur
         for _, liste in contre:
             if document is None or document not in liste.gardes:
-                if cert.empreinte in liste.revoques:
+                if ({cert.empreinte} | cert.ac_appareils) & liste.revoques:
                     raise ErreurFederation("certificat_revoque", "certificat révoqué par son organisation")
                 raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
         return bool(contre)
@@ -225,5 +239,9 @@ class Confiance:
         if organisation not in self.zone(zone).organisations:
             raise ErreurFederation("organisation_hors_zone", f"{organisation} ne gère pas la zone {zone}")
 
-    def empreintes(self, organisation: str) -> tuple[str, ...]:
-        return tuple(empreinte(a) for a in self.organisations[organisation].ancres)
+    def ancre_des_appareils(self, organisation: str, marque: str) -> bool | None:
+        """Vrai si cette autorité est épinglée pour les appareils, faux si elle l'est comme autorité hors ligne, sinon ``None``."""
+        o = self.organisations[organisation]
+        if marque in map(empreinte, o.ancres):
+            return False
+        return True if marque in map(empreinte, o.ancres_appareils) else None

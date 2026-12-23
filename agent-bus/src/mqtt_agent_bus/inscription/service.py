@@ -98,8 +98,11 @@ class Inscription:
                  google: Callable[[], tuple[list[x509.Certificate], Any]]):
         inv.valider_serveur(reglages.serveur)
         inv.valider_serveur(reglages.page or reglages.serveur, "page")
-        if empreinte(autorite.cert) not in contexte()[0].empreintes(reglages.organisation):
-            raise ValueError("l'autorité des appareils n'est pas épinglée pour cette organisation")
+        rang = contexte()[0].ancre_des_appareils(reglages.organisation, empreinte(autorite.cert))
+        if rang is None:
+            raise ValueError("l'autorité des appareils n'est pas épinglée pour cette organisation (ac_appareils_pem)")
+        if not rang:
+            raise ValueError("autorité épinglée comme hors ligne (ac_pem) : volée ici, elle émettrait un contrôleur ou un secours")
         self._registre, self._autorite, self._reglages = registre, autorite, reglages
         self._contexte, self._google = contexte, google
 

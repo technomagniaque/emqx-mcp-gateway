@@ -50,8 +50,8 @@ class Essai:
         self.chef_g = self.racine.signataire("souscontroleur-serveur-g")
         self.confiance = Confiance.lire(l.ecrire_json({
             "v": 1, "certificats_revoques": [],
-            "organisations": {ORG: {"ac_pem": self.racine.pem + self.appareils.pem, "revoquee": False},
-                              "organisation-b": {"ac_pem": self.autre.pem, "revoquee": False}},
+            "organisations": {ORG: {"ac_pem": self.racine.pem, "ac_appareils_pem": self.appareils.pem, "revoquee": False},
+                              "organisation-b": {"ac_pem": self.autre.pem, "ac_appareils_pem": "", "revoquee": False}},
             "zones": {ZONE: {"organisations": [ORG], "criticite": "standard", "controleurs": {ORG: "claude@serveur-a"}},
                       "zone-b": {"organisations": ["organisation-b"], "criticite": "standard", "controleurs": {}}}}))
         self.attributions = at.Attributions()

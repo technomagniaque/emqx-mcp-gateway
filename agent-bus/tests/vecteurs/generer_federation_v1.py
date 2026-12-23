@@ -117,9 +117,9 @@ class Atelier:
     def confiance(self, **remplace) -> dict:
         base = {
             "v": 1,
-            "organisations": {A: {"ac_pem": self.ac[A].pem + self.appareils_a.pem, "revoquee": False},
-                              B: {"ac_pem": self.ac[B].pem, "revoquee": False},
-                              C: {"ac_pem": self.ac[C].pem, "revoquee": False}},
+            "organisations": {A: {"ac_pem": self.ac[A].pem, "ac_appareils_pem": self.appareils_a.pem, "revoquee": False},
+                              B: {"ac_pem": self.ac[B].pem, "ac_appareils_pem": "", "revoquee": False},
+                              C: {"ac_pem": self.ac[C].pem, "ac_appareils_pem": "", "revoquee": False}},
             "zones": {
                 "zone-a": {"organisations": [A], "criticite": "standard",
                            "controleurs": {A: "claude@serveur-a"}},
@@ -179,6 +179,9 @@ class Enveloppes:
 
 def cas_transit(v: Enveloppes) -> None:
     at = v.at
+    for nom, cn, de in (("controleur", "controleur-zone-a", "claude@serveur-a"), ("souscontroleur", "souscontroleur-serveur-g", "claude@serveur-g")):
+        faux = enveloppe_brute(at.appareils_a.signataire(cn), l.ecrire_json(corps(de=de)))
+        v.ajouter(f"{nom}_emis_par_l_autorite_des_appareils", v.saut(faux, "connecteur_a", "passerelle_1"), refus("autorite_non_permise"))
     simple = v.saut(v.signe(), "connecteur_a", "passerelle_1")
     v.ajouter("transit_un_saut", simple, OK)
     deux = v.saut(simple, "passerelle_1", "passerelle_2")
@@ -1419,6 +1422,7 @@ def confiances(at: Atelier) -> tuple[dict[str, str], list[dict]]:
         "complete": base, "sans_zone_b": {**base, "zones": {n: z for n, z in zones.items() if n != "zone-b"}},
         "telephone_a": at.confiance_appareil(),
         "agent_revoque": {**base, "certificats_revoques": [vole]},
+        "ac_appareils_revoquee": {**base, "certificats_revoques": [empreinte(at.appareils_a.cert)]},
         "organisation_a_revoquee": {**base, "organisations": {**orgs, A: {**orgs[A], "revoquee": True}}}}
     rsa_pem = _ac_rsa()
     refusees = [
@@ -1428,16 +1432,25 @@ def confiances(at: Atelier) -> tuple[dict[str, str], list[dict]]:
         ("zone_d_une_organisation_non_declaree", {**base, "organisations": {A: orgs[A], B: orgs[B]}},
          "organisation_inconnue"),
         ("certificat_ordinaire_comme_ac", {**base, "organisations": {**orgs, C: {
-            "ac_pem": at.s("serveur_c").cert_pem, "revoquee": False}}}, "certificat_invalide"),
-        ("ac_absente", {**base, "organisations": {**orgs, C: {"ac_pem": "rien", "revoquee": False}}},
+            "ac_pem": at.s("serveur_c").cert_pem, "ac_appareils_pem": "", "revoquee": False}}}, "certificat_invalide"),
+        ("ac_absente", {**base, "organisations": {**orgs, C: {"ac_pem": "rien", "ac_appareils_pem": "", "revoquee": False}}},
          "certificat_invalide"),
         ("ac_avec_du_texte", {**base, "organisations": {**orgs, C: {
-            "ac_pem": orgs[C]["ac_pem"] + "texte", "revoquee": False}}}, "certificat_invalide"),
+            "ac_pem": orgs[C]["ac_pem"] + "texte", "ac_appareils_pem": "", "revoquee": False}}}, "certificat_invalide"),
         ("criticite_inconnue", {**base, "zones": {**zones, "zone-c": {**zones["zone-c"], "criticite": "faible"}}},
          "champ_invalide"),
         ("zones_en_liste", {**base, "zones": []}, "champ_invalide"),
         ("zone_en_texte", {**base, "zones": {**zones, "zone-c": "ouverte"}}, "champ_invalide"),
-        ("ac_rsa", {**base, "organisations": {**orgs, C: {"ac_pem": rsa_pem, "revoquee": False}}}, "cle_refusee"),
+        ("ac_rsa", {**base, "organisations": {**orgs, C: {"ac_pem": rsa_pem, "ac_appareils_pem": "", "revoquee": False}}}, "cle_refusee"),
+        *((nom, {**base, "organisations": {**orgs, C: {**orgs[C], **champs}}}, code) for nom, champs, code in (
+            ("ac_hors_ligne_vide", {"ac_pem": ""}, "champ_invalide"), ("ac_appareils_rsa", {"ac_appareils_pem": rsa_pem}, "cle_refusee"),
+            ("ac_appareils_avec_du_texte", {"ac_appareils_pem": "aucune"}, "certificat_invalide"),
+            ("meme_ac_dans_les_deux_champs", {"ac_appareils_pem": orgs[C]["ac_pem"]}, "ac_partagee"),
+            ("meme_cle_dans_les_deux_champs", {"ac_appareils_pem": Autorite("autre nom", cle=at.ac[C].cle).pem}, "ac_partagee"),
+            ("ac_appareils_d_une_autre_organisation", {"ac_appareils_pem": orgs[A]["ac_appareils_pem"]}, "ac_partagee"),
+            ("ac_d_une_autre_organisation_pour_les_appareils", {"ac_appareils_pem": orgs[B]["ac_pem"]}, "ac_partagee"))),
+        ("ac_appareils_non_declaree", {**base, "organisations": {**orgs, C: {"ac_pem": orgs[C]["ac_pem"], "revoquee": False}}},
+         "champ_invalide"),
         ("revoquee_en_texte", {**base, "organisations": {**orgs, C: {**orgs[C], "revoquee": "false"}}},
          "champ_invalide"),
         ("controleur_d_une_autre_organisation", {**base, "zones": {**zones, "zone-a": {
