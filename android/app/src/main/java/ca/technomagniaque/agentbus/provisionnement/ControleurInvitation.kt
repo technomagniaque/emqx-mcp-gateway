@@ -1,41 +1,41 @@
 package ca.technomagniaque.agentbus.provisionnement
 
+import ca.technomagniaque.agentbus.federation.MaZone
+import ca.technomagniaque.agentbus.federation.NiveauCriticite
 import java.security.MessageDigest
-import java.time.Clock
-import java.time.Instant
 
-sealed class ResultatOuvertureInvitation {
-    data class ApercuPret(
-        val apercu: ApercuInvitationHumain,
-        val invitation: InvitationProxy,
-    ) : ResultatOuvertureInvitation()
+/** Résumé humain affiché seulement après vérification complète de l'étape 1 (`/v1/invitation/ouvrir`). */
+data class ApercuInvitationHumain(
+    val titre: String,
+    val resume: String,
+    val avertissement: String?,
+)
 
-    data object DejaTraitee : ResultatOuvertureInvitation()
-    data class Expiree(val message: String) : ResultatOuvertureInvitation()
-    data class Refusee(val raison: String) : ResultatOuvertureInvitation()
+sealed class ResultatOuvertureControleur {
+    data class ApercuPret(val apercu: ApercuInvitationHumain, val ouverte: InvitationOuverte) : ResultatOuvertureControleur()
+    data object DejaTraitee : ResultatOuvertureControleur()
+    data class Refusee(val explication: ExplicationErreurInscription, val detailTechnique: String) : ResultatOuvertureControleur()
 }
 
-sealed class ResultatRejoindreInvitation {
-    data class IndisponibleLot4b(val message: String) : ResultatRejoindreInvitation()
-    data class AucuneInvitation(val message: String) : ResultatRejoindreInvitation()
+sealed class ResultatRejoindreControleur {
+    data class Inscrit(val zone: MaZone, val messageHumain: String) : ResultatRejoindreControleur()
+    data class Echec(val explication: ExplicationErreurInscription, val detailTechnique: String) : ResultatRejoindreControleur()
+    data class AucuneInvitation(val message: String) : ResultatRejoindreControleur()
 }
 
 /**
- * Contrôleur d'ouverture d'invitation (lots 4a / 4c — A1, A15, A18).
- *
- * - Ouvrir un lien `agentbus://` (ou un partage texte) ne fait **qu'afficher un résumé** :
- *   aucune écriture ni aucune reconnexion ne peuvent se produire avant l'appui explicite sur
- *   « Rejoindre » **et** la réussite de l'inscription réelle (lot 4b).
- * - Seule la **recréation** de l'activité (`estRecreation = true`, ex. rotation) déduplique
- *   l'`Intent` déjà affiché grâce à son empreinte SHA-256 non secrète. Un nouvel appui sur un
- *   lien (`estRecreation = false`) affiche toujours ce lien ou son refus.
- * - Après rotation, l'invitation secrète n'est plus en mémoire : « Rejoindre » reste désactivé
- *   et demande de rouvrir le lien.
+ * Contrôleur UI d'ouverture et d'inscription (lots 4a / 4b — A1, A3, A4, A12, A15, A23, A24) :
+ * - analyser un lien `https://<site>/join#d=…` ou une saisie manuelle appelle uniquement
+ *   `client.ouvrir(...)` (preuve serveur, nonce, empreinte `a`, AC TLS) puis affiche le résumé ;
+ * - aucune écriture locale ni démarrage de service avant l'appui sur « Rejoindre » et la réussite
+ *   de `client.inscrire(...)` ;
+ * - seule la recréation sur rotation (`estRecreation = true`) déduplique la même entrée sans jamais
+ *   sauvegarder le code secret dans l'état d'instance.
  */
 class ControleurInvitation(
-    private val clock: Clock = Clock.systemUTC(),
+    private val client: ClientInscription,
 ) {
-    private var invitationEnAttente: InvitationProxy? = null
+    private var invitationEnAttente: InvitationOuverte? = null
     private var apercuCourant: ApercuInvitationHumain? = null
     private var derniereEmpreinteIntent: String? = null
 
@@ -43,58 +43,98 @@ class ControleurInvitation(
 
     fun apercuEnAttente(): ApercuInvitationHumain? = apercuCourant
 
-    /**
-     * Traite un `Intent` entrant.
-     *
-     * Si [estRecreation] est `true` (ex. rotation de l'écran) et que l'empreinte SHA-256 correspond
-     * à celle du dernier `Intent` traité, retourne [ResultatOuvertureInvitation.DejaTraitee].
-     * Un nouvel appui explicite sur un lien (`estRecreation = false`) est toujours traité.
-     */
-    fun ouvrirDepuisIntent(
-        entree: String,
-        now: Instant = clock.instant(),
-        estRecreation: Boolean = false,
-    ): ResultatOuvertureInvitation {
+    fun ouvrirDepuisIntent(entree: String, estRecreation: Boolean = false): ResultatOuvertureControleur {
         val empreinte = sha256Hex(entree.trim())
         if (estRecreation && empreinte == derniereEmpreinteIntent) {
-            return ResultatOuvertureInvitation.DejaTraitee
+            return ResultatOuvertureControleur.DejaTraitee
         }
         derniereEmpreinteIntent = empreinte
-        return ouvrirLien(entree, now)
+        return ouvrirLien(entree)
     }
 
-    fun ouvrirLien(entree: String, now: Instant = clock.instant()): ResultatOuvertureInvitation {
+    fun ouvrirLien(entree: String): ResultatOuvertureControleur {
         invitationEnAttente = null
         apercuCourant = null
-        val inv = try {
-            InvitationProxy.analyserEntreeUtilisateur(entree)
+        val lien = try {
+            LienInvitation.analyserEntree(entree)
         } catch (e: Exception) {
-            return ResultatOuvertureInvitation.Refusee(e.message ?: "invitation invalide")
+            val exp = ErreursInscription.expliquer("requete_invalide", e.message)
+            return ResultatOuvertureControleur.Refusee(exp, e.message ?: "lien d'invitation invalide")
         }
-        if (inv.estExpiree(now)) {
-            return ResultatOuvertureInvitation.Expiree(
-                "Ce lien d'invitation a expiré (${inv.expire}). Demandez un nouveau QR code à l'administrateur."
-            )
-        }
-        val apercu = AssistantConfigurationSimple.preparerApercuHumain(inv)
-        invitationEnAttente = inv
-        apercuCourant = apercu
-        return ResultatOuvertureInvitation.ApercuPret(apercu, inv)
+        return ouvrirEtPreparerApercu(lien)
     }
 
-    fun confirmerRejoindre(): ResultatRejoindreInvitation {
-        if (invitationEnAttente == null) {
-            val message = if (apercuCourant != null) {
-                MESSAGE_ROUVRIR_APRES_ROTATION
-            } else {
-                "Ouvrez ou collez d'abord un lien d'invitation valide."
+    fun ouvrirSaisieManuelle(adresseServeur: String, codeSaisi: String): ResultatOuvertureControleur {
+        invitationEnAttente = null
+        apercuCourant = null
+        val lien = try {
+            LienInvitation.depuisSaisieManuelle(adresseServeur, codeSaisi)
+        } catch (e: Exception) {
+            val exp = ErreursInscription.expliquer("requete_invalide", e.message)
+            return ResultatOuvertureControleur.Refusee(exp, e.message ?: "saisie invalide")
+        }
+        return ouvrirEtPreparerApercu(lien)
+    }
+
+    private fun ouvrirEtPreparerApercu(lien: LienInvitation): ResultatOuvertureControleur {
+        return when (val r = client.ouvrir(lien)) {
+            is ResultatOuverture.Pret -> {
+                val inv = r.ouverte
+                val criticiteTexte = when (inv.criticite) {
+                    NiveauCriticite.STANDARD -> "standard (annoncée par cette zone)"
+                    NiveauCriticite.CRITIQUE -> "critique (annoncée par cette zone)"
+                    NiveauCriticite.PRODUCTION_CRITIQUE -> "production critique (annoncée par cette zone)"
+                }
+                val accesPrincipal = inv.acces.minBy { it.priorite }
+                val apercu = ApercuInvitationHumain(
+                    titre = "Rejoindre « ${inv.nomZone} » (${inv.nomOrganisation})",
+                    resume = "Zone : ${inv.zoneId}\n" +
+                        "Organisation : ${inv.organisationId}\n" +
+                        "Appareil attribué : ${inv.identifiantMachine} (CN ${inv.cnTls})\n" +
+                        "Contrôleur : ${inv.controleurAdresse}\n" +
+                        "Passerelle : ${accesPrincipal.host}:${accesPrincipal.port}\n" +
+                        "Niveau déclaré par la zone : $criticiteTexte",
+                    avertissement = if (inv.criticite != NiveauCriticite.STANDARD) {
+                        "Cette zone se déclare sensible : n'acceptez que si vous reconnaissez l'administrateur."
+                    } else null,
+                )
+                invitationEnAttente = inv
+                apercuCourant = apercu
+                ResultatOuvertureControleur.ApercuPret(apercu, inv)
             }
-            return ResultatRejoindreInvitation.AucuneInvitation(message)
+            is ResultatOuverture.Refus -> ResultatOuvertureControleur.Refusee(r.erreur, r.detailTechnique)
         }
-        return ResultatRejoindreInvitation.IndisponibleLot4b(MESSAGE_INSCRIPTION_INDISPONIBLE)
     }
 
-    /** État non secret à sauvegarder lors d'une rotation d'écran (ne contient jamais le lien ni le code). */
+    fun confirmerRejoindre(
+        nomAppareil: String,
+        verifierAvantEcriture: () -> Unit,
+        enregistrerZone: (MaZone) -> Unit,
+    ): ResultatRejoindreControleur {
+        val enAttente = invitationEnAttente ?: return ResultatRejoindreControleur.AucuneInvitation(
+            if (apercuCourant != null) MESSAGE_ROUVRIR_APRES_ROTATION
+            else "Scannez un QR code ou saisissez d'abord votre adresse et code d'invitation."
+        )
+        return when (val r = client.inscrire(enAttente, nomAppareil, verifierAvantEcriture, enregistrerZone)) {
+            is ResultatInscriptionReseau.Inscrit -> {
+                invitationEnAttente = null
+                apercuCourant = null
+                ResultatRejoindreControleur.Inscrit(
+                    zone = r.zone,
+                    messageHumain = "Téléphone inscrit dans « ${r.zone.nomZone} » (${r.zone.identiteMachine}).",
+                )
+            }
+            is ResultatInscriptionReseau.Refus -> {
+                if (!r.erreur.conserverClesEtReessayer) {
+                    // Garde l'invitation ouverte uniquement si l'erreur peut être retentée sur le même défi
+                    // tant que le code n'est pas connu ; sinon permet un nouvel essai utilisateur propre.
+                }
+                ResultatRejoindreControleur.Echec(r.erreur, r.detailTechnique)
+            }
+        }
+    }
+
+    /** État non secret sauvegardé lors d'une rotation d'écran. */
     fun etatASauvegarder(): Map<String, String> = buildMap {
         derniereEmpreinteIntent?.let { put(CLE_DERNIERE_EMPREINTE, it) }
         apercuCourant?.let { apercu ->
@@ -104,36 +144,26 @@ class ControleurInvitation(
         }
     }
 
-    fun restaurerEtat(etat: Map<String, String?>) {
-        derniereEmpreinteIntent = etat[CLE_DERNIERE_EMPREINTE]?.trim()?.takeIf { it.isNotEmpty() }
-        val titre = etat[CLE_APERCU_TITRE]
-        val resume = etat[CLE_APERCU_RESUME]
-        apercuCourant = if (!titre.isNullOrEmpty() && !resume.isNullOrEmpty()) {
-            ApercuInvitationHumain(titre, resume, etat[CLE_APERCU_AVERTISSEMENT])
-        } else {
-            null
-        }
-        // Le code et l'invitation brute ne sont jamais conservés après rotation.
-        invitationEnAttente = null
+    fun restaurerEtat(sauvegarde: Map<String, String?>) {
+        derniereEmpreinteIntent = sauvegarde[CLE_DERNIERE_EMPREINTE]
+        val titre = sauvegarde[CLE_APERCU_TITRE]
+        val resume = sauvegarde[CLE_APERCU_RESUME]
+        apercuCourant = if (titre != null && resume != null) {
+            ApercuInvitationHumain(titre, resume, sauvegarde[CLE_APERCU_AVERTISSEMENT])
+        } else null
     }
 
+    private fun sha256Hex(s: String): String =
+        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
     companion object {
-        const val CLE_DERNIERE_EMPREINTE = "agentbus.derniere_invitation_sha256"
-        const val CLE_APERCU_TITRE = "agentbus.apercu_titre"
-        const val CLE_APERCU_RESUME = "agentbus.apercu_resume"
-        const val CLE_APERCU_AVERTISSEMENT = "agentbus.apercu_avertissement"
-
+        const val CLE_DERNIERE_EMPREINTE = "invitation.derniere_empreinte"
+        const val CLE_APERCU_TITRE = "invitation.apercu.titre"
+        const val CLE_APERCU_RESUME = "invitation.apercu.resume"
+        const val CLE_APERCU_AVERTISSEMENT = "invitation.apercu.avertissement"
         const val MESSAGE_ROUVRIR_APRES_ROTATION =
-            "L'écran a été recréé : le lien secret n'est plus en mémoire. " +
-                "Veuillez rouvrir le lien ou scanner à nouveau le QR code pour activer « Rejoindre »."
-
-        const val MESSAGE_INSCRIPTION_INDISPONIBLE =
-            "L'inscription réelle n'est pas encore disponible dans cette version (lot 4b). " +
-                "Aucune configuration (broker, empreinte d'AC, zone) n'a été modifiée et aucune reconnexion n'a été lancée."
-
-        private fun sha256Hex(valeur: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(valeur.toByteArray(Charsets.UTF_8))
-            return digest.joinToString("") { "%02x".format(it) }
-        }
+            "L'écran a pivoté. Par sécurité, le secret d'invitation n'a pas été conservé : " +
+                "scannez à nouveau le QR code ou resaisissez le code."
     }
 }

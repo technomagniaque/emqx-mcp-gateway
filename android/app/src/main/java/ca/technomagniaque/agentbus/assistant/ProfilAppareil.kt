@@ -5,8 +5,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
-import ca.technomagniaque.agentbus.bus.Addressing
 import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.federation.IdentifiantsZone
 
 /** État de disponibilité de Gemini Nano (AICore) détecté dynamiquement sur l'appareil Android. */
 enum class EtatGeminiNano {
@@ -30,11 +30,11 @@ data class ProfilAppareil(
     val exigerStrongBox: Boolean = false,
 ) {
     val aliasTls: String get() = KeyAliases.tlsAlias(identiteMachine)
-    val cnOrdres: String get() = KeyAliases.ordresAlias(identiteMachine, 1)
+    val cnOrdres: String get() = KeyAliases.cnOrdres(identiteMachine)
 
     companion object {
         fun normaliser(identiteMachine: String, nomAffiche: String, exigerStrongBox: Boolean = false): ProfilAppareil {
-            val propre = Addressing.sanitizeSegment(identiteMachine)
+            val propre = IdentifiantsZone.validerNomMachine(identiteMachine)
             require(nomAffiche.isNotBlank()) { "nom d'appareil vide" }
             return ProfilAppareil(propre, nomAffiche.trim(), exigerStrongBox)
         }

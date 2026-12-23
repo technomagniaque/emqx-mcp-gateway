@@ -1,0 +1,477 @@
+package ca.technomagniaque.agentbus.provisionnement
+
+import ca.technomagniaque.agentbus.bus.CanonicalJson
+import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
+import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
+import ca.technomagniaque.agentbus.crypto.Pkcs10CsrBuilder
+import ca.technomagniaque.agentbus.federation.MaZone
+import ca.technomagniaque.agentbus.federation.TypeControleur
+import ca.technomagniaque.agentbus.mqtt.HostResolver
+import ca.technomagniaque.agentbus.tls.ClientIdentity
+import ca.technomagniaque.agentbus.tls.FakeStrongBox
+import ca.technomagniaque.agentbus.tls.PostQuantumTls
+import ca.technomagniaque.agentbus.tls.TestPki
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.asn1.x509.KeyPurposeId
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.bouncycastle.pkcs.PKCS10CertificationRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.math.BigInteger
+import java.net.InetAddress
+import java.security.KeyPair
+import java.security.PublicKey
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.cert.X509Certificate
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Base64
+import java.util.Date
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+
+/**
+ * Essais bout en bout du client d'inscription (§ 7) contre un vrai serveur TLS 1.3 local
+ * (`X25519MLKEM768` + mTLS) en IPv4 et IPv6, incluant tous les cas hostiles.
+ */
+class InscriptionTlsHostileTest {
+
+    enum class CasHostile {
+        AUCUN,
+        MAUVAISE_PREUVE,
+        MAUVAISE_AC_TLS,
+        NONCE_REJOUE,
+        REPONSE_TROP_LONGUE,
+        REPONSE_PERDUE_UNE_FOIS,
+        SERVEUR_LENT,
+        IDENTIFIANT_SUSPENDU_AU_RENOUVELLEMENT,
+    }
+
+    private val serveurs = mutableListOf<ServeurInscriptionLocal>()
+
+    @After
+    fun fermer() {
+        serveurs.forEach { runCatching { it.close() } }
+    }
+
+    private class FauxFournisseurClesTls(
+        override val identiteMachine: String,
+    ) : FournisseurClesInscription {
+        val pairs = linkedMapOf<String, KeyPair>()
+        val chaines = linkedMapOf<String, Array<X509Certificate>>()
+        val pkiAttest = TestPki("Android Attest Test", "Attest")
+
+        override fun existe(alias: String) = pairs.containsKey(alias)
+        override fun estInvalidee(alias: String) = false
+        override fun estCertifieeEnService(alias: String) = (chaines[alias]?.size ?: 0) >= 2
+        override fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle {
+            if (!estCertifieeEnService(alias)) pairs[alias] = TestPki.ecKeyPair()
+            return NiveauMaterielCle.STRONGBOX
+        }
+        override fun niveauMateriel(alias: String) = if (pairs.containsKey(alias)) NiveauMaterielCle.STRONGBOX else null
+        override fun construireCsrPem(alias: String): String {
+            val kp = pairs.getValue(alias)
+            val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(kp.private) }
+            return Pkcs10CsrBuilder.toPem(Pkcs10CsrBuilder.buildDer(KeyAliases.commonName(identiteMachine, alias), kp.public, sig))
+        }
+        override fun clePublique(alias: String): PublicKey = pairs.getValue(alias).public
+        override fun certificatActuel(alias: String) = chaines[alias]?.firstOrNull()
+        override fun importerChaine(alias: String, chaine: Array<X509Certificate>) { chaines[alias] = chaine }
+
+        fun identiteClient(alias: String): ClientIdentity = ClientIdentity(
+            alias = alias,
+            privateKey = { FakeStrongBox.OpaqueKey(pairs.getValue(alias).private) },
+            chain = { chaines.getValue(alias) },
+        )
+    }
+
+    private class ServeurInscriptionLocal(
+        val bindAddress: InetAddress,
+        val pki: TestPki = TestPki("Zone Hostile CA", "Org Hostile"),
+        val tlsAcExterne: TestPki? = null,
+        val code: String = "ABCDEFGHJKMNPQRS",
+        val machine: String = "mobile-g.r2",
+        val ou: String = "serveur-g",
+        val now: Instant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),
+        var hostile: CasHostile = CasHostile.AUCUN,
+    ) : AutoCloseable {
+        val cle = InvitationCrypto.deriverCle(code)
+        val requetesInscrireRecues = CopyOnWriteArrayList<ByteArray>()
+        private val perteEffectuee = AtomicBoolean(false)
+        private val socket: SSLServerSocket
+        val port: Int get() = socket.localPort
+        private val defi = ByteArray(32) { 42 }
+        private val pkiTLS = tlsAcExterne ?: pki
+
+        init {
+            val srv = emettreServeurSanIp(pkiTLS)
+            val ks = pkiTLS.keyStore(srv, "p".toCharArray())
+            val provider = PostQuantumTls.jsseProvider(null)
+            val kmf = KeyManagerFactory.getInstance("PKIX", provider).apply {
+                init(ks, "p".toCharArray())
+            }
+            val ts = pki.trustStore()
+            val tmf = TrustManagerFactory.getInstance("PKIX", provider).apply {
+                init(ts)
+            }
+            val ctx = SSLContext.getInstance("TLS", provider).apply {
+                init(kmf.keyManagers, tmf.trustManagers, SecureRandom())
+            }
+            socket = ctx.serverSocketFactory.createServerSocket(0, 16, bindAddress) as SSLServerSocket
+            socket.wantClientAuth = true
+
+            Thread({
+                while (!socket.isClosed) {
+                    val client = try { socket.accept() as SSLSocket } catch (_: Exception) { break }
+                    Thread({ traiterConnexion(client) }, "test-tls-req").apply { isDaemon = true }.start()
+                }
+            }, "test-tls-srv").apply { isDaemon = true }.start()
+        }
+
+        private fun emettreServeurSanIp(pkiRef: TestPki): TestPki.Issued {
+            val kp = TestPki.ecKeyPair()
+            val nowMs = System.currentTimeMillis()
+            val builder = JcaX509v3CertificateBuilder(
+                X500Name.getInstance(pkiRef.caCert.subjectX500Principal.encoded),
+                BigInteger(64, SecureRandom()),
+                Date(nowMs - 60_000L),
+                Date(nowMs + 86_400_000L),
+                X500Name("CN=inscription, O=${pkiRef.organisation}"),
+                kp.public,
+            ).apply {
+                addExtension(Extension.basicConstraints, true, BasicConstraints(false))
+                addExtension(Extension.extendedKeyUsage, false, ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth))
+                addExtension(
+                    Extension.subjectAlternativeName,
+                    false,
+                    GeneralNames(
+                        arrayOf(
+                            GeneralName(GeneralName.dNSName, "localhost"),
+                            GeneralName(GeneralName.iPAddress, "127.0.0.1"),
+                            GeneralName(GeneralName.iPAddress, "::1"),
+                        )
+                    ),
+                )
+            }
+            val signer = JcaContentSignerBuilder("SHA256withECDSA").build(pkiRef.caKeys.private)
+            val cert = JcaX509CertificateConverter().getCertificate(builder.build(signer))
+            return TestPki.Issued(kp, cert)
+        }
+
+        private fun traiterConnexion(s: SSLSocket) {
+            s.use { sock ->
+                PostQuantumTls.restrict(sock, arrayOf(PostQuantumTls.GROUP))
+                sock.wantClientAuth = true
+                sock.startHandshake()
+                val inp = sock.inputStream
+                val headerBuf = ByteArrayOutputStream()
+                var state = 0
+                while (state < 4) {
+                    val b = inp.read()
+                    if (b < 0) return
+                    headerBuf.write(b)
+                    state = when (state) {
+                        0, 2 -> if (b == '\r'.code) state + 1 else 0
+                        1 -> if (b == '\n'.code) 2 else 0
+                        3 -> if (b == '\n'.code) 4 else 0
+                        else -> 0
+                    }
+                }
+                val entetes = headerBuf.toString(Charsets.ISO_8859_1.name()).split("\r\n")
+                val path = entetes.first().split(' ')[1]
+                val contentLength = entetes.firstOrNull { it.lowercase().startsWith("content-length:") }
+                    ?.substringAfter(':')?.trim()?.toInt() ?: 0
+                val body = inp.readNBytes(contentLength)
+
+                if (hostile == CasHostile.SERVEUR_LENT) {
+                    Thread.sleep(700L)
+                    return
+                }
+
+                when (path) {
+                    ClientInscription.ROUTE_OUVRIR -> repondreOuvrir(sock, body)
+                    ClientInscription.ROUTE_INSCRIRE -> repondreInscrire(sock, body)
+                    ClientInscription.ROUTE_RENOUVELER -> repondreRenouveler(sock)
+                    else -> ecrireHttp(sock, 404, """{"erreur":"requete_invalide","message":"route inconnue"}""".toByteArray())
+                }
+            }
+        }
+
+        private fun repondreOuvrir(sock: SSLSocket, body: ByteArray) {
+            if (hostile == CasHostile.REPONSE_TROP_LONGUE) {
+                val gros = ByteArray(ClientInscription.MAX_OUVRIR_OCTETS + 512) { 'a'.code.toByte() }
+                ecrireHttp(sock, 200, gros)
+                return
+            }
+            val req = CanonicalJson.parseStrictObject(String(body, Charsets.UTF_8))
+            val nonce = if (hostile == CasHostile.NONCE_REJOUE) {
+                Base64.getEncoder().encodeToString(ByteArray(32) { 99 })
+            } else req["nonce"] as String
+            val corps = CanonicalJson.compact(
+                linkedMapOf(
+                    "id" to code.take(4),
+                    "nonce" to nonce,
+                    "defi" to Base64.getEncoder().encodeToString(defi),
+                    "expire" to now.plus(Duration.ofHours(2)).toString(),
+                    "type" to "telephone",
+                    "machine" to machine,
+                    "ca_pem" to CertificateChainValidator.toPem(listOf(pki.caCert)),
+                    "zone" to "zone-hostile",
+                    "nom_zone" to "Zone Test",
+                    "organisation" to "org-hostile",
+                    "nom_organisation" to "Org Test",
+                    "criticite" to "standard",
+                    "controleur" to "claude@serveur-test",
+                    "acces" to listOf(linkedMapOf("hote" to "gw.exemple.org", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
+                    "attestations" to listOf("android"),
+                    "roles" to listOf("tls", "ordres"),
+                )
+            )
+            val preuve = InvitationCrypto.preuveServeur(cle, corps).also {
+                if (hostile == CasHostile.MAUVAISE_PREUVE) it[0] = (it[0].toInt() xor 0xFF).toByte()
+            }
+            val env = CanonicalJson.compact(
+                linkedMapOf("corps" to corps, "preuve" to Base64.getEncoder().encodeToString(preuve))
+            )
+            ecrireHttp(sock, 200, env.toByteArray(Charsets.UTF_8))
+        }
+
+        private var lastTlsKey: PublicKey? = null
+        private var lastOrdresKey: PublicKey? = null
+
+        private fun repondreInscrire(sock: SSLSocket, body: ByteArray) {
+            requetesInscrireRecues += body.copyOf()
+            if (hostile == CasHostile.REPONSE_PERDUE_UNE_FOIS && perteEffectuee.compareAndSet(false, true)) {
+                // Ferme la socket sans répondre après réception complète -> déclenche ReponsePerdueException côté client.
+                return
+            }
+            val outer = CanonicalJson.parseStrictObject(String(body, Charsets.UTF_8))
+            val corps = CanonicalJson.parseStrictObject(outer["corps"] as String)
+            val cles = corps["cles"] as List<*>
+            val tlsMap = cles[0] as Map<*, *>
+            val csrPem = tlsMap["csr_pem"] as String
+            val der = Base64.getDecoder().decode(
+                csrPem.replace("-----BEGIN CERTIFICATE REQUEST-----", "")
+                    .replace("-----END CERTIFICATE REQUEST-----", "")
+                    .replace("\n", "").replace("\r", "").trim()
+            )
+            val csr = PKCS10CertificationRequest(der)
+            val pubTls = org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter()
+                .setProvider(org.bouncycastle.jce.provider.BouncyCastleProvider())
+                .getPublicKey(csr.subjectPublicKeyInfo)
+            val ordresMap = cles[1] as Map<*, *>
+            val ordresAttPem = (ordresMap["attestation"] as Map<*, *>)["donnees"] as String
+            val certAttOrdres = CertificateChainValidator.parsePem(
+                ordresAttPem.substringBefore("-----END CERTIFICATE-----").plus("-----END CERTIFICATE-----\n").toByteArray()
+            )
+            lastTlsKey = pubTls
+            lastOrdresKey = certAttOrdres.publicKey
+            ecrireCerts(sock, pubTls, certAttOrdres.publicKey, dureeJours = 30)
+        }
+
+        private fun repondreRenouveler(sock: SSLSocket) {
+            val clientCert = sock.session.peerCertificates.firstOrNull() as? X509Certificate
+            if (clientCert == null) {
+                ecrireHttp(sock, 403, """{"erreur":"appareil_revoque","message":"certificat absent"}""".toByteArray())
+                return
+            }
+            if (hostile == CasHostile.IDENTIFIANT_SUSPENDU_AU_RENOUVELLEMENT) {
+                ecrireHttp(sock, 403, """{"erreur":"identifiant_suspendu","message":"suspendu"}""".toByteArray())
+                return
+            }
+            ecrireCerts(sock, lastTlsKey!!, lastOrdresKey!!, dureeJours = 90)
+        }
+
+        private fun ecrireCerts(sock: SSLSocket, pubTls: PublicKey, pubOrdres: PublicKey, dureeJours: Long) {
+            val leafTls = ProtocoleInscriptionTest.emettreAvecOu(pki, "telephone-$machine", ou, pubTls, dureeJours)
+            val leafOrdres = ProtocoleInscriptionTest.emettreAvecOu(pki, "telephone-$machine-ordres", ou, pubOrdres, dureeJours)
+            val rep = CanonicalJson.compact(
+                linkedMapOf(
+                    "machine" to machine,
+                    "ca_pem" to CertificateChainValidator.toPem(listOf(pki.caCert)),
+                    "certificats" to linkedMapOf(
+                        "tls" to CertificateChainValidator.toPem(listOf(leafTls)),
+                        "ordres" to CertificateChainValidator.toPem(listOf(leafOrdres)),
+                    ),
+                    "expire" to leafTls.notAfter.toInstant().toString(),
+                )
+            )
+            ecrireHttp(sock, 200, rep.toByteArray(Charsets.UTF_8))
+        }
+
+        private fun ecrireHttp(sock: SSLSocket, statut: Int, corps: ByteArray) {
+            val header = "HTTP/1.1 $statut OK\r\nContent-Type: application/json\r\nContent-Length: ${corps.size}\r\nConnection: close\r\n\r\n"
+            val out = sock.outputStream
+            out.write(header.toByteArray(Charsets.US_ASCII))
+            out.write(corps)
+            out.flush()
+        }
+
+        override fun close() = socket.close()
+    }
+
+    private fun clientPourTests(
+        clesMap: MutableMap<String, FauxFournisseurClesTls>,
+        delaiTotalMs: Long = 5_000L,
+        clock: Clock = Clock.systemUTC(),
+        planifies: MutableList<String> = mutableListOf(),
+    ): ClientInscription {
+        val getF: (String) -> FauxFournisseurClesTls = { m -> clesMap.getOrPut(m) { FauxFournisseurClesTls(m) } }
+        val attest: (String) -> FournisseurAttestationAppareil = { m ->
+            object : FournisseurAttestationAppareil {
+                override val genre = AndroidAttestationAppareil.GENRE_ANDROID
+                override fun preparerAttestation(alias: String): AttestationAppareil {
+                    val f = getF(m)
+                    val kp = f.pairs.getValue(alias)
+                    val cert = ProtocoleInscriptionTest.emettreAvecOu(f.pkiAttest, KeyAliases.commonName(m, alias), "android", kp.public)
+                    return AttestationAppareil(genre, CertificateChainValidator.toPem(listOf(cert, f.pkiAttest.caCert)))
+                }
+            }
+        }
+        val transport = ClientHttpsTls13(
+            resolver = HostResolver { h -> listOf(InetAddress.getByName(h)) },
+            delaiConnexionMs = 2_000,
+            delaiTotalMs = delaiTotalMs,
+        )
+        return ClientInscription(
+            transport = transport,
+            fournisseurClesParMachine = getF,
+            fournisseurAttestationParMachine = attest,
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) { planifies += alias }
+                override fun annuler(alias: String) { planifies.remove(alias) }
+            },
+            clock = clock,
+            alternateSigner = FakeStrongBox.provider,
+        )
+    }
+
+    @Test
+    fun parcoursCompletTls13Ipv4EtIpv6AvecRenouvellementSilencieuxEtSuspendu() {
+        for (bind in listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1"))) {
+            val srv = ServeurInscriptionLocal(bindAddress = bind).also { serveurs += it }
+            val hostLien = if (bind.hostAddress.contains(':')) "[::1]" else "127.0.0.1"
+            val lien = LienInvitation(
+                serveurUrl = "https://$hostLien:${srv.port}",
+                code = srv.code,
+                empreinteAc = CertificateChainValidator.sha256Certificat(srv.pki.caCert),
+            )
+            val clesMap = mutableMapOf<String, FauxFournisseurClesTls>()
+            val planifies = mutableListOf<String>()
+            val client = clientPourTests(clesMap, planifies = planifies)
+
+            val ouv = client.ouvrir(lien)
+            assertTrue("IP $hostLien : ouvrir attendu Pret, reçu $ouv", ouv is ResultatOuverture.Pret)
+            val ouverte = (ouv as ResultatOuverture.Pret).ouverte
+            assertEquals("mobile-g.r2", ouverte.identifiantMachine)
+            assertEquals("telephone-mobile-g.r2", ouverte.cnTls)
+
+            var zone: MaZone? = null
+            val ins = client.inscrire(ouverte, "Pixel", {}, { zone = it })
+            assertTrue("IP $hostLien : inscrire attendu Inscrit, reçu $ins", ins is ResultatInscriptionReseau.Inscrit)
+            assertNotNull(zone)
+            val z = zone!!
+            assertEquals(TypeControleur.SOUS_CONTROLEUR, z.groupe.typeControleur)
+            assertEquals("serveur-g", z.groupe.groupeId)
+
+            val f = clesMap.getValue("mobile-g.r2")
+            val serialInitial = f.certificatActuel(z.aliasCleTls)!!.serialNumber
+            val pubInitiale = f.clePublique(z.aliasCleTls).encoded
+
+            // Renouvellement silencieux mTLS (certificats initiaux à 30 j < 45 j)
+            val ren = client.renouvelerSiNecessaire(z, f.identiteClient(z.aliasCleTls))
+            assertTrue("renouveler attendu AJour(renouvele=true), reçu $ren", ren is ResultatRenouvellement.AJour && ren.renouvele)
+            assertTrue(serialInitial != f.certificatActuel(z.aliasCleTls)!!.serialNumber)
+            assertTrue("mêmes clés publiques sans CSR au renouvellement", pubInitiale.contentEquals(f.clePublique(z.aliasCleTls).encoded))
+
+            // Cas identifiant_suspendu au renouvellement : garde les clés et la zone intactes, replanifie plus tard
+            srv.hostile = CasHostile.IDENTIFIANT_SUSPENDU_AU_RENOUVELLEMENT
+            val clesClientAvance = clientPourTests(
+                clesMap,
+                clock = Clock.fixed(Instant.now().plus(Duration.ofDays(60)), ZoneOffset.UTC),
+                planifies = planifies,
+            )
+            planifies.clear()
+            val susp = clesClientAvance.renouvelerSiNecessaire(z, f.identiteClient(z.aliasCleTls))
+            assertTrue("identifiant_suspendu attendu, reçu $susp", susp is ResultatRenouvellement.Suspendu)
+            assertTrue(f.existe(z.aliasCleTls))
+            assertTrue(planifies.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun casHostilesTls13RefusesEtReponsePerdueReessayeAOctetPres() {
+        val addr4 = InetAddress.getByName("127.0.0.1")
+
+        // 1) Mauvaise preuve serveur
+        val sPreuve = ServeurInscriptionLocal(addr4, hostile = CasHostile.MAUVAISE_PREUVE).also { serveurs += it }
+        val rPreuve = clientPourTests(mutableMapOf()).ouvrir(
+            LienInvitation("https://127.0.0.1:${sPreuve.port}", sPreuve.code)
+        )
+        assertEquals("serveur_non_prouve", (rPreuve as ResultatOuverture.Refus).erreur.code)
+
+        // 2) Mauvaise AC (MITM : corps HMAC authentique mais cert TLS signé par une autre AC)
+        val autrePki = TestPki("AC Pirate", "Pirate")
+        val sAc = ServeurInscriptionLocal(addr4, tlsAcExterne = autrePki).also { serveurs += it }
+        val rAc = clientPourTests(mutableMapOf()).ouvrir(
+            LienInvitation("https://127.0.0.1:${sAc.port}", sAc.code)
+        )
+        assertEquals("ac_invalide", (rAc as ResultatOuverture.Refus).erreur.code)
+
+        // 3) Nonce rejoué
+        val sNonce = ServeurInscriptionLocal(addr4, hostile = CasHostile.NONCE_REJOUE).also { serveurs += it }
+        val rNonce = clientPourTests(mutableMapOf()).ouvrir(
+            LienInvitation("https://127.0.0.1:${sNonce.port}", sNonce.code)
+        )
+        assertEquals("nonce_invalide", (rNonce as ResultatOuverture.Refus).erreur.code)
+
+        // 4) Réponse trop longue (> 64 Kio)
+        val sLong = ServeurInscriptionLocal(addr4, hostile = CasHostile.REPONSE_TROP_LONGUE).also { serveurs += it }
+        val rLong = clientPourTests(mutableMapOf()).ouvrir(
+            LienInvitation("https://127.0.0.1:${sLong.port}", sLong.code)
+        )
+        assertEquals("reponse_trop_longue", (rLong as ResultatOuverture.Refus).erreur.code)
+
+        // 5) Serveur lent -> timeout borné
+        val sLent = ServeurInscriptionLocal(addr4, hostile = CasHostile.SERVEUR_LENT).also { serveurs += it }
+        val rLent = clientPourTests(mutableMapOf(), delaiTotalMs = 250L).ouvrir(
+            LienInvitation("https://127.0.0.1:${sLent.port}", sLent.code)
+        )
+        assertEquals("delai_depasse", (rLent as ResultatOuverture.Refus).erreur.code)
+
+        // 6) Réponse perdue -> même requête à l'octet près et inscription réussie
+        val sPerte = ServeurInscriptionLocal(addr4, hostile = CasHostile.REPONSE_PERDUE_UNE_FOIS).also { serveurs += it }
+        val clesMap = mutableMapOf<String, FauxFournisseurClesTls>()
+        val clientPerte = clientPourTests(clesMap)
+        val ouvPerte = (clientPerte.ouvrir(
+            LienInvitation("https://127.0.0.1:${sPerte.port}", sPerte.code)
+        ) as ResultatOuverture.Pret).ouverte
+        val resPerte = clientPerte.inscrire(ouvPerte, "Pixel", {}, {})
+        assertTrue("après perte de réponse, réessai identique doit réussir : $resPerte", resPerte is ResultatInscriptionReseau.Inscrit)
+        assertEquals(2, sPerte.requetesInscrireRecues.size)
+        assertTrue(
+            "la demande réessayée doit être strictement identique à l'octet près",
+            sPerte.requetesInscrireRecues[0].contentEquals(sPerte.requetesInscrireRecues[1]),
+        )
+    }
+}

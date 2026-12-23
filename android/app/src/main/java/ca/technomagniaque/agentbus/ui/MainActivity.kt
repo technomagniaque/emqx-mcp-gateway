@@ -1,9 +1,11 @@
 package ca.technomagniaque.agentbus.ui
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -15,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricPrompt
@@ -37,11 +40,16 @@ import ca.technomagniaque.agentbus.federation.MaZoneStore
 import ca.technomagniaque.agentbus.federation.ZoneIllisibleException
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
+import ca.technomagniaque.agentbus.provisionnement.AndroidAttestationAppareil
+import ca.technomagniaque.agentbus.provisionnement.AndroidFournisseurCles
 import ca.technomagniaque.agentbus.provisionnement.ApercuInvitationHumain
+import ca.technomagniaque.agentbus.provisionnement.ClientHttpsTls13
+import ca.technomagniaque.agentbus.provisionnement.ClientInscription
 import ca.technomagniaque.agentbus.provisionnement.ControleurInvitation
-import ca.technomagniaque.agentbus.provisionnement.InvitationProxy
-import ca.technomagniaque.agentbus.provisionnement.ResultatOuvertureInvitation
-import ca.technomagniaque.agentbus.provisionnement.ResultatRejoindreInvitation
+import ca.technomagniaque.agentbus.provisionnement.PlanificateurRenouvellement
+import ca.technomagniaque.agentbus.provisionnement.ResultatOuvertureControleur
+import ca.technomagniaque.agentbus.provisionnement.ResultatRejoindreControleur
+import ca.technomagniaque.agentbus.provisionnement.ResultatRenouvellement
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,6 +66,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var zoneSection: LinearLayout
     private lateinit var simpleStatus: TextView
     private lateinit var simpleInviteInput: EditText
+    private lateinit var manualServerInput: EditText
+    private lateinit var manualCodeInput: EditText
     private lateinit var joinButton: Button
     private lateinit var resetCorruptedZoneButton: Button
 
@@ -72,10 +82,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var orderStatus: TextView
     private lateinit var aiStatus: TextView
 
-    private val controleurInvitation = ControleurInvitation()
+    private val clientInscription: ClientInscription by lazy { creerClientInscription() }
+    private val controleurInvitation: ControleurInvitation by lazy { ControleurInvitation(clientInscription) }
     private val premierPlan = GestionnairePremierPlan()
     private var zoneCourante: MaZone? = null
     private var zoneIllisible = false
+
+    private val qrLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val scanned = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_TEXTE)?.trim().orEmpty()
+            if (scanned.isNotEmpty()) analyserEtAfficherInvitation(scanned)
+        }
+    }
+
+    private fun creerClientInscription(): ClientInscription {
+        val km = KeystoreManager()
+        val planif = object : PlanificateurRenouvellement {
+            override fun planifier(alias: String, declencherA: Instant) = Unit
+            override fun annuler(alias: String) = Unit
+        }
+        return ClientInscription(
+            transport = ClientHttpsTls13(),
+            fournisseurClesParMachine = { machine -> AndroidFournisseurCles(machine, km) },
+            fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
+            planificateur = planif,
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,15 +117,31 @@ class MainActivity : AppCompatActivity() {
 
         joinSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         simpleStatus = TextView(this).apply {
-            text = "Scannez le code QR d'invitation avec l'appareil photo du téléphone, ou collez le lien ci-dessous."
+            text = "Scannez le code QR d'invitation avec l'application, ou saisissez l'adresse et le code reçus."
+        }
+        val scanQrButton = Button(this).apply {
+            text = "Scanner un QR code"
+            setOnClickListener { qrLauncher.launch(Intent(this@MainActivity, QrScannerActivity::class.java)) }
         }
         simpleInviteInput = EditText(this).apply {
-            hint = "Lien d'invitation (agentbus://join…)"
+            hint = "Lien d'invitation (https://…/join#d=…)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         val verifierInvitation = Button(this).apply {
-            text = "Afficher le résumé de l'invitation"
+            text = "Vérifier le lien"
             setOnClickListener { onAnalyserInvitationSimple() }
+        }
+        manualServerInput = EditText(this).apply {
+            hint = "Adresse de la passerelle (https://hote:8443)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        manualCodeInput = EditText(this).apply {
+            hint = "Code à 16 caractères (ABCD-EFGH-JKMN-PQRS)"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val verifierSaisieManuelle = Button(this).apply {
+            text = "Vérifier l'adresse et le code"
+            setOnClickListener { onVerifierSaisieManuelle() }
         }
         joinButton = Button(this).apply {
             text = "Rejoindre"
@@ -107,8 +155,12 @@ class MainActivity : AppCompatActivity() {
         }
         joinSection.addView(label("Rejoindre une zone"))
         joinSection.addView(simpleStatus)
+        joinSection.addView(scanQrButton)
         joinSection.addView(simpleInviteInput)
         joinSection.addView(verifierInvitation)
+        joinSection.addView(manualServerInput)
+        joinSection.addView(manualCodeInput)
+        joinSection.addView(verifierSaisieManuelle)
         joinSection.addView(joinButton)
         joinSection.addView(resetCorruptedZoneButton)
 
@@ -187,6 +239,19 @@ class MainActivity : AppCompatActivity() {
             }
             BusService.start(this)
             refreshAssistant()
+            verifierRenouvellementSilencieux(zone)
+        }
+    }
+
+    private fun verifierRenouvellementSilencieux(zone: MaZone) {
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val identite = KeystoreManager().tlsIdentity(zone.aliasCleTls)
+                clientInscription.renouvelerSiNecessaire(zone, identite)
+            }
+            if (res is ResultatRenouvellement.Suspendu) {
+                toast(res.erreur.texteComplet)
+            }
         }
     }
 
@@ -232,9 +297,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun traiterIntentInvitation(intent: Intent?, estRecreation: Boolean) {
         if (intent == null) return
-        val uri = intent.data
         val entree = when {
-            uri != null && uri.scheme?.equals(InvitationProxy.SCHEME, ignoreCase = true) == true -> uri.toString()
             intent.action == Intent.ACTION_SEND && intent.type == "text/plain" ->
                 intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
             else -> null
@@ -249,17 +312,44 @@ class MainActivity : AppCompatActivity() {
             toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
             return
         }
-        afficherResultatOuverture(
-            controleurInvitation.ouvrirDepuisIntent(entree, Instant.now(), estRecreation = estRecreation)
-        )
+        simpleStatus.text = "Vérification sécurisée de l'invitation auprès de la passerelle…"
+        joinButton.isEnabled = false
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                controleurInvitation.ouvrirDepuisIntent(entree, estRecreation = estRecreation)
+            }
+            afficherResultatOuverture(res)
+        }
     }
 
     private fun onAnalyserInvitationSimple() {
         val raw = simpleInviteInput.text.toString().trim()
         // Efface aussitôt le champ pour ne jamais laisser le code à usage unique affiché à l'écran.
         simpleInviteInput.setText("")
-        if (raw.isEmpty()) return toast("collez un lien d'invitation ou scannez un QR code")
+        if (raw.isEmpty()) return toast("collez un lien https://<site>/join#d=… ou scannez le QR code")
         analyserEtAfficherInvitation(raw)
+    }
+
+    private fun onVerifierSaisieManuelle() {
+        val adresse = manualServerInput.text.toString().trim()
+        val code = manualCodeInput.text.toString().trim()
+        manualCodeInput.setText("")
+        if (adresse.isEmpty() || code.isEmpty()) return toast("saisissez l'adresse de la passerelle et le code à 16 caractères")
+        if (zoneIllisible) {
+            joinButton.isEnabled = false
+            toast("La zone enregistrée est illisible. Appuyez d'abord sur « Effacer et recommencer ».")
+            return
+        }
+        if (zoneCourante != null) {
+            toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
+            return
+        }
+        simpleStatus.text = "Vérification sécurisée du serveur et du code…"
+        joinButton.isEnabled = false
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) { controleurInvitation.ouvrirSaisieManuelle(adresse, code) }
+            afficherResultatOuverture(res)
+        }
     }
 
     private fun analyserEtAfficherInvitation(entree: String) {
@@ -272,41 +362,62 @@ class MainActivity : AppCompatActivity() {
             toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
             return
         }
-        afficherResultatOuverture(controleurInvitation.ouvrirLien(entree, Instant.now()))
+        simpleStatus.text = "Vérification sécurisée de l'invitation auprès de la passerelle…"
+        joinButton.isEnabled = false
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) { controleurInvitation.ouvrirLien(entree) }
+            afficherResultatOuverture(res)
+        }
     }
 
-    private fun afficherResultatOuverture(res: ResultatOuvertureInvitation) {
+    private fun afficherResultatOuverture(res: ResultatOuvertureControleur) {
         when (res) {
-            is ResultatOuvertureInvitation.ApercuPret -> {
+            is ResultatOuvertureControleur.ApercuPret -> {
                 afficherApercuInvitation(res.apercu)
-                toast("Résumé affiché (non vérifié) — aucune modification enregistrée")
+                toast("Serveur prouvé — aucune modification tant que vous n'appuyez pas sur « Rejoindre »")
             }
-            is ResultatOuvertureInvitation.DejaTraitee -> Unit
-            is ResultatOuvertureInvitation.Expiree -> {
+            is ResultatOuvertureControleur.DejaTraitee -> Unit
+            is ResultatOuvertureControleur.Refusee -> {
                 joinButton.isEnabled = false
-                simpleStatus.text = res.message
-                toast("invitation expirée")
-            }
-            is ResultatOuvertureInvitation.Refusee -> {
-                joinButton.isEnabled = false
-                simpleStatus.text = "Invitation refusée : ${res.raison}"
-                toast("invitation invalide : ${res.raison}")
+                simpleStatus.text = "Invitation refusée : ${res.explication.texteComplet}"
+                toast(res.explication.messageSimple)
             }
         }
     }
 
     private fun onConfirmerRejoindre() {
-        when (val res = controleurInvitation.confirmerRejoindre()) {
-            is ResultatRejoindreInvitation.IndisponibleLot4b -> {
-                simpleStatus.text = res.message
-                toast("Inscription pas encore disponible (lot 4b) — aucune modification")
-            }
-            is ResultatRejoindreInvitation.AucuneInvitation -> {
-                joinButton.isEnabled = false
-                simpleStatus.text = res.message
-                toast(res.message)
+        joinButton.isEnabled = false
+        simpleStatus.text = "Inscription matérielle et émission des certificats en cours…"
+        val nomAppareil = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" }
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) { executerInscriptionConfirmation(nomAppareil) }
+            when (res) {
+                is ResultatRejoindreControleur.Inscrit -> {
+                    simpleStatus.text = res.messageHumain
+                    actualiserEtatZone()
+                    toast(res.messageHumain)
+                }
+                is ResultatRejoindreControleur.Echec -> {
+                    joinButton.isEnabled = controleurInvitation.aInvitationEnAttente()
+                    simpleStatus.text = "Inscription refusée : ${res.explication.texteComplet}"
+                    toast(res.explication.messageSimple)
+                }
+                is ResultatRejoindreControleur.AucuneInvitation -> {
+                    joinButton.isEnabled = false
+                    simpleStatus.text = res.message
+                    toast(res.message)
+                }
             }
         }
+    }
+
+    private fun executerInscriptionConfirmation(nomAppareil: String): ResultatRejoindreControleur {
+        val store = MaZoneStore(this@MainActivity)
+        return controleurInvitation.confirmerRejoindre(
+            nomAppareil = nomAppareil,
+            verifierAvantEcriture = { store.verifierNouvelleZoneAutorisee() },
+            enregistrerZone = { zone -> store.enregistrerNouvelleZone(zone) },
+        )
     }
 
     private fun onDemanderQuitterZone() {

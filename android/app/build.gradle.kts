@@ -171,6 +171,7 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.zxing:core:3.5.3")
 
     implementation("com.hivemq:hivemq-mqtt-client:1.3.3")
     // Même version que celle exigée par HiveMQ 1.3.3 : SslContext injecté (tls/HiveMqTls.kt).

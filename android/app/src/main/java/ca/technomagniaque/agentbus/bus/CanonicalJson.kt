@@ -28,7 +28,21 @@ object CanonicalJson {
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
-    fun parse(text: String): Any? = Parser(text).parseDocument()
+    fun parse(text: String): Any? = Parser(text, strict = false).parseDocument()
+
+    /**
+     * Analyseur JSON strict conforme au contrat `lecture.py` (`federation-v1.json`) :
+     * refuse BOM UTF-8, clés en double (même échappées), profondeur > 16, entiers hors 64 bits
+     * signés, flottants non finis (`NaN`/`Infinity`), caractère NUL et demi-caractères UTF-16.
+     */
+    fun parseStrictObject(text: String, maxBytes: Int = 64 * 1024): Map<String, Any?> {
+        require(text.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+            "objet JSON trop volumineux (> $maxBytes octets)"
+        }
+        val doc = Parser(text, strict = true).parseDocument()
+        @Suppress("UNCHECKED_CAST")
+        return doc as? Map<String, Any?> ?: throw JsonError("un objet JSON est attendu")
+    }
 
     /** Ramène les entiers Kotlin à [BigInteger] et les flottants à [Double]. */
     private fun normalize(v: Any?): Any? = when (v) {
@@ -148,10 +162,19 @@ object CanonicalJson {
     }
 
     /** Analyseur JSON strict (RFC 8259), entiers → [BigInteger], autres nombres → [Double]. */
-    private class Parser(private val s: String) {
+    private class Parser(
+        private val s: String,
+        private val strict: Boolean,
+    ) {
+        companion object {
+            private const val MAX_PROFONDEUR = 16
+        }
+
         private var p = 0
+        private var depth = 0
 
         fun parseDocument(): Any? {
+            if (strict && s.startsWith("\uFEFF")) throw JsonError("BOM UTF-8 interdit")
             skipWs()
             val v = parseValue()
             skipWs()
@@ -183,14 +206,20 @@ object CanonicalJson {
         }
 
         private fun parseObject(): Map<String, Any?> {
+            if (++depth > MAX_PROFONDEUR) throw JsonError("JSON trop imbriqué (> $MAX_PROFONDEUR)")
             p++
             val out = LinkedHashMap<String, Any?>()
             skipWs()
-            if (p < s.length && s[p] == '}') { p++; return out }
+            if (p < s.length && s[p] == '}') {
+                p++
+                depth--
+                return out
+            }
             while (true) {
                 skipWs()
                 if (p >= s.length || s[p] != '"') throw JsonError("clé attendue (position $p)")
                 val k = parseString()
+                if (strict && out.containsKey(k)) throw JsonError("clé en double : '$k'")
                 skipWs()
                 if (p >= s.length || s[p] != ':') throw JsonError("':' attendu (position $p)")
                 p++
@@ -200,17 +229,26 @@ object CanonicalJson {
                 if (p >= s.length) throw JsonError("objet tronqué")
                 when (s[p]) {
                     ',' -> p++
-                    '}' -> { p++; return out }
+                    '}' -> {
+                        p++
+                        depth--
+                        return out
+                    }
                     else -> throw JsonError("',' ou '}' attendu (position $p)")
                 }
             }
         }
 
         private fun parseArray(): List<Any?> {
+            if (++depth > MAX_PROFONDEUR) throw JsonError("JSON trop imbriqué (> $MAX_PROFONDEUR)")
             p++
             val out = ArrayList<Any?>()
             skipWs()
-            if (p < s.length && s[p] == ']') { p++; return out }
+            if (p < s.length && s[p] == ']') {
+                p++
+                depth--
+                return out
+            }
             while (true) {
                 skipWs()
                 out.add(parseValue())
@@ -218,7 +256,11 @@ object CanonicalJson {
                 if (p >= s.length) throw JsonError("tableau tronqué")
                 when (s[p]) {
                     ',' -> p++
-                    ']' -> { p++; return out }
+                    ']' -> {
+                        p++
+                        depth--
+                        return out
+                    }
                     else -> throw JsonError("',' ou ']' attendu (position $p)")
                 }
             }
@@ -231,7 +273,11 @@ object CanonicalJson {
                 if (p >= s.length) throw JsonError("chaîne tronquée")
                 val c = s[p++]
                 when {
-                    c == '"' -> return sb.toString()
+                    c == '"' -> {
+                        val res = sb.toString()
+                        if (strict) verifierUnicodeStrict(res)
+                        return res
+                    }
                     c == '\\' -> {
                         if (p >= s.length) throw JsonError("échappement tronqué")
                         when (val e = s[p++]) {
@@ -240,7 +286,12 @@ object CanonicalJson {
                             'r' -> sb.append('\r'); 't' -> sb.append('\t')
                             'u' -> {
                                 if (p + 4 > s.length) throw JsonError("\\u tronqué")
-                                sb.append(s.substring(p, p + 4).toInt(16).toChar()); p += 4
+                                val hex = s.substring(p, p + 4)
+                                if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    throw JsonError("échappement \\u invalide : '$hex'")
+                                }
+                                sb.append(hex.toInt(16).toChar())
+                                p += 4
                             }
                             else -> throw JsonError("échappement invalide \\$e")
                         }
@@ -251,11 +302,35 @@ object CanonicalJson {
             }
         }
 
+        private fun verifierUnicodeStrict(res: String) {
+            var i = 0
+            while (i < res.length) {
+                val c = res[i]
+                if (c.code == 0) throw JsonError("caractère NUL interdit dans le JSON")
+                if (Character.isHighSurrogate(c)) {
+                    if (i + 1 >= res.length || !Character.isLowSurrogate(res[i + 1])) {
+                        throw JsonError("demi-caractère UTF-16 isolé interdit")
+                    }
+                    i += 2
+                    continue
+                }
+                if (Character.isLowSurrogate(c)) {
+                    throw JsonError("demi-caractère UTF-16 isolé interdit")
+                }
+                i++
+            }
+        }
+
         private fun parseNumber(): Any {
             val start = p
             if (p < s.length && s[p] == '-') p++
             if (p >= s.length || !s[p].isDigit()) throw JsonError("nombre invalide (position $start)")
-            if (s[p] == '0') p++ else while (p < s.length && s[p].isDigit()) p++
+            if (s[p] == '0') {
+                p++
+                if (p < s.length && s[p].isDigit()) throw JsonError("zéro en tête interdit (position $start)")
+            } else {
+                while (p < s.length && s[p].isDigit()) p++
+            }
             var isFloat = false
             if (p < s.length && s[p] == '.') {
                 isFloat = true; p++
@@ -269,7 +344,16 @@ object CanonicalJson {
                 while (p < s.length && s[p].isDigit()) p++
             }
             val raw = s.substring(start, p)
-            return if (isFloat) raw.toDouble() else BigInteger(raw)
+            if (isFloat) {
+                val d = raw.toDouble()
+                if (strict && !d.isFinite()) throw JsonError("nombre flottant infini interdit : '$raw'")
+                return d
+            }
+            val bi = BigInteger(raw)
+            if (strict && (bi < BigInteger.valueOf(Long.MIN_VALUE) || bi > BigInteger.valueOf(Long.MAX_VALUE))) {
+                throw JsonError("entier hors 64 bits : '$raw'")
+            }
+            return bi
         }
     }
 }

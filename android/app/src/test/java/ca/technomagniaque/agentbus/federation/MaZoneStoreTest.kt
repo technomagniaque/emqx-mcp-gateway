@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
-import ca.technomagniaque.agentbus.provisionnement.QrInscription
+import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.tls.TestPki
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,8 +79,10 @@ class MaZoneStoreTest {
             organisationId = "org-$zoneId",
             nomOrganisation = "Organisation $nomZone",
             caPem = caPem,
-            caSha256 = QrInscription.sha256Certificat(pki.caCert),
-            identiteMachine = "telephone-x7k2",
+            caSha256 = CertificateChainValidator.sha256Certificat(pki.caCert),
+            identiteMachine = "x7k2",
+            cnCertificat = KeyAliases.cnTls("x7k2"),
+            serveurInscriptionUrl = "https://join.$zoneId.example:8443",
             typeClient = TypeClientZone.TELEPHONE,
             groupe = RattachementGroupe(
                 groupeId = "groupe-principal",

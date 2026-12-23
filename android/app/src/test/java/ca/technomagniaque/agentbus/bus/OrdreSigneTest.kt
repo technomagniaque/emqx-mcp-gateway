@@ -9,7 +9,6 @@ import ca.technomagniaque.agentbus.federation.NiveauCriticite
 import ca.technomagniaque.agentbus.federation.RattachementGroupe
 import ca.technomagniaque.agentbus.federation.TypeClientZone
 import ca.technomagniaque.agentbus.federation.TypeControleur
-import ca.technomagniaque.agentbus.provisionnement.QrInscription
 import ca.technomagniaque.agentbus.tls.TestPki
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -22,8 +21,8 @@ import java.time.Instant
 
 class OrdreSigneTest {
     private val pki = TestPki("Zone Test CA", "Zone Test")
-    private val identite = "telephone-x7k2"
-    private val me = Address("agent", identite, "de56b4")
+    private val identite = "x7k2"
+    private val me = Address("telephone", identite, "de56b4")
     private val now = Instant.parse("2026-12-22T21:00:00Z")
 
     private fun zoneTest(
@@ -35,8 +34,10 @@ class OrdreSigneTest {
         organisationId = "org-exemple",
         nomOrganisation = "Organisation Exemple",
         caPem = CertificateChainValidator.toPem(listOf(pki.caCert)),
-        caSha256 = QrInscription.sha256Certificat(pki.caCert),
+        caSha256 = CertificateChainValidator.sha256Certificat(pki.caCert),
         identiteMachine = identite,
+        cnCertificat = KeyAliases.cnTls(identite),
+        serveurInscriptionUrl = "https://join.exemple.org:8443",
         typeClient = TypeClientZone.TELEPHONE,
         groupe = RattachementGroupe("groupe-a", typeControleur, controleurAdresse),
         criticite = NiveauCriticite.STANDARD,
@@ -50,7 +51,7 @@ class OrdreSigneTest {
     @Test
     fun ordreSigneVersSonControleurEstVerifiable() {
         val zone = zoneTest("controleur@coord-exemple/52b436", TypeControleur.SOUS_CONTROLEUR)
-        val cle = pki.client(KeyAliases.ordresAlias(identite, 1))
+        val cle = pki.client(KeyAliases.cnOrdres(identite))
         val p = OrdreSigne.build(me, "controleur@coord-exemple/52b436", "Vérifier l'état", zone, cle.certificate, signer(cle), now, "o1")
         @Suppress("UNCHECKED_CAST") val bloc = p["signature"] as Map<String, Any?>
         val cert = CertificateFactory.getInstance("X.509")
@@ -61,13 +62,13 @@ class OrdreSigneTest {
         assertEquals("2026-12-22T21:10:00+00:00", bloc["expires_at"])
         assertEquals(OrdreSigne.THREAD, p["thread"])
         assertEquals(mapOf("nature" to OrdreSigne.NATURE_ORDRE), p["data"])
-        assertEquals("agent@$identite/de56b4", p["from"])
+        assertEquals("telephone@$identite/de56b4", p["from"])
     }
 
     @Test
     fun destinationAutreQueSonControleurRefusee() {
         val zone = zoneTest("controleur@coord-exemple")
-        val cle = pki.client(KeyAliases.ordresAlias(identite, 1))
+        val cle = pki.client(KeyAliases.cnOrdres(identite))
         for (to in listOf("*", "controleur@*", "controleur@autre-coord", "agent@coord-exemple", "*@autre")) {
             assertThrows(IllegalArgumentException::class.java) {
                 OrdreSigne.build(me, to, "Action", zone, cle.certificate, signer(cle), now)
@@ -78,11 +79,11 @@ class OrdreSigneTest {
     @Test
     fun cleTlsOuOrdreVideRefuses() {
         val zone = zoneTest()
-        val cleTls = pki.client(identite)
+        val cleTls = pki.client(KeyAliases.cnTls(identite))
         assertThrows(IllegalArgumentException::class.java) {
             OrdreSigne.build(me, "controleur@coord-exemple", "Action", zone, cleTls.certificate, signer(cleTls), now)
         }
-        val cleOrdres = pki.client(KeyAliases.ordresAlias(identite, 1))
+        val cleOrdres = pki.client(KeyAliases.cnOrdres(identite))
         assertThrows(IllegalArgumentException::class.java) {
             OrdreSigne.build(me, "controleur@coord-exemple", "   ", zone, cleOrdres.certificate, signer(cleOrdres), now)
         }

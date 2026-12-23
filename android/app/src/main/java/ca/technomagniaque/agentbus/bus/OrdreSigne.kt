@@ -42,7 +42,7 @@ object OrdreSigne {
     ): LinkedHashMap<String, Any?> {
         require(text.isNotBlank()) { "ordre vide" }
         checkDestination(to, zone)
-        val cnAttendu = KeyAliases.ordresAlias(zone.identiteMachine, 1)
+        val cnAttendu = KeyAliases.cnOrdres(zone.identiteMachine)
         val cn = X500Name.getInstance(cert.subjectX500Principal.encoded)
             .getRDNs(BCStyle.CN).firstOrNull()?.first?.value?.toString()
         require(cn == cnAttendu) { "certificat CN=$cn : la clé des ordres attendue est $cnAttendu" }

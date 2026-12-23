@@ -17,23 +17,28 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 
 /**
- * Dérivation neutre des alias Keystore et des CN de certificat à partir de l'identité de zone
- * (`telephone-<machine>` ou tout identifiant valide attribué à l'inscription).
+ * Dérivation neutre des alias Keystore et des CN de certificat à partir du nom de machine (`<id>`,
+ * ex. `mobile-x7k2` ou remplaçant `mobile-g.r2`), en gardant strictement distincts `machine`
+ * et `CN` (`telephone-<id>` / `telephone-<id>-ordres`, A24).
  */
 object KeyAliases {
-    fun tlsAlias(identiteMachine: String): String {
-        val id = IdentifiantsZone.validerSlug(identiteMachine, "identiteMachine")
-        return "$id-tls"
+    fun cnTls(identiteMachine: String): String {
+        val machine = IdentifiantsZone.validerNomMachine(identiteMachine)
+        return "telephone-$machine"
     }
 
+    fun cnOrdres(identiteMachine: String): String = "${cnTls(identiteMachine)}-ordres"
+
+    fun tlsAlias(identiteMachine: String): String = "${cnTls(identiteMachine)}-tls"
+
     fun ordresAlias(identiteMachine: String, generation: Int = 1): String {
-        val id = IdentifiantsZone.validerSlug(identiteMachine, "identiteMachine")
+        val base = cnOrdres(identiteMachine)
         require(generation >= 1) { "génération invalide : $generation" }
-        return if (generation <= 1) "$id-ordres" else "$id-ordres-$generation"
+        return if (generation <= 1) base else "$base-$generation"
     }
 
     fun generationOrdres(identiteMachine: String, alias: String): Int? {
-        val base = "${IdentifiantsZone.validerSlug(identiteMachine, "identiteMachine")}-ordres"
+        val base = cnOrdres(identiteMachine)
         return when {
             alias == base -> 1
             alias.startsWith("$base-") -> alias.removePrefix("$base-").toIntOrNull()?.takeIf { it >= 2 }
@@ -44,11 +49,11 @@ object KeyAliases {
     fun isOrdres(identiteMachine: String, alias: String): Boolean = generationOrdres(identiteMachine, alias) != null
 
     fun commonName(identiteMachine: String, alias: String): String {
-        val id = IdentifiantsZone.validerSlug(identiteMachine, "identiteMachine")
+        val machine = IdentifiantsZone.validerNomMachine(identiteMachine)
         return when {
-            alias == tlsAlias(id) -> id
-            isOrdres(id, alias) -> ordresAlias(id, 1)
-            else -> throw IllegalArgumentException("alias inconnu pour $id : $alias")
+            alias == tlsAlias(machine) -> cnTls(machine)
+            isOrdres(machine, alias) -> cnOrdres(machine)
+            else -> throw IllegalArgumentException("alias inconnu pour $machine : $alias")
         }
     }
 }
@@ -102,8 +107,19 @@ class KeystoreManager {
         true
     }
 
-    fun ensureKey(identiteMachine: String, alias: String, attestationChallenge: ByteArray? = null): NiveauMaterielCle {
-        if (exists(alias)) return niveauMateriel(alias)
+    fun ensureKey(
+        identiteMachine: String,
+        alias: String,
+        attestationChallenge: ByteArray? = null,
+        cleCertifieeEnService: Boolean = certificateChain(alias).size >= 2,
+    ): NiveauMaterielCle {
+        if (exists(alias)) {
+            if (cleCertifieeEnService) {
+                return niveauMateriel(alias)
+            }
+            // A27 : clé sans certificat accepté = supprimée et refaite avec le défi reçu.
+            keyStore.deleteEntry(alias)
+        }
         val estTls = alias == KeyAliases.tlsAlias(identiteMachine)
         val estOrdres = KeyAliases.isOrdres(identiteMachine, alias)
         require(estTls || estOrdres) { "alias inconnu pour $identiteMachine : $alias" }

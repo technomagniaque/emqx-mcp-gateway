@@ -61,4 +61,29 @@ class CanonicalJsonTest {
             assertEquals(canon, CanonicalJson.canonical(CanonicalJson.parse(canon)))
         }
     }
+
+    @Test
+    fun vecteursLectureJsonStrict0238261() {
+        val doc = obj(TestVectors.load("vecteurs-federation-invitation.json"))
+        val cas = list(doc["lecture_json"])
+        assertEquals(25, cas.size)
+        for (c in cas.map { obj(it) }) {
+            val nom = c["nom"] as String
+            val brut = c["texte"] as String
+            val attendu = obj(c["attendu"])
+            val valide = attendu["valide"] as Boolean
+            if (valide) {
+                val parsed = CanonicalJson.parseStrictObject(brut)
+                assertTrue("$nom devrait être accepté", parsed.isNotEmpty())
+            } else {
+                var rejete = false
+                try {
+                    CanonicalJson.parseStrictObject(brut)
+                } catch (_: Exception) {
+                    rejete = true
+                }
+                assertTrue("lecture_json '$nom' ($brut) devait être refusé", rejete)
+            }
+        }
+    }
 }

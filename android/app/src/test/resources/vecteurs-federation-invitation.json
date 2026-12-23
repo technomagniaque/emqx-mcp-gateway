@@ -1,0 +1,1597 @@
+{
+  "v": 1,
+  "protocole": "agent-bus/docs/PROTOCOLE-PASSERELLE.md",
+  "maintenant": "2026-12-22T15:00:00Z",
+  "lecture_json": [
+    {
+      "nom": "objet_simple",
+      "texte": " {\"a\":1,\"b\":[true,null,\"é\"]} ",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "entier_64_bits",
+      "texte": "{\"a\":9223372036854775807}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "paire_unicode",
+      "texte": "{\"a\":\"\\ud83d\\ude42\"}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "seize_niveaux",
+      "texte": "{\"a\":[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "crochets_dans_une_chaine",
+      "texte": "{\"a\":\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\\\"{\"}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "crochets_apres_un_guillemet_echappe",
+      "texte": "{\"a\":\"\\\"[[[[[[[[[[[[[[[[[[[[\"}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "caractere_nul_dans_une_liste",
+      "texte": "{\"a\":[\"\\u0000\"]}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "dix_sept_niveaux",
+      "texte": "{\"a\":[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "entier_trop_grand",
+      "texte": "{\"a\":9223372036854775808}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "cle_en_double",
+      "texte": "{\"a\":1,\"a\":1}",
+      "attendu": {
+        "valide": false,
+        "code": "cle_en_double"
+      }
+    },
+    {
+      "nom": "cle_en_double_echappee",
+      "texte": "{\"a\":1,\"\\u0061\":2}",
+      "attendu": {
+        "valide": false,
+        "code": "cle_en_double"
+      }
+    },
+    {
+      "nom": "cle_en_double_profonde",
+      "texte": "{\"a\":[{\"b\":1,\"b\":2}]}",
+      "attendu": {
+        "valide": false,
+        "code": "cle_en_double"
+      }
+    },
+    {
+      "nom": "nan",
+      "texte": "{\"a\":NaN}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "infini",
+      "texte": "{\"a\":-1e999}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "suite_apres_l_objet",
+      "texte": "{\"a\":1}{}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "virgule_finale",
+      "texte": "{\"a\":1,}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "apostrophes",
+      "texte": "{'a':1}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "commentaire",
+      "texte": "{\"a\":1}//x",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "tableau",
+      "texte": "[1]",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "vide",
+      "texte": "",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "bom",
+      "texte": "﻿{\"a\":1}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "saut_de_ligne_dans_une_chaine",
+      "texte": "{\"a\":\"x\ny\"}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "caractere_nul",
+      "texte": "{\"a\":\"\\u0000\"}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "demi_caractere",
+      "texte": "{\"a\":\"\\ud83d\"}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    },
+    {
+      "nom": "zero_en_tete",
+      "texte": "{\"a\":01}",
+      "attendu": {
+        "valide": false,
+        "code": "json_invalide"
+      }
+    }
+  ],
+  "invitation": {
+    "code": "ABCDEFGHJKMNPQRS",
+    "code_affiche": "ABCD-EFGH-JKMN-PQRS",
+    "identifiant": "ABCD",
+    "secret": "EFGHJKMNPQRS",
+    "iterations": 600000,
+    "cle_hex": "0ba4585e662023790404a1a7bc560bf31435a469eada40b69e3adcfcca442599",
+    "corps": "{\"id\":\"ABCD\",\"nonce\":\"…\",\"é\":\"corps d'essai\"}",
+    "preuve_serveur": "RjZ95+tOGHi6d5y/fEo25jvEUI2asqOfFBCigI7KrUM=",
+    "preuve_appareil": "KDEPFqt7gPPOgDnNiKLU/rxuFoAaR+INFEgf91CTRNE=",
+    "saisies": [
+      {
+        "nom": "groupes",
+        "saisie": "ABCD-EFGH-JKMN-PQRS",
+        "attendu": {
+          "valide": true,
+          "code": "ABCDEFGHJKMNPQRS"
+        }
+      },
+      {
+        "nom": "minuscules_et_espaces",
+        "saisie": " abcd efgh jkmn pqrs ",
+        "attendu": {
+          "valide": true,
+          "code": "ABCDEFGHJKMNPQRS"
+        }
+      },
+      {
+        "nom": "trop_court",
+        "saisie": "ABCD-EFGH",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "lettre_o",
+        "saisie": "ABCDEFGHJKMNPQRO",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "autre_separateur",
+        "saisie": "ABCD_EFGH_JKMN_PQRS",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      }
+    ],
+    "liens": [
+      {
+        "nom": "minimal",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": true
+        }
+      },
+      {
+        "nom": "avec_empreinte",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyIsImEiOiI3MGRjMDVlNTNjNmE5ZDdhNjY0ZTNjNTQyZTk3OGYwYjk5ZjQxYTIxMDIyYzVlN2QxMzM4NzgzNzllNmMxODlkIn0",
+        "attendu": {
+          "valide": true
+        }
+      },
+      {
+        "nom": "ipv6",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9bMjAwMTpkYjg6OjFdOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": true
+        }
+      },
+      {
+        "nom": "sans_port",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnIiwiYyI6IkFCQ0RFRkdISktNTlBRUlMifQ",
+        "attendu": {
+          "valide": true
+        }
+      },
+      {
+        "nom": "http",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cDovL3Bhc3NlcmVsbGUuZXhlbXBsZS5vcmc6ODQ0MyIsImMiOiJBQkNERUZHSEpLTU5QUVJTIn0",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "identifiants_dans_l_adresse",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9hQGIuZXhlbXBsZS5vcmciLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "chemin_dans_l_adresse",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9iLmV4ZW1wbGUub3JnL3giLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "saut_de_ligne",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9iLmV4ZW1wbGUub3JnXG4iLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "port_trop_grand",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9iLmV4ZW1wbGUub3JnOjcwMDAwIiwiYyI6IkFCQ0RFRkdISktNTlBRUlMifQ",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "code_avec_lettre_interdite",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSTyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "version_1",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoxLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "version_inconnue"
+        }
+      },
+      {
+        "nom": "champ_inconnu",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyIsInpvbmUiOiJ6b25lLWEifQ",
+        "attendu": {
+          "valide": false,
+          "code": "champ_invalide"
+        }
+      },
+      {
+        "nom": "cle_en_double",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJ2IjoyfQ",
+        "attendu": {
+          "valide": false,
+          "code": "cle_en_double"
+        }
+      },
+      {
+        "nom": "adresse_numerique",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjo4NDQzLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "caractere_hors_base64url",
+        "lien": "https://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9....",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "page_sur_un_autre_site",
+        "lien": "https://invitation.exemple.com/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": true
+        }
+      },
+      {
+        "nom": "prefixe_d_une_autre_action",
+        "lien": "https://passerelle.exemple.org:8443/quit#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "ancien_schema",
+        "lien": "agentbus://join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "page_en_http",
+        "lien": "http://passerelle.exemple.org:8443/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "code_envoye_au_site",
+        "lien": "https://passerelle.exemple.org:8443/join?d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "parametre_ajoute",
+        "lien": "https://passerelle.exemple.org:8443/join?x=1#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "site_absent",
+        "lien": "https:///join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9wYXNzZXJlbGxlLmV4ZW1wbGUub3JnOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      },
+      {
+        "nom": "autre_schema",
+        "lien": "https://join?d=e30",
+        "attendu": {
+          "valide": false,
+          "code": "requete_invalide"
+        }
+      }
+    ]
+  },
+  "numeros": [
+    {
+      "nom": "sans_document",
+      "identifiants": [],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQDskMtc8oX2N+tNPIyjtOES1HvEKy1rTpU0WC4XN6rl8QIgA5DZiWLJq8+IlKUveo2JmeTAIisPzI6njWn62iOYmr0=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "bloque",
+      "identifiants": [
+        "mobile_g_bloque"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIFWNsUB8E9gP89fy3B4wk+xgVu3ieVSooLE9UgilYB7KAiBWAgTMz3du0ufN0ODCPbP79bvJhmvKDxdzkKD+9cBxYg==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "bloque_sans_remplacant_autorise",
+      "identifiants": [
+        "mobile_g_bloque"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCGWf1ZFNdWloT8iwxGyhK3O5izIIwcEfiWVW9tcsmNgwIhAMkD5ZjpoqzIl7skPNWqTae2cwMKhaPVJlSv10C8DzJr\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "ancien_refuse",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCID7yHYkKVJDXG9rc8zXZfiD5v4xKGjiaVMGy5JpBmHd2AiEAiIOdrDa5rG8LoCdH2jJHZ6qxxCFywNRdYozMCrcxcTA=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "remplacant_accepte",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIAy5MR+MpTin9Paxl7LD2oP/xJDNEzkoRsi1xn4BL1TyAiALVS7+h9pUOtjN8F2utnHEblPFUBw4tbJxs7mGVus/Tw==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "remplacant_autorise_par_yubikey",
+      "identifiants": [
+        "mobile_g_remplace_par_yubikey"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCID7nq/nuXkfoBrVKM/NqAQDuOOOYeitgz8A14hp0rfU0AiBkpIivd4hWoKpczKW6lY51tM89Hnk7OCxSBwPu6TisOw==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "numero_trop_grand",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r3/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBijCCAS+gAwIBAgIUJwPvv4p/GxsXT0ne1oL1aMJhxTwwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjMxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABPqX1sbFuDl4Jaau4gfxjugcvlJvUMsl2/GX9WxXN09J\\ncpAs5cBgkCOjUwfJpzkxfkeqByThOKKCFFmf0ky5/wqjJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAOCuRs4n\\nZThc82WZa81AhbJ5UJq9O2KcjI2CdHAT5UVoAiEArbT4JMHmmo4dvi7uFUizq3eQ\\ngr+RWUC5c1Rc4xje4tM=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIBvubqES4kWYNxH+vFGw8x4VJBPEXaJUivX2xNg2uAF+AiBdUHpN+RayN2qGtboq06XNt36IU5CMLg359jbMKeHMuQ==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "ancienne_preuve_apres_un_second_vol",
+      "identifiants": [
+        "mobile_g_bloque_deux_fois"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDDfWl5QFPiflfkYrGlyB4MBHPM57LQJ1IzNrid9V01SgIhALtLe7ZLOCBVGlL8x/idr8cpdULPWoY4t6HVeg8LO8C3\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "second_remplacant",
+      "identifiants": [
+        "mobile_g_remplace_deux_fois"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r3/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBijCCAS+gAwIBAgIUJwPvv4p/GxsXT0ne1oL1aMJhxTwwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjMxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABPqX1sbFuDl4Jaau4gfxjugcvlJvUMsl2/GX9WxXN09J\\ncpAs5cBgkCOjUwfJpzkxfkeqByThOKKCFFmf0ky5/wqjJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAOCuRs4n\\nZThc82WZa81AhbJ5UJq9O2KcjI2CdHAT5UVoAiEArbT4JMHmmo4dvi7uFUizq3eQ\\ngr+RWUC5c1Rc4xje4tM=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIGEmGGMpG6IR2fYXDQUbCuus1pLts3FfBSV0oeRIBvObAiAn4o+TdDv4QJ6ynqo/+aqM+HDBIoKmkMhgeR3dgGpnvQ==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "preuve_sans_blocage",
+      "identifiants": [
+        "preuve_sans_blocage"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIEJoAfG0Sq96BnYXEwpLEbIjRVMIvxz5Hd4pxTpBHTy6AiEA8JxgaPTJs/qfjJm1XD3Oa8gi+zh1sfXpbXlgzT483tA=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "preuve_en_avance",
+      "identifiants": [
+        "preuve_sans_blocage"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIFUB9r2j9A/3HGDPZ5OwADm9eOMFBwvT9pluAvrQeQl7AiEA7s1QaHFBb0eV4ZuZgSAHmPkA4LdIGNWZPFTUZBeHDCo=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "preuve_d_une_autre_machine",
+      "identifiants": [
+        "preuve_d_une_autre_machine"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQD7PbPRnOcAfkQB1iHSwT1z8ZMAk+7i8hRVeI8XSRYD5wIgOyl23K4KrFMtQAGILLJMZ/73qWEOk2wOJyOiPM1z8wk=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "preuve_d_un_inconnu",
+      "identifiants": [
+        "mobile_g_remplace_par_un_inconnu"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCbs0RZsJ55nwG3H1n0AikDd5+5FSbgADRaj5vtfi65RQIhAJexmmcsIAcDsnwgNkfUwDasi7ZKB2VBIlQ6Kzotdchw\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "preuve_d_un_administrateur_bloque",
+      "identifiants": [
+        "mobile_g_remplace_administrateur_bloque"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIFWymMQmIhZOzMHWwIP0DmOkZCo39MUf+T3DGnFsMddnAiAHfYqzYhGIWChsChLpRzSsN0GrcZHWV4h1CeqE5Xv4qw==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "preuve_d_un_administrateur_suspendu",
+      "identifiants": [
+        "mobile_g_remplace_administrateur_suspendu"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCICo1k+Tyga9pSqIOYNSBpTigRhesC3IEcJJFV1wGWGlLAiEAlPOB/a3xU5w4/EQ73L+vEEBQsiKy6nhjSXJEQQjWyKQ=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "preuve_d_un_administrateur_remplace",
+      "identifiants": [
+        "mobile_g_remplace_administrateur_bloque"
+      ],
+      "reglages": [
+        "administrateur_remplace"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCb9zfikOabDwbdqLLGTs9qE15aUfiK8NF+EWvzq6JC5QIhAJD8h1QSl+ukqaGDpC0ou45ksUyVf+Vfr1CrRAvgwf1u\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "un_souscontroleur_ne_bloque_pas_un_administrateur",
+      "identifiants": [
+        "mobile_g_remplace",
+        "groupe_g_bloque_l_administrateur"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIC6ss7FX65a50j2xqpmBeTRKdI1MujZFVoI0gqtP8MM+AiBU7JLXkOrsvZ7cLzn0LWY/FuQ2bgDBelyPkYfO9I24VQ==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "sans_reglages",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCktM6vvJA48tNQxLO3tpNvuIBa8WSm7896+bf6QrHOLwIgJwtqTpDTHhE6d/EmDWuBDDTjXv6F5syFcTkhkWIsnzQ=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "sans_reglages_levee",
+      "identifiants": [
+        "mobile_g_leve"
+      ],
+      "reglages": [],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQDehVu0sPaiWRsJ9zmKl3LmUdZ7jWAvRIohWgE++2HdtwIgLuWiqSqVNT5FLAElyT/ZHQgGg452Tt81BKnWaRZtDxs=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "reglages_d_une_autre_zone",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "zone_a_deux"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCij51AqqrEEmQNfgOQhpDZekQy0Lrt0Cnn20Esv4THZQIhAMDoqkN0pPHLNLKL/zHI9kfyXRSFlYr9mc2RhrHI2upz\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "yubikey_non_acceptee",
+      "identifiants": [
+        "mobile_g_remplace_par_yubikey"
+      ],
+      "reglages": [
+        "telephones_seulement"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQDFnFQhjpQuA6BiWGa1FWgysp15iY8GCET3ep5YQQYt/QIgT+rTF+haqAalWS3IzKrdp/JIKW93uvBAvcd/Bk++xQg=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "phrase_acceptee",
+      "identifiants": [
+        "mobile_g_remplace_par_yubikey"
+      ],
+      "reglages": [
+        "phrase_acceptee"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDP91b4RLv3dYvCTr4yJ33iJAj5DUxNjE4HDMBg7O30+wIhAJO/bYM1WKfUARIWYQpmfxVFbC5DetwWJdjNmgXbMwq4\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "phrase_non_acceptee",
+      "identifiants": [
+        "mobile_g_remplace_par_yubikey"
+      ],
+      "reglages": [
+        "phrase_non_acceptee"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCZo4Ycg4JIJUwKju+Ur/I2XcFLnJtweAaM4Pg0kB8PkQIgSiwcHDwG0qZm1SYYAssB5SPuclzS142eqeWqL7Kl4n4=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "destinataire_nomme_comme_une_phrase",
+      "identifiants": [],
+      "reglages": [
+        "phrase_acceptee"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@phrase-bureau\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIFYFI3dOlCGl81Mcw+mzG1PQwmKki29Zeqkveiy777F2AiAxsZHS9b+PXoZucMEpocequStKKJpEbqxdEAEBYrACBQ==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "nom_de_cle"
+      }
+    },
+    {
+      "nom": "telephone_non_accepte",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "cles_seulement"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCUmX5QkyHqY9SMtkVK6os1tiVWxZO+tR2ea8+KR7/PrwIhAJVC0rv9CI60NPeJHwH8EP6XhAmcGrh03UNd74BPE+jT\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "decision_du_secours",
+      "identifiants": [
+        "mobile_g_remplace_par_decision"
+      ],
+      "reglages": [
+        "decision_de_remplacement"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQDZAEXt6K9t5m9IW+DsyTaOsq19fcmbiJZNNLC8T7EWugIgaZmCY0Scja3XdiB/aiRSf+tya0hv9EULApw/xsvxZuQ=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "decision_du_secours_preuve_signee",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "decision_de_remplacement"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIFZptdbKw5Gm2Ros80xMixAws+CSKukSX3bE871Az7imAiBcnA7W2yZbD/RbicNK/OxdzAZB3fVfPXYwNClwo1GVcw==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "sans_signature_ni_decision",
+      "identifiants": [
+        "mobile_g_remplace_par_decision"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIHZhpe15sYo69inAwAiRIv6IQ3norrRMvsDugUoP+bVjAiEAwG7NbvbyRzjRVjuS1Cn7rDEwfLFu7Uez4WcO1029Fq0=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "decision_pour_autre_chose",
+      "identifiants": [
+        "mobile_g_remplace_par_decision"
+      ],
+      "reglages": [
+        "decision_de_levee"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCeypg2H9MdA7J4azLx9j5R3ImUQmQBU8xabKLaU4kPTAIgQwfJSnUTtTSSr6bJ8itidxR8A94BkeykIthDgBJFzE0=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "vol_leve",
+      "identifiants": [
+        "mobile_g_leve"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCQ9GjcyIIvSqxXYmiBStFlk+YbMDbwHxgHD5TlWq0y5gIgJhR32tRDuCYkJlOEhGZt3e2vE1eUuTl48napwxTLDwY=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "vol_leve_remplacant_refuse",
+      "identifiants": [
+        "mobile_g_leve"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDJQEoIV1hbgB08HD03lmgGJOOYQx2cnDQxeLGxv8Y8MgIhAIbuplYRQo66mo0chtaxl95xU5/LAHNQdT7iV6AUz3TE\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "vol_leve_par_decision",
+      "identifiants": [
+        "mobile_g_leve_par_decision"
+      ],
+      "reglages": [
+        "decision_de_levee"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIENBXKA3WtOv044E0kV1Fk21xw0wI4EAfx4esf6sQo25AiB40uRPyj9KUltJhZ01kYdL9mErYejLybR7JoG730D27Q==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "levee_interdite_dans_cette_zone",
+      "identifiants": [
+        "mobile_g_leve"
+      ],
+      "reglages": [
+        "sans_levee"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIBdAmaMStGu6KBEex4xCZskYv8Ocf7/tg7CR0j0uChTEAiEAxUYf8dvTDwuAyVRO2/CyMiLUYQjzMwCc7qxTEXZ6AR0=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "remplacement_permis_sans_levee",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "sans_levee"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIALmbpO6WyynE7/fY0FECswp5AokOY9fGWNdRSFXBRS/AiEA3zCJxUtQGDjtBuFCKnUIMhyjIHkY/CoXESiZ0XfTHKw=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "remplace_puis_leve",
+      "identifiants": [
+        "mobile_g_remplace_puis_leve"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIBljvawyjdw3eTzjceqA5bEy3iJJ2z9Pc9lM9PClS9ihAiEAhozec4BZJP84Q8EvNp0xRANqzJx24lLhVEHKQlS06LY=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "remplace_puis_leve_remplacant_refuse",
+      "identifiants": [
+        "mobile_g_remplace_puis_leve"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIAkdO/bF/1K5L0dST7QCx792biS+CS82eQuutOMY5Z73AiEAtiI9vJ/ZbK334iR0XaSF/fqBW1r278jSGODfr+R0Z/M=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "leve_et_remplace_le_remplacant_l_emporte",
+      "identifiants": [
+        "mobile_g_leve_et_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIElntCwibhruGaF9XRSsO+8Bv2aeETt7cmcqThTWAlxxAiEA5UiGD6qzVl9UFVh7wP5oiksXZKxiZUjqgBgoRIWsbdg=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "leve_et_remplace_l_ancien_reste_mort",
+      "identifiants": [
+        "mobile_g_leve_et_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCFY741Fxhc1kSzmvs+nj+Xx1u2iiZ5EkXUcP4zhmH44AIgHCll7jjPQn+8NVrt7JigTMJ8SgM2dFIm/cFZIQ+wT0M=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "vol_declare_par_le_souscontroleur",
+      "identifiants": [
+        "groupe_g_mobile_bloque"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIAqa+5hqTAZ/MXrVBbMB2H7kkjlAuHK2j4dBzGybtoUBAiEAwlzxQ9Sa4/m52VDhlgIxtejFp7WNoYbUxF8/5FlLEzc=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "preuve_publiee_par_le_souscontroleur",
+      "identifiants": [
+        "groupe_g_mobile_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIBYsx/06ef+1UV3Q76IJRadGyeoeX5VoTEdFQZDU9KekAiEAuZ3m/85DKsauZieSqo8//H785+SBVP3H2b0eIsuTSoc=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "preuve_d_un_membre_du_groupe",
+      "identifiants": [
+        "groupe_g_mobile_remplace_par_le_groupe"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDuaW8xnAK82wfv6fiCbvU4HDsefent3ltlhiWIpMIy8QIhAN+y0omoYZXPzYHfXAQKtuAsrI1oTWy+PGApOVQ58YRy\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "bloque_par_l_un_remplace_par_l_autre",
+      "identifiants": [
+        "groupe_g_mobile_bloque",
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCmNM777zlomhsxFrM6h/zImeoJnIIZhcJ7SVisSitYrAIgL19aG4YUHIN3Dm7CLSZb/QXE8gW6D4zOUZn7hN7BAF8=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "plus_grand_blocage_des_deux",
+      "identifiants": [
+        "groupe_g_mobile_bloque_deux_fois",
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBiTCCAS+gAwIBAgIUEnf/fNISTBz9a3axbReM0WOVd1kwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA0MR4wHAYDVQQDDBV0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjIxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49\\nAgEGCCqGSM49AwEHA0IABCEeNiix6mAnLyqbrHFzs3Uxjl2efOPoh8TbuQ9Fg/ui\\nLA6OZDljSLJptC0O5Zml6jxmOr+SO7xRkB+6S5AJEF+jJTAjMAwGA1UdEwEB/wQC\\nMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIhAIauKwEv\\nPAnRG04ed3Mq4a2C79Ahc0LbiYHfbn+ujzcIAiAe/16CEZ5YUg8pugcSrAigxPLX\\ng7dpGZa91oUefVvHcQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCJ3lmbrdjT5jAQkLqSU9W5RXY/2oeu6dDCBXuHFnIXqgIgVBh3GmN2el4fvPgqy/YWlaJ6UUX66B25bjBrufraOv0=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "levee_depassee_par_le_groupe",
+      "identifiants": [
+        "groupe_g_mobile_bloque_deux_fois",
+        "mobile_g_leve"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCICuPsLoXd9so11fwcQRIVIPEBnc2mFKSft993cj7hqMHAiAOiODU+WcekbaFH7umRneOme0W7Qt5dttOyPMNI/yQMg==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "suspendu",
+      "identifiants": [
+        "mobile_g_suspendu"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQD6o/6G0ff+inzQ5KBGYwPmwrIxkKWKqpLos5+TugmFDgIgVfzYVgssUR6eVscMbsYAIuw/v9qiMTUt5eXxrnefobc=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_suspendu"
+      }
+    },
+    {
+      "nom": "suspendu_par_le_souscontroleur",
+      "identifiants": [
+        "groupe_g_mobile_suspendu",
+        "vide"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCnsZLYLFZLlYi8wVBbZWCsHhYHYYpsXiKlkfZNk7GAkQIhANE48k9V7+BHn1cqA8T15W6McLpsplghsMqu36GYHPF5\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_suspendu"
+      }
+    },
+    {
+      "nom": "souscontroleur_d_un_autre_groupe_sans_effet",
+      "identifiants": [
+        "groupe_h_vise_un_autre_groupe"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCorh+w9UvaYaT5JWdaJA4171JIpHoCBOPOvqd880B1UAIga6sv08c7GjSbPcYzdunSx0PrBDbBaKCwgQkodibybBs=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "souscontroleur_sans_effet_sur_le_principal",
+      "identifiants": [
+        "groupe_h_vise_un_autre_groupe"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCICZT/yztOXcGnYEo+MHDRjuP87GIaJo0MkTV6HfV63DcAiBCbAM+vtWNZeLu1OuDJje3vJYX4HegnaWArbalS0FHqg==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "agent_vole",
+      "identifiants": [
+        "serveur_a_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIAqYOsYJ5KrVNNCVL2IFTug8iMB/kA+zVt+vILNlglSjAiA0WtI+VQGa1LWamHaBZcu2+tSA5WL8F9gCMMIy70fQKg==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "agent_remplace",
+      "identifiants": [
+        "serveur_a_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a.r2/x1\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBnDCCASKgAwIBAgIUHzmCiTPSkkSJhTABciF1cjQ7fPQwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMDExGzAZBgNVBAMMEmFnZW50LXNlcnZldXIt\\nYS5yMjESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcD\\nQgAELXMgqQFsUASgOYcwdDG+yq6ZCi9MijZAYgc/7RyecQmGuYPl8hHBCctIkac0\\nt6pc0AdthAYESstOwEoZ1YYtUqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAK\\nBggrBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjBFojv0yqRby4hqbT9NH4vZdr6y\\nplsB+RG1Nta6qk5EsM213HjR1Gog4NQXebqoq90CMQCdawJHybizk5Hjj1PypNIH\\nKqjZkDSNzkGdFkNEzFsHLiCJYjVtCgXXWZSqhNnY6oE=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQDD+GJK7DCdGXMf6/hLPj9RfgcMKaKbGd7B72WVmZobCAIgAK1RjmDcFtlQVjyzKiO5XIfqNxv1ESpT4LpfKaP0Dj0=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "controleur_sur_la_machine_remplacante",
+      "identifiants": [
+        "serveur_a_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"ordre\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a.r2/x1\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhjCCAQ2gAwIBAgIUAhafG2fKSQBbJ3U3HHVgkfqku40wCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yODExMzAxNTAwMDBaMBwxGjAYBgNVBAMMEWNvbnRyb2xldXItem9u\\nZS1hMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYOpEzL0S4KlKmm7msN2x+pC+\\nEskrPE4xe/EVwDfEY1jnoNzoorvoWZWmjQenfoQplQN1tmDhaZCKCaAW4oRozKMl\\nMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggrBgEFBQcDAjAKBggqhkjOPQQD\\nAwNnADBkAjB7Sj7aQAYSKjq+8t7r4mJj6Iqbe+lNWadFr1JP7jbrEnzvGkdXznlr\\nIreJyAWEqicCMEfFY5KlQuDffeQkB4pfVV4brG/dArzRCcurzvGOBsvdZP63L93g\\n0TJNUcD+yuNTHQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCICaFeV/2geAWEHhKmdSugSHzyw7MrApO2eDMOEwAsH43AiBH2t9WCyTNNp0IXXInS3iSUKt02Ihh74oXpo7px0eI9A==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "controleur_sous_l_ancien_nom_de_machine",
+      "identifiants": [
+        "serveur_a_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhjCCAQ2gAwIBAgIUAhafG2fKSQBbJ3U3HHVgkfqku40wCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yODExMzAxNTAwMDBaMBwxGjAYBgNVBAMMEWNvbnRyb2xldXItem9u\\nZS1hMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYOpEzL0S4KlKmm7msN2x+pC+\\nEskrPE4xe/EVwDfEY1jnoNzoorvoWZWmjQenfoQplQN1tmDhaZCKCaAW4oRozKMl\\nMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggrBgEFBQcDAjAKBggqhkjOPQQD\\nAwNnADBkAjB7Sj7aQAYSKjq+8t7r4mJj6Iqbe+lNWadFr1JP7jbrEnzvGkdXznlr\\nIreJyAWEqicCMEfFY5KlQuDffeQkB4pfVV4brG/dArzRCcurzvGOBsvdZP63L93g\\n0TJNUcD+yuNTHQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIDG1IEPq+yXWpZ8AR5HD+g1DEBpab6+Z2l0K4oPaz7GFAiAWFPKqMmXZNGZ36Cr2x6Pk4VUkB9LXs2ioHjSfoPOAqw==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "numero_mal_ecrit",
+      "identifiants": [
+        "serveur_a_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a.r02/x1\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBnjCCASOgAwIBAgIUHS4RO4JfPXWHEiHzr3Hi1tXCXi0wCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMDIxHDAaBgNVBAMME2FnZW50LXNlcnZldXIt\\nYS5yMDIxEjAQBgNVBAsMCXByaW5jaXBhbDBZMBMGByqGSM49AgEGCCqGSM49AwEH\\nA0IABFnNYbByJIQm6NtXop0VODSNHLzFsnzBsN/MKI2bJhS/WcAUlMx+sQA987Kj\\n9IFiq8leIYJAKMyefHtVrtERNAqjJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAww\\nCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDaQAwZgIxAPpLO1Cl/VaP6s0TChnDkm7L\\npcqbSHq94LTsOqbCnXOnwmZ3Qnl6RlPM7rCW6StpzQIxAOac+juLj6uvff9WBrTV\\nEJLvo2jsHc41vRytiHBD/TLe9+wOkmseRYGAHhdUZGHxtg==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDXJ91jzqxoCDXTquYoCLeDsLz7rzrEB1+29pEzQDUuAAIhALHF6/RovXEsYajT1UxRbenuv6M2IB8XvCHz+FvRWemR\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "champ_invalide"
+      }
+    },
+    {
+      "nom": "groupe_avec_numero",
+      "identifiants": [],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@ia-g/x\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBlzCCAR2gAwIBAgIUCpn3ifQfqblGilncgXX5LNPqq9MwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMCwxEzARBgNVBAMMCmFnZW50LWlhLWcxFTAT\\nBgNVBAsMDHNlcnZldXItZy5yMjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJqg\\nx2Akyf3LYa2ML1mrEJgt6BARKFPfdYT/r2iPzNCxClaLuw795JYMtnjYBl178rvl\\nB5dD8WqRmVCEGc0CKfejJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYIKwYB\\nBQUHAwIwCgYIKoZIzj0EAwMDaAAwZQIxAKGOejbwqFF9V2iwa1S2J2fRGE5IpBKn\\nAkFptq8Cg0waX1LFelaXb8WgDX47aB+VswIwPWmNhCza4Uq5JZKK8W4PlE0ECYnY\\nhlaoIJZhdBfMaw2dNv4q8Of5Gi59AlUYZDve\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCxr9+FSAFPjA6eAutrP+otqwCh+OtTMTdHfnp+cw9brgIhAMj2LGY+4OOZEH9jLlFyWyqmIkvhFVSubO9jktP56R0Y\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "groupe_invalide"
+      }
+    },
+    {
+      "nom": "administrateur_membre_ordinaire",
+      "identifiants": [],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-a/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhjCCASygAwIBAgIUOzPPdopLuH/2eHi6N4SF5LCqBowwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWExEjAQBgNVBAsMCXByaW5jaXBhbDBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABNFoHU06iBpbjNChPULPUREb1L2Kwei+KkDb1QEISSeWTmAq\\nqhGnklYrzi0rXM8BiuUdzCblmwnW9bImumqxLLOjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSAAwRQIgf0Dzdoa2YQAp\\nfoWl9gVu6ff+TL+CLw1paJshWeT+7RgCIQD6vKj/G6Hq/epcE7q56UyyCFztlbAk\\ncJdynU7/h3xDKQ==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQC8yJ/O/ziOLG3HeF/SBEY1RHiWXpGG1qrqXBAre7nzHwIgH6i/3lcLKIICQKWcxWaIZ3OyIvhMutkAqTchhdN/JKU=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "destinataire_nomme_comme_une_cle",
+      "identifiants": [],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@cle-bureau\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIFHqP9eQZpQgzkx8+usCt2KXKR5up2CeW7uw4rpj30uMAiEAmdixNKSOF3b1yu3L5Y8GY3d1GhtMGd0o4WMXKSU4roM=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "nom_de_cle"
+      }
+    },
+    {
+      "nom": "destinataire_nomme_comme_une_cle_numerotee",
+      "identifiants": [],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@cle-bureau.r2\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIC0IjTVEQpFu9dx9Dw9m67LRkSvl0zaZiivE83EGaDaUAiBOBqoArRWX8RowRUCumAkIgKrwGbU6yBami8vp8zL2tQ==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "nom_de_cle"
+      }
+    },
+    {
+      "nom": "machine_de_b_bloquee_par_a",
+      "identifiants": [
+        "ab_bloque_selon_a"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-ab\\\",\\\"organisation\\\":\\\"organisation-b\\\",\\\"zone_destination\\\":\\\"zone-b\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-ab/x\\\",\\\"vers\\\":\\\"claude@serveur-b\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmzCCASCgAwIBAgIUDXRYehx7mFOm7OP0mFloTvhKYdcwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYjAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC8xGTAXBgNVBAMMEGFnZW50LXNlcnZldXIt\\nYWIxEjAQBgNVBAsMCXByaW5jaXBhbDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IA\\nBFmsK/TuqJ7V1622r39RYB8xu/aqrIKxtSABRqcBnfW2sUAPtekRJeasqjaHK2Wi\\nZW8nZPEcMU2zMU3pKhkMl5qjJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYI\\nKwYBBQUHAwIwCgYIKoZIzj0EAwMDaQAwZgIxAI1o94i4K6jarqq9Yznrx0L8v6Bx\\nyOyevADn80loWdsBjpEmvAD+SpzQJOT+9obDAwIxAPYraAGBfmWhuN0R+2nplmgQ\\nSH9KbsIYhElsQB2Cm35hhq1CS06wk9TwegY+H6DIHA==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIHCvjrYRtPO7xVbgJLGxfz9NCi2jmRN0RF5rbsYceWtFAiEAgu0Q/YOp4tBHiIKdcUJ6naXKruq+BMbLo29DW73/P/Q=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "machine_de_a_bloquee_par_a",
+      "identifiants": [
+        "ab_bloque_selon_a"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-ab\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-b\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-ab/x\\\",\\\"vers\\\":\\\"claude@serveur-b\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmzCCASCgAwIBAgIUAJMXRjDF9MZ7WSg4We2ZHrxYFOcwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC8xGTAXBgNVBAMMEGFnZW50LXNlcnZldXIt\\nYWIxEjAQBgNVBAsMCXByaW5jaXBhbDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IA\\nBKnmW1r1UzxK/JokCNZ03ycA4+kKb2X0HwE0QB2HhA+rG06jCKcuYYmsrImcfmKz\\nDTp0O7mL8kuWR9kS9vcRdE2jJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYI\\nKwYBBQUHAwIwCgYIKoZIzj0EAwMDaQAwZgIxALm2HQWrBqrYYCHhEcpd18WsL3wn\\ntFM75dq9Wzndr1RYO5g8xkxlhqRLjRtkzSsH1AIxAKQLBKFVWyhpV/YXIDkAMSE6\\nKuSE3rN5UAZdDhBfToauHTreThzPYzyoLl1VVYeQ4A==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCRhlisc50O8rr1GFTo8t9s7B7W9NGlPCB6HTnJyArf/wIgMzng25YbVOFaLIpObsGc1FQmIpB5Dy3ogdwVIAnxpdk=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "bloque_dans_une_autre_zone_seulement",
+      "identifiants": [
+        "serveur_a_remplace",
+        "ab_bloque_selon_b"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-ab\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-b\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-ab/x\\\",\\\"vers\\\":\\\"claude@serveur-b\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmzCCASCgAwIBAgIUAJMXRjDF9MZ7WSg4We2ZHrxYFOcwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC8xGTAXBgNVBAMMEGFnZW50LXNlcnZldXIt\\nYWIxEjAQBgNVBAsMCXByaW5jaXBhbDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IA\\nBKnmW1r1UzxK/JokCNZ03ycA4+kKb2X0HwE0QB2HhA+rG06jCKcuYYmsrImcfmKz\\nDTp0O7mL8kuWR9kS9vcRdE2jJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYI\\nKwYBBQUHAwIwCgYIKoZIzj0EAwMDaQAwZgIxALm2HQWrBqrYYCHhEcpd18WsL3wn\\ntFM75dq9Wzndr1RYO5g8xkxlhqRLjRtkzSsH1AIxAKQLBKFVWyhpV/YXIDkAMSE6\\nKuSE3rN5UAZdDhBfToauHTreThzPYzyoLl1VVYeQ4A==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIAxEKqaZdQGjkvRqLus8S4q9oP3kSQlabsYCyfppCJ7OAiASs9jNy2estzRmD27szPKg+dgO+yzOod6VN5wvkvH6qQ==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "groupe_garde_apres_remplacement_de_son_souscontroleur",
+      "identifiants": [
+        "serveur_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDQQuKfNOvamWb+Jbb+WqDW9BIt//Jevb/Y6xivbgI1XAIhAJWvYxUdg+mPTew7r9Xb2Dbn5IGNXwiaMIwv+nK6hlxV\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "ordre_au_souscontroleur_remplacant",
+      "identifiants": [
+        "serveur_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"ordre\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-g.r2\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBjTCCATOgAwIBAgIUIKory4SHyk4n5s5XcJcRrJuVj30wCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA4MSIwIAYDVQQDDBl0ZWxl\\ncGhvbmUtbW9iaWxlLWctb3JkcmVzMRIwEAYDVQQLDAlzZXJ2ZXVyLWcwWTATBgcq\\nhkjOPQIBBggqhkjOPQMBBwNCAARzL7ZfGkvnsiXXQJrH0P1grX1AfbS6nH7rllnz\\n7AcQ1JKCh+Bkokm3K8j7jOG76av41UMBE/h07qpm56cnC8vZoyUwIzAMBgNVHRMB\\nAf8EAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMCMAoGCCqGSM49BAMDA0gAMEUCIQD3\\nG3itvbT/v+vENE2b1S4NOhhUyNbInto4DaXqwiwy9AIgIOsOlg3RQDRf1QR5XD+C\\nyD/QUh/VZ+wN0G6cFkfmJHU=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDPsmLqjRvBlR320XMp8nQfvcxO9VhnIYhXIvQ04RkL9wIhALZTt83/SQ/iQFXfpi/ZXYgO5z1spU2mExZBk7o1kkD+\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "ordre_a_l_ancien_souscontroleur",
+      "identifiants": [
+        "serveur_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"ordre\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-g\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBjTCCATOgAwIBAgIUIKory4SHyk4n5s5XcJcRrJuVj30wCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA4MSIwIAYDVQQDDBl0ZWxl\\ncGhvbmUtbW9iaWxlLWctb3JkcmVzMRIwEAYDVQQLDAlzZXJ2ZXVyLWcwWTATBgcq\\nhkjOPQIBBggqhkjOPQMBBwNCAARzL7ZfGkvnsiXXQJrH0P1grX1AfbS6nH7rllnz\\n7AcQ1JKCh+Bkokm3K8j7jOG76av41UMBE/h07qpm56cnC8vZoyUwIzAMBgNVHRMB\\nAf8EAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMCMAoGCCqGSM49BAMDA0gAMEUCIQD3\\nG3itvbT/v+vENE2b1S4NOhhUyNbInto4DaXqwiwy9AIgIOsOlg3RQDRf1QR5XD+C\\nyD/QUh/VZ+wN0G6cFkfmJHU=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCICiFjUeMGIrrBlihMNEzsoX5foEF/s4OaaNNphSkUjzCAiBvh5/jGK+/e9WjNxpUgGOOpJHb0oiuE5clhfmh6odQCA==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "remplacant_ordonne_avec_sa_seconde_cle",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"ordre\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g.r2/app\\\",\\\"vers\\\":\\\"claude@serveur-g\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBjzCCATagAwIBAgIUKv44epTHH0LDH94t8hPNG19Ae5swCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjA7MSUwIwYDVQQDDBx0ZWxl\\ncGhvbmUtbW9iaWxlLWcucjItb3JkcmVzMRIwEAYDVQQLDAlzZXJ2ZXVyLWcwWTAT\\nBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQn65ObO2VZJ4SAnhZo9l+KmOhyckOFe+r4\\nc0B3BMrx5k01j2tdPm98uXSfFj4vRkkEN3HeEBkLWyGgeGy6sVOPoyUwIzAMBgNV\\nHRMBAf8EAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMCMAoGCCqGSM49BAMDA0cAMEQC\\nIDGa+m59u3y9XhzJvsJFv2R3tXW0uGVgUDm/ILA8cuheAiBVGfgrt4Zk127EbTHk\\nPclSwl5STsqx4jw+JA7XQjGDgA==\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIDrxGbs/ukRRhnaOT1X5qXGJpX/NehXHoUftdSSZEPpjAiEA93r1SXQnaPmmNOdOuRDP9ec6SOjI+XH22lXXt2VFk48=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "souscontroleur_suspendu",
+      "identifiants": [
+        "serveur_g_suspendu"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-g/x\\\",\\\"vers\\\":\\\"claude@ia-g\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBjjCCARSgAwIBAgIUIaXaHhNn4QuaWk6azZemMlu/UmowCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMCMxITAfBgNVBAMMGHNvdXNjb250cm9sZXVy\\nLXNlcnZldXItZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABOV1cK/irOyy8xjq\\ng9vGdS3EEYhbLvynXti2mt0JXH+c435mxtdrRflAxIbvZwjrBJKx/zCruwo9TeQr\\n6GZNHZqjJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYI\\nKoZIzj0EAwMDaAAwZQIwWWahXvBFwPFLzOmwJ+NZyJFAAFk0tSGYbFoplzHRrFPl\\nHtulCAk21r4xpy1U/yyxAjEAsQfZeFk6YshwW2xrDVsUqMqrG0+/nHWgLr1wPQxo\\n95DHP2TKVw5oqr8c6Qv1xtqM\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQCGjUFx6rNTC+Cbm1bm2CTdAvozJl35Xb2/XfgrZKN8hgIhAK+9gkiqm1p9Fwd5NqoEJeH6PGPp75JXGziQbFCgFaTf\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_suspendu"
+      }
+    },
+    {
+      "nom": "groupe_d_un_souscontroleur_suspendu",
+      "identifiants": [
+        "serveur_g_suspendu"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"agent@mobile-g/app\\\",\\\"vers\\\":\\\"claude@serveur-x\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBhzCCASygAwIBAgIUPioYcof2yvEfVd07azCUkZtJcmEwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAxMRswGQYDVQQDDBJ0ZWxl\\ncGhvbmUtbW9iaWxlLWcxEjAQBgNVBAsMCXNlcnZldXItZzBZMBMGByqGSM49AgEG\\nCCqGSM49AwEHA0IABJdpsEJSc/VdPTxFtjrTsRkHx+c1/3CbYuJMM/DBv3UWwLnj\\nERQZQKx5sFFQd6sS7rsWH9Qp7f5TZe0sCs2TerSjJTAjMAwGA1UdEwEB/wQCMAAw\\nEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDSQAwRgIhAMmfjt9LJnG0\\nwlivgbbs5+QToBgh6Kk6pGz6kB3M1cNnAiEA0fagdW2WUK3NSQRCEFgrruTErT0m\\nDj5P0y6SeN0bd/4=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIH3iUpr10CXQszNGmOv1bBkS3zTFTrV9AjBO73WOoPICAiBRruivKgBjWMpPxq2dE1lAYaDCwDGvyL+AJtpSztW5kw==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "destinataire_vole",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": "organisation-a/serveur-g",
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"agent@mobile-g\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIEkHTSp15862ixgBxQXs9kiBs6pZfcVVGo5ebsl3rmt3AiBMERdeQI16POsInSnsm9V3QnH9IjGzCSy8AZFggoskCQ==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "destinataire_remplacant",
+      "identifiants": [
+        "mobile_g_remplace"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": "organisation-a/serveur-g",
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"agent@mobile-g.r2\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQDYq4OGRBDS6HH8LAIbRNF0DtG2chbkX1ObCpVwUI81nwIgTa4DB0Qc6P5QnDUrTBbwlYlS8eL47XoKBfnhgJlNKWw=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "destinataire_suspendu",
+      "identifiants": [
+        "mobile_g_suspendu"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": "organisation-a/serveur-g",
+      "sens": "interne",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-a\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"agent@mobile-g\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQDIBrwv0eZJux0XYxSuxFbAf4M9SDxliOAUBWoWK2gsOwIgZbrsHfdGANs+HGWvHnJ+9SXSy7sS3p3lpHMXJ9QPtI4=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_suspendu"
+      }
+    },
+    {
+      "nom": "destinataire_etranger_vole",
+      "identifiants": [
+        "serveur_b_remplace"
+      ],
+      "reglages": [
+        "b"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-b\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@serveur-b\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIE93KeaQi/Gd7W7VJ0KYfyzYyqRge5fBloqyq6VVjuZDAiEAuaRbDLZ/kYpx3e7QxObA4sojRvXtN+0b1GoYT7HpRYo=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "destinataire_etranger_remplacant",
+      "identifiants": [
+        "serveur_b_remplace"
+      ],
+      "reglages": [
+        "b"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-b\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@serveur-b.r2\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDcBgGvBRSIr9XAXdmFUnrUSWv2BFirLm9fz7mfgRoBTgIhAOYdcRTQOaJkObLaK/Qzeu9qU+86tcpyGv+jNEyqZFms\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    },
+    {
+      "nom": "destinataire_vole_sans_droit_de_lui_ecrire",
+      "identifiants": [
+        "serveur_b_remplace"
+      ],
+      "reglages": [
+        "b"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-b\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"ventes/prix\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@serveur-b\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIH6Cn/RTFQ0A7kZqbR3FtknBl787xZco5xHmveZ6ZDa1AiBCBf/6KyreKIIuo+qnxcIdtOq6xhxoEZFdTU3yK8BooA==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "sujet_refuse"
+      }
+    },
+    {
+      "nom": "destinataire_d_une_zone_a_deux_non_tranche",
+      "identifiants": [
+        "ab_bloque_selon_a"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-ab\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@partage\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEQCIATaOcLsJGi2Ct6V8QrW883N8rNY1edCy5TtHRSuzFNBAiBzG/l1n+Vq43qw0AfG5HJB5f2xskoPoDXNubKbZgFRKA==\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_indetermine"
+      }
+    },
+    {
+      "nom": "destinataire_d_une_zone_a_deux_meme_avis",
+      "identifiants": [
+        "ab_bloque_selon_a",
+        "ab_bloque_selon_b"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-ab\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"claude@partage\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEYCIQDHp8NTXm7/tKc5bB/Gvb41U/Mb6JVVfhaDF+w5g2kZngIhANzXXWGIlkVvIxFqqMeLyOtdM8gNrD/CudCVcnG/5X74\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": false,
+        "code": "identifiant_perime"
+      }
+    },
+    {
+      "nom": "destinataire_controleur_d_une_zone_a_deux",
+      "identifiants": [
+        "ab_bloque_selon_a"
+      ],
+      "reglages": [
+        "complets"
+      ],
+      "groupe_inscrit": null,
+      "sens": "entree",
+      "enveloppe": "{\"v\":1,\"corps\":\"{\\\"v\\\":1,\\\"id\\\":\\\"message-0001\\\",\\\"zone_origine\\\":\\\"zone-a\\\",\\\"organisation\\\":\\\"organisation-a\\\",\\\"zone_destination\\\":\\\"zone-ab\\\",\\\"nature\\\":\\\"donnee\\\",\\\"sujet\\\":\\\"questions/materiel\\\",\\\"de\\\":\\\"claude@serveur-a/x1\\\",\\\"vers\\\":\\\"codex@serveur-ab\\\",\\\"texte\\\":\\\"Bonjour, « ça » marche ? 🙂\\\\nligne 2\\\",\\\"fil\\\":\\\"fil-1\\\",\\\"reponse_a\\\":null,\\\"donnees\\\":{\\\"z\\\":1,\\\"a\\\":[true,null,2.5]},\\\"emis\\\":\\\"2026-12-22T14:59:55Z\\\",\\\"expire\\\":\\\"2026-12-22T15:04:55Z\\\"}\",\"signature\":{\"cert_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmTCCAR+gAwIBAgIUKKPOGQOD1RU/teL0taNYtJ3VZPwwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMC4xGDAWBgNVBAMMD2FnZW50LXNlcnZldXIt\\nYTESMBAGA1UECwwJcHJpbmNpcGFsMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\\nbM8nJSx/19XBUSeqRDAVE49coR7JV790LvgROArs7MQQjUGKz2VbFxmI56YddLQk\\nrWRNyO+KNh2CZnE78FOmRqMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggr\\nBgEFBQcDAjAKBggqhkjOPQQDAwNoADBlAjEAslrTPoU+myoSFxlQhdR6Ls1Hkwcr\\nqTQXZyvaMp5CExXWZHpH0w9XEqSxMqrYIideAjA0jP/40iAXD91xjidNAZf1ieYj\\nPnUh7jr6KMSYfuTQaGbZ8hC50WARfkDulXHXk8Y=\\n-----END CERTIFICATE-----\\n\",\"sig\":\"MEUCIQCJiS8EzooWxSs3bdWptwzD/vkr2OmnhZ/s2YclyDtw/QIgN8KIY1SZ9DFN2aTf+Eqq7RbfDIqAkdKNC03bvWciUVs=\"},\"chemin\":[]}",
+      "attendu": {
+        "valide": true
+      }
+    }
+  ]
+}

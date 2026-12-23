@@ -6,50 +6,67 @@ import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.crypto.Pkcs10CsrBuilder
 import java.security.PublicKey
-import java.security.Signature
 import java.security.cert.X509Certificate
+import java.time.Instant
 
-/** Adaptateur Android Keystore neutre pour [FournisseurClesInscription] (sans `adb`). */
+/** Planificateur injectable de renouvellement silencieux avant expiration. */
+interface PlanificateurRenouvellement {
+    fun planifier(alias: String, declencherA: Instant)
+    fun annuler(alias: String)
+}
+
+/** Accès abstrait aux clés matérielles et aux chaînes de certificats (testable JVM sans Keystore Android). */
+interface FournisseurClesInscription {
+    val identiteMachine: String
+    fun existe(alias: String): Boolean
+    fun estInvalidee(alias: String): Boolean
+    fun estCertifieeEnService(alias: String): Boolean
+    fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle
+    fun niveauMateriel(alias: String): NiveauMaterielCle?
+    fun construireCsrPem(alias: String): String
+    fun clePublique(alias: String): PublicKey
+    fun certificatActuel(alias: String): X509Certificate?
+    fun importerChaine(alias: String, chaine: Array<X509Certificate>)
+}
+
+/** Adaptateur Android Keystore neutre pour [FournisseurClesInscription] (A14, A24, A27). */
 class AndroidFournisseurCles(
     override val identiteMachine: String,
     private val km: KeystoreManager = KeystoreManager(),
-    private val signaturesBiometriques: Map<String, Signature> = emptyMap(),
+    private val cleEnService: (String) -> Boolean = { alias -> km.certificateChain(alias).size >= 2 },
 ) : FournisseurClesInscription {
-
-    class AuthentificationBiometriqueRequiseException(alias: String) :
-        IllegalStateException("empreinte forte requise pour signer la CSR de $alias")
 
     override fun existe(alias: String): Boolean = km.exists(alias)
     override fun estInvalidee(alias: String): Boolean = km.estInvalidee(alias)
-    override fun aliasOrdresCourant(): String = km.ordresAlias(identiteMachine)
-    override fun prochaineGenerationOrdres(): String = km.prochaineGenerationOrdres(identiteMachine)
+    override fun estCertifieeEnService(alias: String): Boolean = cleEnService(alias)
+
     override fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle =
-        km.ensureKey(identiteMachine, alias, defi)
+        km.ensureKey(
+            identiteMachine = identiteMachine,
+            alias = alias,
+            attestationChallenge = defi,
+            cleCertifieeEnService = estCertifieeEnService(alias),
+        )
+
     override fun niveauMateriel(alias: String): NiveauMaterielCle? =
         if (!km.exists(alias)) null else runCatching { km.niveauMateriel(alias) }.getOrNull()
 
     override fun construireCsrPem(alias: String): String {
-        val sig = if (KeyAliases.isOrdres(identiteMachine, alias)) {
-            signaturesBiometriques[alias] ?: throw AuthentificationBiometriqueRequiseException(alias)
-        } else {
-            km.signature(alias)
+        require(!KeyAliases.isOrdres(identiteMachine, alias)) {
+            "la clé d'ordres n'envoie pas de CSR (§ 7 : attestation seule)"
         }
-        val der = Pkcs10CsrBuilder.buildDer(KeyAliases.commonName(identiteMachine, alias), km.publicKey(alias), sig)
+        val der = Pkcs10CsrBuilder.buildDer(
+            KeyAliases.commonName(identiteMachine, alias),
+            km.publicKey(alias),
+            km.signature(alias),
+        )
         return Pkcs10CsrBuilder.toPem(der)
     }
-
-    override fun chaineAttestationPem(alias: String): String =
-        CertificateChainValidator.toPem(km.certificateChain(alias))
 
     override fun clePublique(alias: String): PublicKey = km.publicKey(alias)
 
     override fun certificatActuel(alias: String): X509Certificate? =
         km.certificateChain(alias).firstOrNull()
-
-    override fun estCertifiee(alias: String, ca: X509Certificate): Boolean {
-        val chain = km.certificateChain(alias)
-        return chain.size >= 2 && chain[0].issuerX500Principal == ca.subjectX500Principal
-    }
 
     override fun importerChaine(alias: String, chaine: Array<X509Certificate>) =
         km.importerChaine(alias, chaine)

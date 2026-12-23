@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:allowBackup="false"
@@ -23,21 +25,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Provisionnement 1-clic (Google Play, sans adb ni permission CAMERA) :
-                 la caméra système Android ou un lien cliqué ouvre directement l'invitation. -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="agentbus" android:host="join" />
-            </intent-filter>
-            <!-- Partager → AgentBus depuis un SMS, courriel ou messagerie : extrait le lien automatiquement. -->
+            <!-- Partager -> AgentBus depuis un SMS, courriel ou messagerie : extrait un lien https://<site>/join#d=… -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ui.QrScannerActivity"
+            android:exported="false" />
 
         <service
             android:name=".mqtt.BusService"

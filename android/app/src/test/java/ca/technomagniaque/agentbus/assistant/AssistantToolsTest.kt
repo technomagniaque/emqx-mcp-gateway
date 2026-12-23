@@ -14,7 +14,6 @@ import ca.technomagniaque.agentbus.federation.SautPasserelle
 import ca.technomagniaque.agentbus.federation.TraceZone
 import ca.technomagniaque.agentbus.federation.TypeClientZone
 import ca.technomagniaque.agentbus.federation.TypeControleur
-import ca.technomagniaque.agentbus.provisionnement.QrInscription
 import ca.technomagniaque.agentbus.tls.TestPki
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -72,8 +71,10 @@ class AssistantToolsTest {
             organisationId = "org-a",
             nomOrganisation = "Organisation A",
             caPem = CertificateChainValidator.toPem(listOf(pki.caCert)),
-            caSha256 = QrInscription.sha256Certificat(pki.caCert),
-            identiteMachine = "telephone-test",
+            caSha256 = CertificateChainValidator.sha256Certificat(pki.caCert),
+            identiteMachine = "test-id",
+            cnCertificat = "telephone-test-id",
+            serveurInscriptionUrl = "https://join.zone-a.example:8443",
             typeClient = TypeClientZone.TELEPHONE,
             groupe = RattachementGroupe("groupe-sous", TypeControleur.SOUS_CONTROLEUR, "controleur@coord-exemple"),
             criticite = NiveauCriticite.CRITIQUE,
@@ -186,11 +187,11 @@ class AssistantToolsTest {
     @Test
     fun profilAppareilMultiAndroidNeutre() {
         val samsung = ProfilAppareil.normaliser(
-            identiteMachine = "telephone-s26u",
+            identiteMachine = "s26u",
             nomAffiche = "Samsung Galaxy S26 Ultra",
             exigerStrongBox = false,
         )
-        assertEquals("telephone-s26u", samsung.identiteMachine)
+        assertEquals("s26u", samsung.identiteMachine)
         assertEquals("telephone-s26u-tls", samsung.aliasTls)
         assertEquals("telephone-s26u-ordres", samsung.cnOrdres)
 
