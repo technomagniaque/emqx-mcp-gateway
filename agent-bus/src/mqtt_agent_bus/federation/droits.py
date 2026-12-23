@@ -205,14 +205,14 @@ def _role(valeur: Any, nom: str) -> str:
     return valeur
 
 
-def _signature(valeur: Any, nom: str) -> dict[str, Any]:
+def lire_signature(valeur: Any, nom: str) -> dict[str, Any]:
     return l.lire_champs(valeur, {"role": _role, "organisation": l.identifiant, "cert_pem": l.chaine(MAX_CERT_PEM),
                                   "sig": l.base64_strict(MAX_SIGNATURE)}, nom)
 
 
 def lire_document(brut: str | bytes, maximum: int, contexte: str) -> tuple[str, tuple[dict[str, Any], ...]]:
     c = l.lire_champs(l.lire_objet(brut, maximum), {
-        "corps": l.chaine(maximum), "signatures": l.liste(_signature, 16)}, contexte)
+        "corps": l.chaine(maximum), "signatures": l.liste(lire_signature, 16)}, contexte)
     return c["corps"], c["signatures"]
 
 

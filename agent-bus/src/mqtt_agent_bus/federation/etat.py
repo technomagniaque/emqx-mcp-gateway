@@ -24,7 +24,7 @@ from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_
 from .membres import Type, lire_cn
 from .nominations import verifier_nominations
 from .numeros import Identifiants
-from .reglages import empreinte_document, verifier_reglages
+from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
 from .revocations import Revocations, appliquer, juger, verifier_revocations
 
 _SCHEMA = """
@@ -244,9 +244,14 @@ class Etat:
         """Sans mandat : seul le numéro de version compte. Après le vol d'un secours, la suite prend donc un numéro plus
         grand, ce qui est toujours possible puisqu'il ne dépasse jamais la date."""
         r = verifier_reglages(brut, confiance, maintenant)
-        document = f"reglages/{r.organisation}/{r.zone}"
-        self._accepter(document, {document: 1}, r.version, r.empreinte, brut,
-                       _si_revoque(lambda b: verifier_reglages(b, confiance, maintenant)) if r.garde else None)
+        document, vigueur = f"reglages/{r.organisation}/{r.zone}", self.identifiants(confiance, maintenant)
+        revoque = _si_revoque(lambda b: verifier_reglages(b, confiance, maintenant))
+
+        def suite(ancien: str) -> None:
+            en_place = lire_reglages(ancien)
+            # Un secours révoqué a pu nommer un complice : ses administrateurs ne comptent plus, son seuil reste.
+            exiger_seuil(r, en_place, frozenset() if revoque(ancien) else vigueur.administrateurs_du_secours(en_place))
+        self._accepter(document, {document: 1}, r.version, r.empreinte, brut, revoque if r.garde else None, suite)
         return self.identifiants(confiance, maintenant)
 
     def recevoir_nominations(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:

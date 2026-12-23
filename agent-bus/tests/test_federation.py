@@ -33,7 +33,7 @@ from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.membres import Type, exiger_nom_creable, lire_cn
 from mqtt_agent_bus.federation.numeros import Administrateur, Document, Identifiants, Preuve
-from mqtt_agent_bus.federation.preuves import preuve
+from mqtt_agent_bus.federation.preuves import empreinte_cle, preuve
 
 RACINE = Path(__file__).parents[1]
 
@@ -492,11 +492,13 @@ def _identifiants(version, brules=(), preuves=(), suspendus=(), qui="controleur_
     return idf.verifier_identifiants(brut, confiance(), MAINTENANT), brut
 
 
-def _reglages(version, *qui, administrateurs=None, decisions=(), base="complets"):
-    corps = {**json.loads(json.loads(REGLAGES[base])["corps"]), "version": version, "decisions": list(decisions)}
+def _reglages(version, *qui, administrateurs=None, decisions=(), base="complets", seuil=1, accords=()):
+    corps = {**json.loads(json.loads(REGLAGES[base])["corps"]), "version": version, "decisions": list(decisions), "seuil": seuil}
     if administrateurs is not None:
         corps["administrateurs"] = administrateurs
-    return rg.signer_reglages(l.ecrire_json(corps), [signataire(q) for q in qui or ("admin_a",)])
+    texte = l.ecrire_json(corps)
+    return rg.signer_reglages(texte, [signataire(q) for q in qui or ("admin_a",)], [
+        (lire_certificat(s.cert_pem).public_key(), s.signer(rg.octets_accord(texte))) for s in map(signataire, accords)])
 
 
 class Memoire:
@@ -827,6 +829,82 @@ def test_nomination_reprise_alors_que_le_nomme_est_bloque(memoire, monkeypatch):
     memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")])[1])
     assert memoire.numero() is None
     assert memoire.nominations("cle_c", 2, "admin_a").numero("zone-a", "organisation-a/serveur-g", "mobile-g") == 2
+
+
+A_DEUX_CLES = {"secours": {"qui": ("admin_a", "admin_a_2")}, "administrateur": {"accords": ["telephone_a_ordres"]}}
+UN_SEUL = "seuil_non_atteint"
+
+
+def _regler(memoire, version, qui=(), **k):
+    return memoire.reglages(version, *qui, **k)
+
+
+@pytest.mark.parametrize("cles", A_DEUX_CLES.values(), ids=A_DEUX_CLES)
+def test_seuil_de_deux_cles(memoire, cles):
+    memoire.reglages(1)
+    assert code_de(lambda: memoire.reglages(2, seuil=2)) == UN_SEUL         # le monter prouve que la deuxième clé existe
+    _regler(memoire, 2, seuil=2, **cles)
+    for seuil in (1, 2):                                                    # le retour à 1 aussi
+        assert code_de(lambda: memoire.reglages(3, seuil=seuil)) == UN_SEUL
+        assert code_de(lambda: memoire.reglages(3, "admin_a_2", seuil=seuil)) == UN_SEUL
+    _regler(memoire, 3, seuil=1, **cles)
+    memoire.reglages(4)
+
+
+@pytest.mark.parametrize("accord", ["telephone_g_ordres", "controleur_a"])
+def test_accord_d_un_inconnu_ne_compte_pas(memoire, accord):
+    _regler(memoire, 1, ("admin_a", "admin_a_2"), seuil=2)
+    assert code_de(lambda: memoire.reglages(2, seuil=2, accords=[accord])) == UN_SEUL
+    # Même s'il se nomme lui-même dans le nouveau document : ce sont les réglages en place qui jugent.
+    cle = empreinte_cle(lire_certificat(signataire(accord).cert_pem).public_key())
+    lui = {"mobile-z": {"genre": "telephone", "groupe": None, "cle": cle}}
+    assert code_de(lambda: memoire.reglages(2, seuil=2, accords=[accord], administrateurs=lui)) == UN_SEUL
+
+
+def test_ni_un_responsable_ni_un_nomme_ne_completent_un_secours(memoire):
+    _regler(memoire, 1, ("admin_a", "admin_a_2"), seuil=2, base="nomination_a_deux_et_responsable")
+    assert code_de(lambda: memoire.reglages(2, seuil=2, accords=["telephone_g_ordres"])) == UN_SEUL
+    _regler(memoire, 2, ("admin_a", "admin_a_2"), seuil=2, base="nomination_a_deux")
+    memoire.nominations("cle_c_nommee_par_un_nomme")               # telephone_g_ordres y est nommé à deux
+    assert code_de(lambda: memoire.reglages(3, seuil=2, accords=["telephone_g_ordres"])) == UN_SEUL
+    memoire.reglages(3, seuil=2, accords=["telephone_a_ordres"])
+
+
+def test_administrateur_bloque_ne_complete_plus_un_secours(memoire):
+    _regler(memoire, 1, ("admin_a", "admin_a_2"), seuil=2)
+    memoire.identifiants(1, {"mobile-a": 1})
+    assert code_de(lambda: memoire.reglages(2, seuil=2, accords=["telephone_a_ordres"])) == UN_SEUL
+    # Bloqué par un contrôleur volé, il compte de nouveau dès que ce contrôleur est révoqué ; un secours y suffit.
+    memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")])[1])
+    memoire.reglages(2, seuil=2, accords=["telephone_a_ordres"])
+
+
+def test_seuil_garde_apres_la_revocation_de_ses_signataires(memoire):
+    """Cercle : un secours volé révoque le principal, puis essaie de faire redescendre le seuil. Et un secours révoqué
+    n'a plus d'administrateurs, mais son seuil reste."""
+    _regler(memoire, 1, ("admin_a", "admin_a_2"), seuil=2)
+    memoire.revoquer(_liste(1, "admin_a", revoques=[_marque("controleur_a")])[1])
+    for seuil in (1, 2):
+        assert code_de(lambda: memoire.reglages(2, seuil=seuil)) == UN_SEUL
+    for qui in ("admin_a_1", "admin_a_3"):
+        memoire.revoquer(_liste(1, qui, revoques=[_marque("admin_a")])[1])
+    vigueur = memoire._avec(lambda e: e.identifiants(memoire.conf, MAINTENANT))
+    assert not vigueur.reglages                                    # les réglages sont tombés
+    for accords in ([], ["telephone_a_ordres"]):
+        assert code_de(lambda: memoire.reglages(2, "admin_a_1", accords=accords)) == UN_SEUL
+    memoire.reglages(2, "admin_a_1", "admin_a_3")
+
+
+def test_un_controleur_ne_monte_pas_le_seuil(memoire):
+    memoire.reglages(1)
+    assert code_de(lambda: memoire.reglages(2, "controleur_a", seuil=2)) == "reglages_non_signes"
+    assert code_de(lambda: memoire.reglages(2, "controleur_a", "admin_a", seuil=2)) == "reglages_non_signes"
+
+
+def test_passerelle_neuve_croit_les_premiers_reglages(memoire):
+    """Limite écrite au contrat : les réglages en vigueur s'échangent avec ``confiance.json``."""
+    memoire.reglages(3)
+    assert memoire._avec(lambda e: e.identifiants(memoire.conf, MAINTENANT)).reglages
 
 
 @pytest.mark.parametrize("perte", ["bloque", "retire"])

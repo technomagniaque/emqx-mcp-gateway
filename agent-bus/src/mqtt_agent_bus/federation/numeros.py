@@ -91,12 +91,15 @@ class Reglages:
     levee: bool                   # un vol peut-il être levé ?
     ouverture: str                # droits qu'un administrateur doit confirmer : sensible, toujours, jamais (``droits.py``)
     nomination: str               # qui ajoute un administrateur : secours, principal_et_administrateur
+    seuil: int                    # clés à réunir pour changer ces réglages : 1 ou 2
     genres: frozenset[str]        # genres d'administrateur dont la preuve compte
     administrateurs: Mapping[str, Administrateur]       # par nom exact, numéro compris
     decisions: frozenset[str]     # SHA-256 des textes de preuve que le secours accepte lui-même
     empreinte: str
     fin_signatures: datetime | None = None
     garde: bool = False
+    secours: frozenset[str] = frozenset()     # CN des secours qui ont signé
+    accords: frozenset[str] = frozenset()     # clés d'administrateurs qui ont signé aussi
 
 
 @dataclass(frozen=True)
@@ -154,7 +157,7 @@ class Identifiants:
         self._noms_de_cle: set[tuple[str, str, str]] = set()
         for lieu, r in self.reglages.items():
             cles = self._cles_en_regle(r, r.administrateurs)
-            self._nominateurs[lieu] = frozenset(c for c, portee in cles.items() if portee is None)
+            self._nominateurs[lieu] = self.administrateurs_du_secours(r)
             nominations = self._nommes(r)
             nommes = {nom: x.administrateur for nom, x in nominations.items()}
             self._nommes_en_vigueur[lieu] = {x.administrateur.cle: x.empreinte for x in nominations.values()}
@@ -189,6 +192,10 @@ class Identifiants:
                 if separer_numero(x.nom)[0] not in origines and x.administrateur.cle not in cles
                 and (x.empreinte in r.decisions or self._nomme(r, x)
                      or (r.organisation, r.zone, x.empreinte) in self._deja_admises)}
+
+    def administrateurs_du_secours(self, r: Reglages) -> frozenset[str]:
+        """Clés en règle nommées par le secours pour toute la zone : elles seules nomment, ou complètent un secours."""
+        return frozenset(c for c, portee in self._cles_en_regle(r, r.administrateurs).items() if portee is None)
 
     def _nomme(self, r: Reglages, x: Nomination) -> bool:
         return x.cle in self._nominateurs[r.organisation, r.zone]

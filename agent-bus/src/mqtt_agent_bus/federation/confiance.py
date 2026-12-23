@@ -231,8 +231,8 @@ class Confiance:
         return est_secours(cert.cn, cert.organisation) or cert.membre.type is Type.CONTROLEUR
 
     def regle_la_zone(self, certs: Sequence[CertificatVerifie]) -> bool:
-        """**Seul endroit** qui dit quels secours, ensemble, fixent les réglages d'une zone. En v1, un suffit ; avec un
-        contrôleur primaire, il en faudra deux, sans changer le document."""
+        """**Seul endroit** qui dit qui fixe les réglages d'une zone : des secours, sous des noms différents. Combien il en
+        faut : ``reglages.exiger_seuil``."""
         return bool(certs) and all(est_secours(c.cn, c.organisation) for c in certs) and len({c.cn for c in certs}) == len(certs)
 
     def exiger_gestion(self, organisation: str, zone: str) -> None:

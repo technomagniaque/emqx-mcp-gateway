@@ -1151,14 +1151,17 @@ def documents_reglages(at: Atelier) -> list[tuple]:
         return administrateur(at, qui, genre)
     mobile, yubikey = {"mobile-a": admin("telephone_a_ordres")}, {"cle-bureau": admin("yubikey", "cle_materielle")}
 
-    def doc(*qui, administrateurs=None, decisions=(), zone="zone-a", version=1, organisation=A, signe_pour=None, **plus) -> str:
+    def doc(*qui, administrateurs=None, decisions=(), zone="zone-a", version=1, organisation=A, signe_pour=None, accords=(),
+            octets=rg.octets_accord, **plus) -> str:
         texte = l.ecrire_json({
             "v": 1, "organisation": organisation, "zone": zone, "version": version, "emis": quand(-3600), "levee": True,
-            "ouverture": "sensible", "nomination": "secours", "genres": ["telephone", "cle_materielle"],
+            "ouverture": "sensible", "nomination": "secours", "seuil": 1, "genres": ["telephone", "cle_materielle"],
             "administrateurs": {**mobile, **yubikey} if administrateurs is None else administrateurs,
             "decisions": list(decisions), **plus})
-        return d.signer_document(texte, rg.octets_reglages(texte), [
+        signe = d.signer_document(texte, rg.octets_reglages(texte), [
             (signe_pour or organisation, at.s(q)) for q in qui or ("admin_a",)])
+        return l.ecrire_json({**json.loads(signe), "accords": [
+            {c: v for c, v in prouver(at, texte, par, octets).items() if c != "texte"} for par in accords]})
     mal, non, a_deux = refus("champ_invalide"), refus("reglages_non_signes"), {"nomination": "principal_et_administrateur"}
     decide = [hashlib.sha256(autorisation(valable=v).encode()).hexdigest() for v in (1, 2)]
     return [
@@ -1183,6 +1186,14 @@ def documents_reglages(at: Atelier) -> list[tuple]:
         *((nom, doc(administrateurs={"cle-chef": administrateur(at, "yubikey", "cle_materielle", groupe)}), attendu) for nom, groupe, attendu in (
             ("responsable_du_groupe_g", "serveur-g", OK), ("responsable_du_groupe_h", "serveur-h", OK),
             ("responsable_du_groupe_principal", "principal", mal), ("responsable_d_un_groupe_numerote", "serveur-g.r2", mal))),
+        ("seuil_deux_par_deux_secours", doc("admin_a", "admin_a_2", seuil=2), OK),
+        ("seuil_deux_par_un_secours_et_un_administrateur", doc(seuil=2, accords=["telephone_a_ordres"]), OK),
+        ("seuil_deux_par_un_secours_et_une_cle", doc(seuil=2, accords=["yubikey"]), OK), ("seuil_deux_par_un_secours", doc(seuil=2), OK),
+        *((f"seuil_{nom}", doc(seuil=v), mal) for nom, v in (("zero", 0), ("trois", 3), ("vrai", True), ("en_texte", "2"))),
+        ("accord_signe_comme_les_reglages", doc(accords=["yubikey"], octets=rg.octets_reglages), refus("signature_invalide")),
+        ("accord_sans_signature", doc(accords=[None]), mal), ("accord_en_double", doc(accords=["yubikey", "yubikey"]), mal),
+        ("accord_d_un_administrateur_sans_secours", l.ecrire_json({**json.loads(doc(accords=["yubikey"])), "signatures": []}), non),
+        ("accords_absents", l.ecrire_json({c: v for c, v in json.loads(doc()).items() if c != "accords"}), mal),
         ("signes_par_le_controleur", doc("controleur_a"), non),
         ("secours_et_controleur", doc("admin_a", "controleur_a"), non), ("meme_secours_deux_fois", doc("admin_a", "admin_a"), non),
         ("signes_par_un_souscontroleur", doc("souscontroleur_g"), non),

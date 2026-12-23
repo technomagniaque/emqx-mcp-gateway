@@ -241,9 +241,9 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
   publication, sans redemander l'accord. Si un remplacement et une levée portent sur le même numéro, le remplacement l'emporte.
 - `cle` et `sig` nuls ensemble : la preuve ne vaut que par `decisions`, ci-dessous. Une seule signature fausse fait refuser le document.
 
-**Réglages de la zone** : `{"corps","signatures"}` comme les droits, préfixe `agentbus-reglages-v1\n`, signés par des **secours** seulement
-(`reglages_non_signes`). Un seul suffit en v1. Les zones partenaires les reçoivent aussi. `corps` =
-`{"v":1,"organisation","zone","version","emis","levee":true,"ouverture":"sensible","nomination":"secours","genres":["telephone","cle_materielle"],
+**Réglages de la zone** : `{"corps","signatures","accords"}`, préfixe `agentbus-reglages-v1\n`, signés par des **secours** seulement
+(`reglages_non_signes`), un ou deux selon `seuil`. Les zones partenaires les reçoivent aussi. `corps` =
+`{"v":1,"organisation","zone","version","emis","levee":true,"ouverture":"sensible","nomination":"secours","seuil":1,"genres":["telephone","cle_materielle"],
 "administrateurs":{"<nom exact>":{"genre","groupe":null,"cle":"<SHA-256 de la clé publique DER>"}},"decisions":["<SHA-256 du texte d'une preuve>"]}`
 
 | Champ | Effet | Départ conseillé |
@@ -254,8 +254,20 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 | `decisions` | textes de preuve que le secours accepte lui-même | vide |
 | `ouverture` | droits qui demandent l'accord d'un administrateur : `sensible`, `toujours`, `jamais` | `sensible` |
 | `nomination` | qui **ajoute** un administrateur : `secours` seul, ou aussi `principal_et_administrateur` (plus bas) | `secours` |
+| `seuil` | clés à réunir pour changer ces réglages : `1`, un secours ; `2`, deux secours, ou un secours et un administrateur | `1` ; `2` dès qu'un primaire est nommé |
 | `groupe` (d'un administrateur) | `null` : toute la zone ; un nom : **responsable** de ce groupe seulement | `null` |
 
+- **Seuil de deux clés** (`seuil_non_atteint`). `accords` : quatre au plus, `{"cle","sig"}`, signature du même `corps` avec le préfixe
+  `agentbus-reglages-accord-v1\n`. Il s'ajoute à un secours et ne le remplace jamais. Seul compte un administrateur en règle, nommé **par le
+  secours** pour toute la zone dans les réglages **en place** : ni un nommé à deux, ni un responsable de groupe, ni celui que le nouveau document
+  ajoute.
+  - Le seuil **en place** juge le document suivant, même pour revenir à `1`. Monter à `2` demande aussi les deux clés : sinon une zone qui n'en a
+    qu'une se fermerait elle-même.
+  - Aucune révocation ne le fait descendre. Si les réglages en place tombent avec leur secours, leur seuil reste, mais leurs administrateurs ne
+    comptent plus : il faut alors deux secours.
+  - Révoquer un contrôleur demande toujours un seul secours.
+  - *Limite* : une passerelle qui n'a jamais vu les réglages croit les premiers reçus. Les partenaires s'échangent donc les réglages en
+    vigueur en même temps que `confiance.json`.
 - **Responsable d'un groupe** : sa preuve remplace ou lève une machine de son groupe, publiée par le contrôleur ou par son sous-contrôleur. Elle
   ne compte ni ailleurs, ni pour ouvrir un droit, ni pour nommer. Son sous-contrôleur peut aussi le bloquer. La passerelle retient cette
   portée avec la preuve : recopiée après sa perte, elle ne s'étend pas. `principal` est refusé : `null` désigne toute la zone.
@@ -636,7 +648,8 @@ En `2`, la preuve d'un administrateur complète ensuite la déclaration du prima
 - Dès qu'un primaire est nommé, aucun secours ne suffit seul. Celui du primaire demande en plus un administrateur ou le secours du principal.
 
 **Se rétablir** — clés touchées (perdues ou volées), avec **un seul** administrateur, avec ou sans téléphone : le genre de sa clé ne change rien.
-Hypothèse, *à confirmer* : avec un primaire, une décision de zone demande deux secours, ou un secours et un administrateur.
+Avec un primaire, une décision de zone demande deux secours, ou un secours et un administrateur : `seuil` à `2` (§ 3). L'outil le monte en
+nommant le primaire, et affiche que la nomination n'est pas terminée tant que ce n'est pas fait.
 
 | Clés touchées | Sans primaire | Primaire | Primaire et secondaire |
 |---|---|---|---|
