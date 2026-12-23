@@ -965,7 +965,8 @@ def prouver(at: Atelier, texte: str, par="telephone_a_ordres", octets=idf.octets
 
 
 def accord(regle_, sens="sortie", organisation=A, zone="zone-a", avec="zone-b", **plus) -> str:
-    return l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "avec": avec, "sens": sens, "regle": regle_, **plus})
+    return l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "avec": avec, "emis": quand(-7200),
+                          "sens": sens, "regle": regle_, **plus})
 
 
 REGLE_DECIDEE = regle(sujets=["decision/*"])
@@ -1024,6 +1025,12 @@ def ouvertures(at: Atelier) -> list[dict]:
         ("accord_d_une_organisation_etrangere", [simple], [], [p(simple, organisation=B)], {}, mal),
         ("sens_inconnu", [simple], [], [p(simple, "partout")], {}, mal),
         ("interne_en_entree", [simple], [], [p(simple, "entree", avec="zone-a")], {"avec": "zone-a"}, mal),
+        ("deux_accords_de_dates_differentes", [simple], [], [p(simple, emis=quand(-9000), par="telephone_g_ordres"), bonne], {}, oui),
+        ("accord_date_dans_la_tolerance", [simple], [], [p(simple, emis=quand(-3600 + 120))], {}, oui),
+        ("accord_date_apres_le_document", [simple], [], [p(simple, emis=quand(-3600 + 121))], {}, refus("dates_incoherentes")),
+        ("accord_sans_date", [simple], [], [prouver(at, l.ecrire_json({k: v for k, v in json.loads(accord(simple)).items() if k != "emis"}),
+                                                    octets=d.octets_ouverture)], {}, mal),
+        ("accord_date_mal_ecrite", [simple], [], [p(simple, emis="2026-12-22")], {}, mal),
         ("regle_mal_ecrite", [simple], [], [p({**simple, "note": "x"})], {}, mal),
         ("champ_en_trop", [simple], [], [p(simple, message="ouvrir la maison")], {}, mal),
         ("autre_version", [simple], [], [p(simple, v=2)], {}, refus("version_inconnue")),

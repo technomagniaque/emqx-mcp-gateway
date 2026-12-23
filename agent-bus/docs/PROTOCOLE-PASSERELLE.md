@@ -158,7 +158,9 @@ la passerelle et à ces deux zones.
 
 **Ouvrir un droit demande l'accord d'un administrateur, règle par règle ; le retirer est immédiat.** Un accord :
 `{"texte","cle","sig"}`, comme une preuve (plus bas), préfixe `agentbus-ouverture-v1\n`, `texte` =
-`{"v":1,"organisation","zone","avec","sens":"sortie"|"entree","regle":{règle}}`, 64 Kio au plus.
+`{"v":1,"organisation","zone","avec","emis","sens":"sortie"|"entree","regle":{règle}}`, 64 Kio au plus. `emis` : date UTC de l'accord ; deux
+accords pour la même règle ont ainsi deux textes. Daté plus de 120 s après le document qui le contient, il le fait refuser
+(`dates_incoherentes`).
 
 | `ouverture` (réglages de la zone) | Règles qui demandent un accord |
 |---|---|
@@ -175,7 +177,8 @@ la passerelle et à ces deux zones.
 - À rejuger dès que les réglages, les identifiants ou les révocations changent. Un document jamais jugé est refusé (`droits_non_confirmes`).
 - Un accord pour une autre zone, un autre partenaire ou une organisation étrangère fait refuser le document.
 - *Limites* : un accord ne meurt pas avec la règle. Un contrôleur volé peut donc **remettre** une règle retirée, s'il a gardé son accord,
-  jusqu'à sa révocation ; il ne peut rien ouvrir de neuf. Une règle avec `*` couvre aussi les futurs membres : l'application le dit
+  jusqu'à sa révocation ; il ne peut rien ouvrir de neuf. `emis` permettra de tenir un accord retiré pour mort, sans changer le format ;
+  **ce mécanisme n'est pas codé**. Une règle avec `*` couvre aussi les futurs membres : l'application le dit
   avant la signature.
 
 **Droits internes** : même document, avec `avec` égal à `zone`. Tout s'écrit dans `sortie` ; `entree` doit être vide. Il règle ce que les

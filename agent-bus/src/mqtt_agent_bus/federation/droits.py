@@ -2,7 +2,8 @@
 
 Le contrôleur retire un droit seul, tout de suite. L'ouvrir demande l'accord d'un administrateur, règle par règle :
 
-    {"v": 1, "organisation": "organisation-a", "zone": "zone-a", "avec": "zone-b", "sens": "sortie", "regle": {…}}
+    {"v": 1, "organisation": "organisation-a", "zone": "zone-a", "avec": "zone-b", "emis": "…", "sens": "sortie",
+     "regle": {…}}
 
 Une règle sans accord reste dans le document, sans effet. La refuser tout entière bloquerait aussi les retraits.
 """
@@ -55,6 +56,7 @@ class Ouverture:
     """Accord d'une personne, au nom d'une organisation, pour **une** règle exacte."""
 
     organisation: str
+    emis: datetime                # deux accords pour la même règle restent distincts
     sens: str
     regle: Regle
     empreinte: str                # SHA-256 du texte
@@ -145,8 +147,8 @@ def lire_accord(texte: str) -> tuple[str, str, Ouverture]:
     """(zone, avec, accord). L'application affiche qui pourra faire quoi à partir de **cette** lecture."""
     c = l.lire_champs(l.lire_objet(texte, MAX_OUVERTURE), {
         "v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "avec": l.identifiant,
-        "sens": _sens, "regle": _regle}, "accord")
-    return c["zone"], c["avec"], Ouverture(c["organisation"], c["sens"], c["regle"], empreinte_texte(texte))
+        "emis": l.date_utc, "sens": _sens, "regle": _regle}, "accord")
+    return c["zone"], c["avec"], Ouverture(c["organisation"], c["emis"], c["sens"], c["regle"], empreinte_texte(texte))
 
 
 def octets_ouverture(texte: str) -> bytes:
@@ -168,6 +170,9 @@ def lire_corps_droits(corps: str) -> Droits:
     for zone, avec, o in c["ouvertures"]:
         if (zone, avec) != (c["zone"], c["avec"]) or o.organisation not in c["mandats"] or (zone == avec and o.sens == ENTREE):
             raise ErreurFederation("champ_invalide", "accord donné pour un autre document de droits")
+        if o.emis > c["emis"] + TOLERANCE_HORLOGE:
+            # Daté dans le futur, il survivrait au retrait de tous les accords donnés jusqu'à une date.
+            raise ErreurFederation("dates_incoherentes", "accord daté après le document qui le contient")
     c["ouvertures"] = tuple(o for _, _, o in c["ouvertures"])
     if c["zone"] == c["avec"]:
         if c["entree"]:
