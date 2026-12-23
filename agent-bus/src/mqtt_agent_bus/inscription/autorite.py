@@ -1,6 +1,9 @@
 """Autorité « appareils » : émet des certificats courts, ECDSA P-256, dont elle seule choisit le contenu."""
 from __future__ import annotations
 
+import ipaddress
+import re
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -16,6 +19,7 @@ from ..federation.membres import DE_GROUPE, lire_cn
 DUREE = timedelta(days=90)
 MARGE_HORLOGE = timedelta(minutes=5)      # un appareil en retard de quelques minutes accepte son certificat
 MAX_CSR = 4096
+_NOM_DNS_RE = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 
 
 def exiger_p256(cle: Any) -> ec.EllipticCurvePublicKey:
@@ -40,6 +44,15 @@ def cle_de_csr(pem: Any) -> ec.EllipticCurvePublicKey:
     return cle
 
 
+def _nom_de_serveur(nom: str) -> x509.GeneralName:
+    try:
+        return x509.IPAddress(ipaddress.ip_address(nom))
+    except ValueError:
+        if not _NOM_DNS_RE.fullmatch(nom):
+            raise ValueError(f"nom de serveur invalide : {nom!r}") from None
+        return x509.DNSName(nom)
+
+
 class AutoriteAppareils:
     """La clé privée reste en mémoire. ``cert_pem`` est aussi l'émetteur du certificat TLS du service."""
 
@@ -55,16 +68,30 @@ class AutoriteAppareils:
     def emettre(self, cle: ec.EllipticCurvePublicKey, cn: str, groupe: str, maintenant: datetime) -> str:
         if lire_cn(cn).type not in DE_GROUPE:
             raise ValueError("ce service n'émet que des certificats de téléphones et d'agents")
+        nom = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn), x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, groupe)])
+        return self._signer(cle, nom, ExtendedKeyUsageOID.CLIENT_AUTH, maintenant)
+
+    def emettre_serveur(self, noms: Iterable[str], maintenant: datetime) -> tuple[str, str]:
+        """Certificat TLS de ce service et sa clé neuve. L'appareil épingle cette autorité avant toute inscription. Il ne sert
+        qu'à un serveur : aucun membre de la fédération ne porte ce nom ni cet usage."""
+        cle = ec.generate_private_key(ec.SECP256R1())
+        cert = self._signer(cle.public_key(), x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "inscription")]),
+                            ExtendedKeyUsageOID.SERVER_AUTH, maintenant,
+                            x509.SubjectAlternativeName([_nom_de_serveur(n) for n in noms]))
+        return cert, cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption()).decode("ascii")
+
+    def _signer(self, cle: ec.EllipticCurvePublicKey, nom: x509.Name, usage: x509.ObjectIdentifier, maintenant: datetime,
+                noms_serveur: x509.SubjectAlternativeName | None = None) -> str:
         fin = min(maintenant + DUREE, self.cert.not_valid_after_utc)
-        cert = (x509.CertificateBuilder()
-                .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn),
-                                         x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, groupe)]))
+        cert = (x509.CertificateBuilder().subject_name(nom)
                 .issuer_name(self.cert.subject).public_key(exiger_p256(cle)).serial_number(x509.random_serial_number())
                 .not_valid_before(max(maintenant - MARGE_HORLOGE, self.cert.not_valid_before_utc)).not_valid_after(fin)
                 .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
                 .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
-                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+                .add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
                 .add_extension(x509.SubjectKeyIdentifier.from_public_key(cle), critical=False)
-                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self._cle.public_key()), critical=False)
-                .sign(self._cle, hashes.SHA256()))
-        return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self._cle.public_key()), critical=False))
+        if noms_serveur is not None:
+            cert = cert.add_extension(noms_serveur, critical=False)
+        return cert.sign(self._cle, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
