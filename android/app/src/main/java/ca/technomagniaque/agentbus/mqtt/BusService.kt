@@ -102,9 +102,8 @@ class BusService : Service() {
             client?.onNetworkChanged()
         }
 
-        fun effacerInstance(context: Context) {
+        fun effacerInstance(context: Context): Boolean =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        }
 
         /** Remet l'état à zéro à l'arrêt du service (messages et agents compris, A21). */
         internal fun etatSurArret(@Suppress("UNUSED_PARAMETER") courant: BusState): BusState = BusState()

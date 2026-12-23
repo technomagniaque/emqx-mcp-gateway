@@ -20,6 +20,7 @@ class MaZoneStoreTest {
         private val valeurs = initial.toMutableMap()
         var ecritures = 0
             private set
+        var forcerEchecCommit = false
 
         fun contenuBrut(cle: String): String? = valeurs[cle]
 
@@ -52,6 +53,7 @@ class MaZoneStoreTest {
             }
             override fun clear(): SharedPreferences.Editor = apply { vider = true }
             override fun commit(): Boolean {
+                if (forcerEchecCommit) return false
                 apply()
                 return true
             }
@@ -334,5 +336,31 @@ class MaZoneStoreTest {
         )
         assertTrue(reprise.reussi)
         assertNull(store.charger())
+    }
+
+    @Test
+    fun echecCommitReglagesSansExceptionEstSignaleCommeEchecAvecBilanExact() {
+        val prefsZone = FakeSharedPreferences()
+        val prefsInstance = FakeSharedPreferences(mapOf("instance" to "abcdef"))
+        prefsInstance.forcerEchecCommit = true
+        val ctxInstance = contexteAvecPrefs(prefsInstance)
+        val store = MaZoneStore(contexteAvecPrefs(prefsZone))
+        store.enregistrerNouvelleZone(creerZoneExemple("zone-a", "Zone A"))
+
+        val echec = store.executerReinitialisationSure(
+            confirmationExplicite = true,
+            attendreArretService = { true },
+            remettreEtatAZero = {},
+            effacerToutesLesCles = {},
+            effacerReglages = {
+                check(ca.technomagniaque.agentbus.mqtt.BusService.effacerInstance(ctxInstance)) {
+                    "effacement de l'instance du service impossible"
+                }
+            },
+        )
+        assertFalse("A30 : si commit() de BusService.effacerInstance renvoie false, l'opération doit échouer", echec.reussi)
+        assertFalse("A30 : reglagesEffaces doit valoir false si commit() renvoie false", echec.reglagesEffaces)
+        assertFalse("A30 : la zone ne doit pas être effacée si les réglages n'ont pas pu l'être", echec.zoneEffacee)
+        assertEquals("abcdef", prefsInstance.contenuBrut("instance"))
     }
 }

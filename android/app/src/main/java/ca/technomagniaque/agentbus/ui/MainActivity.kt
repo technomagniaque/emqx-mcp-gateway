@@ -354,8 +354,12 @@ class MainActivity : AppCompatActivity() {
                         remettreEtatAZero = { BusService.reinitialiserEtat() },
                         effacerToutesLesCles = { KeystoreManager().supprimerToutesLesCles() },
                         effacerReglages = {
-                            getSharedPreferences("agentbus-secrets", MODE_PRIVATE).edit().clear().commit()
-                            BusService.effacerInstance(this@MainActivity)
+                            check(getSharedPreferences("agentbus-secrets", MODE_PRIVATE).edit().clear().commit()) {
+                                "effacement des anciens secrets impossible"
+                            }
+                            check(BusService.effacerInstance(this@MainActivity)) {
+                                "effacement de l'instance du service impossible"
+                            }
                         },
                     )
                 }
