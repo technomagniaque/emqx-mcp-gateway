@@ -559,7 +559,8 @@ trouver où deux réalisations divergent.
 Seule la réserve de format existe : `mandats` et `mandat`, et une fonction unique (`Confiance.signe_pour`) qui dit qui signe pour une zone sous
 un mandat. **En v1, un sous-contrôleur est toujours refusé.**
 
-- **Document de succession** (à compléter : voir la première faille, plus bas), signé d'avance par le contrôleur **principal seul** (ni secours, ni arbitre, ni successeur) : un successeur
+- **Document de succession**, signé d'avance par le contrôleur **principal** (ni secours, ni arbitre, ni successeur), avec la confirmation d'un
+  administrateur selon le réglage : un successeur
   `primaire` et, au besoin, un `secondaire`, avec leurs adresses ; délai d'absence ; pouvoirs ; durée maximale d'un acte ; passerelle
   arbitre ; réserve d'identifiants que le successeur peut attribuer. Sans lui, aucun relais.
 - **Arbitre** : une passerelle de l'organisation reçoit les signes de vie signés du principal. Après le délai, elle signe un **acte de
@@ -595,19 +596,44 @@ un mandat. **En v1, un sous-contrôleur est toujours refusé.**
   contrôleur d'écarter un secours. C'est un document de plus : le format des listes de révocation ne change pas.
 - Le principal restauré a des clés et un secours **neufs**. Déclaré volé, il ne reprend jamais son rôle par sa seule signature, même sous un
   mandat plus grand : le primaire fait certifier la nouvelle machine, puis lui rend le rôle.
-- **Qui déclare le vol** (réglage) : `1`, un administrateur avec sa preuve (départ) ; `2`, un administrateur **ou** le primaire seul.
 - Principal, primaire et secondaire ont chacun un secours, pour tout restaurer à la main s'ils tombent tous.
-- *À confirmer* : dès qu'un primaire est nommé, le secours du principal ne suffit plus seul, il en faut **deux sur trois** ; trois machines
-  volées : ceux du primaire et du secondaire, ensemble ; petite zone sans primaire : le secours reste valable seul.
 
-**Failles trouvées dans ce plan, à trancher avant de coder** :
+**Réglages de la zone** (signés par le secours, jamais dans la succession : le principal ne doit pas pouvoir les affaiblir) :
 
-| Attaque | Pourquoi elle marche | Correction proposée |
+| Réglage | Valeurs | Départ |
 |---|---|---|
-| Le voleur du principal signe, **avant** la déclaration, une succession qui nomme son complice | Elle porte un numéro plus grand et une date plausible. Un partenaire qui l'a reçue refuse ensuite la déclaration du vrai primaire. Aucune règle sur les dates ou l'ordre d'arrivée ne les départage | Une succession n'est valable qu'avec l'accord d'un **administrateur**, comme un droit que l'on ouvre |
-| Le voleur du principal **bloque d'abord tous les administrateurs** | En mode `1`, plus personne ne peut déclarer le vol | Pour juger une déclaration de vol, ne pas compter les blocages et suspensions signés par le principal accusé |
-| En mode `2`, c'est le **primaire** qui est volé | Seul, il prend la zone et écarte le secours du principal : plus rien ne l'arrête | En mode `2`, le primaire seul obtient l'intérim `limite` ; écarter le secours demande toujours la preuve d'un administrateur |
-| Primaire sans secondaire, secours du primaire volé | S'il suffit seul, une seule clé volée donne la zone, ce que la règle « deux sur trois » voulait éviter | Exiger avec lui la preuve d'un administrateur, ou le secours du principal |
+| Nommer un successeur : toujours le principal | un administrateur confirme ; ou le principal seul, avec un avertissement qui décrit l'attaque : le voleur du principal nomme son complice **avant** la déclaration, et les partenaires refusent ensuite le vrai primaire | un administrateur confirme |
+| Déclarer le principal volé | `1` : un administrateur ; `2` : un administrateur, ou le primaire seul avec l'intérim `limite`, sans écarter le secours ; `3` : un administrateur, ou le primaire seul avec tous les pouvoirs, secours écarté compris, avec un avertissement | `1` |
+
+En `2`, la preuve d'un administrateur complète ensuite la déclaration du primaire.
+
+**Règles fixes** :
+
+- Les blocages et suspensions signés par l'accusé ne comptent pas pour juger la déclaration qui le vise : le voleur du principal bloquerait
+  d'abord tous les administrateurs. Un administrateur réellement volé avant : son blocage signé **aussi** par un secours continue de compter.
+- Dès qu'un primaire est nommé, aucun secours ne suffit seul. Celui du primaire demande en plus un administrateur ou le secours du principal.
+
+**Se rétablir** — clés touchées (perdues ou volées), avec **un seul** administrateur, avec ou sans téléphone : le genre de sa clé ne change rien.
+Hypothèse, *à confirmer* : avec un primaire, une décision de zone demande deux secours, ou un secours et un administrateur.
+
+| Clés touchées | Sans primaire | Primaire | Primaire et secondaire |
+|---|---|---|---|
+| le principal | son secours | un administrateur, ou deux secours | de même |
+| le seul administrateur | le secours en nomme un autre | deux secours | deux secours |
+| un secours perdu | **AC hors ligne** | l'autre secours et un administrateur | de même |
+| un secours volé | **zone prise** ; AC et fichier de confiance | rien à lui seul | rien à lui seul |
+| le primaire volé, modes `1` et `2` | — | rien, ou un intérim limité | de même |
+| le primaire volé, mode `3` | — | **zone prise** ; reprise par un secours et un administrateur | de même |
+| le principal et le seul administrateur | le secours | deux secours | deux secours |
+| le principal et son secours, volés ensemble | **zone prise** ; AC et fichier de confiance | un administrateur | un administrateur |
+| deux clés parmi les secours et l'administrateur | **AC hors ligne** | **AC hors ligne** ; volées : zone prise | les autres suffisent ; volées : zone prise, puis contestée |
+
+- Avec un primaire, **une** clé touchée ne demande jamais l'AC. L'outil fait donc remplacer une clé dès la première perte.
+- L'AC de l'organisation est le dernier recours de toute zone, et toute nouvelle machine en a besoin. Elle reste hors ligne, jamais sur une
+  machine de la zone ; l'installateur l'exige.
+- *Zone contestée* : voleur et propriétaire réunissent chacun deux clés. Rien de signé ne les départage ; il reste le fichier de confiance.
+- La reprise du mode `3` suppose d'étendre la règle de l'accusé à **tout** ce qu'il a signé, secours écarté compris, et à un primaire devenu
+  principal. *À confirmer.*
 
 ## 13. Tout faire sans téléphone
 
@@ -622,7 +648,7 @@ Un téléphone n'est jamais obligatoire. Administrateur sans téléphone : même
 | Retirer un droit, bloquer, suspendre | contrôleur seul, tout de suite | le même |
 | Donner un ordre | téléphone à son contrôleur | agent ou contrôleur de la zone, en ligne de commande |
 | Remplacer une machine volée, lever un vol | contrôleur, puis preuve dans l'application | contrôleur, puis preuve par clé matérielle ou phrase |
-| Déclarer le principal volé | preuve dans l'application | preuve par clé matérielle ou phrase, ou primaire seul (mode `2`) |
+| Déclarer le principal volé | preuve dans l'application | preuve par clé matérielle ou phrase, ou primaire seul (modes `2` et `3`) |
 | Restaurer le principal | primaire, ou secours hors ligne | le même |
 
 **Genres de clé** (l'outil vient avec l'installateur ; la passerelle ne voit qu'une clé P-256 et le genre déclaré par le secours) :
