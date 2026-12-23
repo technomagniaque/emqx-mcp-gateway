@@ -151,9 +151,9 @@ class ProtocoleInscriptionTest {
             }
         }
 
-        // Liens (23 vecteurs)
+        // Liens (24 vecteurs, incluant page_sur_un_site_qui_n_existe_pas depuis 2031aaf)
         val liens = list(inv["liens"])
-        assertEquals(23, liens.size)
+        assertEquals(24, liens.size)
         for (cas in liens.map { obj(it) }) {
             val nom = cas["nom"] as String
             val brut = cas["lien"] as String
@@ -161,7 +161,14 @@ class ProtocoleInscriptionTest {
             if (attendu["valide"] as Boolean) {
                 val parsed = LienInvitation.analyserLien(brut)
                 assertEquals("ABCD", parsed.identifiant)
-                if (nom == "page_sur_un_autre_site") {
+                if (nom == "page_sur_un_site_qui_n_existe_pas") {
+                    assertEquals("https://passerelle.exemple.org:8443", parsed.serveurUrl)
+                    assertEquals(
+                        "70dc05e53c6a9d7a664e3c542e978f0b99f41a21022c5e7d133878379e6c189d",
+                        parsed.empreinteAc,
+                    )
+                }
+                if (nom == "page_sur_un_autre_site" || nom == "page_sur_un_site_qui_n_existe_pas") {
                     assertEquals("https://passerelle.exemple.org:8443", parsed.serveurUrl)
                 }
             } else {
@@ -173,6 +180,20 @@ class ProtocoleInscriptionTest {
                 }
                 assertTrue("lien '$nom' ($brut) devait être refusé", echec)
             }
+        }
+
+        // K2 différent de K (témoin de l'inscription, contrat § 7)
+        val k2Attendue = lienObj.deriverCleTemoin()
+        try {
+            assertFalse("K2 doit être différent de K", cle.contentEquals(k2Attendue))
+            assertEquals(inv["cle_temoin_hex"] as String, k2Attendue.joinToString("") { "%02x".format(it) })
+            assertEquals(
+                inv["temoin"] as String,
+                Base64.getEncoder().encodeToString(InvitationCrypto.temoinInscription(k2Attendue, corps)),
+            )
+        } finally {
+            k2Attendue.fill(0)
+            cle.fill(0)
         }
 
         // Saisie manuelle adresse + code uniquement

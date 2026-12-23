@@ -119,6 +119,19 @@ class InscriptionTlsHostileTest {
         val pertesInscrireAvantReponse: Int = 0,
     ) : AutoCloseable {
         val cle = InvitationCrypto.deriverCle(code)
+        val cleTemoin = run {
+            val spec = javax.crypto.spec.PBEKeySpec(
+                code.substring(4).toCharArray(),
+                "agentbus-temoin-v1:${code.take(4)}".toByteArray(Charsets.UTF_8),
+                InvitationCrypto.ITERATIONS,
+                256,
+            )
+            try {
+                javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            } finally {
+                spec.clearPassword()
+            }
+        }
         val requetesInscrireRecues = CopyOnWriteArrayList<ByteArray>()
         private val perteEffectuee = AtomicBoolean(false)
         private val pertesInscrireRestantes = AtomicInteger(pertesInscrireAvantReponse)
@@ -288,7 +301,22 @@ class InscriptionTlsHostileTest {
                 return
             }
             val outer = CanonicalJson.parseStrictObject(String(body, Charsets.UTF_8))
-            val corps = CanonicalJson.parseStrictObject(outer["corps"] as String)
+            val temoinB64 = outer["temoin"] as? String
+            if (outer.keys != setOf("corps", "preuve", "temoin") || temoinB64.isNullOrEmpty()) {
+                ecrireHttp(sock, 400, """{"erreur":"requete_invalide","message":"champ temoin obligatoire"}""".toByteArray())
+                return
+            }
+            val corpsBrut = outer["corps"] as String
+            val macTemoin = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+                init(javax.crypto.spec.SecretKeySpec(cleTemoin, "HmacSHA256"))
+            }
+            val temoinAttendu = macTemoin.doFinal("agentbus-temoin-v1\n$corpsBrut".toByteArray(Charsets.UTF_8))
+            val temoinRecu = try { Base64.getDecoder().decode(temoinB64) } catch (_: Exception) { byteArrayOf() }
+            if (!java.security.MessageDigest.isEqual(temoinAttendu, temoinRecu)) {
+                ecrireHttp(sock, 403, """{"erreur":"preuve_invalide","message":"témoin d'inscription invalide"}""".toByteArray())
+                return
+            }
+            val corps = CanonicalJson.parseStrictObject(corpsBrut)
             val cles = corps["cles"] as List<*>
             val tlsMap = cles[0] as Map<*, *>
             val csrPem = tlsMap["csr_pem"] as String
@@ -550,11 +578,14 @@ class InscriptionTlsHostileTest {
         val r2 = ctrl.confirmerRejoindre("Pixel", {}, {})
         assertTrue("A37 : le second appui doit renvoyer exactement les mêmes octets et réussir : $r2", r2 is ResultatRejoindreControleur.Inscrit)
         assertEquals(4, srv.requetesInscrireRecues.size)
+        val temoinsVus = srv.requetesInscrireRecues.map { CanonicalJson.parseStrictObject(String(it, Charsets.UTF_8))["temoin"] as? String }
+        assertNotNull("A37/temoin : le témoin doit être présent dans /v1/invitation/inscrire", temoinsVus[0])
         for (i in 1 until srv.requetesInscrireRecues.size) {
             assertTrue(
                 "A37 : tentative #$i doit être identique octet pour octet à la tentative #0",
                 srv.requetesInscrireRecues[0].contentEquals(srv.requetesInscrireRecues[i]),
             )
+            assertEquals("le témoin doit rester identique après perte", temoinsVus[0], temoinsVus[i])
         }
 
         // Rotation / redémarrage en cours d'attente -> message clair demandant une nouvelle invitation (aucune écriture disque)
@@ -623,5 +654,64 @@ class InscriptionTlsHostileTest {
         val ouv = client.ouvrir(LienInvitation("https://localhost:${srv.port}", srv.code))
         assertTrue("A38 : si la 1re adresse est muette au connect(), la 2e doit prendre le relais : $ouv", ouv is ResultatOuverture.Pret)
         assertFalse("A38 : la requête HTTP ne doit jamais être écrite sur la 1re adresse muette", requetesSurMuette.get())
+    }
+
+    @Test
+    fun partie1_temoinObligatoireEtRefusSiAbsentOuFaux() {
+        val addr4 = InetAddress.getByName("127.0.0.1")
+        val srv = ServeurInscriptionLocal(addr4).also { serveurs += it }
+        val transport = ClientHttpsTls13(
+            resolver = HostResolver { listOf(addr4) },
+            delaiConnexionMs = 2_000,
+            delaiTotalMs = 5_000L,
+        )
+        val clesMap = mutableMapOf<String, FauxFournisseurClesTls>()
+        val getF: (String) -> FauxFournisseurClesTls = { m -> clesMap.getOrPut(m) { FauxFournisseurClesTls(m) } }
+        val attest: (String) -> FournisseurAttestationAppareil = { m ->
+            object : FournisseurAttestationAppareil {
+                override val genre = AndroidAttestationAppareil.GENRE_ANDROID
+                override fun preparerAttestation(alias: String): AttestationAppareil {
+                    val f = getF(m)
+                    val cert = ProtocoleInscriptionTest.emettreAvecOu(
+                        f.pkiAttest, KeyAliases.commonName(m, alias), "android", f.pairs.getValue(alias).public
+                    )
+                    return AttestationAppareil(genre, CertificateChainValidator.toPem(listOf(cert, f.pkiAttest.caCert)))
+                }
+            }
+        }
+        val client = ClientInscription(
+            transport = transport,
+            fournisseurClesParMachine = getF,
+            fournisseurAttestationParMachine = attest,
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) = Unit
+                override fun annuler(alias: String) = Unit
+            },
+            alternateSigner = FakeStrongBox.provider,
+        )
+        val url = "https://127.0.0.1:${srv.port}"
+        val ouv = (client.ouvrir(LienInvitation(url, srv.code)) as ResultatOuverture.Pret).ouverte
+        val resOk = client.inscrire(ouv, "Pixel", {}, {})
+        assertTrue("l'inscription réelle avec témoin doit réussir : $resOk", resOk is ResultatInscriptionReseau.Inscrit)
+
+        val chargeValide = CanonicalJson.parseStrictObject(String(srv.requetesInscrireRecues.last(), Charsets.UTF_8))
+        assertEquals(setOf("corps", "preuve", "temoin"), chargeValide.keys)
+
+        // 1) Sans témoin -> 400 requete_invalide
+        val sansTemoin = CanonicalJson.compact(
+            linkedMapOf("corps" to chargeValide["corps"], "preuve" to chargeValide["preuve"])
+        ).toByteArray(Charsets.UTF_8)
+        val rSans = transport.postPinne(url, ClientInscription.ROUTE_INSCRIRE, sansTemoin, srv.pki.caCert, 65536)
+        assertEquals(400, rSans.statutHttp)
+        assertTrue(String(rSans.corpsOctets, Charsets.UTF_8).contains("requete_invalide"))
+
+        // 2) Avec faux témoin -> 403 preuve_invalide
+        val fauxTemoin = Base64.getEncoder().encodeToString(ByteArray(32) { 0x5A })
+        val avecFauxTemoin = CanonicalJson.compact(
+            linkedMapOf("corps" to chargeValide["corps"], "preuve" to chargeValide["preuve"], "temoin" to fauxTemoin)
+        ).toByteArray(Charsets.UTF_8)
+        val rFaux = transport.postPinne(url, ClientInscription.ROUTE_INSCRIRE, avecFauxTemoin, srv.pki.caCert, 65536)
+        assertEquals(403, rFaux.statutHttp)
+        assertTrue(String(rFaux.corpsOctets, Charsets.UTF_8).contains("preuve_invalide"))
     }
 }

@@ -34,6 +34,8 @@ data class LienInvitation(
 
     fun deriverCle(): ByteArray = InvitationCrypto.deriverCle(code)
 
+    fun deriverCleTemoin(): ByteArray = InvitationCrypto.deriverCleTemoin(code)
+
     override fun toString(): String =
         "LienInvitation(serveurUrl=$serveurUrl, id=$identifiant, code=***REMOVED***, a=${empreinteAc?.take(12) ?: "aucune"})"
 
@@ -132,25 +134,18 @@ data class LienInvitation(
     }
 }
 
-/** Dérivation PBKDF2-HMAC-SHA256 et preuves HMAC du protocole § 7 (`agentbus-invitation-v1`). */
+/** Dérivation PBKDF2-HMAC-SHA256 et preuves HMAC du protocole § 7 (`agentbus-invitation-v1`, `agentbus-temoin-v1`). */
 object InvitationCrypto {
     const val ITERATIONS = 600_000
     const val TAILLE_CLE_OCTETS = 32
     private val PREFIXE_SERVEUR = "agentbus-serveur-v1\n".toByteArray(Charsets.UTF_8)
     private val PREFIXE_APPAREIL = "agentbus-appareil-v1\n".toByteArray(Charsets.UTF_8)
+    private val PREFIXE_TEMOIN = "agentbus-temoin-v1\n".toByteArray(Charsets.UTF_8)
 
-    fun deriverCle(code: String): ByteArray {
-        require(code.length == 16) { "code d'invitation invalide" }
-        val identifiant = code.substring(0, 4)
-        val secret = code.substring(4)
-        val sel = "agentbus-invitation-v1:$identifiant".toByteArray(Charsets.UTF_8)
-        val spec = PBEKeySpec(secret.toCharArray(), sel, ITERATIONS, TAILLE_CLE_OCTETS * 8)
-        return try {
-            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        } finally {
-            spec.clearPassword()
-        }
-    }
+    fun deriverCle(code: String): ByteArray = pbkdf2(code, "agentbus-invitation-v1:")
+
+    /** Dérivation de K2 (témoin de l'inscription, contrat § 7). */
+    fun deriverCleTemoin(code: String): ByteArray = pbkdf2(code, "agentbus-temoin-v1:")
 
     fun preuveServeur(cle: ByteArray, corps: String): ByteArray =
         hmac(cle, PREFIXE_SERVEUR + corps.toByteArray(Charsets.UTF_8))
@@ -158,10 +153,27 @@ object InvitationCrypto {
     fun preuveAppareil(cle: ByteArray, corps: String): ByteArray =
         hmac(cle, PREFIXE_APPAREIL + corps.toByteArray(Charsets.UTF_8))
 
+    /** Calcul du témoin HMAC (témoin de l'inscription, contrat § 7). */
+    fun temoinInscription(cleTemoin: ByteArray, corps: String): ByteArray =
+        hmac(cleTemoin, PREFIXE_TEMOIN + corps.toByteArray(Charsets.UTF_8))
+
     fun preuveValide(attendue: ByteArray, recue: ByteArray): Boolean =
         attendue.size == TAILLE_CLE_OCTETS &&
             recue.size == TAILLE_CLE_OCTETS &&
             MessageDigest.isEqual(attendue, recue)
+
+    private fun pbkdf2(code: String, prefixeSel: String): ByteArray {
+        require(code.length == 16) { "code d'invitation invalide" }
+        val identifiant = code.substring(0, 4)
+        val secret = code.substring(4)
+        val sel = "$prefixeSel$identifiant".toByteArray(Charsets.UTF_8)
+        val spec = PBEKeySpec(secret.toCharArray(), sel, ITERATIONS, TAILLE_CLE_OCTETS * 8)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
 
     private fun hmac(cle: ByteArray, donnees: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")

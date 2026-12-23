@@ -494,8 +494,8 @@ class ClientInscription(
     }
 
     /**
-     * Construction unique de la requête JSON `/v1/invitation/inscrire` (`corps` + `preuve`,
-     * prêt à recevoir un champ supplémentaire au besoin).
+     * Construction unique de la requête JSON `/v1/invitation/inscrire` (`corps`, `preuve`, `temoin`,
+     * témoin de l'inscription, contrat § 7).
      */
     internal fun construireDemandeInscriptionOctets(
         ouverte: InvitationOuverte,
@@ -523,12 +523,17 @@ class ClientInscription(
         )
         val corpsStr = CanonicalJson.compact(corpsObj)
         val cle = ouverte.lien.deriverCle()
-        val preuveB64 = try {
-            Base64.getEncoder().encodeToString(InvitationCrypto.preuveAppareil(cle, corpsStr))
+        val cleTemoin = ouverte.lien.deriverCleTemoin()
+        val (preuveB64, temoinB64) = try {
+            Base64.getEncoder().encodeToString(InvitationCrypto.preuveAppareil(cle, corpsStr)) to
+                Base64.getEncoder().encodeToString(InvitationCrypto.temoinInscription(cleTemoin, corpsStr))
         } finally {
             cle.fill(0)
+            cleTemoin.fill(0)
         }
-        return CanonicalJson.compact(linkedMapOf("corps" to corpsStr, "preuve" to preuveB64)).toByteArray(Charsets.UTF_8)
+        return CanonicalJson.compact(
+            linkedMapOf("corps" to corpsStr, "preuve" to preuveB64, "temoin" to temoinB64)
+        ).toByteArray(Charsets.UTF_8)
     }
 
     /**
