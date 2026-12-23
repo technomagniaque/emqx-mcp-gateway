@@ -29,6 +29,7 @@ from .registre import Registre
 
 MAX_REQUETE = 64 * 1024
 PREFIXE_DEMANDE = b"agentbus-invitation-v1\n"
+PREFIXE_RECUPERATION = b"agentbus-recuperation-v1\n"
 VALIDITE_DEMANDE = timedelta(minutes=10)
 DUREE_MIN_S, DUREE_MAX_S = 300, 7 * 24 * 3600
 RENOUVELER_SOUS = timedelta(days=45)      # au-dessus, on redonne le certificat déjà émis
@@ -37,7 +38,7 @@ _REVOQUE = {"certificat_revoque", "groupe_revoque", "organisation_revoquee", "id
 # Seuls ces codes sortent du service ; tout autre refus devient « requete_invalide ».
 CODES_PUBLICS = {"invitation_inconnue", "preuve_invalide", "attestation_refusee", "cle_refusee", "trop_de_demandes",
                  "appareil_revoque", "requete_invalide", "aucun_identifiant_libre", "demande_refusee",
-                 "identifiant_suspendu", "attestation_non_prise_en_charge"}
+                 "identifiant_suspendu", "attestation_non_prise_en_charge", "code_deja_pris", "pas_encore_inscrit"}
 
 
 @dataclass(frozen=True)
@@ -47,19 +48,29 @@ class Reglages:
     organisation: str
     nom_organisation: str
     noms_zones: dict[str, str]
-    serveur: str                  # https://hôte:port de ce service
     acces: tuple[dict[str, Any], ...]
     politique: aa.Politique
-    page: str | None = None       # https://hôte du site qui accueille les liens d'invitation, sinon ``serveur``
 
 
 def octets_demande(corps: str) -> bytes:
     return PREFIXE_DEMANDE + corps.encode("utf-8")
 
 
-def signer_demande(corps: str, signataire: Signataire) -> str:
+def octets_recuperation(corps: str) -> bytes:
+    return PREFIXE_RECUPERATION + corps.encode("utf-8")
+
+
+def _signer(corps: str, octets: bytes, signataire: Signataire) -> str:
     return l.ecrire_json({"corps": corps, "cert_pem": signataire.cert_pem,
-                          "sig": base64.b64encode(signataire.signer(octets_demande(corps))).decode("ascii")})
+                          "sig": base64.b64encode(signataire.signer(octets)).decode("ascii")})
+
+
+def signer_demande(corps: str, signataire: Signataire) -> str:
+    return _signer(corps, octets_demande(corps), signataire)
+
+
+def signer_recuperation(corps: str, signataire: Signataire) -> str:
+    return _signer(corps, octets_recuperation(corps), signataire)
 
 
 def _type_invite(valeur: Any, nom: str) -> Type:
@@ -96,8 +107,6 @@ class Inscription:
     def __init__(self, registre: Registre, autorite: AutoriteAppareils, reglages: Reglages,
                  contexte: Callable[[], tuple[Confiance, Attributions, Identifiants]],
                  google: Callable[[], tuple[list[x509.Certificate], Any]]):
-        inv.valider_serveur(reglages.serveur)
-        inv.valider_serveur(reglages.page or reglages.serveur, "page")
         rang = contexte()[0].ancre_des_appareils(reglages.organisation, empreinte(autorite.cert))
         if rang is None:
             raise ValueError("l'autorité des appareils n'est pas épinglée pour cette organisation (ac_appareils_pem)")
@@ -111,20 +120,11 @@ class Inscription:
         """Demande signée du contrôleur de la zone, ou d'un sous-contrôleur pour **son** groupe."""
         confiance, attributions, identifiants = self._contexte()
         organisation = self._reglages.organisation
-        d = l.lire_champs(l.lire_objet(brut, MAX_REQUETE), {
-            "corps": l.chaine(4096), "cert_pem": l.chaine(MAX_CERT_PEM), "sig": l.base64_strict(MAX_SIGNATURE)}, "demande")
-        cert = confiance.verifier(d["cert_pem"], organisation, maintenant)
-        verifier_signature(cert.cle, d["sig"], octets_demande(d["corps"]))
-        c = l.lire_champs(l.lire_objet(d["corps"], 4096), {
-            "v": l.version_1, "id": l.message_id, "zone": l.identifiant, "type": _type_invite, "groupe": l.machine_origine,
+        c, cert, cert_pem = self._signee(brut, octets_demande, confiance, maintenant, {
+            "id": l.message_id, "zone": l.identifiant, "type": _type_invite, "groupe": l.machine_origine,
             "identifiant": l.facultatif(l.chaine(64)), "proprietaire": l.chaine(80, vide=True), "emis": l.date_utc,
-            "duree_s": _duree}, "demande")
-        confiance.exiger_gestion(organisation, c["zone"])
-        chef = self._chef(identifiants, cert, c["zone"])
-        if not confiance.signe_pour(cert, c["zone"], 1) and chef != c["groupe"]:
-            raise ErreurFederation("demande_refusee", "ce membre n'invite pas dans ce groupe")
-        if not maintenant - VALIDITE_DEMANDE < c["emis"] <= maintenant + TOLERANCE_HORLOGE:
-            raise ErreurFederation("demande_refusee", "demande trop ancienne ou datée dans le futur")
+            "duree_s": _duree, "invitation": inv.identifiant_public, "cle": l.base64_strict(32, exact=32)})
+        self._exiger_chef(confiance, identifiants, cert, c["zone"], c["groupe"])
         if confiance.groupe_exclu(organisation, c["groupe"]):
             raise ErreurFederation("demande_refusee", "ce groupe est révoqué")
         expire = maintenant + timedelta(seconds=c["duree_s"])
@@ -132,17 +132,46 @@ class Inscription:
             if not r.demande_nouvelle(f"{cert.nom}/{c['id']}", c["emis"] + VALIDITE_DEMANDE):
                 raise ErreurFederation("demande_refusee", "demande déjà reçue")
             machine = self._choisir(c, confiance, attributions, identifiants, r)
-            code = inv.nouveau_code()
-            while r.id_pris(code[:4]):
-                code = inv.nouveau_code()
-            public, cle = inv.deriver_cle(code)
-            r.ajouter_invitation(id=public, cle=cle, defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
+            if r.invitation_connue(c["invitation"]):
+                raise ErreurFederation("code_deja_pris", "ce code sert déjà : en tirer un autre, en entier")
+            r.ajouter_invitation(id=c["invitation"], cle=c["cle"], defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
                                  groupe=c["groupe"], identifiant=machine, proprietaire=c["proprietaire"],
-                                 demandeur=cert.nom, signataire=cert.empreinte, signataire_pem=d["cert_pem"],
+                                 demandeur=cert.nom, signataire=cert.empreinte, signataire_pem=cert_pem,
                                  cree=int(maintenant.timestamp()), expire=int(expire.timestamp()))
             r.journaliser(maintenant, "invitation", zone=c["zone"], groupe=c["groupe"], machine=machine, par=cert.nom)
-        return {"machine": machine, "code": inv.afficher_code(code), "expire": l.ecrire_date(expire),
-                "lien": inv.creer_lien(self._reglages.serveur, code, empreinte(self._autorite.cert), self._reglages.page)}
+        return {"machine": machine, "expire": l.ecrire_date(expire), "ac": empreinte(self._autorite.cert)}
+
+    def recuperer(self, brut: str | bytes, maintenant: datetime) -> dict[str, str]:
+        """Rend au contrôleur ce que l'appareil a envoyé, avec son témoin : lui seul peut le juger."""
+        confiance, _, identifiants = self._contexte()
+        c, cert, _ = self._signee(brut, octets_recuperation, confiance, maintenant, {
+            "zone": l.identifiant, "invitation": inv.identifiant_public, "emis": l.date_utc})
+        with self._registre.transaction(maintenant) as r:
+            i = r.invitation_connue(c["invitation"])
+        if i is None or i["zone"] != c["zone"] or not self._signataire_valable(confiance, i, maintenant):
+            raise _inconnue()
+        self._exiger_chef(confiance, identifiants, cert, i["zone"], i["groupe"])
+        if i["corps"] is None:
+            raise ErreurFederation("pas_encore_inscrit", "aucun appareil n'a encore utilisé cette invitation")
+        return {"corps": i["corps"], "temoin": base64.b64encode(i["temoin"]).decode("ascii")}
+
+    def _signee(self, brut: str | bytes, octets: Callable[[str], bytes], confiance: Confiance, maintenant: datetime,
+                champs: dict[str, l.Validateur]) -> tuple[dict[str, Any], CertificatVerifie, str]:
+        """Demande signée et récente, pour une zone de cette organisation : (champs, signataire, son certificat)."""
+        d = l.lire_champs(l.lire_objet(brut, MAX_REQUETE), {
+            "corps": l.chaine(4096), "cert_pem": l.chaine(MAX_CERT_PEM), "sig": l.base64_strict(MAX_SIGNATURE)}, "demande")
+        cert = confiance.verifier(d["cert_pem"], self._reglages.organisation, maintenant)
+        verifier_signature(cert.cle, d["sig"], octets(d["corps"]))
+        c = l.lire_champs(l.lire_objet(d["corps"], 4096), {"v": l.version_1, **champs}, "demande")
+        confiance.exiger_gestion(self._reglages.organisation, c["zone"])
+        if not maintenant - VALIDITE_DEMANDE < c["emis"] <= maintenant + TOLERANCE_HORLOGE:
+            raise ErreurFederation("demande_refusee", "demande trop ancienne ou datée dans le futur")
+        return c, cert, d["cert_pem"]
+
+    def _exiger_chef(self, confiance: Confiance, identifiants: Identifiants, cert: CertificatVerifie, zone: str, groupe: str) -> None:
+        chef = self._chef(identifiants, cert, zone)
+        if not confiance.signe_pour(cert, zone, 1) and chef != groupe:
+            raise ErreurFederation("demande_refusee", "ce membre n'invite pas dans ce groupe")
 
     def _chef(self, identifiants: Identifiants, cert: CertificatVerifie, zone: str) -> str | None:
         """Groupe que dirige ce signataire, si c'est un sous-contrôleur ni remplacé ni suspendu."""
@@ -223,7 +252,8 @@ class Inscription:
 
     def inscrire(self, brut: str | bytes, maintenant: datetime) -> dict[str, Any]:
         d = l.lire_champs(l.lire_objet(brut, MAX_REQUETE), {
-            "corps": l.chaine(MAX_REQUETE), "preuve": l.base64_strict(32, exact=32)}, "inscription")
+            "corps": l.chaine(MAX_REQUETE), "preuve": l.base64_strict(32, exact=32), "temoin": l.base64_strict(32, exact=32)},
+            "inscription")
         objet = l.lire_objet(d["corps"], MAX_REQUETE)
         public = l.chaine(4)(objet.get("id"), "id")
         with self._registre.transaction(maintenant) as r:
@@ -236,7 +266,7 @@ class Inscription:
         marque = hashlib.sha256(d["corps"].encode("utf-8")).hexdigest()
         if i["etat"] == "active":
             appareil, cles = self._lire_inscription(objet, i, maintenant)
-            self._enregistrer(i, marque, appareil, cles, maintenant)
+            self._enregistrer(i, marque, appareil, cles, d, maintenant)
         with self._registre.transaction(maintenant) as r:
             i = self._invitation(r, self._contexte()[0], public, maintenant)
         # Réponse perdue en route : la même demande reçoit la même réponse ; toute autre est refusée.
@@ -277,7 +307,7 @@ class Inscription:
         return appareil, cles
 
     def _enregistrer(self, i: sqlite3.Row, marque: str, appareil: str, cles: dict[str, ec.EllipticCurvePublicKey],
-                     maintenant: datetime) -> None:
+                     recu: dict[str, Any], maintenant: datetime) -> None:
         with self._registre.transaction(maintenant) as r:
             confiance, attributions, identifiants = self._contexte()
             courante = self._invitation(r, confiance, i["id"], maintenant)
@@ -288,7 +318,8 @@ class Inscription:
                                       proprietaire=i["proprietaire"], demandeur=i["demandeur"], signataire=i["signataire"],
                                       appareil=appareil, depuis=int(maintenant.timestamp()))
             certificats = {role: self._emettre(r, confiance, membre, i, role, cle, maintenant) for role, cle in cles.items()}
-            r.utiliser(i["num"], marque, l.ecrire_json(self._reponse(i["identifiant"], certificats)))
+            r.utiliser(i["num"], marque, l.ecrire_json(self._reponse(i["identifiant"], certificats)),
+                       recu["corps"], recu["temoin"])
             r.journaliser(maintenant, "inscription", zone=i["zone"], groupe=i["groupe"], machine=i["identifiant"])
 
     def _emettre(self, r: Registre, confiance: Confiance, membre: int, m: sqlite3.Row, role: str,

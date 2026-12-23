@@ -24,7 +24,7 @@ from mqtt_agent_bus.federation.preuves import preuve
 from mqtt_agent_bus.inscription import attestation as aa
 from mqtt_agent_bus.inscription.autorite import AutoriteAppareils
 from mqtt_agent_bus.inscription.registre import Registre
-from mqtt_agent_bus.inscription.service import Inscription, Reglages, signer_demande
+from mqtt_agent_bus.inscription.service import Inscription, Reglages, signer_demande, signer_recuperation
 
 ORG, ZONE, SERVEUR = "organisation-a", "zone-a", "https://passerelle.example:8443"
 
@@ -65,7 +65,7 @@ class Essai:
         self.n = 0
 
     def demarrer(self, **kw) -> Inscription:
-        reglages = Reglages(ORG, "Organisation A", {ZONE: "Zone A"}, SERVEUR,
+        reglages = Reglages(ORG, "Organisation A", {ZONE: "Zone A"},
                             ({"hote": "passerelle.example", "port": 8883, "chemin": "WAN_SANS_VPN", "priorite": 1},),
                             aa.Politique({o.PAQUET: frozenset({o.EMPREINTE})}, frozenset({aa.TEE, aa.STRONGBOX})))
         return Inscription(kw.get("registre", self.registre), kw.get("autorite") or
@@ -99,15 +99,24 @@ class Essai:
     def revoquer(self, *empreintes, groupes=(), par="admin-organisation-a"):
         self.confiance = self.confiance.avec_revocations(ORG, par, empreintes, groupes)
 
-    def demande(self, qui=None, quand=MAINTENANT, **plus) -> str:
+    def demande(self, qui=None, quand=MAINTENANT, code=None, **plus) -> str:
+        """Le contrôleur tire le code et n'envoie que l'identifiant public et K."""
         self.n += 1
+        self.code = code or inv.nouveau_code()
+        public, cle = inv.deriver_cle(self.code)
         return signer_demande(l.ecrire_json({
             "v": 1, "id": f"demande-{self.n:04}", "zone": ZONE, "type": "telephone", "groupe": "principal",
-            "identifiant": "mobile-a1", "proprietaire": "", "emis": l.ecrire_date(quand), "duree_s": 3600, **plus}),
+            "identifiant": "mobile-a1", "proprietaire": "", "emis": l.ecrire_date(quand), "duree_s": 3600,
+            "invitation": public, "cle": b64(cle), **plus}),
             qui or self.controleur)
 
     def inviter(self, qui=None, quand=MAINTENANT, **plus) -> dict:
-        return self.service.inviter(self.demande(qui, quand, **plus), quand)
+        r = self.service.inviter(self.demande(qui, quand, **plus), quand)
+        return {**r, "code": inv.afficher_code(self.code), "lien": inv.creer_lien(SERVEUR, self.code, r["ac"])}
+
+    def recuperer(self, i, qui=None, quand=MAINTENANT, **plus) -> dict:
+        return self.service.recuperer(signer_recuperation(l.ecrire_json({
+            "v": 1, "zone": ZONE, "invitation": i["code"][:4], "emis": l.ecrire_date(quand), **plus}), qui or self.controleur), quand)
 
     def inviter_g(self, **plus) -> dict:
         return self.inviter(self.chef_g, **{"groupe": "serveur-g", "identifiant": None, **plus})
@@ -137,8 +146,9 @@ class Essai:
 
     def requete(self, code, corps) -> str:
         texte = corps if isinstance(corps, str) else l.ecrire_json(corps)
-        cle = inv.deriver_cle(inv.normaliser_code(code))[1]
-        return l.ecrire_json({"corps": texte, "preuve": b64(inv.preuve_appareil(cle, texte))})
+        code = inv.normaliser_code(code)
+        return l.ecrire_json({"corps": texte, "preuve": b64(inv.preuve_appareil(inv.deriver_cle(code)[1], texte)),
+                              "temoin": b64(inv.temoin_appareil(inv.deriver_temoin(code), texte))})
 
     def inscrire(self, code, corps=None, quand=MAINTENANT) -> dict:
         return self.service.inscrire(self.requete(code, corps or self.corps_telephone(self.ouvrir(code, quand))), quand)

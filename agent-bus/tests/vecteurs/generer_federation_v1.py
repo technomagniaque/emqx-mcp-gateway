@@ -1535,6 +1535,7 @@ def invitations(at: Atelier) -> dict:
         ("adresse_numerique", lien({**bon, "s": 8443}), "requete_invalide"),
         ("caractere_hors_base64url", lien(bon) + "....", "requete_invalide"),
         ("page_sur_un_autre_site", lien(bon).replace("passerelle.exemple.org:8443", "invitation.exemple.com"), None),
+        ("page_sur_un_site_qui_n_existe_pas", i.creer_lien(bon["s"], code, ac), None),
         ("prefixe_d_une_autre_action", lien(bon).replace("join", "quit"), "requete_invalide"),
         ("ancien_schema", lien(bon).replace("https://passerelle.exemple.org:8443/", "agentbus://"), "requete_invalide"),
         ("page_en_http", lien(bon).replace("https://", "http://"), "requete_invalide"),
@@ -1546,6 +1547,7 @@ def invitations(at: Atelier) -> dict:
         "code": code, "code_affiche": i.afficher_code(code), "identifiant": ident, "secret": code[4:],
         "iterations": i.ITERATIONS, "cle_hex": cle.hex(), "corps": texte,
         "preuve_serveur": b64(i.preuve_serveur(cle, texte)), "preuve_appareil": b64(i.preuve_appareil(cle, texte)),
+        "cle_temoin_hex": i.deriver_temoin(code).hex(), "temoin": b64(i.temoin_appareil(i.deriver_temoin(code), texte)),
         "saisies": [{"nom": n, "saisie": s, "attendu": {**OK, "code": code} if bon_code else refus("requete_invalide")}
                     for n, s, bon_code in [("groupes", "ABCD-EFGH-JKMN-PQRS", True),
                                            ("minuscules_et_espaces", " abcd efgh jkmn pqrs ", True),

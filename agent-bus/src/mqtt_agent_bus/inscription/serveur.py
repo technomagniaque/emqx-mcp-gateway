@@ -1,4 +1,4 @@
-"""Service HTTPS de l'inscription (§ 7) : quatre routes, et rien d'exposé d'autre.
+"""Service HTTPS de l'inscription (§ 7) : cinq routes, et rien d'exposé d'autre.
 
 Il est joint depuis Internet par des inconnus : chaque connexion a une durée **totale** bornée, leur nombre est limité, le
 débit aussi, et rien du corps d'une requête n'entre au journal.
@@ -28,7 +28,8 @@ from .service import MAX_REQUETE, Inscription, erreur_publique
 _journal = logging.getLogger(__name__)
 SANS_CERTIFICAT = "le renouvellement demande le certificat actuel de l'appareil"
 STATUTS = {"invitation_inconnue": 404, "preuve_invalide": 403, "attestation_refusee": 403, "appareil_revoque": 403,
-           "demande_refusee": 403, "identifiant_suspendu": 403, "aucun_identifiant_libre": 409, "trop_de_demandes": 429}
+           "demande_refusee": 403, "identifiant_suspendu": 403, "aucun_identifiant_libre": 409, "code_deja_pris": 409,
+           "pas_encore_inscrit": 409, "trop_de_demandes": 429}
 _LONGUEUR_RE = re.compile(r"[0-9]{1,9}")
 _REPIT_S = 1.0                    # pour que l'appareil lise la réponse avant la fermeture
 
@@ -200,6 +201,7 @@ class _Requete(BaseHTTPRequestHandler):
         service = self.server.service
         routes: dict[str, Callable[[bytes], dict[str, Any]]] = {
             "/v1/invitation/creer": lambda b: service.inviter(b, maintenant),
+            "/v1/invitation/recuperer": lambda b: service.recuperer(b, maintenant),
             "/v1/invitation/ouvrir": lambda b: service.ouvrir(b, maintenant),
             "/v1/invitation/inscrire": lambda b: service.inscrire(b, maintenant),
             "/v1/renouveler": lambda b: service.renouveler(_certificat(der), b, maintenant)}

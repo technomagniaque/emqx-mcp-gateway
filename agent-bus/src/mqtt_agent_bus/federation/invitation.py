@@ -1,4 +1,8 @@
-"""Code d'invitation, lien et preuves mutuelles (§ 7). Le secret ne circule jamais."""
+"""Code d'invitation, lien et preuves mutuelles (§ 7).
+
+Le contrôleur tire le code. La passerelle ne reçoit que l'identifiant public et ``K`` ; le secret va du contrôleur à l'appareil,
+par le lien ou à la main. Le témoin, fait avec une seconde clé que la passerelle n'a pas, dit au contrôleur quelles clés
+l'appareil a vraiment créées."""
 from __future__ import annotations
 
 import base64
@@ -18,7 +22,11 @@ ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
 ITERATIONS = 600_000
 # Après le « # », le navigateur n'envoie rien : le code secret ne part jamais vers le site de la page.
 CHEMIN_LIEN = "/join#d="
+# Mais un script de cette page lirait le code. Sans site choisi, le lien mène donc à un nom qui n'existe jamais (RFC 2606) :
+# seule l'application s'en sert.
+PAGE_ABSENTE = "https://invitation.invalid"
 MAX_LIEN = 2048
+_PUBLIC_RE = re.compile(f"[{ALPHABET}]{{4}}")
 _CODE_RE = re.compile(f"[{ALPHABET}]{{16}}")
 _HOTE_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[[0-9a-f:.]+\]")
 _BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -41,10 +49,23 @@ def afficher_code(code: str) -> str:
 
 
 def deriver_cle(code: str) -> tuple[str, bytes]:
-    """(identifiant public, K). Le serveur ne garde que K."""
-    identifiant, secret = code[:4], code[4:]
-    return identifiant, hashlib.pbkdf2_hmac("sha256", secret.encode(), f"agentbus-invitation-v1:{identifiant}".encode(),
-                                            ITERATIONS, 32)
+    """(identifiant public, K) : tout ce que la passerelle reçoit."""
+    return code[:4], _deriver(code, "agentbus-invitation-v1:")
+
+
+def deriver_temoin(code: str) -> bytes:
+    """Clé du témoin, connue du contrôleur et de l'appareil. La passerelle devrait essayer 30^12 secrets pour la trouver."""
+    return _deriver(code, "agentbus-temoin-v1:")
+
+
+def _deriver(code: str, sel: str) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", code[4:].encode(), (sel + code[:4]).encode(), ITERATIONS, 32)
+
+
+def identifiant_public(valeur: Any, nom: str) -> str:
+    if not isinstance(valeur, str) or not _PUBLIC_RE.fullmatch(valeur):
+        raise ErreurFederation("requete_invalide", f"{nom} : identifiant d'invitation de 4 caractères attendu")
+    return valeur
 
 
 def _preuve(cle: bytes, prefixe: bytes, corps: str) -> bytes:
@@ -57,6 +78,10 @@ def preuve_serveur(cle: bytes, corps: str) -> bytes:
 
 def preuve_appareil(cle: bytes, corps: str) -> bytes:
     return _preuve(cle, b"agentbus-appareil-v1\n", corps)
+
+
+def temoin_appareil(cle_temoin: bytes, corps: str) -> bytes:
+    return _preuve(cle_temoin, b"agentbus-temoin-v1\n", corps)
 
 
 def preuve_valide(attendue: bytes, recue: bytes) -> bool:
@@ -93,11 +118,14 @@ def _code_exact(valeur: Any, nom: str) -> str:
 
 
 def creer_lien(serveur: str, code: str, empreinte_ac: str | None = None, page: str | None = None) -> str:
-    """``page`` : site qui accueille le lien, sinon la passerelle elle-même. L'appareil n'en tire rien, il lit ``s``."""
+    """``page`` : site qui accueille le lien, jamais la passerelle. L'appareil n'en tire rien, il lit ``s``."""
+    page = valider_serveur(page or PAGE_ABSENTE, "page")
+    if urlsplit(page).hostname == urlsplit(valider_serveur(serveur)).hostname:
+        raise ErreurFederation("requete_invalide", "la page d'invitation ne peut pas être sur la passerelle : elle lirait le code")
     objet = {"v": 2, "s": valider_serveur(serveur), "c": _code_exact(code, "c")}
     if empreinte_ac:
         objet["a"] = l.empreinte_sha256(empreinte_ac, "a")
-    return valider_serveur(page or serveur, "page") + CHEMIN_LIEN + base64.urlsafe_b64encode(l.ecrire_json(objet).encode()).decode().rstrip("=")
+    return page + CHEMIN_LIEN + base64.urlsafe_b64encode(l.ecrire_json(objet).encode()).decode().rstrip("=")
 
 
 def version_2(valeur: Any, nom: str) -> int:

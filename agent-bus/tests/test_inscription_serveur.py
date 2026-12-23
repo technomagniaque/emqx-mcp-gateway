@@ -16,11 +16,12 @@ import pytest
 
 import inscription_outils
 from federation_outils import pem_cle
-from inscription_outils import Essai
+from inscription_outils import ZONE, Essai
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.inscription import serveur as srv
 from mqtt_agent_bus.inscription.autorite import AutoriteAppareils
+from mqtt_agent_bus.inscription.service import signer_recuperation
 
 
 @pytest.fixture
@@ -74,8 +75,8 @@ def appeler(s, ctx, chemin, corps, hote="127.0.0.1", methode="POST", entetes=Non
         c.close()
 
 
-OUVRIR, INSCRIRE, RENOUVELER, CREER = ("/v1/invitation/ouvrir", "/v1/invitation/inscrire", "/v1/renouveler",
-                                       "/v1/invitation/creer")
+OUVRIR, INSCRIRE, RENOUVELER, CREER, RECUPERER = ("/v1/invitation/ouvrir", "/v1/invitation/inscrire", "/v1/renouveler",
+                                                  "/v1/invitation/creer", "/v1/invitation/recuperer")
 
 
 def attendre(condition):
@@ -105,9 +106,13 @@ def test_parcours_complet_en_tls(e, lancer, tmp_path, hote):
     s, ctx, quand = lancer(), client_tls(e), MAINTENANT()
     statut, i, entetes = appeler(s, ctx, CREER, e.demande(quand=quand), hote)
     assert statut == 200 and entetes["Cache-Control"] == "no-store"
-    ouverture = e.ouvrir(i["code"], quand)
-    statut, r, _ = appeler(s, ctx, INSCRIRE, e.requete(i["code"], e.corps_telephone(ouverture)), hote)
+    demande = signer_recuperation(l.ecrire_json({"v": 1, "zone": ZONE, "invitation": e.code[:4], "emis": l.ecrire_date(quand)}), e.controleur)
+    assert appeler(s, ctx, RECUPERER, demande, hote)[0] == 409
+    requete = e.requete(e.code, e.corps_telephone(e.ouvrir(e.code, quand)))
+    statut, r, _ = appeler(s, ctx, INSCRIRE, requete, hote)
     assert statut == 200 and r["machine"] == "mobile-a1"
+    recu = json.loads(requete)
+    assert appeler(s, ctx, RECUPERER, demande, hote)[:2] == (200, {"corps": recu["corps"], "temoin": recu["temoin"]})
     mtls = client_tls(e, (r["certificats"]["tls"], pem_cle(e.cle_tls)), tmp_path)
     statut, n, _ = appeler(s, mtls, RENOUVELER, '{"roles":["tls","ordres"]}', hote)
     assert statut == 200 and n["certificats"] == r["certificats"]

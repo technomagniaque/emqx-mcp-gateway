@@ -1,6 +1,7 @@
 """Inviter, s'inscrire, renouveler, révoquer : cas permis et hostiles, sans réseau."""
 from __future__ import annotations
 
+import base64
 import json
 import stat
 import threading
@@ -15,7 +16,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 
 import attestation_outils as o
 from federation_outils import MAINTENANT, Autorite, pem_cle
-from inscription_outils import JOUR, ORG, Essai, android, b64, csr
+from inscription_outils import JOUR, ORG, SERVEUR, Essai, android, b64, csr
 from mqtt_agent_bus.federation import invitation as inv
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation.certificats import lire_certificat
@@ -46,7 +47,7 @@ def test_telephone_du_groupe_principal(e):
     lien = inv.lire_lien(i["lien"])
     assert inv.afficher_code(lien.code) == i["code"] and lien.empreinte_ac == lire_certificat(e.appareils.pem).fingerprint(
         hashes.SHA256()).hex()
-    assert i["lien"].startswith(lien.serveur + "/join#d=")
+    assert i.keys() == {"machine", "expire", "ac", "code", "lien"} and i["machine"] == "mobile-a1"
     ouverture = e.ouvrir(i["code"])
     assert (ouverture["machine"], ouverture["attestations"], ouverture["roles"]) == ("mobile-a1", ["android"], ["tls", "ordres"])
     assert ouverture["controleur"] == "claude@serveur-a" and ouverture["nom_zone"] == "Zone A"
@@ -143,11 +144,94 @@ def test_groupe_revoque_n_invite_plus(e):
     assert code_de(lambda: e.inviter(groupe="serveur-g", identifiant="mobile-g1")) == "demande_refusee"
 
 
-def test_deux_invitations_n_ont_jamais_le_meme_identifiant_public(e, monkeypatch):
-    codes = iter(["AAAA" + "B" * 12, "AAAA" + "C" * 12, "DDDD" + "C" * 12])
-    monkeypatch.setattr(inv, "nouveau_code", lambda: next(codes))
-    e.inviter()
-    assert e.inviter(identifiant="mobile-a2")["code"].startswith("DDDD")
+def test_deux_invitations_n_ont_jamais_le_meme_identifiant_public(e):
+    i = e.inviter(code="AAAA" + "B" * 12)
+    autre = {"identifiant": "mobile-a2"}
+    assert code_de(lambda: e.inviter(code="AAAA" + "C" * 12, **autre)) == "code_deja_pris"
+    e.inscrire(i["code"])
+    # Le contrôleur éteint doit retrouver l'inscription sous ce même identifiant : il reste pris sept jours de plus.
+    for quand in (MAINTENANT, MAINTENANT + timedelta(hours=1), MAINTENANT + timedelta(hours=1, days=7, seconds=-1)):
+        assert code_de(lambda: e.inviter(code="AAAA" + "C" * 12, quand=quand, **autre)) == "code_deja_pris"
+    e.inviter(code="AAAA" + "C" * 12, quand=MAINTENANT + timedelta(hours=1, days=7), **autre)
+
+
+@pytest.mark.parametrize("champs", [{"invitation": "AAA"}, {"invitation": "AAAO"}, {"invitation": "aaaa"}, {"invitation": None},
+                                    {"cle": b64(b"k" * 31)}, {"cle": None}, {"cle": "k"}])
+def test_identifiant_public_ou_cle_mal_formes(e, champs):
+    assert code_de(lambda: e.inviter(**champs)) in ("champ_invalide", "requete_invalide")
+
+
+# --- le contrôleur récupère ce que l'appareil a signé ------------------------------------------------
+def test_le_controleur_recupere_la_demande_et_son_temoin(e):
+    i = e.inviter()
+    assert code_de(lambda: e.recuperer(i)) == "pas_encore_inscrit"
+    corps = e.corps_telephone(e.ouvrir(i["code"]))
+    e.inscrire(i["code"], corps)
+    r = e.recuperer(i)
+    assert json.loads(r["corps"]) == corps
+    code = inv.normaliser_code(i["code"])
+    assert base64.b64decode(r["temoin"]) == inv.temoin_appareil(inv.deriver_temoin(code), r["corps"])
+    # Contrôleur éteint pendant l'inscription : il la retrouve jusqu'à sept jours après la fin de l'invitation.
+    fin = MAINTENANT + timedelta(hours=1, days=7)
+    assert e.recuperer(i, quand=fin - timedelta(seconds=1)) == r == e.recuperer(i, e.secours)
+    assert code_de(lambda: e.recuperer(i, quand=fin)) == "invitation_inconnue"
+
+
+def test_qui_recupere(e):
+    i = e.inviter_g()
+    e.inscrire(i["code"])
+    e.recuperer(i, e.chef_g)
+    j = e.inviter()
+    e.inscrire(j["code"])
+    assert code_de(lambda: e.recuperer(j, e.chef_g)) == "demande_refusee"
+    assert code_de(lambda: e.recuperer(i, e.racine.signataire("souscontroleur-serveur-h"))) == "demande_refusee"
+    assert code_de(lambda: e.recuperer(i, e.autre.signataire("controleur-zone-a"))) == "certificat_non_reconnu"
+    assert code_de(lambda: e.recuperer(i, zone="zone-b")) == "organisation_hors_zone"
+    assert code_de(lambda: e.recuperer({"code": "ZZZZ"})) == "invitation_inconnue"
+    for ecart in (-600, 121):
+        assert code_de(lambda: e.recuperer(i, emis=l.ecrire_date(MAINTENANT + timedelta(seconds=ecart)))) == "demande_refusee"
+    # Une demande d'invitation n'est pas une demande de récupération.
+    assert code_de(lambda: e.service.recuperer(e.demande(), MAINTENANT)) == "signature_invalide"
+
+
+def test_rien_a_recuperer_apres_une_revocation(e):
+    i = e.inviter()
+    r = e.inscrire(i["code"])
+    e.revoquer(marque(e, r["certificats"]["tls"]))
+    e.service.suivre_revocations(MAINTENANT)
+    assert code_de(lambda: e.recuperer(i)) == "invitation_inconnue"
+    j = e.inviter(identifiant="mobile-a2")
+    e.inscrire(j["code"])
+    e.revoquer(lire_certificat(e.controleur.cert_pem).fingerprint(hashes.SHA256()).hex())
+    assert code_de(lambda: e.recuperer(j, e.secours)) == "invitation_inconnue"      # signée par un certificat volé
+
+
+@pytest.mark.parametrize("temoin", [None, "", b64(b"t" * 31), "absent"])
+def test_temoin_obligatoire(e, temoin):
+    i = e.inviter()
+    brut = json.loads(e.requete(i["code"], e.corps_telephone(e.ouvrir(i["code"]))))
+    brut = {c: v for c, v in brut.items() if c != "temoin"} | ({} if temoin == "absent" else {"temoin": temoin})
+    assert code_de(lambda: e.service.inscrire(json.dumps(brut), MAINTENANT)) == "champ_invalide"
+
+
+def test_ni_cle_ni_temoin_au_journal(e, caplog):
+    caplog.set_level(0)
+    i = e.inviter()
+    cle = b64(inv.deriver_cle(inv.normaliser_code(i["code"]))[1])
+    e.inscrire(i["code"])
+    temoin = e.recuperer(i)["temoin"]
+    assert not any(x in caplog.text + json.dumps(e.registre.journal()) for x in (cle, temoin))
+
+
+def test_page_du_lien_jamais_la_passerelle():
+    """Un script de cette page lirait le code après le « # »."""
+    code = "ABCD" * 4
+    assert inv.creer_lien(SERVEUR, code).startswith("https://invitation.invalid/join#d=")
+    assert inv.lire_lien(inv.creer_lien(SERVEUR, code)).serveur == SERVEUR
+    hote = SERVEUR.removeprefix("https://").rpartition(":")[0]
+    for page in (SERVEUR, f"https://{hote}", f"https://{hote}:9443"):
+        assert code_de(lambda: inv.creer_lien(SERVEUR, code, page=page)) == "requete_invalide"
+    assert inv.creer_lien(SERVEUR, code, page="https://pages.exemple.com").startswith("https://pages.exemple.com/join#d=")
 
 
 # --- ouvrir et s'inscrire --------------------------------------------------------------------------

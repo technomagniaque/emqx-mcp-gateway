@@ -235,6 +235,15 @@ def test_octets_signes():
     assert e.octets_saut(o["corps"], sig, o["saut"]) == base64.b64decode(o["octets_saut_b64"])
 
 
+def test_temoin_d_invitation():
+    """La clé du témoin vient du même secret que K, mais la passerelle ne peut pas la calculer depuis K."""
+    n = V["invitation"]
+    cle = i.deriver_temoin(n["code"])
+    assert cle.hex() == n["cle_temoin_hex"] != n["cle_hex"]
+    assert base64.b64encode(i.temoin_appareil(cle, n["corps"])).decode() == n["temoin"]
+    assert i.temoin_appareil(cle, n["corps"]) != i.preuve_appareil(cle, n["corps"])
+
+
 def test_preuves_d_invitation():
     n = V["invitation"]
     identifiant, cle = i.deriver_cle(n["code"])

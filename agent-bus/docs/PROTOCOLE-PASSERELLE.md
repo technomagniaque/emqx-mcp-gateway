@@ -439,14 +439,21 @@ HTTPS, TLS 1.3 (`X25519MLKEM768` quand l'appareil le permet), port **8443** par 
 **Code d'invitation** : 16 caractères de `ABCDEFGHJKMNPQRSTVWXYZ23456789`, groupés par 4. Les **4 premiers** sont
 l'identifiant public, les **12 derniers** le secret. Clé dérivée des deux côtés :
 `K = PBKDF2-HMAC-SHA256(secret, sel="agentbus-invitation-v1:"+identifiant, 600000, 32 octets)`.
-**Le secret ne circule jamais** ; la passerelle ne garde que `K`.
+Seconde clé, même calcul : `K2`, avec le sel `"agentbus-temoin-v1:"+identifiant`.
+
+**Le contrôleur** (ou le sous-contrôleur, pour son groupe) tire le code en entier et construit lui-même le lien et le QR. La passerelle ne reçoit que
+l'identifiant public et `K`, jamais le code ni `K2`. Trouver le secret à partir de `K` demande d'essayer jusqu'à 30^12 codes (environ 2^59), à
+600 000 tours chacun.
 
 Lien : `https://<site>/join#d=<base64url(JSON)>`, JSON v2 minimal :
 `{"v":2,"s":"https://hote:8443","c":"ABCDEFGHJKMNPQRS","a":"<SHA-256 hex de l'AC, facultatif>"}`.
 Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur remplace l'empreinte).
 
-- Le contenu est après le `#` : un navigateur ne l'envoie jamais au site. Un lien avec `?d=` est donc refusé, comme `agentbus://` et `http://`.
-- `<site>` : la passerelle, ou un site choisi par l'organisation. L'appareil n'en tire **rien** ; la passerelle est celle de `s`.
+- Le contenu est après le `#` : un navigateur ne l'envoie jamais au site. **Mais un script de la page peut le lire.** La page n'est donc jamais sur
+  l'hôte de la passerelle : l'outil le refuse. Sans site choisi, `<site>` vaut `invitation.invalid`, un nom qui n'existe jamais : ouvert
+  dans un navigateur, le lien échoue sans rien livrer. *Limite* : un site choisi pour la page voit le code de ceux qui l'ouvrent dans un
+  navigateur ; il faut lui faire confiance, et le tenir sur une autre machine que la passerelle. Un lien avec `?d=` est donc refusé, comme `agentbus://` et `http://`.
+- `<site>` : un site choisi par l'organisation, ou `invitation.invalid`. L'appareil n'en tire **rien** ; la passerelle est celle de `s`.
 - *Limite* : Android et iOS n'ouvrent l'application tout seuls que pour un site déclaré dans l'application. Pour une organisation qui
   s'héberge elle-même, on lit le QR **depuis l'application**. La page `/join` n'existe pas encore ; et le certificat de la passerelle n'est pas
   connu des navigateurs, alors que personne ne doit apprendre à passer outre leur avertissement.
@@ -457,10 +464,11 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    `preuve` = `HMAC-SHA256(K, "agentbus-serveur-v1\n" + corps)`.
    L'appareil vérifie la preuve, son `nonce`, l'empreinte `a` si le lien la donne, **et que l'AC reçue a bien émis
    le certificat TLS de la connexion**. Ensuite seulement, il affiche le résumé et demande l'accord de l'utilisateur.
-2. `POST /v1/invitation/inscrire` `{"corps":"<chaîne JSON>","preuve":"<b64>"}`, `corps` =
+2. `POST /v1/invitation/inscrire` `{"corps":"<chaîne JSON>","preuve":"<b64>","temoin":"<b64>"}`, `corps` =
    `{"id","defi","appareil":{"nom"},"cles":[{"role":"tls","csr_pem","attestation"},{"role":"ordres","attestation"}]}`,
-   `preuve` = `HMAC-SHA256(K, "agentbus-appareil-v1\n" + corps)` →
+   `preuve` = `HMAC-SHA256(K, "agentbus-appareil-v1\n" + corps)`, `temoin` = `HMAC-SHA256(K2, "agentbus-temoin-v1\n" + corps)` →
    `{"machine":"mobile-x7k2","ca_pem","certificats":{"tls":"…","ordres":"…"},"expire"}`.
+   - `temoin` est **obligatoire**, agent compris. La passerelle ne peut pas le vérifier : elle le garde pour le contrôleur (point 5).
    - `attestation` = `{"genre","donnees"}`. `attestations`, à l'étape 1, dit quels genres sont acceptés ; vide pour un agent, qui
      n'envoie pas ce champ. Chaque genre définit ses `donnees` ; un faux genre échoue, rien n'est cru sur parole.
    - `android` : `donnees` = chaîne de certificats PEM, feuille d'abord. Clé d'ordres : **attestation seule**, sans CSR ni empreinte.
@@ -485,8 +493,11 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    car un voleur a pu renouveler juste avant. Certificats de 90 jours, renouvelés à partir de 45 jours avant la fin ; plus tôt, la
    passerelle redonne ceux déjà émis.
 4. `POST /v1/invitation/creer`, sans certificat client : la demande est signée. `{"corps","cert_pem","sig"}`, `corps` =
-   `{"v":1,"id","zone","type":"telephone"|"agent","groupe","identifiant":"<nom>"|null,"proprietaire","emis","duree_s"}` ;
-   signature ECDSA-SHA256 (DER) de `agentbus-invitation-v1\n` + `corps` → `{"machine","code","expire","lien"}`.
+   `{"v":1,"id","zone","type":"telephone"|"agent","groupe","identifiant":"<nom>"|null,"proprietaire","emis","duree_s","invitation":"ABCD","cle":"<K, b64>"}` ;
+   signature ECDSA-SHA256 (DER) de `agentbus-invitation-v1\n` + `corps` → `{"machine","expire","ac"}`. `ac` : empreinte de l'autorité des appareils,
+   pour le champ `a` du lien ; le contrôleur vérifie qu'elle est dans son `confiance.json`.
+   - Identifiant public déjà pris : `code_deja_pris`. Le contrôleur tire un autre code **en entier** et signe une nouvelle demande.
+   - `K` n'est jamais écrit au journal ; il est effacé à la fin de l'invitation.
    - Signataire : le contrôleur de la zone ou le secours ; un sous-contrôleur pour **son** groupe seulement.
    - Groupe d'un sous-contrôleur : l'identifiant vient de **sa** liste d'attribution, type compris. `null` : le premier libre. Groupe
      `principal` : identifiant obligatoire, absent des listes d'attribution. La machine d'un contrôleur (`controleurs` de
@@ -500,6 +511,25 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
      inscrits par un certificat volé ; aucun n'est révoqué d'office, car la date du vol ne prouve rien.
    - Suivi des révocations : le service redonne à chaque passage les empreintes encore valides des appareils révoqués que les listes en
      vigueur ne couvrent pas. L'outil les publie toutes. Un membre illisible est signalé au journal sans arrêter les autres.
+
+5. `POST /v1/invitation/recuperer`, demande signée comme au point 4, préfixe `agentbus-recuperation-v1\n`, `corps` =
+   `{"v":1,"zone","invitation":"ABCD","emis"}` → `{"corps","temoin"}`, à l'octet près ce que l'appareil a envoyé.
+   - Réservé au contrôleur de la zone, au secours, et au sous-contrôleur du groupe. `pas_encore_inscrit` : redemander plus tard.
+   - Gardé jusqu'à **sept jours après la fin de l'invitation** : un contrôleur éteint pendant l'inscription se rétablit seul à son retour.
+     L'identifiant public reste pris pendant ce temps. La révocation de l'appareil ou du signataire l'efface.
+
+**Ce que le contrôleur vérifie — À CODER avec l'outil d'administration.** Il ne croit rien de ce que la passerelle dit de l'invitation : il compare à ce
+qu'il a noté en tirant le code (`K2`, zone, type, groupe, machine, fin).
+
+- `temoin` juste, calculé sur le `corps` reçu ; même `id`. Il couvre toutes les clés et leurs attestations. Absent ou faux : clé refusée et alerte.
+- Forme du `corps` et attestations jugées par lui-même, selon le type **qu'il a demandé**, avec le `defi` du `corps`. L'appareil a signé ce `defi` avec
+  ses clés : une passerelle qui en choisit un autre n'y gagne rien.
+- **Machine** : si la demande laissait `identifiant` à `null`, le nom rendu par la passerelle doit être dans la liste d'attribution du groupe et ne
+  désigner aucune machine déjà connue de lui. Remplacer la clé d'une machine existante demande de la **nommer** dans l'invitation.
+- Une seule inscription par invitation, la première juste. Invitation annulée ou remplacée par une autre pour la même machine, machine bloquée ou
+  suspendue, ou plus de sept jours après la fin : refusée. Une réponse retenue puis rendue plus tard ne vaut donc rien de plus.
+- *Limite* : le témoin prouve que la clé vient d'un appareil **qui connaissait le code**. Qui photographie le QR avant son destinataire peut donc
+  s'inscrire à sa place ; le vrai appareil échoue alors avec `invitation_inconnue`, ce qui doit alerter.
 
 **Limites** (valeurs de départ, par minute) : 30 demandes par adresse IPv4 ou /64, 60 par /48, 300 en tout. Un appareil qui présente un
 certificat de l'autorité a sa **propre** limite, par certificat (30) et sur une réserve à part (300) : une attaque sur les invitations n'use
@@ -520,7 +550,8 @@ l'organisation : jamais dans le certificat, jamais transmise aux autres zones.
 Erreurs : `{"erreur":"<code>","message":"<français simple>"}` ; codes `invitation_inconnue` (aussi pour expirée,
 utilisée ou brûlée : on ne distingue pas), `preuve_invalide`, `attestation_refusee`, `cle_refusee`, `trop_de_demandes`,
 `appareil_revoque`, `requete_invalide`, `aucun_identifiant_libre`, `demande_refusee`, `identifiant_suspendu` (réversible : l'appareil
-garde ses clés et réessaie), `attestation_non_prise_en_charge`, `erreur_interne`. HTTP : 404 `invitation_inconnue`, 409 `aucun_identifiant_libre`, 429 `trop_de_demandes`,
+garde ses clés et réessaie), `attestation_non_prise_en_charge`, `code_deja_pris`, `pas_encore_inscrit`, `erreur_interne`. HTTP : 404 `invitation_inconnue`, 409 `aucun_identifiant_libre`,
+`code_deja_pris` et `pas_encore_inscrit`, 429 `trop_de_demandes`,
 500 `erreur_interne`, 403 pour preuve, attestation, révocation, suspension et `demande_refusee`, 400 sinon. Tout autre refus devient `requete_invalide` ;
 le détail reste au journal de la passerelle.
 
