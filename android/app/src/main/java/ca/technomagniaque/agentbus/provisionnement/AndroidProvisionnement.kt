@@ -1,10 +1,11 @@
 package ca.technomagniaque.agentbus.provisionnement
 
-import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
+import android.content.Context
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.crypto.Pkcs10CsrBuilder
+import ca.technomagniaque.agentbus.federation.MaZoneStore
 import java.security.PublicKey
 import java.security.cert.X509Certificate
 import java.time.Instant
@@ -29,12 +30,38 @@ interface FournisseurClesInscription {
     fun importerChaine(alias: String, chaine: Array<X509Certificate>)
 }
 
-/** Adaptateur Android Keystore neutre pour [FournisseurClesInscription] (A14, A24, A27). */
+/**
+ * Adaptateur Android Keystore neutre pour [FournisseurClesInscription] (A14, A24, A27, A36).
+ *
+ * Une clé n'est considérée « en service » **que** si la [MaZone] enregistrée dans [MaZoneStore]
+ * cite explicitement son alias : sur un vrai appareil, Android Keystore place déjà la chaîne
+ * d'attestation (`>= 2` certificats) dans l'alias dès la création, avant toute acceptation.
+ */
 class AndroidFournisseurCles(
     override val identiteMachine: String,
     private val km: KeystoreManager = KeystoreManager(),
-    private val cleEnService: (String) -> Boolean = { alias -> km.certificateChain(alias).size >= 2 },
+    private val cleEnService: (String) -> Boolean,
 ) : FournisseurClesInscription {
+
+    constructor(
+        context: Context,
+        identiteMachine: String,
+        km: KeystoreManager = KeystoreManager(),
+    ) : this(
+        identiteMachine = identiteMachine,
+        km = km,
+        cleEnService = { alias -> estAliasEnServiceDansZone(context, alias) },
+    )
+
+    companion object {
+        fun estAliasEnService(zone: ca.technomagniaque.agentbus.federation.MaZone?, alias: String): Boolean =
+            zone != null && (zone.aliasCleTls == alias || zone.aliasCleOrdres == alias)
+
+        fun estAliasEnServiceDansZone(context: Context, alias: String): Boolean {
+            val zone = runCatching { MaZoneStore(context).charger() }.getOrNull()
+            return estAliasEnService(zone, alias)
+        }
+    }
 
     override fun existe(alias: String): Boolean = km.exists(alias)
     override fun estInvalidee(alias: String): Boolean = km.estInvalidee(alias)

@@ -25,6 +25,7 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.bouncycastle.pkcs.PKCS10CertificationRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,6 +45,7 @@ import java.util.Base64
 import java.util.Date
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
@@ -114,10 +116,13 @@ class InscriptionTlsHostileTest {
         val ou: String = "serveur-g",
         val now: Instant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),
         var hostile: CasHostile = CasHostile.AUCUN,
+        val pertesInscrireAvantReponse: Int = 0,
     ) : AutoCloseable {
         val cle = InvitationCrypto.deriverCle(code)
         val requetesInscrireRecues = CopyOnWriteArrayList<ByteArray>()
         private val perteEffectuee = AtomicBoolean(false)
+        private val pertesInscrireRestantes = AtomicInteger(pertesInscrireAvantReponse)
+        @Volatile private var premiereDemandeInscrire: ByteArray? = null
         private val socket: SSLServerSocket
         val port: Int get() = socket.localPort
         private val defi = ByteArray(32) { 42 }
@@ -261,8 +266,25 @@ class InscriptionTlsHostileTest {
 
         private fun repondreInscrire(sock: SSLSocket, body: ByteArray) {
             requetesInscrireRecues += body.copyOf()
+            val premiere = synchronized(this) {
+                val prev = premiereDemandeInscrire
+                if (prev == null) {
+                    premiereDemandeInscrire = body.copyOf()
+                    null
+                } else {
+                    prev
+                }
+            }
+            if (pertesInscrireAvantReponse > 0 && premiere != null && !premiere.contentEquals(body)) {
+                ecrireHttp(sock, 404, """{"erreur":"invitation_inconnue","message":"code brûlé pour une autre demande"}""".toByteArray())
+                return
+            }
             if (hostile == CasHostile.REPONSE_PERDUE_UNE_FOIS && perteEffectuee.compareAndSet(false, true)) {
                 // Ferme la socket sans répondre après réception complète -> déclenche ReponsePerdueException côté client.
+                return
+            }
+            if (pertesInscrireRestantes.getAndDecrement() > 0) {
+                // Ferme la socket sans répondre après réception (code brûlé côté serveur, réponse perdue).
                 return
             }
             val outer = CanonicalJson.parseStrictObject(String(body, Charsets.UTF_8))
@@ -473,5 +495,133 @@ class InscriptionTlsHostileTest {
             "la demande réessayée doit être strictement identique à l'octet près",
             sPerte.requetesInscrireRecues[0].contentEquals(sPerte.requetesInscrireRecues[1]),
         )
+    }
+
+    @Test
+    fun a37_troisPertesPuisNouvelAppuiRejoindreReenvoieExactementLesMemesOctets() {
+        val addr4 = InetAddress.getByName("127.0.0.1")
+        val srv = ServeurInscriptionLocal(addr4, pertesInscrireAvantReponse = 3).also { serveurs += it }
+        val realTransport = ClientHttpsTls13(
+            resolver = HostResolver { listOf(addr4) },
+            delaiConnexionMs = 2_000,
+            delaiTotalMs = 5_000L,
+        )
+        val clesMap = mutableMapOf<String, FauxFournisseurClesTls>()
+        val getF: (String) -> FauxFournisseurClesTls = { m -> clesMap.getOrPut(m) { FauxFournisseurClesTls(m) } }
+        val attest: (String) -> FournisseurAttestationAppareil = { m ->
+            object : FournisseurAttestationAppareil {
+                override val genre = AndroidAttestationAppareil.GENRE_ANDROID
+                override fun preparerAttestation(alias: String): AttestationAppareil {
+                    val f = getF(m)
+                    val cert = ProtocoleInscriptionTest.emettreAvecOu(
+                        f.pkiAttest,
+                        KeyAliases.commonName(m, alias),
+                        "android",
+                        f.pairs.getValue(alias).public,
+                    )
+                    return AttestationAppareil(genre, CertificateChainValidator.toPem(listOf(cert, f.pkiAttest.caCert)))
+                }
+            }
+        }
+        val client = ClientInscription(
+            transport = realTransport,
+            fournisseurClesParMachine = getF,
+            fournisseurAttestationParMachine = attest,
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) = Unit
+                override fun annuler(alias: String) = Unit
+            },
+            alternateSigner = FakeStrongBox.provider,
+        )
+        val ctrl = ControleurInvitation(client)
+        val lien = "https://site.example/join#d=" + Base64.getUrlEncoder().withoutPadding().encodeToString(
+            CanonicalJson.compact(
+                linkedMapOf("v" to 2, "s" to "https://127.0.0.1:${srv.port}", "c" to srv.code)
+            ).toByteArray(Charsets.UTF_8)
+        )
+        assertTrue(ctrl.ouvrirLien(lien) is ResultatOuvertureControleur.ApercuPret)
+
+        // 1er appui sur « Rejoindre » : 2 essais perdus (coupure socket après envoi) -> reseau_indisponible sans effacer les octets
+        val r1 = ctrl.confirmerRejoindre("Pixel", {}, {})
+        assertTrue("1er appui avec 3 pertes doit échouer sans brûler localement l'invitation : $r1", r1 is ResultatRejoindreControleur.Echec)
+        assertEquals("reseau_indisponible", (r1 as ResultatRejoindreControleur.Echec).explication.code)
+
+        // 2e appui sur « Rejoindre » : 3e essai encore perdu, 4e essai passe avec les EXACTEMENT mêmes octets
+        val r2 = ctrl.confirmerRejoindre("Pixel", {}, {})
+        assertTrue("A37 : le second appui doit renvoyer exactement les mêmes octets et réussir : $r2", r2 is ResultatRejoindreControleur.Inscrit)
+        assertEquals(4, srv.requetesInscrireRecues.size)
+        for (i in 1 until srv.requetesInscrireRecues.size) {
+            assertTrue(
+                "A37 : tentative #$i doit être identique octet pour octet à la tentative #0",
+                srv.requetesInscrireRecues[0].contentEquals(srv.requetesInscrireRecues[i]),
+            )
+        }
+
+        // Rotation / redémarrage en cours d'attente -> message clair demandant une nouvelle invitation (aucune écriture disque)
+        val ctrlApresRedemarrage = ControleurInvitation(client)
+        assertTrue(ctrlApresRedemarrage.ouvrirLien(lien) is ResultatOuvertureControleur.ApercuPret)
+        val etatSauve = ctrlApresRedemarrage.etatASauvegarder()
+        val ctrlRecree = ControleurInvitation(client)
+        ctrlRecree.restaurerEtat(etatSauve)
+        val rApres = ctrlRecree.confirmerRejoindre("Pixel", {}, {})
+        assertTrue("après redémarrage/rotation, confirmerRejoindre doit demander une nouvelle invitation", rApres is ResultatRejoindreControleur.AucuneInvitation)
+        assertEquals(ControleurInvitation.MESSAGE_ROUVRIR_APRES_ROTATION, (rApres as ResultatRejoindreControleur.AucuneInvitation).message)
+    }
+
+    @Test
+    fun a38_premiereAdresseMuetteConnectTimeoutPasseALaSecondeAdresse() {
+        val addrOk = InetAddress.getByName("127.0.0.1")
+        val srv = ServeurInscriptionLocal(addrOk).also { serveurs += it }
+        // Adresse #1 muette qui bloque jusqu'au SocketTimeoutException du connect(), puis 127.0.0.1
+        val addrMuette = InetAddress.getByName("2001:db8::1")
+        val requetesSurMuette = AtomicBoolean(false)
+        val clientTransport = ClientHttpsTls13(
+            resolver = HostResolver { listOf(addrMuette, addrOk) },
+            delaiConnexionMs = 150,
+            delaiTotalMs = 3_000L,
+            creerSocket = { addr ->
+                if (addr == addrMuette) {
+                    object : java.net.Socket() {
+                        override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
+                            Thread.sleep(minOf(timeout.toLong(), 150L))
+                            throw java.net.SocketTimeoutException("connect timed out")
+                        }
+                        override fun getOutputStream() = run {
+                            requetesSurMuette.set(true)
+                            super.getOutputStream()
+                        }
+                    }
+                } else {
+                    java.net.Socket()
+                }
+            },
+        )
+        val clesMap = mutableMapOf<String, FauxFournisseurClesTls>()
+        val getF: (String) -> FauxFournisseurClesTls = { m -> clesMap.getOrPut(m) { FauxFournisseurClesTls(m) } }
+        val attest: (String) -> FournisseurAttestationAppareil = { m ->
+            object : FournisseurAttestationAppareil {
+                override val genre = AndroidAttestationAppareil.GENRE_ANDROID
+                override fun preparerAttestation(alias: String): AttestationAppareil {
+                    val f = getF(m)
+                    val cert = ProtocoleInscriptionTest.emettreAvecOu(
+                        f.pkiAttest, KeyAliases.commonName(m, alias), "android", f.pairs.getValue(alias).public
+                    )
+                    return AttestationAppareil(genre, CertificateChainValidator.toPem(listOf(cert, f.pkiAttest.caCert)))
+                }
+            }
+        }
+        val client = ClientInscription(
+            transport = clientTransport,
+            fournisseurClesParMachine = getF,
+            fournisseurAttestationParMachine = attest,
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) = Unit
+                override fun annuler(alias: String) = Unit
+            },
+            alternateSigner = FakeStrongBox.provider,
+        )
+        val ouv = client.ouvrir(LienInvitation("https://localhost:${srv.port}", srv.code))
+        assertTrue("A38 : si la 1re adresse est muette au connect(), la 2e doit prendre le relais : $ouv", ouv is ResultatOuverture.Pret)
+        assertFalse("A38 : la requête HTTP ne doit jamais être écrite sur la 1re adresse muette", requetesSurMuette.get())
     }
 }

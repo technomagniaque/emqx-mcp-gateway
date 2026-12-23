@@ -77,6 +77,7 @@ class ClientHttpsTls13(
     private val delaiTotalMs: Long = 10_000L,
     private val groupesAutorises: Array<String> = arrayOf(PostQuantumTls.GROUP),
     private val maintenant: () -> Date = { Date() },
+    private val creerSocket: (InetAddress) -> Socket = { Socket() },
 ) : TransportHttpsInscription {
 
     companion object {
@@ -167,6 +168,11 @@ class ClientHttpsTls13(
         return cleanHost to port
     }
 
+    private data class ConnexionTlsPrete(
+        val socket: SSLSocket,
+        val peerCert: X509Certificate,
+    )
+
     private fun executerPost(
         hote: String,
         port: Int,
@@ -176,75 +182,108 @@ class ClientHttpsTls13(
         maxReponseOctets: Int,
     ): ReponseHttpsBrute {
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delaiTotalMs.coerceAtLeast(200L))
-        val adresses = DualStackResolver.resolveOrdered(hote, resolver)
-        if (adresses.isEmpty()) throw IOException("DNS $hote : aucune adresse")
-
-        var derniereErreur: IOException? = null
-        for (addr in adresses) {
-            val restantMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(1L)
-            if (System.nanoTime() >= deadlineNs) {
-                throw ServeurLentException("délai total dépassé ($delaiTotalMs ms)")
-            }
-            val sock = Socket()
+        val phaseConnexion = DualStackResolver.connectHappyEyeballs<ConnexionTlsPrete>(
+            host = hote,
+            resolver = resolver,
+            attemptDelayMs = DualStackResolver.RESOLUTION_DELAY_MS,
+            attemptTimeoutMs = delaiTotalMs.coerceAtLeast(200L),
+            onDiscard = { perte -> runCatching { perte.socket.close() } },
+        ) { addr, isCancelled, registerCancel ->
+            if (isCancelled()) return@connectHappyEyeballs null to "annulé"
+            val restantMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (restantMs <= 0L) return@connectHappyEyeballs null to "délai dépassé"
+            val sock = creerSocket(addr)
+            registerCancel { runCatching { sock.close() } }
             try {
                 val target = DualStackResolver.targetSocketAddress(
                     ca.technomagniaque.agentbus.mqtt.Endpoint(hote, port, mutualTls = true, label = "inscription"),
                     addr,
                 )
-                sock.connect(target, minOf(delaiConnexionMs, restantMs.toInt()))
-                val tls = sslContext.socketFactory.createSocket(sock, hote, port, true) as SSLSocket
-                tls.use { s ->
-                    val bc = s as BCSSLSocket
-                    bc.parameters = bc.parameters.apply {
-                        namedGroups = groupesAutorises
-                        earlyKeyShares = groupesAutorises
-                        protocols = arrayOf(PostQuantumTls.PROTOCOL)
-                        cipherSuites = PostQuantumTls.CIPHER_SUITES.toTypedArray()
-                        endpointIdentificationAlgorithm = "HTTPS"
-                    }
-                    mettreSoTimeout(s, deadlineNs)
-                    s.startHandshake()
-                    val group = PostQuantumTls.negotiatedGroup(bc.connection)
-                    if (s.session.protocol != PostQuantumTls.PROTOCOL || group !in groupesAutorises) {
-                        throw IOException("TLS insuffisant : ${s.session.protocol}, groupe $group")
-                    }
-                    val peerCert = s.session.peerCertificates.firstOrNull() as? X509Certificate
-                        ?: throw IOException("certificat TLS du serveur absent")
-                    CertificateChainValidator.verifierSanHote(peerCert, hote)
-
-                    val hostHeader = if (hote.contains(':')) {
-                        if (port == PORT_HTTPS_DEFAUT) "[$hote]" else "[$hote]:$port"
-                    } else {
-                        if (port == PORT_HTTPS_DEFAUT) hote else "$hote:$port"
-                    }
-                    val entetesReq = (
-                        "POST $chemin HTTP/1.1\r\n" +
-                            "Host: $hostHeader\r\n" +
-                            "Content-Type: application/json\r\n" +
-                            "Content-Length: ${corpsOctets.size}\r\n" +
-                            "Connection: close\r\n\r\n"
-                        ).toByteArray(Charsets.US_ASCII)
-                    val out = s.outputStream
-                    out.write(entetesReq)
-                    out.write(corpsOctets)
-                    out.flush()
-
-                    return lireReponseHttp(s, s.inputStream, peerCert, deadlineNs, maxReponseOctets)
+                sock.connect(target, minOf(delaiConnexionMs.coerceAtLeast(50), restantMs.toInt()))
+                if (isCancelled()) {
+                    runCatching { sock.close() }
+                    return@connectHappyEyeballs null to "annulé"
                 }
+                val tls = sslContext.socketFactory.createSocket(sock, hote, port, true) as SSLSocket
+                registerCancel { runCatching { tls.close() } }
+                val bc = tls as BCSSLSocket
+                bc.parameters = bc.parameters.apply {
+                    namedGroups = groupesAutorises
+                    earlyKeyShares = groupesAutorises
+                    protocols = arrayOf(PostQuantumTls.PROTOCOL)
+                    cipherSuites = PostQuantumTls.CIPHER_SUITES.toTypedArray()
+                    endpointIdentificationAlgorithm = "HTTPS"
+                }
+                val remHandshake = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                if (remHandshake <= 0L) {
+                    runCatching { tls.close() }
+                    return@connectHappyEyeballs null to "délai dépassé avant TLS"
+                }
+                tls.soTimeout = remHandshake.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                tls.startHandshake()
+                val group = PostQuantumTls.negotiatedGroup(bc.connection)
+                if (tls.session.protocol != PostQuantumTls.PROTOCOL || group !in groupesAutorises) {
+                    runCatching { tls.close() }
+                    return@connectHappyEyeballs null to "TLS insuffisant : ${tls.session.protocol}, groupe $group"
+                }
+                val peerCert = tls.session.peerCertificates.firstOrNull() as? X509Certificate
+                    ?: run {
+                        runCatching { tls.close() }
+                        return@connectHappyEyeballs null to "certificat TLS du serveur absent"
+                    }
+                CertificateChainValidator.verifierSanHote(peerCert, hote)
+                ConnexionTlsPrete(tls, peerCert) to null
+            } catch (e: Exception) {
+                runCatching { sock.close() }
+                null to "${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+
+        val gagnante = when (phaseConnexion) {
+            is DualStackResolver.AttemptResult.Connected -> phaseConnexion.value
+            is DualStackResolver.AttemptResult.Failed -> {
+                val resume = phaseConnexion.summary()
+                if (resume.contains("timed out", ignoreCase = true) ||
+                    resume.contains("délai dépassé", ignoreCase = true)
+                ) {
+                    throw ServeurLentException("serveur lent : $resume")
+                }
+                throw IOException("connexion HTTPS impossible vers $hote:$port : $resume")
+            }
+        }
+
+        return gagnante.socket.use { s ->
+            val hostHeader = if (hote.contains(':')) {
+                if (port == PORT_HTTPS_DEFAUT) "[$hote]" else "[$hote]:$port"
+            } else {
+                if (port == PORT_HTTPS_DEFAUT) hote else "$hote:$port"
+            }
+            val entetesReq = (
+                "POST $chemin HTTP/1.1\r\n" +
+                    "Host: $hostHeader\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Content-Length: ${corpsOctets.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                ).toByteArray(Charsets.US_ASCII)
+            val out = s.outputStream
+            out.write(entetesReq)
+            out.write(corpsOctets)
+            out.flush()
+            try {
+                lireReponseHttp(s, s.inputStream, gagnante.peerCert, deadlineNs, maxReponseOctets)
             } catch (e: ReponseTropLongueException) {
                 throw e
             } catch (e: ServeurLentException) {
                 throw e
-            } catch (e: SocketTimeoutException) {
-                throw ServeurLentException("serveur lent : délai de réponse dépassé", e)
             } catch (e: ReponsePerdueException) {
                 throw e
+            } catch (e: SocketTimeoutException) {
+                throw ServeurLentException("serveur lent : délai de réponse dépassé", e)
             } catch (e: IOException) {
-                runCatching { sock.close() }
-                derniereErreur = e
+                // La requête ayant déjà été envoyée (flush), une coupure de socket rend la réponse perdue (A37).
+                throw ReponsePerdueException("connexion coupée après envoi de la demande", e)
             }
         }
-        throw derniereErreur ?: IOException("connexion HTTPS impossible vers $hote:$port")
     }
 
     private fun mettreSoTimeout(s: Socket, deadlineNs: Long) {

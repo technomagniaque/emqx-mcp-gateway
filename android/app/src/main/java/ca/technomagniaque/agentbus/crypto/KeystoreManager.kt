@@ -111,7 +111,7 @@ class KeystoreManager {
         identiteMachine: String,
         alias: String,
         attestationChallenge: ByteArray? = null,
-        cleCertifieeEnService: Boolean = certificateChain(alias).size >= 2,
+        cleCertifieeEnService: Boolean = false,
     ): NiveauMaterielCle {
         if (exists(alias)) {
             if (cleCertifieeEnService) {

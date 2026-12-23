@@ -16,6 +16,7 @@ import ca.technomagniaque.agentbus.R
 import ca.technomagniaque.agentbus.bus.Address
 import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.federation.MaZoneStore
+import ca.technomagniaque.agentbus.provisionnement.PlanificateurWorkManager
 import ca.technomagniaque.agentbus.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -276,6 +277,7 @@ class BusService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        PlanificateurWorkManager(applicationContext).assurerTachePeriodique()
         if (client == null) {
             val endpoints = NetworkEndpoints(this)
             val c = BusClient(

@@ -420,6 +420,248 @@ class ProtocoleInscriptionTest {
         assertEquals(lien, lu)
     }
 
+    @Test
+    fun a36_cleAvecChaineAttestation3CertsSansMaZoneEstRefaiteAuNouveauDefi() {
+        val ksSource = File("src/main/java/ca/technomagniaque/agentbus/crypto/KeystoreManager.kt").readText()
+        val apSource = File("src/main/java/ca/technomagniaque/agentbus/provisionnement/AndroidProvisionnement.kt").readText()
+        assertFalse(
+            "A36 : KeystoreManager.ensureKey ne doit plus juger par certificateChain(alias).size >= 2",
+            ksSource.contains("certificateChain(alias).size >= 2"),
+        )
+        assertFalse(
+            "A36 : AndroidFournisseurCles ne doit plus juger par certificateChain(alias).size >= 2",
+            apSource.contains("certificateChain(alias).size >= 2"),
+        )
+    }
+
+    @Test
+    fun a39_mainActivityPlanifieUnVraiRenouvellementEtProtegeCleAbsente() {
+        val src = File("src/main/java/ca/technomagniaque/agentbus/ui/MainActivity.kt").readText()
+        assertFalse(
+            "A39 : MainActivity ne doit plus utiliser un PlanificateurRenouvellement vide",
+            src.contains("override fun planifier(alias: String, declencherA: Instant) = Unit"),
+        )
+        assertTrue(
+            "A39 : verifierRenouvellementSilencieux doit vérifier l'existence de la clé avant tlsIdentity",
+            src.contains("exists(zone.aliasCleTls)"),
+        )
+    }
+
+    @Test
+    fun a36_fauxKeystoreAvec3CertsDesCreation_refusPuisCrashAvantEnregistrerZone() {
+        val pki = TestPki("CA A36", "Org A36")
+        val srvCert = pki.server("gw.example")
+        val lien = LienInvitation("https://gw.example:8443", "ABCDEFGHJKMNPQRS", CertificateChainValidator.sha256Certificat(pki.caCert))
+        val cle = lien.deriverCle()
+
+        var zonePersistee: MaZone? = null
+        val delegates = mutableMapOf<String, FauxFournisseurClesEnMemoire>()
+        val fournisseurs = mutableMapOf<String, FournisseurClesInscription>()
+        fun getDelegate(m: String) = delegates.getOrPut(m) { FauxFournisseurClesEnMemoire(m) }
+
+        fun getFournisseurKeystore3Certs(m: String): FournisseurClesInscription = fournisseurs.getOrPut(m) {
+            val del = getDelegate(m)
+            object : FournisseurClesInscription by del {
+                override fun estCertifieeEnService(alias: String): Boolean =
+                    AndroidFournisseurCles.estAliasEnService(zonePersistee, alias)
+
+                override fun assurerCleMaterielle(alias: String, defi: ByteArray): NiveauMaterielCle {
+                    if (!del.existe(alias) || !estCertifieeEnService(alias)) {
+                        del.clePairs[alias] = TestPki.ecKeyPair()
+                        del.defis[alias] = defi.copyOf()
+                        del.generations[alias] = (del.generations[alias] ?: 0) + 1
+                        // Simule Android Keystore qui range immédiatement une chaîne d'attestation de 3 certificats à la création.
+                        val attestLeaf = del.pkiAttest.client(KeyAliases.commonName(m, alias)).certificate
+                        val attestInter = del.pkiAttest.client("Intermediaire Attestation").certificate
+                        del.chaines[alias] = arrayOf(attestLeaf, attestInter, del.pkiAttest.caCert)
+                    }
+                    return del.niveauForce
+                }
+            }
+        }
+
+        var nDefi = 1
+        var modeServeur = "REFUS" // "REFUS" -> "SUCCES"
+        val defisRecusParServeur = mutableListOf<ByteArray>()
+
+        val transport = object : TransportHttpsInscription {
+            override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int): ReponseHttpsBrute {
+                val req = CanonicalJson.parseStrictObject(String(corpsOctets))
+                val c = CanonicalJson.compact(
+                    linkedMapOf(
+                        "id" to "ABCD",
+                        "nonce" to req["nonce"],
+                        "defi" to Base64.getEncoder().encodeToString(ByteArray(32) { nDefi.toByte() }),
+                        "expire" to maintenant.plus(Duration.ofHours(1)).toString(),
+                        "type" to "telephone",
+                        "machine" to "mob-36",
+                        "ca_pem" to CertificateChainValidator.toPem(listOf(pki.caCert)),
+                        "zone" to "zone-a36",
+                        "nom_zone" to "Zone A36",
+                        "organisation" to "org-a36",
+                        "nom_organisation" to "Org A36",
+                        "criticite" to "standard",
+                        "controleur" to "claude@serveur-a",
+                        "acces" to listOf(linkedMapOf("hote" to "gw.example", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
+                        "attestations" to listOf("android"),
+                        "roles" to listOf("tls", "ordres"),
+                    )
+                )
+                nDefi++
+                val env = CanonicalJson.compact(linkedMapOf("corps" to c, "preuve" to Base64.getEncoder().encodeToString(InvitationCrypto.preuveServeur(cle, c))))
+                return ReponseHttpsBrute(200, env.toByteArray(), srvCert.certificate)
+            }
+
+            override fun postPinne(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, maxReponseOctets: Int): ReponseHttpsBrute {
+                val outer = CanonicalJson.parseStrictObject(String(corpsOctets))
+                val c = CanonicalJson.parseStrictObject(outer["corps"] as String)
+                defisRecusParServeur += Base64.getDecoder().decode(c["defi"] as String)
+                if (modeServeur == "REFUS") {
+                    val err = CanonicalJson.compact(linkedMapOf("erreur" to "attestation_refusee", "message" to "refus test A36"))
+                    return ReponseHttpsBrute(403, err.toByteArray(), srvCert.certificate)
+                }
+                val f = getDelegate("mob-36")
+                val tlsLeaf = emettreAvecOu(pki, "telephone-mob-36", "principal", f.clePublique("telephone-mob-36-tls"))
+                val ordresLeaf = emettreAvecOu(pki, "telephone-mob-36-ordres", "principal", f.clePublique("telephone-mob-36-ordres"))
+                val rep = CanonicalJson.compact(
+                    linkedMapOf(
+                        "machine" to "mob-36",
+                        "ca_pem" to CertificateChainValidator.toPem(listOf(pki.caCert)),
+                        "certificats" to linkedMapOf(
+                            "tls" to CertificateChainValidator.toPem(listOf(tlsLeaf)),
+                            "ordres" to CertificateChainValidator.toPem(listOf(ordresLeaf)),
+                        ),
+                        "expire" to tlsLeaf.notAfter.toInstant().toString(),
+                    )
+                )
+                return ReponseHttpsBrute(200, rep.toByteArray(), srvCert.certificate)
+            }
+
+            override fun postMtls(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, identiteClient: ClientIdentity, alternateSigner: java.security.Provider?, maxReponseOctets: Int) = error("")
+        }
+
+        val client = ClientInscription(
+            transport = transport,
+            fournisseurClesParMachine = ::getFournisseurKeystore3Certs,
+            fournisseurAttestationParMachine = fauxAttestation(::getDelegate),
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) = Unit
+                override fun annuler(alias: String) = Unit
+            },
+            clock = Clock.fixed(maintenant, ZoneOffset.UTC),
+        )
+
+        // 1) Première invitation refusée : la clé reçoit déjà une chaîne d'attestation de 3 certs dès la création
+        assertFalse(AndroidFournisseurCles.estAliasEnService(zonePersistee, "telephone-mob-36-tls"))
+        val ouv1 = (client.ouvrir(lien) as ResultatOuverture.Pret).ouverte
+        val res1 = client.inscrire(ouv1, "Pixel A36", {}, { zonePersistee = it })
+        assertTrue(res1 is ResultatInscriptionReseau.Refus)
+        val del = getDelegate("mob-36")
+        assertEquals(3, del.chaines["telephone-mob-36-tls"]?.size)
+        assertEquals(1, del.generations["telephone-mob-36-tls"])
+        assertNull(zonePersistee)
+
+        // 2) Seconde invitation : le serveur accepte, importerChaine réussit, MAIS arrêt simulé avant enregistrerZone
+        modeServeur = "SUCCES"
+        val ouv2 = (client.ouvrir(lien) as ResultatOuverture.Pret).ouverte
+        val res2Crash = client.inscrire(
+            ouv2,
+            "Pixel A36",
+            {},
+            { throw IllegalStateException("arrêt simulé entre importerChaine et enregistrerZone") },
+        )
+        assertTrue("un arrêt avant enregistrerZone ne doit pas valider la zone", res2Crash !is ResultatInscriptionReseau.Inscrit)
+        assertEquals("A36 : malgré la chaîne de 3 certs, la clé devait être refaite avec le défi 2", 2, del.generations["telephone-mob-36-tls"])
+        assertTrue(del.defis["telephone-mob-36-tls"]!!.all { it == 2.toByte() })
+        assertNull(zonePersistee)
+
+        // 3) Troisième invitation après redémarrage : zone non enregistrée -> clé encore refaite avec défi 3 et enfin acceptée
+        val ouv3 = (client.ouvrir(lien) as ResultatOuverture.Pret).ouverte
+        val res3 = client.inscrire(ouv3, "Pixel A36", {}, { zonePersistee = it })
+        assertTrue("3e tentative attendue réussie : $res3", res3 is ResultatInscriptionReseau.Inscrit)
+        assertEquals("A36 : après arrêt avant enregistrerZone, la clé devait être refaite avec le défi 3", 3, del.generations["telephone-mob-36-tls"])
+        assertTrue(del.defis["telephone-mob-36-tls"]!!.all { it == 3.toByte() })
+        assertNotNull(zonePersistee)
+        assertTrue(AndroidFournisseurCles.estAliasEnService(zonePersistee, "telephone-mob-36-tls"))
+        assertTrue(AndroidFournisseurCles.estAliasEnService(zonePersistee, "telephone-mob-36-ordres"))
+        assertFalse(AndroidFournisseurCles.estAliasEnService(zonePersistee, "autre-alias"))
+    }
+
+    @Test
+    fun a39_decisionRenouvellementEtCleAbsenteSansCrash() {
+        val now = maintenant
+        val d14 = DecisionRenouvellement.evaluer(
+            ResultatRenouvellement.Refus(ErreursInscription.expliquer("reseau_indisponible"), "panne"),
+            expirationActuelle = now.plus(Duration.ofDays(14)),
+            now = now,
+        )
+        assertTrue(d14.doitReessayer)
+        assertNotNull("A39 : alerte exigée sous 15 jours", d14.alerteTitre)
+
+        val d30 = DecisionRenouvellement.evaluer(
+            ResultatRenouvellement.Refus(ErreursInscription.expliquer("reseau_indisponible"), "panne"),
+            expirationActuelle = now.plus(Duration.ofDays(30)),
+            now = now,
+        )
+        assertTrue(d30.doitReessayer)
+        assertNull("A39 : pas d'alerte au-dessus de 15 jours pour une panne temporaire", d30.alerteTitre)
+
+        val dRev = DecisionRenouvellement.evaluer(
+            ResultatRenouvellement.Refus(ErreursInscription.expliquer("appareil_revoque"), "révoqué"),
+            expirationActuelle = now.plus(Duration.ofDays(60)),
+            now = now,
+        )
+        assertFalse(dRev.doitReessayer)
+        assertNotNull("A39 : alerte exigée sur refus définitif", dRev.alerteTitre)
+
+        val dOk = DecisionRenouvellement.evaluer(
+            ResultatRenouvellement.AJour(now.plus(Duration.ofDays(80)), renouvele = false),
+            expirationActuelle = now.plus(Duration.ofDays(80)),
+            now = now,
+        )
+        assertFalse(dOk.doitReessayer)
+        assertNull(dOk.alerteTitre)
+
+        // Clé absente dans le fournisseur : renouvelerSiNecessaire retourne Refus sans lancer d'exception
+        val pki = TestPki("CA A39", "Org A39")
+        val zone = MaZone(
+            zoneId = "z39",
+            nomZone = "Zone 39",
+            organisationId = "org39",
+            nomOrganisation = "Org 39",
+            caPem = CertificateChainValidator.toPem(listOf(pki.caCert)),
+            caSha256 = CertificateChainValidator.sha256Certificat(pki.caCert),
+            identiteMachine = "mob-39",
+            cnCertificat = "telephone-mob-39",
+            serveurInscriptionUrl = "https://gw.example:8443",
+            typeClient = ca.technomagniaque.agentbus.federation.TypeClientZone.TELEPHONE,
+            groupe = ca.technomagniaque.agentbus.federation.RattachementGroupe("principal", ca.technomagniaque.agentbus.federation.TypeControleur.PRINCIPAL, "claude@serveur-a"),
+            criticite = NiveauCriticite.STANDARD,
+            acces = listOf(ca.technomagniaque.agentbus.federation.AccesPasserelle("gw.example", 8883, ca.technomagniaque.agentbus.federation.CheminLien.WAN_SANS_VPN, 1)),
+            aliasCleTls = "telephone-mob-39-tls",
+            aliasCleOrdres = "telephone-mob-39-ordres",
+            inscritLe = now.toString(),
+        )
+        val dummyTransport = object : TransportHttpsInscription {
+            override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int) = error("")
+            override fun postPinne(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, maxReponseOctets: Int) = error("")
+            override fun postMtls(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, identiteClient: ClientIdentity, alternateSigner: java.security.Provider?, maxReponseOctets: Int) = error("")
+        }
+        val client = ClientInscription(
+            transport = dummyTransport,
+            fournisseurClesParMachine = { FauxFournisseurClesEnMemoire(it) },
+            fournisseurAttestationParMachine = { null },
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) = Unit
+                override fun annuler(alias: String) = Unit
+            },
+            clock = Clock.fixed(now, ZoneOffset.UTC),
+        )
+        val resAbsente = client.renouvelerSiNecessaire(zone, identiteTls = null)
+        assertTrue(resAbsente is ResultatRenouvellement.Refus)
+        assertEquals("cle_refusee", (resAbsente as ResultatRenouvellement.Refus).erreur.code)
+    }
+
     companion object {
         fun emettreAvecOu(
             pki: TestPki,

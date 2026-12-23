@@ -29,6 +29,14 @@ import java.time.Instant
 import java.util.Base64
 import java.util.Date
 
+/** Demande d'inscription préparée une seule fois en mémoire (A37 : jamais persistée sur disque). */
+data class DemandeInscriptionPreparee(
+    val aliasTls: String,
+    val aliasOrdres: String,
+    val niveaux: Map<String, NiveauMaterielCle>,
+    val reqBytes: ByteArray,
+)
+
 /** Résumé prouvé par le serveur à l'étape 1 (`/v1/invitation/ouvrir`), avant toute création de clé ou écriture. */
 data class InvitationOuverte(
     val lien: LienInvitation,
@@ -50,7 +58,11 @@ data class InvitationOuverte(
     val caPem: String,
     val caCert: X509Certificate,
     val caSha256: String,
-)
+) {
+    /** Conservée uniquement en mémoire vive tant que l'issue réseau est incertaine (A37). */
+    @Transient
+    internal var demandeEnAttente: DemandeInscriptionPreparee? = null
+}
 
 sealed class ResultatOuverture {
     data class Pret(val ouverte: InvitationOuverte) : ResultatOuverture()
@@ -318,52 +330,48 @@ class ClientInscription(
         val machine = ouverte.identifiantMachine
         val fournisseur = fournisseurClesParMachine(machine)
         val fournisseurAttest = fournisseurAttestationParMachine(machine)
-        val aliasTls = KeyAliases.tlsAlias(machine)
-        val aliasOrdres = KeyAliases.ordresAlias(machine, 1)
 
-        val niveaux = try {
-            linkedMapOf(
-                aliasTls to fournisseur.assurerCleMaterielle(aliasTls, ouverte.defi),
-                aliasOrdres to fournisseur.assurerCleMaterielle(aliasOrdres, ouverte.defi),
-            )
-        } catch (e: Exception) {
-            return ResultatInscriptionReseau.Refus(
-                ErreursInscription.expliquer("attestation_refusee", e.message),
-                "préparation des clés matérielles : ${e.message}",
-            )
-        }
-
-        val reqBytes = try {
-            val libelleAppareil = nomAppareil.trim().ifEmpty { "Android" }.take(80)
-            val envoyerAttest = fournisseurAttest != null && fournisseurAttest.genre in ouverte.attestations
-            val clesList = listOf(
-                linkedMapOf<String, Any?>("role" to "tls", "csr_pem" to fournisseur.construireCsrPem(aliasTls)).apply {
-                    if (envoyerAttest) put("attestation", fournisseurAttest!!.preparerAttestation(aliasTls).toJsonMap())
-                },
-                linkedMapOf<String, Any?>("role" to "ordres").apply {
-                    if (envoyerAttest) put("attestation", fournisseurAttest!!.preparerAttestation(aliasOrdres).toJsonMap())
-                },
-            )
-            val corpsObj = linkedMapOf<String, Any?>(
-                "id" to ouverte.id,
-                "defi" to Base64.getEncoder().encodeToString(ouverte.defi),
-                "appareil" to linkedMapOf("nom" to libelleAppareil),
-                "cles" to clesList,
-            )
-            val corpsStr = CanonicalJson.compact(corpsObj)
-            val cle = ouverte.lien.deriverCle()
-            val preuveB64 = try {
-                Base64.getEncoder().encodeToString(InvitationCrypto.preuveAppareil(cle, corpsStr))
-            } finally {
-                cle.fill(0)
+        val existante = ouverte.demandeEnAttente
+        val preparee = if (existante != null) {
+            existante
+        } else {
+            val aliasTls = KeyAliases.tlsAlias(machine)
+            val aliasOrdres = KeyAliases.ordresAlias(machine, 1)
+            val niveaux = try {
+                linkedMapOf(
+                    aliasTls to fournisseur.assurerCleMaterielle(aliasTls, ouverte.defi),
+                    aliasOrdres to fournisseur.assurerCleMaterielle(aliasOrdres, ouverte.defi),
+                )
+            } catch (e: Exception) {
+                return ResultatInscriptionReseau.Refus(
+                    ErreursInscription.expliquer("attestation_refusee", e.message),
+                    "préparation des clés matérielles : ${e.message}",
+                )
             }
-            CanonicalJson.compact(linkedMapOf("corps" to corpsStr, "preuve" to preuveB64)).toByteArray(Charsets.UTF_8)
-        } catch (e: Exception) {
-            return ResultatInscriptionReseau.Refus(
-                ErreursInscription.expliquer("cle_refusee", e.message),
-                "construction demande inscription : ${e.message}",
-            )
+            val reqBytes = try {
+                construireDemandeInscriptionOctets(
+                    ouverte = ouverte,
+                    nomAppareil = nomAppareil,
+                    fournisseur = fournisseur,
+                    fournisseurAttest = fournisseurAttest,
+                    aliasTls = aliasTls,
+                    aliasOrdres = aliasOrdres,
+                )
+            } catch (e: Exception) {
+                return ResultatInscriptionReseau.Refus(
+                    ErreursInscription.expliquer("cle_refusee", e.message),
+                    "construction demande inscription : ${e.message}",
+                )
+            }
+            DemandeInscriptionPreparee(aliasTls, aliasOrdres, niveaux, reqBytes).also {
+                ouverte.demandeEnAttente = it
+            }
         }
+
+        val aliasTls = preparee.aliasTls
+        val aliasOrdres = preparee.aliasOrdres
+        val niveaux = preparee.niveaux
+        val reqBytes = preparee.reqBytes
 
         var rep: ReponseHttpsBrute? = null
         var derniereErr: Exception? = null
@@ -382,6 +390,7 @@ class ClientInscription(
             } catch (e: ServeurLentException) {
                 derniereErr = e
             } catch (e: ReponseTropLongueException) {
+                ouverte.demandeEnAttente = null
                 return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer("reponse_trop_longue"), e.message ?: "")
             } catch (e: Exception) {
                 return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer("reseau_indisponible"), e.message ?: "")
@@ -394,7 +403,11 @@ class ClientInscription(
 
         if (reponse.statutHttp != 200) {
             val (code, msg) = lireErreurServeur(reponse.corpsOctets)
-            return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer(code, msg), msg)
+            val exp = ErreursInscription.expliquer(code, msg)
+            if (!exp.conserverClesEtReessayer) {
+                ouverte.demandeEnAttente = null
+            }
+            return ResultatInscriptionReseau.Refus(exp, msg)
         }
 
         return try {
@@ -466,6 +479,7 @@ class ClientInscription(
             fournisseur.importerChaine(aliasTls, chaineTls)
             fournisseur.importerChaine(aliasOrdres, chaineOrdres)
             enregistrerZone(zone)
+            ouverte.demandeEnAttente = null
 
             val expMin = minOf(leafTls.notAfter.toInstant(), leafOrdres.notAfter.toInstant())
             planificateur.planifier(aliasTls, expMin.minus(FENETRE_RENOUVELLEMENT))
@@ -480,16 +494,60 @@ class ClientInscription(
     }
 
     /**
+     * Construction unique de la requête JSON `/v1/invitation/inscrire` (`corps` + `preuve`,
+     * prêt à recevoir un champ supplémentaire au besoin).
+     */
+    internal fun construireDemandeInscriptionOctets(
+        ouverte: InvitationOuverte,
+        nomAppareil: String,
+        fournisseur: FournisseurClesInscription,
+        fournisseurAttest: FournisseurAttestationAppareil?,
+        aliasTls: String,
+        aliasOrdres: String,
+    ): ByteArray {
+        val libelleAppareil = nomAppareil.trim().ifEmpty { "Android" }.take(80)
+        val envoyerAttest = fournisseurAttest != null && fournisseurAttest.genre in ouverte.attestations
+        val clesList = listOf(
+            linkedMapOf<String, Any?>("role" to "tls", "csr_pem" to fournisseur.construireCsrPem(aliasTls)).apply {
+                if (envoyerAttest) put("attestation", fournisseurAttest!!.preparerAttestation(aliasTls).toJsonMap())
+            },
+            linkedMapOf<String, Any?>("role" to "ordres").apply {
+                if (envoyerAttest) put("attestation", fournisseurAttest!!.preparerAttestation(aliasOrdres).toJsonMap())
+            },
+        )
+        val corpsObj = linkedMapOf<String, Any?>(
+            "id" to ouverte.id,
+            "defi" to Base64.getEncoder().encodeToString(ouverte.defi),
+            "appareil" to linkedMapOf("nom" to libelleAppareil),
+            "cles" to clesList,
+        )
+        val corpsStr = CanonicalJson.compact(corpsObj)
+        val cle = ouverte.lien.deriverCle()
+        val preuveB64 = try {
+            Base64.getEncoder().encodeToString(InvitationCrypto.preuveAppareil(cle, corpsStr))
+        } finally {
+            cle.fill(0)
+        }
+        return CanonicalJson.compact(linkedMapOf("corps" to corpsStr, "preuve" to preuveB64)).toByteArray(Charsets.UTF_8)
+    }
+
+    /**
      * Renouvellement silencieux mTLS (`POST /v1/renouveler`) sous les 45 jours avant expiration,
      * avec les mêmes clés publiques (aucune CSR ni empreinte).
      * Sur `identifiant_suspendu`, conserve les clés, les certificats et la zone et replanifie plus tard.
      */
     fun renouvelerSiNecessaire(
         zone: MaZone,
-        identiteTls: ClientIdentity,
+        identiteTls: ClientIdentity?,
     ): ResultatRenouvellement {
         val now = clock.instant()
         val fournisseur = fournisseurClesParMachine(zone.identiteMachine)
+        if (!fournisseur.existe(zone.aliasCleTls) || !fournisseur.existe(zone.aliasCleOrdres) || identiteTls == null) {
+            return ResultatRenouvellement.Refus(
+                ErreursInscription.expliquer("cle_refusee", "clé matérielle absente du Keystore"),
+                "clé matérielle absente",
+            )
+        }
         val certTls = fournisseur.certificatActuel(zone.aliasCleTls)
             ?: return ResultatRenouvellement.Refus(ErreursInscription.expliquer("cle_refusee"), "certificat TLS absent")
         val certOrdres = fournisseur.certificatActuel(zone.aliasCleOrdres)

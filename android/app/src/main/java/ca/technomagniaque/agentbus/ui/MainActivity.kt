@@ -46,7 +46,9 @@ import ca.technomagniaque.agentbus.provisionnement.ApercuInvitationHumain
 import ca.technomagniaque.agentbus.provisionnement.ClientHttpsTls13
 import ca.technomagniaque.agentbus.provisionnement.ClientInscription
 import ca.technomagniaque.agentbus.provisionnement.ControleurInvitation
-import ca.technomagniaque.agentbus.provisionnement.PlanificateurRenouvellement
+import ca.technomagniaque.agentbus.provisionnement.DecisionRenouvellement
+import ca.technomagniaque.agentbus.provisionnement.PlanificateurWorkManager
+import ca.technomagniaque.agentbus.provisionnement.RenouvellementWorker
 import ca.technomagniaque.agentbus.provisionnement.ResultatOuvertureControleur
 import ca.technomagniaque.agentbus.provisionnement.ResultatRejoindreControleur
 import ca.technomagniaque.agentbus.provisionnement.ResultatRenouvellement
@@ -97,15 +99,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun creerClientInscription(): ClientInscription {
         val km = KeystoreManager()
-        val planif = object : PlanificateurRenouvellement {
-            override fun planifier(alias: String, declencherA: Instant) = Unit
-            override fun annuler(alias: String) = Unit
-        }
         return ClientInscription(
             transport = ClientHttpsTls13(),
-            fournisseurClesParMachine = { machine -> AndroidFournisseurCles(machine, km) },
+            fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
             fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
-            planificateur = planif,
+            planificateur = PlanificateurWorkManager(applicationContext),
         )
     }
 
@@ -237,6 +235,7 @@ class MainActivity : AppCompatActivity() {
             if (orderTo.text.isBlank()) {
                 orderTo.setText(zone.groupe.controleurAdresse)
             }
+            PlanificateurWorkManager(applicationContext).assurerTachePeriodique()
             BusService.start(this)
             refreshAssistant()
             verifierRenouvellementSilencieux(zone)
@@ -245,11 +244,39 @@ class MainActivity : AppCompatActivity() {
 
     private fun verifierRenouvellementSilencieux(zone: MaZone) {
         lifecycleScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                val identite = KeystoreManager().tlsIdentity(zone.aliasCleTls)
-                clientInscription.renouvelerSiNecessaire(zone, identite)
+            val (res, decision) = withContext(Dispatchers.IO) {
+                val km = KeystoreManager()
+                val expMin = listOf(zone.aliasCleTls, zone.aliasCleOrdres)
+                    .filter { km.exists(it) }
+                    .mapNotNull { runCatching { km.certificateChain(it).firstOrNull()?.notAfter?.toInstant() }.getOrNull() }
+                    .minOrNull()
+                val resultat = if (!km.exists(zone.aliasCleTls) || !km.exists(zone.aliasCleOrdres)) {
+                    ResultatRenouvellement.Refus(
+                        ca.technomagniaque.agentbus.provisionnement.ErreursInscription.expliquer(
+                            "cle_refusee",
+                            "clé matérielle absente du Keystore",
+                        ),
+                        "clé absente",
+                    )
+                } else {
+                    val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
+                    runCatching { clientInscription.renouvelerSiNecessaire(zone, identite) }
+                        .getOrElse { e ->
+                            ResultatRenouvellement.Refus(
+                                ca.technomagniaque.agentbus.provisionnement.ErreursInscription.expliquer(
+                                    "erreur_interne",
+                                    e.message ?: e::class.java.simpleName,
+                                ),
+                                e.message ?: "erreur interne",
+                            )
+                        }
+                }
+                resultat to DecisionRenouvellement.evaluer(resultat, expMin, Instant.now())
             }
-            if (res is ResultatRenouvellement.Suspendu) {
+            if (decision.alerteTitre != null && decision.alerteMessage != null) {
+                RenouvellementWorker.notifierAlerte(applicationContext, decision.alerteTitre, decision.alerteMessage)
+                toast(decision.alerteTitre)
+            } else if (res is ResultatRenouvellement.Suspendu) {
                 toast(res.erreur.texteComplet)
             }
         }
@@ -465,6 +492,9 @@ class MainActivity : AppCompatActivity() {
                         remettreEtatAZero = { BusService.reinitialiserEtat() },
                         effacerToutesLesCles = { KeystoreManager().supprimerToutesLesCles() },
                         effacerReglages = {
+                            PlanificateurWorkManager(this@MainActivity).annulerTout(
+                                listOfNotNull(zoneCourante?.aliasCleTls, zoneCourante?.aliasCleOrdres),
+                            )
                             check(getSharedPreferences("agentbus-secrets", MODE_PRIVATE).edit().clear().commit()) {
                                 "effacement des anciens secrets impossible"
                             }

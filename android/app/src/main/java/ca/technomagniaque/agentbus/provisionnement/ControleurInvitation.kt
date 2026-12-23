@@ -163,7 +163,7 @@ class ControleurInvitation(
         const val CLE_APERCU_RESUME = "invitation.apercu.resume"
         const val CLE_APERCU_AVERTISSEMENT = "invitation.apercu.avertissement"
         const val MESSAGE_ROUVRIR_APRES_ROTATION =
-            "L'écran a pivoté. Par sécurité, le secret d'invitation n'a pas été conservé : " +
-                "scannez à nouveau le QR code ou resaisissez le code."
+            "L'application a été relancée ou l'écran a pivoté. Par sécurité, le secret et la demande " +
+                "d'inscription ne sont jamais écrits sur disque : demandez une nouvelle invitation et rouvrez-la."
     }
 }
