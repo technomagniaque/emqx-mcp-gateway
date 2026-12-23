@@ -41,8 +41,11 @@ class RegistreAntiRejeu(
 
     fun marquerInitialPourTest(cle: String, finEpochSec: Long) {
         synchronized(verrou) {
-            vus[cle] = finEpochSec
-            persisterSurDisque()
+            val snapshot = LinkedHashMap(vus)
+            snapshot[cle] = finEpochSec
+            persisterSurDisqueSaufErreur(snapshot)
+            vus.clear()
+            vus.putAll(snapshot)
         }
     }
 
@@ -57,17 +60,26 @@ class RegistreAntiRejeu(
         val cle = cleRejeu(organisation, zoneOrigine, id)
         val fin = expire.epochSecond + LectureStricteProtocole.TOLERANCE_HORLOGE_S
         synchronized(verrou) {
-            purgerExpires(nowS)
-            if (vus.containsKey(cle)) {
+            val snapshot = LinkedHashMap(vus)
+            purgerExpiresMap(snapshot, nowS)
+            if (snapshot.containsKey(cle)) {
                 throw ErreurFederationProtocole("rejeu", "message déjà reçu ($cle)")
             }
-            vus[cle] = fin
-            persisterSurDisque()
+            snapshot[cle] = fin
+            persisterSurDisqueSaufErreur(snapshot)
+            vus.clear()
+            vus.putAll(snapshot)
         }
     }
 
     fun purgerExpires(maintenantEpochSec: Long) {
-        val it = vus.entries.iterator()
+        synchronized(verrou) {
+            purgerExpiresMap(vus, maintenantEpochSec)
+        }
+    }
+
+    private fun purgerExpiresMap(map: MutableMap<String, Long>, maintenantEpochSec: Long) {
+        val it = map.entries.iterator()
         while (it.hasNext()) {
             if (it.next().value < maintenantEpochSec) {
                 it.remove()
@@ -84,12 +96,26 @@ class RegistreAntiRejeu(
         }
     }
 
-    private fun persisterSurDisque() {
+    private fun persisterSurDisqueSaufErreur(etat: Map<String, Long>) {
+        try {
+            persisterSurDisque(etat)
+        } catch (e: Exception) {
+            throw ErreurFederationProtocole(
+                "stockage_indisponible",
+                "impossible d'enregistrer l'anti-rejeu sur disque : ${e.message ?: e::class.java.simpleName}",
+            )
+        }
+    }
+
+    private fun persisterSurDisque(etat: Map<String, Long>) {
         val f = fichierDisque ?: return
-        f.parentFile?.mkdirs()
-        val tmp = File(f.parentFile, "${f.name}.tmp")
+        val parent = f.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw java.io.IOException("impossible de créer ${parent.absolutePath}")
+        }
+        val tmp = File(parent, "${f.name}.tmp")
         val contenu = buildString {
-            for ((cle, fin) in vus) {
+            for ((cle, fin) in etat) {
                 append(cle).append('\t').append(fin).append('\n')
             }
         }

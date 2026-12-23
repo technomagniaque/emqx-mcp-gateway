@@ -258,6 +258,7 @@ class MainActivity : AppCompatActivity() {
                             "clé matérielle absente du Keystore",
                         ),
                         "clé absente",
+                        estDefinitif = true,
                     )
                 } else {
                     val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
@@ -274,8 +275,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 resultat to DecisionRenouvellement.evaluer(resultat, expMin, Instant.now())
             }
+            val planif = PlanificateurWorkManager(applicationContext)
+            if (res is ResultatRenouvellement.AJour) {
+                planif.marquerRefusDefinitifNotifie(false)
+            }
             if (decision.alerteTitre != null && decision.alerteMessage != null) {
-                val planif = PlanificateurWorkManager(applicationContext)
                 if (decision.supprimerTachePeriodique) {
                     if (!planif.refusDefinitifDejaNotifie()) {
                         planif.marquerRefusDefinitifNotifie(true)

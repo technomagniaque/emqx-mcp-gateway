@@ -24,6 +24,7 @@ data class BusMessage(
     val signaturePresente: Boolean = false,
     val signatureVerifiee: Boolean = false,
     val receivedAt: String,
+    val organisation: String? = null,
     val zoneOrigine: String? = null,
     val zoneDestination: String? = null,
     val cheminSauts: Int = 0,
@@ -134,9 +135,25 @@ object BusProtocol {
         deposantMtls: String? = null,
         antiRejeu: RegistreAntiRejeu? = null,
         onRejetEnveloppe: ((ErreurFederationProtocole) -> Unit)? = null,
+        estMessageEnvoyeRecemment: ((String) -> Boolean)? = null,
     ): BusMessage? {
         val brut = payload.toString(Charsets.UTF_8)
-        AvisRefusPasserelle.analyserOuNull(brut)?.let { avis ->
+        val avis = try {
+            AvisRefusPasserelle.analyserOuNull(brut)
+        } catch (e: ErreurFederationProtocole) {
+            onRejetEnveloppe?.invoke(e)
+            return null
+        }
+        if (avis != null) {
+            if (zone != null || estMessageEnvoyeRecemment != null) {
+                val reconnu = estMessageEnvoyeRecemment?.invoke(avis.id) == true
+                if (!reconnu) {
+                    onRejetEnveloppe?.invoke(
+                        ErreurFederationProtocole("avis_non_sollicite", "avis de refus ignoré : message '${avis.id}' inconnu localement")
+                    )
+                    return null
+                }
+            }
             return BusMessage(
                 id = avis.id,
                 from = "passerelle",
@@ -157,8 +174,16 @@ object BusProtocol {
         val data = try {
             CanonicalJson.parse(brut)
         } catch (_: IllegalArgumentException) {
+            if (zone != null) {
+                onRejetEnveloppe?.invoke(ErreurFederationProtocole("format_invalide", "message entrant invalide dans une zone"))
+            }
             return null
-        } as? Map<*, *> ?: return null
+        } as? Map<*, *> ?: run {
+            if (zone != null) {
+                onRejetEnveloppe?.invoke(ErreurFederationProtocole("format_invalide", "objet JSON attendu dans une zone"))
+            }
+            return null
+        }
 
         if (data.containsKey("corps") && data.containsKey("chemin")) {
             if (zone == null || confiance == null) {
@@ -196,11 +221,19 @@ object BusProtocol {
                 signaturePresente = true,
                 signatureVerifiee = verif.origineVerifiee,
                 receivedAt = OrderSignature.isoUtc(now),
+                organisation = zone.organisationId,
                 zoneOrigine = m.zoneOrigine,
                 zoneDestination = m.zoneDestination,
                 cheminSauts = verif.chemin.size,
                 provenanceNonVerifiee = if (verif.origineVerifiee) null else EnveloppeMessage.TEXTE_ORIGINE_INCONNUE,
             )
+        }
+
+        if (zone != null) {
+            onRejetEnveloppe?.invoke(
+                ErreurFederationProtocole("format_invalide", "message refusé : une enveloppe § 4 est obligatoire dans une zone")
+            )
+            return null
         }
 
         val from = data["from"]?.toString() ?: ""

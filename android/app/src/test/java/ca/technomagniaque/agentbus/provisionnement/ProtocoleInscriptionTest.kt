@@ -628,7 +628,7 @@ class ProtocoleInscriptionTest {
         assertNull("A39 : pas d'alerte au-dessus de 15 jours pour une panne temporaire", d30.alerteTitre)
 
         val dRev = DecisionRenouvellement.evaluer(
-            ResultatRenouvellement.Refus(ErreursInscription.expliquer("appareil_revoque"), "révoqué"),
+            ResultatRenouvellement.Refus(ErreursInscription.expliquer("appareil_revoque"), "révoqué", estDefinitif = true),
             expirationActuelle = now.plus(Duration.ofDays(60)),
             now = now,
         )
@@ -686,7 +686,7 @@ class ProtocoleInscriptionTest {
     @Test
     fun a41_decisionSupprimeTachePeriodiqueSurRefusDefinitifEtPlanifSansAutoAnnulation() {
         val dRev = DecisionRenouvellement.evaluer(
-            ResultatRenouvellement.Refus(ErreursInscription.expliquer("appareil_revoque"), "révoqué"),
+            ResultatRenouvellement.Refus(ErreursInscription.expliquer("appareil_revoque"), "révoqué", estDefinitif = true),
             expirationActuelle = maintenant.plus(Duration.ofDays(60)),
             now = maintenant,
         )

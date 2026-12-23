@@ -13,12 +13,17 @@ import org.bouncycastle.jsse.BCSSLEngine
 import org.bouncycastle.jsse.BCSSLSocket
 import org.bouncycastle.jsse.BCX509ExtendedTrustManager
 import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+import org.bouncycastle.tls.AlertDescription
+import org.bouncycastle.tls.TlsFatalAlert
+import org.bouncycastle.tls.TlsFatalAlertReceived
+import org.bouncycastle.tls.TlsNoCloseNotifyException
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.KeyStore
@@ -90,6 +95,25 @@ class ClientHttpsTls13(
 
     companion object {
         private const val PORT_HTTPS_DEFAUT = 443
+        private val ALERTES_CERTIFICAT_TLS = setOf(
+            AlertDescription.bad_certificate,
+            AlertDescription.unsupported_certificate,
+            AlertDescription.certificate_revoked,
+            AlertDescription.certificate_expired,
+            AlertDescription.certificate_unknown,
+            AlertDescription.unknown_ca,
+            AlertDescription.bad_certificate_status_response,
+            AlertDescription.bad_certificate_hash_value,
+            AlertDescription.certificate_required,
+        )
+        private val ALERTES_PROTOCOLE_TLS = setOf(
+            AlertDescription.handshake_failure,
+            AlertDescription.protocol_version,
+            AlertDescription.insufficient_security,
+            AlertDescription.inappropriate_fallback,
+            AlertDescription.illegal_parameter,
+            AlertDescription.decrypt_error,
+        )
         private const val MAX_ENTETES_OCTETS = 16 * 1024
     }
 
@@ -261,12 +285,13 @@ class ClientHttpsTls13(
             } catch (e: Exception) {
                 runCatching { sock.close() }
                 if (!isCancelled()) {
+                    val sec = classifierSecuriteTls(e)
                     val conservee: Throwable = when {
                         e is SecuriteTlsException -> e
-                        estErreurSecuriteTls(e) -> SecuriteTlsException(
+                        sec != null -> SecuriteTlsException(
                             message = e.message ?: e.javaClass.simpleName,
                             cause = e,
-                            protocoleInsuffisant = estAlerteProtocoleTls(e),
+                            protocoleInsuffisant = sec.protocoleInsuffisant,
                         )
                         else -> e
                     }
@@ -320,11 +345,11 @@ class ClientHttpsTls13(
             } catch (e: SocketTimeoutException) {
                 throw ServeurLentException("serveur lent : délai de réponse dépassé", e)
             } catch (e: IOException) {
-                if (estErreurSecuriteTls(e)) {
+                classifierSecuriteTls(e)?.let { sec ->
                     throw SecuriteTlsException(
                         message = e.message ?: e.javaClass.simpleName,
                         cause = e,
-                        protocoleInsuffisant = estAlerteProtocoleTls(e),
+                        protocoleInsuffisant = sec.protocoleInsuffisant,
                     )
                 }
                 // La requête ayant déjà été envoyée (flush), une coupure de socket rend la réponse perdue (A37).
@@ -434,35 +459,28 @@ class ClientHttpsTls13(
         return ReponseHttpsBrute(statut, corps.toByteArray(), peerCert)
     }
 
-    private fun estErreurSecuriteTls(t: Throwable?): Boolean {
-        var cur = t
-        var depth = 0
-        while (cur != null && depth < 16) {
-            if (cur is SecuriteTlsException ||
-                cur is SSLException ||
-                cur is org.bouncycastle.tls.TlsException ||
-                cur is CertificateException ||
-                cur is CertificateChainValidator.InvalidCertificateException
-            ) {
-                return true
-            }
-            cur = cur.cause
-            depth++
-        }
-        return false
-    }
+    private data class ClassificationSecuriteTls(val protocoleInsuffisant: Boolean)
 
-    private fun estAlerteProtocoleTls(t: Throwable?): Boolean {
+    private fun classifierSecuriteTls(t: Throwable?): ClassificationSecuriteTls? {
         var cur = t
         var depth = 0
         while (cur != null && depth < 16) {
-            if (cur is org.bouncycastle.tls.TlsFatalAlertReceived || cur is org.bouncycastle.tls.TlsFatalAlert) {
-                val msg = cur.message?.lowercase().orEmpty()
-                if ("certificate" !in msg && "ca" !in msg) return true
+            when (cur) {
+                is SecuriteTlsException -> return ClassificationSecuriteTls(cur.protocoleInsuffisant)
+                is CertificateException,
+                is CertificateChainValidator.InvalidCertificateException,
+                is SSLPeerUnverifiedException -> return ClassificationSecuriteTls(protocoleInsuffisant = false)
+                is TlsFatalAlertReceived -> when (cur.alertDescription) {
+                    in ALERTES_CERTIFICAT_TLS -> return ClassificationSecuriteTls(protocoleInsuffisant = false)
+                    in ALERTES_PROTOCOLE_TLS -> return ClassificationSecuriteTls(protocoleInsuffisant = true)
+                }
+                is TlsFatalAlert -> if (cur.alertDescription in ALERTES_CERTIFICAT_TLS) {
+                    return ClassificationSecuriteTls(protocoleInsuffisant = false)
+                }
             }
             cur = cur.cause
             depth++
         }
-        return false
+        return null
     }
 }

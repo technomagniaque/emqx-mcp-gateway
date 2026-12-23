@@ -169,7 +169,11 @@ class RenouvellementWorkManagerTest {
             RenouvellementWorker.DependancesRenouvellement(
                 zone = zone,
                 expMin = now.plus(Duration.ofDays(40)),
-                res = ResultatRenouvellement.Refus(ErreursInscription.expliquer("appareil_revoque"), "révoqué"),
+                res = ResultatRenouvellement.Refus(
+                    ErreursInscription.expliquer("appareil_revoque"),
+                    "révoqué",
+                    estDefinitif = true,
+                ),
             )
         }
         val w1 = TestListenableWorkerBuilder<RenouvellementWorker>(context).build()
@@ -190,5 +194,62 @@ class RenouvellementWorkManagerTest {
         runBlocking { w2.doWork() }
         assertEquals("Aucune deuxième alerte sur refus définitif déjà notifié", 1, shadowNm.allNotifications.size)
         assertTrue(planif.refusDefinitifDejaNotifie())
+    }
+
+    @Test
+    fun a43_interceptionWifiHotelNeCoupePasRenouvellementEtAJourRemetFlagAZero() {
+        val now = Instant.now()
+        val zone = zoneTest(now)
+        val planif = PlanificateurWorkManager(context)
+        planif.assurerTachePeriodique()
+
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(nm)
+
+        // 1) Interception Wi-Fi d'hôtel (ac_invalide, tls_refuse, reponse_trop_longue, requete_invalide) :
+        // jamais définitif -> tâche périodique conservée et Result.retry() !
+        for (codeInterception in listOf("ac_invalide", "tls_refuse", "reponse_trop_longue", "requete_invalide")) {
+            RenouvellementWorker.fabriqueTest = { _ ->
+                RenouvellementWorker.DependancesRenouvellement(
+                    zone = zone,
+                    expMin = now.plus(Duration.ofDays(30)),
+                    res = ResultatRenouvellement.Refus(ErreursInscription.expliquer(codeInterception), "portail captif"),
+                )
+            }
+            val w = TestListenableWorkerBuilder<RenouvellementWorker>(context).build()
+            val res = runBlocking { w.doWork() }
+            assertEquals("A43 ($codeInterception) : une interception ne doit jamais être définitive", ListenableWorker.Result.retry(), res)
+            assertFalse(planif.refusDefinitifDejaNotifie())
+            val periodiques = workManager.getWorkInfosForUniqueWork(PlanificateurWorkManager.NOM_TRAVAIL_PERIODIQUE)
+                .get(5, TimeUnit.SECONDS)
+            assertEquals(WorkInfo.State.ENQUEUED, periodiques.first().state)
+        }
+        assertEquals("Au-dessus de 15 jours, pas d'alerte sur interception temporaire", 0, shadowNm.allNotifications.size)
+
+        // 2) Même interception à moins de 15 jours -> alerte mais tâche périodique conservée et retry !
+        RenouvellementWorker.fabriqueTest = { _ ->
+            RenouvellementWorker.DependancesRenouvellement(
+                zone = zone,
+                expMin = now.plus(Duration.ofDays(10)),
+                res = ResultatRenouvellement.Refus(ErreursInscription.expliquer("ac_invalide"), "portail captif"),
+            )
+        }
+        val wUrgent = TestListenableWorkerBuilder<RenouvellementWorker>(context).build()
+        assertEquals(ListenableWorker.Result.retry(), runBlocking { wUrgent.doWork() })
+        assertEquals(1, shadowNm.allNotifications.size)
+        assertFalse(planif.refusDefinitifDejaNotifie())
+
+        // 3) Si refusDefinitifNotifie avait été armé, un renouvellement AJour le remet à false
+        planif.marquerRefusDefinitifNotifie(true)
+        RenouvellementWorker.fabriqueTest = { _ ->
+            RenouvellementWorker.DependancesRenouvellement(
+                zone = zone,
+                expMin = now.plus(Duration.ofDays(89)),
+                res = ResultatRenouvellement.AJour(now.plus(Duration.ofDays(89)), renouvele = true),
+            )
+        }
+        val wOk = TestListenableWorkerBuilder<RenouvellementWorker>(context).build()
+        assertEquals(ListenableWorker.Result.success(), runBlocking { wOk.doWork() })
+        assertFalse("A43 : un certificat constaté à jour ou renouvelé doit remettre refus_definitif_notifie à faux", planif.refusDefinitifDejaNotifie())
     }
 }

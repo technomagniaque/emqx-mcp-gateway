@@ -6,7 +6,11 @@ import ca.technomagniaque.agentbus.bus.CanonicalJson
 import ca.technomagniaque.agentbus.bus.OrdreSigne
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
+import ca.technomagniaque.agentbus.mqtt.BusClient
+import ca.technomagniaque.agentbus.mqtt.BusState
+import ca.technomagniaque.agentbus.mqtt.InternetAvailability
 import ca.technomagniaque.agentbus.tls.TestPki
+import com.hivemq.client.mqtt.mqtt5.message.publish.Mqtt5Publish
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -272,5 +276,178 @@ class EnveloppeZoneTest {
         assertEquals("boucle", assertThrows(ErreurFederationProtocole::class.java) {
             EnveloppeMessage.verifierReceptionTelephone(envBoucle, confiance, "org-a/telephone-mob-1", "zone-a", "org-a/passerelle-1", now)
         }.code)
+    }
+
+    @Test
+    fun a44_zoneConfigureeRefuseAncienFormatPlatEtFiltreAvisNonEnvoyes() {
+        val pki = TestPki("CA A44", "Org A44")
+        val zone = creerZone(pki, "mobile-a")
+        val confiance = ConfianceLocale.pourMaZone(zone)
+        val me = Address(BusProtocol.KIND, "mobile-a", "inst1")
+
+        // Avec une zone configurée, un ancien message simple non enveloppé doit être refusé
+        val plat = """{"id":"m-plat","from":"agent@hote/1","to":"$me","text":"faux message","thread":"t","reply_to":null,"data":null,"sent_at":"2026-12-22T21:00:00+00:00"}"""
+        var codeRejet: String? = null
+        val msgPlat = BusProtocol.parseIncoming(
+            me = me,
+            topic = "federation/v1/descente/${zone.cnCertificat}",
+            payload = plat.toByteArray(Charsets.UTF_8),
+            zone = zone,
+            confiance = confiance,
+            onRejetEnveloppe = { codeRejet = it.code },
+        )
+        assertNull("A44 : avec une zone configurée, un ancien message plat doit être refusé", msgPlat)
+        assertNotNull("A44 : un rejet explicite doit être remonté", codeRejet)
+
+        // Un avis de refus pour un id que le téléphone n'a pas envoyé récemment doit être rejeté
+        val avisInconnu = """{"v":1,"avis":{"id":"msg-inconnu-99","code":"droit_refuse","raison":"interdit"}}"""
+        var codeRejetAvis: String? = null
+        val msgAvisInconnu = BusProtocol.parseIncoming(
+            me = me,
+            topic = "federation/v1/descente/${zone.cnCertificat}",
+            payload = avisInconnu.toByteArray(Charsets.UTF_8),
+            zone = zone,
+            confiance = confiance,
+            onRejetEnveloppe = { codeRejetAvis = it.code },
+            estMessageEnvoyeRecemment = { it == "msg-envoye-1" },
+        )
+        assertNull("A44 : un avis non sollicité doit être ignoré", msgAvisInconnu)
+        assertEquals("avis_non_sollicite", codeRejetAvis)
+
+        // En revanche un avis répondant à un message envoyé récemment est affiché
+        val avisSollicite = """{"v":1,"avis":{"id":"msg-envoye-1","code":"droit_refuse","raison":"interdit"}}"""
+        val msgAvisOk = BusProtocol.parseIncoming(
+            me = me,
+            topic = "federation/v1/descente/${zone.cnCertificat}",
+            payload = avisSollicite.toByteArray(Charsets.UTF_8),
+            zone = zone,
+            confiance = confiance,
+            estMessageEnvoyeRecemment = { it == "msg-envoye-1" },
+        )
+        assertNotNull("A44 : un avis pour un message envoyé récemment doit être affiché", msgAvisOk)
+        assertEquals("msg-envoye-1", msgAvisOk!!.avisRefus?.id)
+    }
+
+    @Test
+    fun a45_avisMalFormeEtDisquePleinNePlantentPasEtNePolluentPasMemoire() {
+        val pki = TestPki("CA A45", "Org A45")
+        val zone = creerZone(pki, "mobile-a")
+        val confiance = ConfianceLocale.pourMaZone(zone)
+        val me = Address(BusProtocol.KIND, "mobile-a", "inst1")
+
+        // 1) Avis mal formé (version 2 ou champ manquant) -> ne doit pas lever d'exception hors try !
+        val avisMalForme = """{"v":2,"avis":{"id":"court"}}"""
+        var codeRejetAvis: String? = null
+        val msgAvis = BusProtocol.parseIncoming(
+            me = me,
+            topic = "federation/v1/descente/${zone.cnCertificat}",
+            payload = avisMalForme.toByteArray(Charsets.UTF_8),
+            zone = zone,
+            confiance = confiance,
+            onRejetEnveloppe = { codeRejetAvis = it.code },
+        )
+        assertNull(msgAvis)
+        assertNotNull("A45 : un avis mal formé doit être attrapé et signalé sans crash", codeRejetAvis)
+
+        // 2) Disque plein / erreur I/O dans RegistreAntiRejeu : lève ErreurFederationProtocole sans laisser en mémoire
+        val fichierBloquant = dossierTemp.newFile("bloque-rejeu")
+        val regPlein = RegistreAntiRejeu(File(fichierBloquant, "rejeu.tsv"))
+        val now = Instant.now()
+        val exp = now.plusSeconds(300)
+        val errDisque = assertThrows(ErreurFederationProtocole::class.java) {
+            regPlein.verifierEtEnregistrer("org-a", "zone-a", "msg-disque-1", exp, now)
+        }
+        assertEquals("stockage_indisponible", errDisque.code)
+        assertEquals("A45 : rien ne doit rester en mémoire si l'écriture disque échoue", 0, regPlein.tailleActuelle())
+
+        // 3) BusClient.onPublish ne plante ni sur avis mal formé, ni sur disque plein, et déduplique par (org, zoneOrigine, id)
+        var dernierEtat = BusState()
+        val etats = mutableListOf<BusState>()
+        val client = BusClient(
+            ca = pki.caCert,
+            identiteMachine = zone.identiteMachine,
+            instance = "inst1",
+            listener = { st -> dernierEtat = st; etats += st },
+            candidates = { emptyList() },
+            internet = { InternetAvailability.Unavailable("hors-ligne") },
+            zone = zone,
+            confiance = confiance,
+            antiRejeu = regPlein,
+        )
+        val topic = "federation/v1/descente/${zone.cnCertificat}"
+        client.traiterPublicationPourTest(
+            Mqtt5Publish.builder().topic(topic).payload(avisMalForme.toByteArray(Charsets.UTF_8)).build()
+        )
+        assertNotNull("A45 : l'erreur d'avis mal formé doit remonter dans lastError sans crash", dernierEtat.lastError)
+
+        // Même id provenant de deux zones d'origine distinctes : aucun des deux ne doit être écarté par seen
+        val zoneA45 = creerZone(pki, "mobile-a")
+        val passerelle = pki.client("passerelle-1")
+        val kpA = TestPki.ecKeyPair()
+        val certA = ca.technomagniaque.agentbus.provisionnement.ProtocoleInscriptionTest.emettreAvecOu(
+            pki, "telephone-emetteur-a", "principal", kpA.public,
+        )
+        val emetteurA = TestPki.Issued(kpA, certA)
+        val kpB = TestPki.ecKeyPair()
+        val certB = ca.technomagniaque.agentbus.provisionnement.ProtocoleInscriptionTest.emettreAvecOu(
+            pki, "telephone-emetteur-b", "principal", kpB.public,
+        )
+        val emetteurB = TestPki.Issued(kpB, certB)
+        val clientSansDisqueBloquant = BusClient(
+            ca = pki.caCert,
+            identiteMachine = zoneA45.identiteMachine,
+            instance = "inst1",
+            listener = { st -> dernierEtat = st },
+            candidates = { emptyList() },
+            internet = { InternetAvailability.Unavailable("hors-ligne") },
+            zone = zoneA45,
+            confiance = ConfianceLocale(
+                organisations = mapOf("org-a" to OrganisationConfiance(listOf(pki.caCert), emptyList(), false)),
+                zones = mapOf(
+                    "zone-a" to ZoneConfiance(listOf("org-a"), "standard", emptyMap()),
+                    "zone-b" to ZoneConfiance(listOf("org-a"), "standard", emptyMap()),
+                ),
+                certificatsRevoques = emptySet(),
+            ),
+            antiRejeu = RegistreAntiRejeu(),
+        )
+        fun corpsEnv(zoneOrig: String, orgOrig: String, emetteurAddr: String): String = CanonicalJson.compact(
+            linkedMapOf(
+                "v" to 1,
+                "id" to "id-commun-01",
+                "zone_origine" to zoneOrig,
+                "organisation" to orgOrig,
+                "zone_destination" to "zone-a",
+                "nature" to "donnee",
+                "sujet" to "info/test",
+                "de" to emetteurAddr,
+                "vers" to "agent@mobile-a",
+                "texte" to "bonjour depuis $orgOrig/$zoneOrig",
+                "fil" to null,
+                "reponse_a" to null,
+                "donnees" to null,
+                "emis" to LectureStricteProtocole.ecrireDateUtc(now),
+                "expire" to LectureStricteProtocole.ecrireDateUtc(exp),
+            )
+        )
+        val envA = enveloppeAvecSaut(
+            corpsEnv("zone-a", "org-a", "agent@emetteur-a/1"),
+            auteur = emetteurA,
+            passerelle = passerelle,
+            organisation = "org-a",
+            suivant = "org-a/telephone-mobile-a",
+            horodatage = now,
+        )
+        val envB = enveloppeAvecSaut(
+            corpsEnv("zone-b", "org-a", "agent@emetteur-b/1"),
+            auteur = emetteurB,
+            passerelle = passerelle,
+            organisation = "org-a",
+            suivant = "org-a/telephone-mobile-a",
+            horodatage = now,
+        )
+        clientSansDisqueBloquant.traiterPublicationPourTest(Mqtt5Publish.builder().topic(topic).payload(envA.toByteArray(Charsets.UTF_8)).build())
+        clientSansDisqueBloquant.traiterPublicationPourTest(Mqtt5Publish.builder().topic(topic).payload(envB.toByteArray(Charsets.UTF_8)).build())
+        assertEquals("A45 : seen doit distinguer deux zones d'origine ayant le même id (err=${dernierEtat.lastError})", 2, dernierEtat.inbox.size)
     }
 }

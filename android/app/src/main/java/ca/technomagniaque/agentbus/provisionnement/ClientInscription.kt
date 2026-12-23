@@ -82,7 +82,11 @@ sealed class ResultatInscriptionReseau {
 sealed class ResultatRenouvellement {
     data class AJour(val expire: Instant, val renouvele: Boolean) : ResultatRenouvellement()
     data class Suspendu(val erreur: ExplicationErreurInscription) : ResultatRenouvellement()
-    data class Refus(val erreur: ExplicationErreurInscription, val detailTechnique: String) : ResultatRenouvellement()
+    data class Refus(
+        val erreur: ExplicationErreurInscription,
+        val detailTechnique: String,
+        val estDefinitif: Boolean = false,
+    ) : ResultatRenouvellement()
 }
 
 /**
@@ -393,11 +397,9 @@ class ClientInscription(
             } catch (e: ServeurLentException) {
                 derniereErr = e
             } catch (e: SecuriteTlsException) {
-                ouverte.demandeEnAttente = null
                 val code = if (e.protocoleInsuffisant) "tls_refuse" else "ac_invalide"
                 return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer(code), e.message ?: "")
             } catch (e: ReponseTropLongueException) {
-                ouverte.demandeEnAttente = null
                 return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer("reponse_trop_longue"), e.message ?: "")
             } catch (e: Exception) {
                 return ResultatInscriptionReseau.Refus(ErreursInscription.expliquer("reseau_indisponible"), e.message ?: "")
@@ -557,18 +559,28 @@ class ClientInscription(
             return ResultatRenouvellement.Refus(
                 ErreursInscription.expliquer("cle_refusee", "clé matérielle absente du Keystore"),
                 "clé matérielle absente",
+                estDefinitif = true,
             )
         }
         val certTls = fournisseur.certificatActuel(zone.aliasCleTls)
-            ?: return ResultatRenouvellement.Refus(ErreursInscription.expliquer("cle_refusee"), "certificat TLS absent")
+            ?: return ResultatRenouvellement.Refus(
+                ErreursInscription.expliquer("cle_refusee"),
+                "certificat TLS absent",
+                estDefinitif = true,
+            )
         val certOrdres = fournisseur.certificatActuel(zone.aliasCleOrdres)
-            ?: return ResultatRenouvellement.Refus(ErreursInscription.expliquer("cle_refusee"), "certificat ordres absent")
+            ?: return ResultatRenouvellement.Refus(
+                ErreursInscription.expliquer("cle_refusee"),
+                "certificat ordres absent",
+                estDefinitif = true,
+            )
 
         val expActuelle = minOf(certTls.notAfter.toInstant(), certOrdres.notAfter.toInstant())
         if (!now.isBefore(expActuelle)) {
             return ResultatRenouvellement.Refus(
                 ErreursInscription.expliquer("appareil_revoque"),
                 "certificats déjà expirés ($expActuelle)",
+                estDefinitif = true,
             )
         }
         val declencherDes = expActuelle.minus(FENETRE_RENOUVELLEMENT)
@@ -606,7 +618,7 @@ class ClientInscription(
                 planificateur.planifier(zone.aliasCleTls, now.plus(Duration.ofHours(1)))
                 ResultatRenouvellement.Suspendu(explication)
             } else {
-                ResultatRenouvellement.Refus(explication, msg)
+                ResultatRenouvellement.Refus(explication, msg, estDefinitif = (code == "appareil_revoque"))
             }
         }
 

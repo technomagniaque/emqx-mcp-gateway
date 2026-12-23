@@ -73,6 +73,7 @@ class BusClient(
         private const val SESSION_EXPIRY_S = 24L * 3600
         private const val CONNECT_WAIT_S = DualStackResolver.MQTT_CONNECT_TIMEOUT_S
         private const val MAX_INBOX = 200
+        private const val MAX_RECENT_SENT = 500
         private const val MIN_RETRY_S = 1L
         private const val MAX_RETRY_S = 60L
         private const val PRESENCE_DISCONNECT_ACK_MS = 400L
@@ -84,6 +85,7 @@ class BusClient(
     private val agents = linkedMapOf<String, AgentPresence>()
     private val inbox = ArrayDeque<BusMessage>()
     private val seen = LinkedHashSet<String>()
+    private val recentSentIds = ArrayDeque<String>()
     @Volatile private var state = BusState(address = me.toString())
     private val presenceTopic = zone?.let { "federation/v1/presence/${it.cnCertificat}" }
         ?: Addressing.presenceTopic(prefix, me)
@@ -431,8 +433,9 @@ class BusClient(
             val destTexte = if (target.instance == Addressing.WILDCARD) "${target.kind}@${target.host}" else target.toString()
             val destStricte = LectureStricteProtocole.lireAdresseStricte(destTexte, "vers")
             val deStricte = LectureStricteProtocole.lireAdresseStricte(me.toString(), "de")
+            val msgId = BusProtocol.newId()
             val envJson = EnveloppeMessage.creerPourTelephone(
-                id = BusProtocol.newId(),
+                id = msgId,
                 zone = z,
                 zoneDestination = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId,
                 nature = "donnee",
@@ -446,6 +449,7 @@ class BusClient(
                 certificat = pair.first,
                 signature = pair.second,
             )
+            enregistrerMessageEnvoye(msgId)
             c.publishWith()
                 .topic(monteeTopic!!)
                 .payload(envJson.toByteArray(Charsets.UTF_8))
@@ -473,6 +477,7 @@ class BusClient(
 
     fun sendSignedOrder(payload: Map<String, Any?>, onDone: (String?) -> Unit) {
         val c = current ?: return onDone("envoi impossible : pas connecté")
+        extraireIdPayload(payload)?.let { enregistrerMessageEnvoye(it) }
         val topic = if (monteeTopic != null && payload.containsKey("corps") && payload.containsKey("chemin")) {
             monteeTopic
         } else {
@@ -562,46 +567,80 @@ class BusClient(
         return !worker.isAlive && okRef.get()
     }
 
-    private fun onPublish(p: Mqtt5Publish) {
-        val topic = p.topic.toString()
-        val bytes = p.payloadAsBytes
-        if (topic.startsWith("$prefix/presence/")) {
-            val key = topic.removePrefix("$prefix/presence/")
-            val presence = BusProtocol.parsePresence(bytes)
-            synchronized(agents) { if (presence == null) agents.remove(key) else agents[key] = presence }
-            updateIfRunning { it.copy(agents = synchronized(agents) { agents.values.sortedBy { a -> a.address } }) }
-            return
-        }
-        if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return
-        val deposant = peerPasserelleCn?.let { cn -> zone?.let { "${it.organisationId}/$cn" } }
-        var rejetErreur: String? = null
-        val msg = BusProtocol.parseIncoming(
-            me = me,
-            topic = topic,
-            payload = bytes,
-            zone = zone,
-            confiance = confiance,
-            deposantMtls = deposant,
-            antiRejeu = antiRejeu,
-            onRejetEnveloppe = { e -> rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}" },
-        )
-        if (msg == null) {
-            rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }
-            return
-        }
-        synchronized(inbox) {
-            if (msg.avisRefus == null) {
-                if (!seen.add(msg.id)) return
-                if (seen.size > 2000) seen.remove(seen.first())
+    internal fun enregistrerMessageEnvoyePourTest(id: String) = enregistrerMessageEnvoye(id)
+
+    internal fun traiterPublicationPourTest(p: Mqtt5Publish) = onPublish(p)
+
+    private fun enregistrerMessageEnvoye(id: String) {
+        synchronized(recentSentIds) {
+            if (recentSentIds.contains(id)) return
+            recentSentIds.addLast(id)
+            while (recentSentIds.size > MAX_RECENT_SENT) {
+                recentSentIds.removeFirst()
             }
-            inbox.addFirst(msg)
-            while (inbox.size > MAX_INBOX) inbox.removeLast()
         }
-        updateIfRunning {
-            it.copy(
-                inbox = synchronized(inbox) { inbox.toList() },
-                dernierAvisRefus = msg.avisRefus ?: it.dernierAvisRefus,
+    }
+
+    private fun estMessageEnvoyeRecemment(id: String): Boolean =
+        synchronized(recentSentIds) { recentSentIds.contains(id) }
+
+    private fun extraireIdPayload(payload: Map<String, Any?>): String? {
+        val direct = payload["id"] as? String
+        if (!direct.isNullOrBlank()) return direct
+        val corps = payload["corps"] as? String ?: return null
+        return runCatching { CanonicalJson.parseStrictObject(corps)["id"] as? String }.getOrNull()
+    }
+
+    private fun onPublish(p: Mqtt5Publish) {
+        try {
+            val topic = p.topic.toString()
+            val bytes = p.payloadAsBytes
+            if (topic.startsWith("$prefix/presence/")) {
+                val key = topic.removePrefix("$prefix/presence/")
+                val presence = BusProtocol.parsePresence(bytes)
+                synchronized(agents) { if (presence == null) agents.remove(key) else agents[key] = presence }
+                updateIfRunning { it.copy(agents = synchronized(agents) { agents.values.sortedBy { a -> a.address } }) }
+                return
+            }
+            if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return
+            val deposant = peerPasserelleCn?.let { cn -> zone?.let { "${it.organisationId}/$cn" } }
+            var rejetErreur: String? = null
+            val msg = BusProtocol.parseIncoming(
+                me = me,
+                topic = topic,
+                payload = bytes,
+                zone = zone,
+                confiance = confiance,
+                deposantMtls = deposant,
+                antiRejeu = antiRejeu,
+                onRejetEnveloppe = { e -> rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}" },
+                estMessageEnvoyeRecemment = { id -> estMessageEnvoyeRecemment(id) },
             )
+            if (msg == null) {
+                rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }
+                return
+            }
+            synchronized(inbox) {
+                if (msg.avisRefus == null) {
+                    val cleSeen = if (msg.organisation != null && msg.zoneOrigine != null) {
+                        "${msg.organisation}/${msg.zoneOrigine}/${msg.id}"
+                    } else {
+                        msg.id
+                    }
+                    if (!seen.add(cleSeen)) return
+                    if (seen.size > 2000) seen.remove(seen.first())
+                }
+                inbox.addFirst(msg)
+                while (inbox.size > MAX_INBOX) inbox.removeLast()
+            }
+            updateIfRunning {
+                it.copy(
+                    inbox = synchronized(inbox) { inbox.toList() },
+                    dernierAvisRefus = msg.avisRefus ?: it.dernierAvisRefus,
+                )
+            }
+        } catch (t: Throwable) {
+            updateIfRunning { it.copy(lastError = "réception ignorée : ${t.message ?: t::class.java.simpleName}") }
         }
     }
 

@@ -820,4 +820,122 @@ class InscriptionTlsHostileTest {
         val resMixte = clientMixte.ouvrir(LienInvitation("https://localhost:${srvBon.port}", srvBon.code))
         assertTrue("A40 : la bonne adresse doit gagner face à une adresse mauvaise : $resMixte", resMixte is ResultatOuverture.Pret)
     }
+
+    @Test
+    fun a42_coupureHandshakeSansCloseNotifyEtPortailCaptifConserventDemandeEtClassementExact() {
+        val addr4 = InetAddress.getByName("127.0.0.1")
+
+        // 1) Coupure brutale pendant la poignée de main TLS (accept() -> close()) : erreur réseau, PAS sécurité
+        val srvBrut = java.net.ServerSocket(0, 8, addr4)
+        val threadBrut = Thread {
+            while (!srvBrut.isClosed) {
+                val c = try { srvBrut.accept() } catch (_: Exception) { break }
+                runCatching { c.close() }
+            }
+        }.apply { isDaemon = true; start() }
+        val transportDirect = ClientHttpsTls13(
+            resolver = HostResolver { listOf(addr4) },
+            delaiConnexionMs = 2_000,
+            delaiTotalMs = 3_000L,
+        )
+        try {
+            val exHandshake = runCatching {
+                transportDirect.postOuverture("https://127.0.0.1:${srvBrut.localPort}", ClientInscription.ROUTE_OUVRIR, byteArrayOf(1), 1024)
+            }.exceptionOrNull()
+            assertNotNull(exHandshake)
+            assertFalse("A42 : une coupure handshake ne doit pas lever SecuriteTlsException : $exHandshake", exHandshake is SecuriteTlsException)
+        } finally {
+            runCatching { srvBrut.close() }
+            threadBrut.join(500)
+        }
+
+        // 2) Coupure après envoi sans close_notify -> reseau_indisponible (ReponsePerdueException), puis même requête réussit
+        val srvBon = ServeurInscriptionLocal(addr4, pertesInscrireAvantReponse = 1).also { serveurs += it }
+        val autrePki = TestPki("Portail Captif A42", "Portail")
+        val srvCaptif = ServeurInscriptionLocal(addr4, tlsAcExterne = autrePki).also { serveurs += it }
+
+        var urlActuelle = "https://127.0.0.1:${srvBon.port}"
+        val requetesVues = mutableListOf<ByteArray>()
+        val transportSwitch = object : TransportHttpsInscription {
+            override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int) =
+                transportDirect.postOuverture(urlActuelle, chemin, corpsOctets, maxReponseOctets)
+
+            override fun postPinne(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, maxReponseOctets: Int): ReponseHttpsBrute {
+                requetesVues += corpsOctets.copyOf()
+                return transportDirect.postPinne(urlActuelle, chemin, corpsOctets, caCert, maxReponseOctets)
+            }
+
+            override fun postMtls(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, identiteClient: ClientIdentity, alternateSigner: java.security.Provider?, maxReponseOctets: Int) =
+                transportDirect.postMtls(urlActuelle, chemin, corpsOctets, caCert, identiteClient, alternateSigner, maxReponseOctets)
+        }
+
+        val clesMap = mutableMapOf<String, FauxFournisseurClesTls>()
+        val getF: (String) -> FauxFournisseurClesTls = { m -> clesMap.getOrPut(m) { FauxFournisseurClesTls(m) } }
+        val attest: (String) -> FournisseurAttestationAppareil = { m ->
+            object : FournisseurAttestationAppareil {
+                override val genre = AndroidAttestationAppareil.GENRE_ANDROID
+                override fun preparerAttestation(alias: String): AttestationAppareil {
+                    val f = getF(m)
+                    val cert = ProtocoleInscriptionTest.emettreAvecOu(
+                        f.pkiAttest, KeyAliases.commonName(m, alias), "android", f.pairs.getValue(alias).public
+                    )
+                    return AttestationAppareil(genre, CertificateChainValidator.toPem(listOf(cert, f.pkiAttest.caCert)))
+                }
+            }
+        }
+        val client = ClientInscription(
+            transport = transportSwitch,
+            fournisseurClesParMachine = getF,
+            fournisseurAttestationParMachine = attest,
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) = Unit
+                override fun annuler(alias: String) = Unit
+            },
+            alternateSigner = FakeStrongBox.provider,
+        )
+        val ouv = (client.ouvrir(LienInvitation(urlActuelle, srvBon.code)) as ResultatOuverture.Pret).ouverte
+
+        // 1er appui : le bon serveur reçoit /inscrire (code brûlé!) et coupe sans réponse (1re perte),
+        // puis au 2e essai interne un portail captif présente un autre certificat -> ac_invalide !
+        // L'erreur ac_invalide NE DOIT PAS effacer demandeEnAttente :
+        val srvPortailSocket = object : java.net.Socket() {}
+        assertNotNull(srvPortailSocket)
+        urlActuelle = "https://127.0.0.1:${srvBon.port}"
+        val client1Essai = ClientInscription(
+            transport = object : TransportHttpsInscription by transportSwitch {
+                var appels = 0
+                override fun postPinne(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, maxReponseOctets: Int): ReponseHttpsBrute {
+                    appels++
+                    requetesVues += corpsOctets.copyOf()
+                    if (appels == 1) {
+                        // 1er essai : vrai serveur coupe sans close_notify après réception
+                        return transportDirect.postPinne("https://127.0.0.1:${srvBon.port}", chemin, corpsOctets, caCert, maxReponseOctets)
+                    }
+                    // 2e essai : portail captif intercepte avec autre AC
+                    return transportDirect.postPinne("https://127.0.0.1:${srvCaptif.port}", chemin, corpsOctets, caCert, maxReponseOctets)
+                }
+            },
+            fournisseurClesParMachine = getF,
+            fournisseurAttestationParMachine = attest,
+            planificateur = object : PlanificateurRenouvellement {
+                override fun planifier(alias: String, declencherA: Instant) = Unit
+                override fun annuler(alias: String) = Unit
+            },
+            alternateSigner = FakeStrongBox.provider,
+        )
+        val ouvSwitch = (client1Essai.ouvrir(LienInvitation("https://127.0.0.1:${srvBon.port}", srvBon.code)) as ResultatOuverture.Pret).ouverte
+        // Essai 1 : perte réseau sur vrai serveur
+        val rPerte = client1Essai.inscrire(ouvSwitch, "Pixel", {}, {}, maxEssaisPerte = 1)
+        assertEquals("reseau_indisponible", (rPerte as ResultatInscriptionReseau.Refus).erreur.code)
+        // Essai 2 : portail captif avec autre AC -> ac_invalide sans effacer demandeEnAttente
+        val rCaptif = client1Essai.inscrire(ouvSwitch, "Pixel", {}, {}, maxEssaisPerte = 1)
+        assertEquals("ac_invalide", (rCaptif as ResultatInscriptionReseau.Refus).erreur.code)
+        assertNotNull("A42 : demandeEnAttente ne doit JAMAIS être effacée sur ac_invalide/TLS", ouvSwitch.demandeEnAttente)
+
+        // Retour au vrai serveur au 3e essai -> mêmes octets à l'octet près et succès !
+        val rOk = client.inscrire(ouvSwitch, "Pixel", {}, {})
+        assertTrue("A42 : le retour sur le vrai serveur doit renvoyer exactement les mêmes octets et réussir : $rOk", rOk is ResultatInscriptionReseau.Inscrit)
+        assertEquals(2, srvBon.requetesInscrireRecues.size)
+        assertTrue(srvBon.requetesInscrireRecues[0].contentEquals(srvBon.requetesInscrireRecues[1]))
+    }
 }

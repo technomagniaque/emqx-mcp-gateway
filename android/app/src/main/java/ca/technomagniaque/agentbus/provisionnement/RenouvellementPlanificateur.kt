@@ -58,7 +58,7 @@ data class DecisionRenouvellement(
                 }
             }
             is ResultatRenouvellement.Refus -> {
-                if (resultat.erreur.conserverClesEtReessayer) {
+                if (!resultat.estDefinitif) {
                     val urgent = expirationActuelle != null && !expirationActuelle.isAfter(now.plus(SEUIL_ALERTE))
                     DecisionRenouvellement(
                         doitReessayer = true,
@@ -219,6 +219,7 @@ class RenouvellementWorker(
                 ResultatRenouvellement.Refus(
                     ErreursInscription.expliquer("cle_refusee", "clé matérielle absente du Keystore"),
                     "clé absente",
+                    estDefinitif = true,
                 )
             } else {
                 val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
@@ -235,6 +236,10 @@ class RenouvellementWorker(
         val (zone, expMin, res) = deps
         if (zone == null) return@withContext Result.success()
 
+        if (res is ResultatRenouvellement.AJour) {
+            planif.marquerRefusDefinitifNotifie(false)
+            planif.assurerTachePeriodique()
+        }
         val decision = DecisionRenouvellement.evaluer(res, expMin, Instant.now())
         if (decision.supprimerTachePeriodique) {
             if (!planif.refusDefinitifDejaNotifie() && decision.alerteTitre != null && decision.alerteMessage != null) {
