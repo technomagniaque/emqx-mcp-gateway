@@ -314,6 +314,11 @@ class Confiance:
                 raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
         return bool(contre or vols)
 
+    @property
+    def relais_en_cours(self) -> dict[tuple[str, str], Relais]:
+        """Par organisation et zone, l'intérimaire d'une panne qui agit maintenant."""
+        return {(r.organisation, r.zone): replace(r, gardes=frozenset(), tardives=frozenset()) for r in self.relais if r.actif}
+
     def relais_de(self, cert: CertificatVerifie, zone: str, mandat: int | None = None) -> Relais | None:
         """Acte de relais sous lequel ce membre agit maintenant, ou sous lequel ce document **déjà gardé** a été accepté."""
         if cert.membre.type is not Type.SOUSCONTROLEUR:

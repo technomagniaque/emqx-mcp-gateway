@@ -211,7 +211,7 @@ class Comparaison:
 
     def noter(self, passerelle: str, attendus: Mapping[str, Piece], leur: Mapping[str, tuple[str, str]]) -> None:
         """Un écart ne compte que s'il est encore là, pour le même texte, à la liste suivante : entre les deux, on le lui a remis."""
-        ici = {lieu: p.corps for lieu, p in attendus.items() if p.genre != "anciennes_nominations" and (lieu not in leur or leur[lieu][0] != p.corps)}
+        ici = {lieu: p.corps for lieu, p in attendus.items() if p.genre not in ("anciennes_nominations", "vie") and (lieu not in leur or leur[lieu][0] != p.corps)}
         avant = self._avant.get(passerelle, {})
         self.ecarts[passerelle] = tuple(sorted(lieu for lieu, corps in ici.items() if avant.get(lieu) == corps))
         self._avant[passerelle] = ici

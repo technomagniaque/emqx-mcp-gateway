@@ -18,6 +18,8 @@ from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type, lire_cn
 from .numeros import Identifiants
+from .panne import signer_acte
+from .releve import lire_succession
 from .remise import (MAX_REMISE, Piece, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents, lire_inventaire, manquants,
                      visibles)
 
@@ -112,7 +114,7 @@ class Passerelle:
         lire_cn(signataire.cn, (Type.PASSERELLE,))
         self.nom = f"{organisation}/{signataire.cn}"
         self._signataire, self._organisation, self._etat, self._locale, self.table = signataire, organisation, etat, locale, table
-        self._registre = Registre(etat, locale)
+        self._registre, self._ecoute = Registre(etat, locale), maintenant
         self.rafraichir(maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
@@ -146,6 +148,20 @@ class Passerelle:
             return _revocations(membre, pieces)
         return [(DESCENTE + cn, ecrire_inventaire(pieces))]
 
+    def coupure(self, maintenant: datetime) -> None:
+        """Serveur MQTT perdu puis retrouvé : les signes de vie manqués pendant ce temps ne prouvent aucune absence."""
+        self._ecoute = maintenant
+
+    def arbitrer(self, maintenant: datetime) -> list[tuple[str, str]]:
+        """Chaque minute, si une succession nomme cette passerelle arbitre : actes de relais à publier."""
+        envois = list[tuple[str, str]]()
+        for texte in self._etat.documents(f"successions/{self._organisation}"):
+            s = lire_succession(texte)
+            decision = self._etat.decider_relais(s.organisation, s.zone, self._signataire.cn, self._locale, maintenant, self._ecoute)
+            if decision:
+                envois += self._garder(None, [("relais", signer_acte(*decision, self._signataire))], maintenant).envois
+        return envois
+
     def _visibles(self, membre: Inscrit, pieces: dict[str, Piece]) -> dict[str, Piece]:
         return visibles(pieces, membre.zones, {self._organisation, membre.nom.partition("/")[0]}, self.vigueur.confiance)
 
@@ -158,14 +174,21 @@ class Passerelle:
         """Garde ce qui est juste, puis le remet aussitôt à tous ceux qui ont le droit de le voir. Un texte déjà connu ne repart pas : deux
         passerelles ne se le renvoient donc pas sans fin."""
         _exiger_relais(deposant)
-        recu = self._registre.recevoir(deposant.nom, documents, maintenant)
+        return self._garder(deposant, documents, maintenant)
+
+    def _garder(self, deposant: Inscrit | None, documents: list[tuple[str, str]], maintenant: datetime) -> Resultat:
+        recu = self._registre.recevoir(deposant.nom if deposant else self.nom, documents, maintenant)
         envois = list[tuple[str, str]]()
         if recu.nouveaux:
+            avant = self.vigueur.confiance.relais_en_cours
             self.rafraichir(maintenant)
+            # Un signe de vie ordinaire n'intéresse que l'arbitre, peut-être derrière une autre passerelle.
+            retour = avant != self.vigueur.confiance.relais_en_cours
             tout = inventaire(self._etat, maintenant)
             for m in self.table:
                 # Un accord neuf peut ouvrir la vue sur toute une zone : elle suit avec le prochain échange de listes.
-                vus = {lieu: p for lieu, p in self._visibles(m, tout).items() if lieu in recu.nouveaux}
+                vus = {lieu: p for lieu, p in self._visibles(m, tout).items() if lieu in recu.nouveaux
+                       and (retour or p.genre != "vie" or m.type is Type.PASSERELLE)}
                 if m.type is Type.TELEPHONE:
                     envois += _revocations(m, vus)
                 elif m != deposant:

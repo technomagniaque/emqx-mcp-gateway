@@ -234,8 +234,32 @@ def test_liste_tardive_signalee_au_controleur():
     assert a.recevoir(P1, liste, fin) is None
     for _, lot in p.traiter("connecteur-zone-a", a.saluer(P1, fin), fin).envois:
         a.recevoir(P1, lot, fin)
-    [(code, lieu)] = a.prendre_alertes()
-    assert code == "revocation_tardive" and lieu.split("/")[3] == "zone-a"
+    [alerte] = a.prendre_alertes()
+    assert (alerte.code, alerte.zone, alerte.destinataires) == ("revocation_tardive", "zone-a", ("principal", "administrateurs"))
     assert a.prendre_alertes() == [] and [q for q, _ in a.prendre_envois()] == [P2] * len(a.passerelles[1:])
     telephone = json.loads(p.accueillir("telephone-mobile-g", fin)[0][1])
     assert list(telephone["revocations_de_panne"][0]) == ["acte", "liste"]
+
+
+def test_avis_de_relais_chez_un_partenaire_sans_motif():
+    c = next(c for c in V["pannes"]["cas"] if c["nom"] == "acte_limite")
+    quand = l.date_utc(c["fin"], "fin")
+    m = Monde()
+    b = Connecteur(signataire("connecteur_b"), B, Etat(":memory:"), confiance(), [P1], MAINTENANT)
+    b.recevoir(P1, rm.ecrire_documents(inventaire(m.etat, MAINTENANT).values())[0], MAINTENANT)
+    assert b.prendre_alertes() == []
+    b.recevoir(P1, json.dumps({"v": 1, "documents": [{"genre": t["genre"], "texte": t["document"]} for t in c["textes"]]}), quand)
+    [avis] = b.prendre_alertes()
+    assert (avis.code, avis.zone, avis.motif) == ("relais_debut", "zone-a", None) and avis.remplacant
+
+
+def test_affaires_internes_d_une_autre_zone_invisibles():
+    pieces = {lieu: rm.Piece("x", "", "", "") for lieu in (
+        "droits/zone-a/zone-b", "droits/zone-b/zone-a", "droits/zone-b/zone-c", "droits/zone-c/zone-b", "droits/zone-b/zone-b",
+        "attributions/zone-b/o/g", "revocations/organisation-a/x/", "revocations/organisation-b/x/", "revocations/organisation-c/x/",
+        "revocations/organisation-c/x/zone-c", "reglages/organisation-b/zone-b", "reglages/organisation-c/zone-c")}
+    vus = rm.visibles(pieces, {"zone-a"}, {A}, confiance())
+    assert set(vus) == {"droits/zone-a/zone-b", "droits/zone-b/zone-a", "revocations/organisation-a/x/", "revocations/organisation-b/x/",
+                        "reglages/organisation-b/zone-b"}
+    assert "reglages/organisation-b/zone-b" not in rm.visibles(pieces, {"zone-a"}, {A}, confiance(), False)
+    assert rm.visibles(pieces, {"zone-inconnue"}, {A}, confiance()).keys() == {"revocations/organisation-a/x/"}

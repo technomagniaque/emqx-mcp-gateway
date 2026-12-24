@@ -120,6 +120,15 @@ def test_recue_a_temps_elle_garde_toute_sa_portee():
     assert m.bloque(AGENT) and m.bloque(CERTS[SECONDAIRE]) and not m.etat.tardives()
 
 
+def test_un_second_acte_ne_perd_pas_les_listes_tardives_du_premier():
+    m = Absente()
+    m.remettre(m.texte_acte(), m.liste(AGENT))
+    autre = m.texte_acte(rang="secondaire", mandat=3, debut=DEBUT + 2 * H, fin=FIN)
+    m.remettre(autre, m.liste(mandat=3, quand=DEBUT + 3 * H, qui=SECONDAIRE))
+    assert m.bloque(AGENT) and len(m.etat.tardives()) == 2
+    assert m.etat.mandat_du_principal(O, Z) == (4, True)              # le principal ne reprend pas un mandat déjà donné
+
+
 # --- administrateur que l'accusé avait retiré ----------------------------------------------------------------------------------
 def nommes(m, *nominations, qui=MAITRE):
     corps = l.ecrire_json({"v": 1, "organisation": O, "zone": Z, "mandat": 1, "version": m.suite(), "emis": DATE, "nominations": list(nominations)})
@@ -156,3 +165,16 @@ def test_un_voleur_ne_garde_pas_son_propre_retour():
     m = Monde()
     m.voler(admin=ADMIN)
     assert code_de(lambda: m.rendre([SECONDAIRE])) == "retour_non_signe"
+
+
+def test_retour_garde_par_la_liste_qui_revoque_son_signataire():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    retour = m.rendre([PRIMAIRE])
+    m.revoquer(S2, CERTS[PRIMAIRE], groupes=["machine-b"], gardes=[m.reglages, retour])
+    avant, neuve = m.role(NEUF), Etat(":memory:")
+    documents = [(p.genre, p.texte) for p in inventaire(m.etat, MAINTENANT).values()]
+    for d in sorted(documents, key=lambda d: d[0] == "retour"):
+        Registre(neuve, m.locale).recevoir("source", [d], MAINTENANT)
+    m.conf = neuve.confiance(m.locale, MAINTENANT)
+    assert m.role(NEUF) == avant == "complet"

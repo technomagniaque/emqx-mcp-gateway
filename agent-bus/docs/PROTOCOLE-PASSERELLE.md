@@ -825,6 +825,16 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
   le principal reste, ou qu'un administrateur corrige la panne. Seul l'arbitre compte ; les autres jugent chaque acte sur sa seule valeur.
 - Arbitre volé seul : il donne le rôle à un successeur honnête et oblige le principal à changer de mandat. Il dérange, il ne prend rien ; on le révoque.
 
+*Signes de vie et avis* (`presence.py`, `Passerelle.arbitrer`, `Connecteur.prendre_alertes`)
+
+- Le principal et ses successeurs signent un signe de vie tous les tiers de `delai`. Il monte par le connecteur ; une passerelle ne le fait suivre qu'aux autres
+  passerelles, car l'arbitre est peut-être derrière l'une d'elles. Les zones ne reçoivent aussitôt que celui qui met fin à un relais.
+- Un principal qui revient se tait tant qu'il n'a pas reçu les documents d'une passerelle : il lit l'acte, puis reprend sous le mandat suivant. **Reprise** :
+  automatique au départ, ou à la main (il reste muet, et l'intérim continue, jusqu'à la décision d'une personne). Ce choix se règle sur sa machine : une règle signée n'obligerait
+  pas un principal volé à la suivre.
+- **Avis** `relais_debut` et `relais_fin`, aux administrateurs et aux contrôleurs de la zone au départ (réglable, vide : personne). Une zone partenaire apprend qui
+  remplace, **jamais le motif**. Un renouvellement n'en donne pas. *Limite* : un relais fini pendant que le connecteur était éteint ne donne aucun avis de fin.
+
 *Limites*
 
 - Une liste tombe avec le certificat de son signataire, expiré ou révoqué. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
@@ -833,7 +843,7 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 - L'installateur avertit si l'arbitre partage la machine ou le courant du principal : ils tomberaient ensemble, sans relais possible.
 - **Transfert définitif**, hors vol : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
 - Zone gérée à deux : une succession par organisation, sans effet sur l'autre.
-- *Prévu, non codé* : publication des signes de vie et des actes, avis aux administrateurs et aux zones partenaires au début et à la fin.
+- *Prévu, non codé* : la remise des avis ci-dessous aux téléphones.
 - *Prévu, non codé* — **taille de la zone** : primaire et secondaire sont facultatifs, mais au-delà de **100 contrôleurs** (principal et
   sous-contrôleurs non révoqués), le primaire est obligatoire. L'outil refuse d'ajouter le 101e sans primaire, et de retirer le primaire au-dessus de
   100 ; la passerelle le signale, sans jamais couper une zone qui fonctionne.

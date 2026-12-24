@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -30,10 +30,24 @@ def _code(valeur: Any, nom: str) -> str:
     return valeur
 
 
+ADMINISTRATEURS, CONTROLEURS = ("principal", "administrateurs"), ("administrateurs", "controleurs")
+
+
+@dataclass(frozen=True)
+class Alerte:
+    code: str
+    zone: str                      # zone concernée, parfois celle d'un partenaire
+    organisation: str
+    destinataires: tuple[str, ...]           # dans la zone de ce connecteur
+    remplacant: str | None = None
+    motif: str | None = None       # jamais celui d'un partenaire
+    document: str | None = None
+
+
 class Connecteur:
     def __init__(self, signataire: Signataire, organisation: str, etat: Etat, locale: Confiance, passerelles: Iterable[str],
-                 maintenant: datetime):
-        """``passerelles`` : noms qualifiés, par ordre de préférence."""
+                 maintenant: datetime, avis_de_relais: Iterable[str] = CONTROLEURS):
+        """``passerelles`` : noms qualifiés, par ordre de préférence. ``avis_de_relais`` : à qui dire qu'un relais commence ou finit ; vide : à personne."""
         self.zone = lire_cn(signataire.cn, (Type.CONNECTEUR,)).nom
         self.nom, self.passerelles = f"{organisation}/{signataire.cn}", tuple(passerelles)
         if not self.passerelles or any(lire_cn(p.partition("/")[2], RELAIS).type is not Type.PASSERELLE for p in self.passerelles):
@@ -41,12 +55,20 @@ class Connecteur:
         self._signataire, self._organisation, self._etat, self._locale = signataire, organisation, etat, locale
         self._registre, self._comparaison = Registre(etat, locale), Comparaison()
         self._envois: list[tuple[str, str]] = []
-        self._alertes: list[tuple[str, str]] = []
-        self.rafraichir(maintenant)
+        self._alertes: list[Alerte] = []
+        self._avis_de_relais = tuple(avis_de_relais)
+        self.vigueur = Vigueur.lire(etat, locale, maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
         """À chaque document reçu, et chaque minute : un certificat ou une signature peut expirer."""
+        avant = self.vigueur.confiance.relais_en_cours
         self.vigueur = Vigueur.lire(self._etat, self._locale, maintenant)
+        apres = self.vigueur.confiance.relais_en_cours
+        for (organisation, zone), r in [*apres.items(), *((lieu, r) for lieu, r in avant.items() if lieu not in apres)]:
+            debut = (organisation, zone) in apres
+            if self._avis_de_relais and not (debut and (organisation, zone) in avant and avant[organisation, zone].mandat == r.mandat):
+                self._alertes.append(Alerte("relais_debut" if debut else "relais_fin", zone, organisation, self._avis_de_relais,
+                                            remplacant=str(r.adresse), motif="panne" if zone == self.zone else None))
 
     def deposer(self, texte: str, maintenant: datetime) -> str | None:
         """Enveloppe signée par un membre de la zone. ``None`` : prise en charge et déjà écrite ; sinon le code du refus."""
@@ -65,9 +87,10 @@ class Connecteur:
         envois, self._envois = self._envois, []
         return envois
 
-    def prendre_alertes(self) -> list[tuple[str, str]]:
-        """(code, emplacement du document) à montrer au contrôleur et aux administrateurs de la zone.
+    def prendre_alertes(self) -> list[Alerte]:
+        """À remettre dans la zone.
 
+        ``relais_debut``, ``relais_fin`` : un autre tient le rôle d'un principal, ici ou chez un partenaire, ou il ne le tient plus.
         ``revocation_tardive`` : appareils bloqués par un intérimaire, mais la liste n'est arrivée qu'après la fin de son relais. Le principal
         la confirme en recopiant ses blocages, ou la lève (``listes_levees``)."""
         alertes, self._alertes = self._alertes, []
@@ -109,7 +132,7 @@ class Connecteur:
         if recu.nouveaux:
             self.rafraichir(maintenant)
             tardives = self._etat.tardives()
-            self._alertes += [("revocation_tardive", lieu) for lieu, x in recu.nouveaux.items()
+            self._alertes += [Alerte("revocation_tardive", self.zone, lieu.split("/")[1], ADMINISTRATEURS, document=lieu) for lieu, x in recu.nouveaux.items()
                               if x.corps in tardives and lieu.split("/")[3] == self.zone]
             for p in self.passerelles:
                 if p != source:

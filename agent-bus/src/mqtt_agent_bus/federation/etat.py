@@ -481,6 +481,13 @@ class Etat:
             self._base.executemany("INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", [
                 (f"{_AVANT}{titulaire}", self._plancher(titulaire, vu)), (f"{_RELAYE}{titulaire}", a.mandat), (titulaire, a.mandat)])
 
+    def mandat_du_principal(self, organisation: str, zone: str) -> tuple[int, bool]:
+        """(mandat sous lequel il signe maintenant, vrai s'il a été remplacé et doit donc en changer)."""
+        with self._verrou:
+            vu = self._mandat(f"{zone}/{organisation}")
+        remplace = bool(self.documents(f"relais/{organisation}/{zone}/{vu}"))
+        return (vu + 1 if remplace else max(vu, 1)), remplace
+
     def tardives(self) -> frozenset[str]:
         """Empreintes des listes d'intérimaires reçues après leur acte : peut-être antidatées, donc à montrer au principal."""
         return frozenset(d.rpartition("/")[2] for d, _ in self._sous("revocations") if f"/{_TARDIVE}/" in d)
