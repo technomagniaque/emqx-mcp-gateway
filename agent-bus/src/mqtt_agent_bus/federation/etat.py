@@ -50,6 +50,9 @@ CREATE INDEX IF NOT EXISTS vus_fin ON vus (fin);
 CREATE TABLE IF NOT EXISTS sortie (
     numero INTEGER PRIMARY KEY AUTOINCREMENT, sujet TEXT NOT NULL, texte TEXT NOT NULL, octets INTEGER NOT NULL, fin INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sortie_sujet ON sortie (sujet, octets);
+CREATE TABLE IF NOT EXISTS auteurs (cle TEXT PRIMARY KEY, id TEXT NOT NULL, auteur TEXT NOT NULL, fin INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS auteurs_id ON auteurs (id);
+CREATE INDEX IF NOT EXISTS auteurs_fin ON auteurs (fin);
 CREATE INDEX IF NOT EXISTS sortie_fin ON sortie (fin);
 CREATE TABLE IF NOT EXISTS documents (
     document TEXT PRIMARY KEY, mandats TEXT NOT NULL, version INTEGER NOT NULL, empreinte TEXT NOT NULL,
@@ -129,11 +132,13 @@ class Etat:
         with self._verrou:
             self._base.close()
 
-    def marquer(self, message: Message, maintenant: datetime, sorties: Iterable[tuple[str, str]] = ()) -> None:
+    def marquer(self, message: Message, maintenant: datetime, sorties: Iterable[tuple[str, str]] = (),
+                avec_auteur: bool = False) -> None:
         """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce message est déjà passé ici.
 
         ``sorties`` : (sujet, texte) à envoyer, écrits **en même temps**. Séparés, un arrêt entre les deux perdrait le message : le
-        déposant le renverrait et il serait pris pour un rejeu. Refusé, le message n'est pas marqué et peut être représenté."""
+        déposant le renverrait et il serait pris pour un rejeu. Refusé, le message n'est pas marqué et peut être représenté.
+        ``avec_auteur`` : retient qui l'a écrit, pour lui remettre un avis de refus (``prendre_avis``)."""
         fin = int(message.expire.timestamp())
 
         def ecrire() -> None:
@@ -141,16 +146,33 @@ class Etat:
                                       (message.cle_rejeu, int(message.fin_rejeu.timestamp()))).rowcount:
                 raise ErreurFederation("rejeu", "message déjà reçu")
             for sujet, texte in sorties:
-                octets = len(texte.encode())
-                nombre, total = self._base.execute("SELECT count(*), coalesce(sum(octets), 0) FROM sortie WHERE sujet = ?",
-                                                   (sujet,)).fetchone()
-                if nombre >= MAX_FILE or total + octets > MAX_FILE_OCTETS:
-                    raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
-                self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin) VALUES (?, ?, ?, ?)", (sujet, texte, octets, fin))
+                self._mettre_en_file(sujet, texte, fin)
+            if avec_auteur:
+                self._base.execute("INSERT INTO auteurs (cle, id, auteur, fin) VALUES (?, ?, ?, ?)",
+                                   (message.cle_rejeu, message.id, str(message.de), int(message.fin_rejeu.timestamp())))
 
         heure = [(int(maintenant.timestamp()),)]
         with self._verrou:
-            self._ecrire([("DELETE FROM vus WHERE fin < ?", heure), ("DELETE FROM sortie WHERE fin < ?", heure)], ecrire)
+            self._ecrire([(f"DELETE FROM {t} WHERE fin < ?", heure) for t in ("vus", "sortie", "auteurs")], ecrire)
+
+    def _mettre_en_file(self, sujet: str, texte: str, fin: int) -> None:
+        """Dans une écriture déjà ouverte."""
+        octets = len(texte.encode())
+        nombre, total = self._base.execute("SELECT count(*), coalesce(sum(octets), 0) FROM sortie WHERE sujet = ?", (sujet,)).fetchone()
+        if nombre >= MAX_FILE or total + octets > MAX_FILE_OCTETS:
+            raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
+        self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin) VALUES (?, ?, ?, ?)", (sujet, texte, octets, fin))
+
+    def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]]) -> None:
+        """Met en file l'avis rédigé pour l'auteur de ce message, une seule fois : une passerelle ne peut pas l'inonder."""
+        with self._verrou:
+            lignes = self._base.execute("SELECT cle, auteur FROM auteurs WHERE id = ? AND fin >= ?",
+                                        (ident, int(maintenant.timestamp()))).fetchall()
+            if len(lignes) != 1:             # deux organisations d'une même zone peuvent avoir pris le même identifiant
+                raise ErreurFederation("avis_sans_objet", "aucun message en attente d'avis sous cet identifiant")
+            cle, auteur = lignes[0]
+            self._ecrire([("DELETE FROM auteurs WHERE cle = ?", [(cle,)])],
+                         lambda: self._mettre_en_file(*rediger(auteur), int(fin.timestamp())))
 
     def a_envoyer(self, maintenant: datetime, nombre: int = 100, apres: int = 0) -> list[Sortie]:
         """Les plus anciens d'abord, jamais un message expiré. ``apres`` : dernier numéro déjà lu, pour ne pas relire ceux dont l'accusé

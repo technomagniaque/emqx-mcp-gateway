@@ -438,6 +438,14 @@ encore remonter jusqu'à l'origine.
 - Une zone inconnue et une zone sans accord avec la sienne donnent toutes deux `droits_absents`.
 - `rejeu` n'est pas un échec : le message était déjà pris en charge. `file_pleine` : à représenter plus tard, avant `expire`.
 
+**Connecteur** (`connecteur.py`) :
+
+- Il ne signe son saut qu'au moment de l'envoi, car le saut nomme la passerelle : si elle ne répond pas, il signe pour une autre. La taille, saut
+  compris, est contrôlée dès le dépôt.
+- Il remet un avis à l'auteur **une seule fois**, et seulement pour un message que cet auteur a déposé. Il n'en garde que le `code`
+  (`[a-z][a-z0-9_]*`, 64 caractères au plus) : la `raison` est un texte libre d'un tiers, elle n'est **jamais** montrée à un agent IA.
+- Pour l'auteur `telephone` d'une autre zone, il juge aussi `sortie` : aucun connecteur ne l'a fait avant lui.
+
 **Plusieurs passerelles** (`relais.py`) : celle à qui l'origine dépose applique `sortie`, celle qui remet au connecteur ou au téléphone applique
 `entree`, et une passerelle de passage n'applique aucun droit, car elle n'a pas les attributions de ces zones. Le premier saut prouve que `sortie` a été
 jugée. Toutes vérifient signatures, chemin, dates et rejeu, et que le déposant représente la zone d'origine (`zone_non_representee`).
