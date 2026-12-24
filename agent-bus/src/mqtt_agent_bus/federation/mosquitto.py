@@ -56,10 +56,12 @@ topic read federation/v1/alertes/+
 """ for m in machines)
     return f"""user {connecteur}
 topic read federation/v1/depot/+
+topic read federation/v1/documents/+
 topic write federation/v1/alertes/{connecteur}
 topic write federation/v1/refus/+
 {hubs}
 pattern write federation/v1/depot/%u
+pattern write federation/v1/documents/%u
 pattern read federation/v1/refus/%u
 pattern write {prefixe}/msg/+/+/+/%u
 """
