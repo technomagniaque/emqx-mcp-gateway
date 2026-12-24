@@ -56,7 +56,7 @@ class Releve:
     secours: frozenset[tuple[str, str]]       # secours écartés avec lui
     gardes: frozenset[str]         # ses documents qui restent
     du_principal: bool             # faux si l'accusé est un successeur : sa chute désigne le suivant, ou rend le rôle
-    titulaire: str | None = None   # empreinte du certificat de celui qui tient le rôle
+    titulaire: str | None = None   # nom d'origine du sous-contrôleur qui tient le rôle
     adresse: Adresse | None = None
     complet: bool = False          # sinon, intérim limité
     rendu: str | None = None       # empreinte du nouveau principal, une fois le rôle rendu
@@ -64,6 +64,9 @@ class Releve:
 
     def ecarte(self, cert: CertificatVerifie) -> bool:
         return cert.organisation == self.organisation and (cert.cn, cert.empreinte) in {self.accuse, *self.secours}
+
+    def est_titulaire(self, cert: CertificatVerifie) -> bool:
+        return cert.membre.type is Type.SOUSCONTROLEUR and l.separer_numero(cert.membre.nom)[0] == self.titulaire
 
 
 COMPLET, LIMITE = "complet", "limite"
@@ -277,14 +280,14 @@ class Confiance:
         vols = [v for v in self.releves if v.du_principal and (v.organisation, v.zone) == (cert.organisation, zone)]
         if cert.cn == f"controleur-{zone}":
             return COMPLET if not vols or cert.empreinte in {v.rendu for v in vols} else None
-        tenus = [v for v in vols if v.rendu is None and v.titulaire == cert.empreinte]
+        tenus = [v for v in vols if v.rendu is None and v.est_titulaire(cert)]
         return (COMPLET if any(v.complet for v in tenus) else LIMITE) if tenus else None
 
     def _garde_du_retour(self, cert: CertificatVerifie, zone: str) -> bool:
         """Document signé pendant l'intérim, que le texte de retour laisse en vigueur."""
         return cert.document is not None and any(
             v.rendu and (v.organisation, v.zone) == (cert.organisation, zone) and cert.document in v.gardes_du_retour
-            and (cert.empreinte == v.titulaire or cert.cn == f"controleur-{zone}") for v in self.releves)
+            and (v.est_titulaire(cert) or cert.cn == f"controleur-{zone}") for v in self.releves)
 
     def garde_du_vol(self, cert: CertificatVerifie, zone: str) -> bool:
         """Document signé par le principal avant son vol, que la déclaration laisse en vigueur."""

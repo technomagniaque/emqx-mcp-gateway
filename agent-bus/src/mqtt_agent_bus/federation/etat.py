@@ -10,7 +10,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -22,10 +22,24 @@ from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droit
 from .enveloppe import Message
 from .erreurs import ErreurFederation
 from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
-from .membres import Type, lire_cn
+from .membres import Type, est_secours, lire_cn
 from .nominations import verifier_nominations
 from .numeros import Identifiants
 from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
+from .releve import (
+    JUGES,
+    PRIMAIRE_LIMITE,
+    Succession,
+    Vol,
+    juger_vol,
+    lire_retour,
+    lire_succession,
+    lire_vol,
+    releves,
+    signe_par,
+    verifier_retour,
+    verifier_succession,
+)
 from .revocations import Revocations, appliquer, juger, verifier_revocations
 
 _SCHEMA = """
@@ -249,6 +263,11 @@ class Etat:
         document = f"identifiants/{d.organisation}/{d.zone}/{d.signataire if d.groupe else ''}"
         titulaire = document if d.groupe else f"{d.zone}/{d.organisation}"
         self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, refuse, d.garde, suite)
+        if est_secours(d.signataire, d.organisation):
+            # Gardé à part : un contrôleur volé ne le fait pas oublier en publiant ensuite (``_pour_juger``).
+            with self._verrou:
+                self._ecrire([("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) VALUES (?, '{}', ?, ?, ?)",
+                               [(f"blocages/{d.organisation}/{d.zone}", d.version, d.empreinte, brut)])])
         return self.identifiants(confiance, maintenant)
 
     def recevoir_reglages(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
@@ -318,19 +337,93 @@ class Etat:
     def recevoir_revocations(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Juge et garde une liste reçue, puis rend la confiance à utiliser. ``locale`` : celle du fichier, sans
         aucune liste. La juger avec la confiance déjà réduite ferait dépendre le résultat de l'ordre d'arrivée."""
-        j = juger(locale, [*self.documents("revocations"), brut], maintenant)
+        conf = locale.avec_releves(self.confiance(locale, maintenant).releves)
+        j = juger(conf, [*self.documents("revocations"), brut], maintenant)
         liste = j.retenues.get(brut)
         if liste is None:
             # La liste d'un secours révoqué est gardée sans agir : elle compte pour juger les autres secours, et la
             # refuser ici ferait dépendre ce jugement de l'ordre d'arrivée.
-            liste = verifier_revocations(brut, locale, maintenant)
+            liste = verifier_revocations(brut, conf, maintenant)
             if lire_cn(liste.signataire).type is not Type.ADMIN:
                 raise j.ecartees[brut]
         self.accepter_revocations(liste, brut, lambda b: b in j.ecartees and j.ecartees[b].code in _ECARTE)
-        return appliquer(locale, self.documents("revocations"), maintenant)[0]
+        return self.confiance(locale, maintenant)
+
+    def confiance(self, locale: Confiance, maintenant: datetime, sans: Callable[[str], bool] = lambda _: False,
+                  sans_vol: Callable[[str, Vol], bool] = lambda _n, _v: False) -> Confiance:
+        """Confiance à utiliser : les vols d'abord, puis les listes de révocation. À refaire au démarrage.
+
+        ``sans``, ``sans_vol`` : listes et déclarations à ignorer, pour juger un accusé sans ce qu'il a signé seul."""
+        vols = [(n, v) for n, v in self._vols() if not sans_vol(n, v)]
+        retours = [lire_retour(b) for b in self.documents("retours")]
+        listes = [b for b in self.documents("revocations") if not sans(b)]
+        conf, tombes = locale, set[tuple[str, str]]()
+        while True:
+            conf = appliquer(locale.avec_releves(releves(vols, retours, lambda o, nom: (o, nom) in tombes)), listes, maintenant)[0]
+            # Un titulaire révoqué laisse la place au suivant ; il y en a deux au plus par zone, donc la boucle finit.
+            neufs = {(v.organisation, v.titulaire) for v in conf.releves if v.titulaire and conf.groupe_exclu(v.organisation, v.titulaire)}
+            if neufs <= tombes:
+                return conf
+            tombes |= neufs
+
+    def _vols(self) -> list[tuple[str, Vol]]:
+        """(niveau de preuve, déclaration), déjà jugées."""
+        with self._verrou:
+            lignes = self._base.execute("SELECT document, brut FROM documents WHERE document LIKE 'vols/%' ORDER BY document").fetchall()
+        return [(document.rsplit("/", 1)[1], lire_vol(brut)) for document, brut in lignes]
+
+    def _succession(self, brut: str, confiance: Confiance, vigueur: Identifiants, maintenant: datetime) -> Succession:
+        lue = lire_succession(brut)
+        document, lieu = f"successions/{lue.organisation}/{lue.zone}", (lue.organisation, lue.zone)
+        if brut not in self.documents(document):          # déjà jugée : elle compte encore après la perte de son signataire
+            verifier_succession(brut, confiance, maintenant, vigueur.reglages.get(lieu), vigueur.juges(*lieu))
+        self._accepter(document, {document: 1}, lue.version, lue.empreinte, brut)
+        return lue
+
+    def recevoir_succession(self, brut: str, confiance: Confiance, maintenant: datetime) -> Succession:
+        return self._succession(brut, confiance, self.identifiants(confiance, maintenant), maintenant)
+
+    def recevoir_vol(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
+        """Juge et garde une déclaration de vol, puis rend la confiance à utiliser. ``locale`` : comme ``recevoir_revocations``."""
+        v = lire_vol(brut)
+        accuse, vises = {v.accuse[1]}, {v.accuse[1], *v.secours}
+        mode = self.identifiants(self.confiance(locale, maintenant), maintenant).reglages.get((v.organisation, v.zone))
+        # Le primaire seul n'écarte aucun secours en mode 2 : leurs listes comptent alors contre lui.
+        ignores = accuse if mode and mode.vol == 2 and not v.secours else vises
+        conf = self.confiance(locale, maintenant, lambda b: signe_par(b, ignores),
+                              lambda niveau, x: niveau != JUGES and v.accuse in x.signataires)
+        vigueur = self._pour_juger(conf, accuse, maintenant)
+        en_place = [lire_succession(b) for b in self.documents(f"successions/{v.organisation}/{v.zone}")]
+        if en_place and en_place[0].version > v.succession.version:
+            raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
+        r = vigueur.reglages.get((v.organisation, v.zone))
+        niveau = juger_vol(brut, conf, maintenant, r, vigueur.juges(v.organisation, v.zone))
+        self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
+        document = f"vols/{v.organisation}/{v.zone}/{v.accuse[1]}/{niveau}"
+        gardes = [b for b in self.documents("reglages") if (x := lire_reglages(b)) and (x.organisation, x.zone) == (v.organisation, v.zone)]
+        if niveau != PRIMAIRE_LIMITE and any(signe_par(b, v.secours) and empreinte_document(b) not in v.gardes for b in gardes):
+            raise ErreurFederation("reglages_a_garder", "les réglages de la zone tomberaient avec ce secours : la déclaration doit les garder")
+        self._accepter(document, {document: 1}, v.version, v.empreinte, brut)
+        return self.confiance(locale, maintenant)
+
+    def _pour_juger(self, confiance: Confiance, accuse: Set[str], maintenant: datetime) -> Identifiants:
+        """Administrateurs et réglages, sans les blocages que l'accusé a signés seul. Le dernier blocage signé par un secours compte
+        toujours, même si l'accusé a publié ensuite."""
+        blocages = [b for b in self.documents("identifiants") if not signe_par(b, accuse)]
+        blocages += [b for b in self.documents("blocages") if b not in blocages]
+        return en_vigueur(blocages, self.documents("reglages"), confiance, maintenant, (), self.documents("nominations"))[0]
+
+    def recevoir_retour(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
+        """Le rôle du principal revient à un certificat neuf."""
+        conf, lu = self.confiance(locale, maintenant), lire_retour(brut)
+        document = f"retours/{lu.organisation}/{lu.zone}"
+        if brut not in self.documents(document):
+            verifier_retour(brut, conf, maintenant, self.identifiants(conf, maintenant).juges(lu.organisation, lu.zone))
+        self._accepter(document, {document: 1}, lu.version, lu.empreinte, brut)
+        return self.confiance(locale, maintenant)
 
     def documents(self, genre: str) -> list[str]:
-        """Textes complets gardés (``droits``, ``attributions``, ``identifiants``, ``reglages``, ``nominations``, ``cles-ordres`` ou ``revocations``), à revérifier au démarrage."""
+        """Textes complets gardés de ce genre ou à cet emplacement exact, à revérifier au démarrage."""
         with self._verrou:
             return [ligne[0] for ligne in self._base.execute(
-                "SELECT brut FROM documents WHERE document LIKE ? ORDER BY document", (f"{genre}/%",))]
+                "SELECT brut FROM documents WHERE document = ? OR document LIKE ? ORDER BY document", (genre, f"{genre}/%"))]

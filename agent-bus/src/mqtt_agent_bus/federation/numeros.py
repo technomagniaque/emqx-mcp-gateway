@@ -230,6 +230,10 @@ class Identifiants:
         """Clés en règle nommées par le secours pour toute la zone : elles seules nomment, ou complètent un secours."""
         return frozenset(c for c, portee in self._cles_en_regle(r, r.administrateurs).items() if portee is None)
 
+    def juges(self, organisation: str, zone: str) -> frozenset[str]:
+        """Clés de tous les administrateurs en règle pour toute la zone."""
+        return frozenset(c for c, portee in self._cles.get((organisation, zone), {}).items() if portee is None)
+
     def _nomme(self, r: Reglages, x: Nomination) -> bool:
         return x.cle in self._nominateurs[r.organisation, r.zone]
 
