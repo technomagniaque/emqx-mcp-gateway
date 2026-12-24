@@ -154,6 +154,7 @@ class Reception:
     nouveaux: dict[str, Piece]                 # emplacements qui ont changé
     refus: list[tuple[str, str]]               # (genre, code), ceux qui attendent encore une pièce compris
     avant: dict[str, Piece]                    # tout ce qui était gardé avant
+    codes: dict[tuple[str, str], str]          # (genre, texte) -> code : ``refus`` peut venir d'un document plus ancien, en attente
 
 
 class Registre:
@@ -189,7 +190,7 @@ class Registre:
                     del self._attente[s][d]
         self._borner(miens)
         nouveaux = {lieu: p for lieu, p in inventaire(self._etat, maintenant).items() if lieu not in avant or avant[lieu] != p}
-        return Reception(nouveaux, [(genre, code) for (genre, _), code in refus.items()], avant)
+        return Reception(nouveaux, [(genre, code) for (genre, _), code in refus.items()], avant, refus)
 
     def _juger(self, genre: str, texte: str, en_vigueur: Confiance, maintenant: datetime) -> str | None:
         _, methode, avec_locale = _GENRES[genre]

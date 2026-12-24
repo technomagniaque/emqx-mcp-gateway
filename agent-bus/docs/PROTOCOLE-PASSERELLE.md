@@ -548,11 +548,17 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
   gestion (réglage de départ), tout message de configuration est refusé, et seul le fichier local compte.
 - **Rejeu** : une seule suite de versions par passerelle, quel que soit le signataire ; le mandat du contrôleur compte aussi.
 - **Effet** : tout de suite et sans redémarrage. Elle passe avant la table du fichier local, qui ne sert que jusqu'à la première.
-- **`coupures`** : membres inscrits mais suspendus. Rien n'est accepté d'eux et rien ne part vers eux, même par un autre chemin.
+- **`coupures`** : membres inscrits mais suspendus. Rien n'est accepté d'eux et rien ne part vers eux, même par un autre chemin : un message
+  dont l'auteur ou un saut est suspendu ici est refusé (`membre_coupe`), et une voisine n'apprend que `destinataire_refuse`. Les documents signés
+  circulent toujours, car une révocation doit passer. *Limite* : la voisine peut encore annoncer présente la zone d'un membre suspendu.
 - **`limites`** : débit par membre. `reserve` de 10 à 100 000 messages, `par_seconde` de 1 à 10 000.
 - **Jamais s'enfermer** : refusée (`passerelle_fermee`) si aucun connecteur d'une zone de gestion ne reste en service.
 - **Signataire révoqué ou expiré** : la configuration **reste en vigueur** jusqu'à la suivante, contrairement aux droits. La faire tomber couperait tous
-  les membres d'un coup. Après le vol d'un contrôleur de gestion, le successeur ou un secours doit donc la relire et en signer une nouvelle.
+  les membres d'un coup. Après le vol d'un contrôleur de gestion, le successeur ou un secours doit donc la relire et en signer une nouvelle. Tant que
+  ce n'est pas fait, la passerelle répond `a_relire` aux connecteurs des zones de gestion, tout de suite puis avec chaque liste ; chacun en fait
+  **une** alerte `configuration_a_relire` par configuration (une de plus après son redémarrage).
+- **Zone retirée de la gestion** dans le fichier local : elle ne signe plus rien, mais la configuration qu'elle avait signée reste en vigueur. Pour
+  revenir à la table du fichier local, vider la liste des zones de gestion et redémarrer la passerelle.
 - **Secret** : elle nomme tous les membres. Seuls les connecteurs des zones de gestion, de cette organisation, la reçoivent.
 - **Réponse** au déposant : `{"v":1,"configuration":{"empreinte":"…","code":null}}`, ou le code du refus ; son connecteur en fait l'alerte
   `configuration_acceptee` ou `configuration_refusee`.

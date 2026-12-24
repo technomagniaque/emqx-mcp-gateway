@@ -13,7 +13,7 @@ from . import lecture as l
 from .attributions import Attributions
 from .certificats import Signataire
 from .confiance import Confiance
-from .configuration import Configuration, lire_configuration
+from .configuration import Configuration, a_relire, lire_configuration
 from .droits import Droits, autoriser_entree, autoriser_interne, autoriser_sortie
 from .enveloppe import DUREE_MAX, MAX_ENVELOPPE, PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_message, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
@@ -90,7 +90,7 @@ class Passerelle:
         self._signataire, self._organisation, self._etat, self._locale, self.table = signataire, organisation, etat, locale, table
         self._registre, self._ecoute = Registre(etat, locale), maintenant
         self.debit, self.presences = Debit(), Presences(self.nom)
-        self.gestion, self.configuration = frozenset(gestion), None
+        self.gestion, self.configuration, self._relire = frozenset(gestion), None, False
         if self.gestion:
             for texte in etat.documents(f"configurations/{self.nom}"):
                 self._appliquer(lire_configuration(texte))
@@ -99,11 +99,15 @@ class Passerelle:
     def _appliquer(self, c: Configuration) -> None:
         self.configuration, self.table = c, c.table
         self.debit.regler(c.reserve, c.par_seconde)
+        self._relire = False
 
     def rafraichir(self, maintenant: datetime) -> None:
         """À chaque document reçu, et chaque minute : un certificat ou une signature peut expirer."""
         self.vigueur = Vigueur.lire(self._etat, self._locale, maintenant)
         self.presences.accorder(self.vigueur.droits)
+        if self.configuration:
+            [texte] = self._etat.documents(f"configurations/{self.nom}")
+            self._relire = a_relire(texte, self.vigueur.confiance, maintenant)
 
     def traiter(self, cn: str, texte: str, maintenant: datetime) -> Resultat:
         """``cn`` : lu dans le sujet ``montee/<cn>``. Un message accepté est déjà écrit dans la file au retour ; l'accusé MQTT peut partir."""
@@ -152,7 +156,11 @@ class Passerelle:
         pieces = self._visibles(membre, inventaire(self._etat, maintenant))
         if membre.type is Type.TELEPHONE:
             return _revocations(membre, pieces)
-        return [(DESCENTE + cn, ecrire_inventaire(pieces))]
+        return [(DESCENTE + cn, ecrire_inventaire(pieces)), *self._dire_a_relire(membre)]
+
+    def _dire_a_relire(self, membre: Inscrit) -> list[tuple[str, str]]:
+        """Redit à chaque liste : un connecteur relié plus tard doit l'apprendre aussi. Il n'en fait qu'une alerte."""
+        return [(DESCENTE + membre.cn, _reponse(self.configuration, "a_relire"))] if self._relire and self._gere(membre) else []
 
     def annoncer(self) -> list[tuple[str, str]]:
         """Zones présentes, à ceux pour qui la réponse a changé."""
@@ -187,8 +195,13 @@ class Passerelle:
         passerelles ne se le renvoient donc pas sans fin."""
         _exiger_relais(deposant)
         resultat = self._garder(deposant, [d for d in documents if d[0] != "configuration"], maintenant)
-        envois = [x for genre, texte in documents if genre == "configuration" for x in self._configurer(deposant, texte, maintenant)]
-        return replace(resultat, envois=(*resultat.envois, *envois))
+        code, envois = resultat.code, [*resultat.envois]
+        for texte in (t for genre, t in documents if genre == "configuration"):
+            try:
+                envois += self._configurer(deposant, texte, maintenant)
+            except ErreurFederation as refus:      # illisible : rien à répondre, mais le reste du lot part
+                code = code or refus.code
+        return replace(resultat, code=code, envois=tuple(envois))
 
     def _configurer(self, deposant: Inscrit, texte: str, maintenant: datetime) -> list[tuple[str, str]]:
         """Juge, écrit, puis applique. Le déposant reçoit toujours la réponse : sans elle, il ne saurait pas pourquoi rien ne change."""
@@ -205,7 +218,7 @@ class Passerelle:
                 envois = [(DESCENTE + m.cn, lot) for m in self.table if m != deposant and self._gere(m) for lot in lots]
         except ErreurFederation as refus:
             code = refus.code
-        return [(DESCENTE + deposant.cn, l.ecrire_json({"v": 1, "configuration": {"empreinte": c.empreinte, "code": code}})), *envois]
+        return [(DESCENTE + deposant.cn, _reponse(c, code)), *envois]
 
     def _gere(self, m: Inscrit) -> bool:
         return m.type is Type.CONNECTEUR and m.zones <= self.gestion and m.nom.partition("/")[0] == self._organisation
@@ -214,7 +227,7 @@ class Passerelle:
         recu = self._registre.recevoir(deposant.nom if deposant else self.nom, documents, maintenant)
         envois = list[tuple[str, str]]()
         if recu.nouveaux:
-            avant, conf = self.vigueur.confiance.relais_en_cours, self.vigueur.confiance
+            avant, conf, relire = self.vigueur.confiance.relais_en_cours, self.vigueur.confiance, self._relire
             accord = any(p.genre == "droits" for p in recu.nouveaux.values())
             self.rafraichir(maintenant)
             # Un signe de vie ordinaire n'intéresse que l'arbitre, peut-être derrière une autre passerelle.
@@ -229,6 +242,7 @@ class Passerelle:
                     envois += _revocations(m, vus)
                 else:
                     envois += [(DESCENTE + m.cn, lot) for lot in ecrire_documents(vus.values())]
+                    envois += self._dire_a_relire(m) if not relire else []
         return Resultat(recu.refus[0][1] if recu.refus else None, envois=tuple(envois))
 
     def _relayer(self, deposant: Inscrit, texte: str, maintenant: datetime) -> None:
@@ -247,6 +261,10 @@ class Passerelle:
         else:
             e = verifier(texte, confiance, v.identifiants, moi=self.nom, deposant=deposant.nom, maintenant=maintenant,
                          vers_telephone=self.table.telephone(m) is not None)
+        try:
+            self.table.exiger_en_service(e)
+        except ErreurFederation as refus:
+            raise _RefusDiscret from refus
         suivant = self.table.suivant(m, frozenset({deposant.nom, *(s.nom for s in e.chemin)}))
         if interne:
             v.attributions.controler_auteur(e)
@@ -303,6 +321,10 @@ def _revocations(membre: Inscrit, pieces: dict[str, Piece]) -> list[tuple[str, s
     de_panne = [json.loads(p.texte) for p in pieces.values() if p.genre == "revocations_de_panne"]
     corps = {"v": 1, "revocations": listes, **({"revocations_de_panne": de_panne} if de_panne else {})}
     return [(DESCENTE + membre.cn, l.ecrire_json(corps))] if listes or de_panne else []
+
+
+def _reponse(c: Configuration, code: str | None) -> str:
+    return l.ecrire_json({"v": 1, "configuration": {"empreinte": c.empreinte, "code": code}})
 
 
 def _avis(cn: str, texte: str, code: str, raison: str) -> tuple[str, str]:

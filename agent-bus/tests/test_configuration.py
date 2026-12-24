@@ -1,14 +1,16 @@
 """T5 : configuration d'une passerelle, signée par son organisation. Qui peut la signer, ce qu'elle change, et ce qu'elle ne peut pas casser."""
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from test_connecteur import P1, P2
 from test_federation import MAINTENANT, _liste, _marque, code_de, confiance, signataire
-from test_relais import A, B, CONNECTEUR_A, CONNECTEUR_B, MOBILE_G, VOISINE, Monde
+from test_relais import A, B, CONNECTEUR_A, CONNECTEUR_B, MOBILE_G, VOISINE, Monde, regle
 from test_remise import Reseau
 
 from mqtt_agent_bus.federation import configuration as cf
+from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.relais import DESCENTE, Passerelle, Table
@@ -196,3 +198,101 @@ def test_mandat_depasse():
     etat._base.execute("INSERT INTO mandats VALUES (?, ?)", (f"zone-a/{A}", 2))
     assert code_de(lambda: etat.recevoir_configuration(signee(), confiance(), MAINTENANT)) == "mandat_depasse"
     assert etat.recevoir_configuration(signee(mandat=2), confiance(), MAINTENANT + timedelta(minutes=1)).mandat == 2
+
+
+@pytest.mark.parametrize("coupe", [CONNECTEUR_B, SOEUR])
+def test_membre_coupe_refuse_meme_par_un_autre_chemin(coupe):
+    m = Gere(CONNECTEUR_A, CONNECTEUR_B, VOISINE, SOEUR)
+    m.droits("zone-b", "zone-a", sortie=[regle()], entree=[regle()])
+    m.droits("zone-a", "zone-b", sortie=[regle()], entree=[regle()])
+
+    def par_la_voisine():
+        env = m.message("serveur_b", "claude@serveur-b", "claude@serveur-a", ("zone-b", "zone-a"), "connecteur_b", suivant=VOISINE.nom)
+        return e.ajouter_saut(env, signataire("passerelle_2"), B, P1, MAINTENANT)
+    tous = (CONNECTEUR_A, CONNECTEUR_B, VOISINE, SOEUR)
+    assert m.configurer(signee(1, tous)) is None and m.deposer("passerelle-2", par_la_voisine()) == (None, None)
+    en_file = len(m.file())
+    assert m.configurer(signee(2, tous, coupures=[coupe.nom])) is None
+    attendu = ("membre_coupe", "destinataire_refuse") if coupe is CONNECTEUR_B else (None, None)          # la seconde n'est pas sur le chemin
+    assert m.deposer("passerelle-2", par_la_voisine()) == attendu and len(m.file()) == en_file + (coupe is SOEUR)
+
+
+def test_passerelle_coupee_au_milieu_du_chemin():
+    """zone-b -> passerelle-2 (suspendue) -> passerelle-4 -> ici."""
+    m = Gere(CONNECTEUR_A, VOISINE)
+    e1 = SimpleNamespace(message=SimpleNamespace(), auteur=SimpleNamespace(nom=f"{B}/agent-serveur-b"),
+                         chemin=[SimpleNamespace(nom=n) for n in (CONNECTEUR_B.nom, VOISINE.nom, f"{B}/passerelle-4")])
+    Table([CONNECTEUR_A, VOISINE]).exiger_en_service(e1)
+    assert code_de(lambda: Table([CONNECTEUR_A, VOISINE], [VOISINE.nom]).exiger_en_service(e1)) == "membre_coupe"
+    assert m.p.table.ligne("passerelle-2")
+
+
+def test_telephone_coupe_refuse_par_une_autre_passerelle():
+    m = Gere(CONNECTEUR_A, MOBILE_G, SOEUR)
+    auteur = SimpleNamespace(auteur=SimpleNamespace(nom=MOBILE_G.nom), chemin=[SimpleNamespace(nom=SOEUR.nom)])
+    assert m.configurer(signee(1, (CONNECTEUR_A, AILLEURS, SOEUR), coupures=[MOBILE_G.nom])) is None
+    assert code_de(lambda: m.p.table.exiger_en_service(auteur)) == "membre_coupe"
+    vers_lui = m.message(vers="agent@mobile-g", zones=("zone-a", "zone-a"))
+    assert m.deposer("connecteur-zone-a", vers_lui) == ("destinataire_injoignable", "destinataire_refuse")
+    assert m.configurer(signee(2, (CONNECTEUR_A, AILLEURS, SOEUR))) is None and m.deposer("connecteur-zone-a", vers_lui) == (None, None)
+
+
+def test_a_relire_quand_le_signataire_est_revoque():
+    r = Reseau()
+    r.m.__class__, r.m.gestion, r.m.table = Gere, ("zone-a",), Table([CONNECTEUR_A, CONNECTEUR_B, MOBILE_G])
+    r.m.rouvrir()
+    r.p = r.m.p
+    a, b = r.connecteur("zone-a", A), r.connecteur("zone-b", B)
+    r.echanger()
+
+    def alertes(c):
+        return [(x.code, x.document) for x in c.prendre_alertes() if x.code.startswith("configuration")]
+    assert a.publier("configuration", signee(1), MAINTENANT) is None
+    r.echanger()
+    assert alertes(a) == [("configuration_acceptee", LIEU)]
+    revocation = _liste(1, "admin_a", revoques=[_marque("controleur_a")])[1]
+    envois = r.p.traiter("connecteur-zone-b", json.dumps({"v": 1, "documents": [{"genre": "revocations", "texte": revocation}]}), MAINTENANT).envois
+    for sujet, t in envois:                                                                     # tout de suite, sans attendre les listes
+        if sujet == DESCENTE + "connecteur-zone-a":
+            a.recevoir(P1, t, MAINTENANT)
+    assert alertes(a) == [("configuration_a_relire", LIEU)]
+    r.echanger()
+    r.echanger()
+    assert alertes(a) == [] and alertes(b) == []                                                # une fois, et seulement à la gestion
+    neuf = r.connecteur("zone-a", A)                                                            # relié après la révocation : il l'apprend aussi
+    r.echanger()
+    assert alertes(neuf) == [("configuration_a_relire", LIEU)]
+    assert neuf.publier("configuration", signee(2, qui="admin_a"), MAINTENANT) is None
+    r.echanger()
+    assert alertes(neuf) == [("configuration_acceptee", LIEU)]
+    r.p.rafraichir(MAINTENANT)
+    assert "a_relire" not in str(r.p.accueillir("connecteur-zone-a", MAINTENANT))
+
+
+def test_configuration_illisible_ne_retient_pas_les_autres_documents():
+    m = Gere(CONNECTEUR_A, CONNECTEUR_B)
+    liste = _liste(1, "admin_a", revoques=[_marque("serveur_a")])[1]
+    lot = [{"genre": "configuration", "texte": "{"}, {"genre": "revocations", "texte": liste}]
+    r = m.p.traiter("connecteur-zone-a", json.dumps({"v": 1, "documents": lot}), MAINTENANT)
+    assert r.code and [s for s, t in r.envois if "revocations" in t] == [DESCENTE + "connecteur-zone-b"]
+    refusee = {"genre": "revocations", "texte": liste.replace("ME", "MF", 1)}
+    r = m.p.traiter("connecteur-zone-a", json.dumps({"v": 1, "documents": [refusee, lot[0]]}), MAINTENANT)
+    assert r.code not in (None, "json_invalide")                         # le premier refus reste celui qu'on lit au journal
+
+
+def test_zone_retiree_de_la_gestion():
+    m = Gere(CONNECTEUR_A, CONNECTEUR_B, gestion=("zone-a", "zone-b"))
+    assert m.configurer(signee(1, (CONNECTEUR_A,))) is None
+    m.gestion = ("zone-b",)
+    m.rouvrir()
+    assert m.membres() == {"connecteur-zone-a"} and m.configurer(signee(2)) == "configuration_refusee"
+
+
+def test_telephone_joint_seulement_par_sa_passerelle_et_jamais_en_boucle():
+    autre = cf.Inscrit(f"{A}/passerelle-5", frozenset({"zone-a"}))
+    table, vers = Table([CONNECTEUR_A, autre, SOEUR, AILLEURS]), e.lire_message(Gere(CONNECTEUR_A).message(vers="agent@mobile-g", zones=("zone-a", "zone-a")))
+    assert table.suivant(vers, frozenset()) == SOEUR and table.suivant(vers, frozenset({SOEUR.nom})) is None
+
+
+def test_auteur_inconnu_ne_gene_pas_le_controle_du_chemin():
+    Table([CONNECTEUR_A, CONNECTEUR_B], [CONNECTEUR_B.nom]).exiger_en_service(SimpleNamespace(auteur=None, chemin=[SimpleNamespace(nom=CONNECTEUR_A.nom)]))

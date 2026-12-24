@@ -119,6 +119,15 @@ def verifier_configuration(brut: str, confiance: Confiance, maintenant: datetime
     return c, cert.nom
 
 
+def a_relire(brut: str, confiance: Confiance, maintenant: datetime) -> bool:
+    """Le signataire de cette configuration, toujours en vigueur, a été révoqué depuis."""
+    try:
+        verifier_configuration(brut, confiance, maintenant)
+    except ErreurFederation as refus:
+        return refus.code == "certificat_revoque"
+    return False
+
+
 def changements(avant: Configuration | None, apres: Configuration) -> dict[str, Any]:
     """Pour le journal : ce qui a changé, noms seulement, 100 au plus par liste."""
     def lignes(c: Configuration | None) -> Mapping[str, Inscrit]:

@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from . import lecture as l
-from .enveloppe import Message
+from .enveloppe import EnveloppeVerifiee, Message
 from .erreurs import ErreurFederation
 from .membres import Type, lire_cn
 
@@ -54,9 +54,8 @@ class Table:
         for t in self._telephones.values():
             if t.par is not None and not self._mene(t):
                 raise ErreurFederation("champ_invalide", f"{t.nom} : {t.par} n'est pas une passerelle voisine de son organisation, inscrite pour sa zone")
-
         self._coupes = frozenset(coupes)
-        if not self._coupes <= {i.nom for i in self._par_cn.values()}:
+        if not self._coupes <= {i.nom for i in (*self._par_cn.values(), *self._telephones.values())}:
             raise ErreurFederation("champ_invalide", "coupure d'un membre qui n'est pas inscrit")
 
     def _mene(self, t: Inscrit) -> Inscrit | None:
@@ -83,9 +82,14 @@ class Table:
     def telephone(self, m: Message) -> Inscrit | None:
         return self._telephones.get((m.zone_destination, m.vers.machine))
 
+    def exiger_en_service(self, e: EnveloppeVerifiee) -> None:
+        """Ni l'auteur ni aucun membre du chemin n'est suspendu : passer par un autre ne lève pas la suspension."""
+        if self._coupes & {*(s.nom for s in e.chemin), *([e.auteur.nom] if e.auteur else [])}:
+            raise ErreurFederation("membre_coupe", "message d'un membre suspendu, ou passé par lui")
+
     def suivant(self, m: Message, passes: frozenset[str]) -> Inscrit | None:
-        i = self._suivant(m, passes | self._coupes)
-        return None if i and i.nom in self._coupes else i
+        t, i = self.telephone(m), self._suivant(m, passes | self._coupes)
+        return None if self._coupes & {x.nom for x in (t, i) if x} else i
 
     def _suivant(self, m: Message, passes: frozenset[str]) -> Inscrit | None:
         """Le téléphone, sinon le connecteur de la zone, sinon une passerelle voisine par où le message n'est pas passé."""
