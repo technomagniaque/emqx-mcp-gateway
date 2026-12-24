@@ -248,7 +248,7 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 
 **Réglages de la zone** : `{"corps","signatures","accords"}`, préfixe `agentbus-reglages-v1\n`, signés par des **secours** seulement
 (`reglages_non_signes`), un ou deux selon `seuil`. Les zones partenaires les reçoivent aussi. `corps` =
-`{"v":1,"organisation","zone","version","emis","levee":true,"ouverture":"sensible","nomination":"secours","seuil":1,"genres":["telephone","cle_materielle"],
+`{"v":1,"organisation","zone","version","emis","levee":true,"ouverture":"sensible","nomination":"secours","seuil":1,"successeur":"principal_et_administrateur","vol":1,"genres":["telephone","cle_materielle"],
 "administrateurs":{"<nom exact>":{"genre","groupe":null,"cle":"<SHA-256 de la clé publique DER>"}},"decisions":["<SHA-256 du texte d'une preuve>"]}`
 
 | Champ | Effet | Départ conseillé |
@@ -260,6 +260,8 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 | `ouverture` | droits qui demandent l'accord d'un administrateur : `sensible`, `toujours`, `jamais` | `sensible` |
 | `nomination` | qui **ajoute** un administrateur : `secours` seul, ou aussi `principal_et_administrateur` (plus bas) | `secours` |
 | `seuil` | clés à réunir pour changer ces réglages : `1`, un secours ; `2`, deux secours, ou un secours et un administrateur | `1` ; `2` dès qu'un primaire est nommé |
+| `successeur` | qui confirme les successeurs du principal : `principal_et_administrateur`, ou `principal` seul (§ 12) | `principal_et_administrateur` |
+| `vol` | qui déclare le principal volé : `1`, `2` ou `3` (§ 12) | `1` |
 | `groupe` (d'un administrateur) | `null` : toute la zone ; un nom : **responsable** de ce groupe seulement | `null` |
 
 - **Seuil de deux clés** (`seuil_non_atteint`). `accords` : quatre au plus, `{"cle","sig"}`, signature du même `corps` avec le préfixe
@@ -682,12 +684,13 @@ zones et 10 000 appareils inscrits sur une passerelle.
 `agent-bus/tests/vecteurs/federation-v1.json`, produit par `generer_federation_v1.py` avec des clés **jetables** et des dates fixes
 (champ `maintenant`). Chaque section donne des cas valides et des cas hostiles, avec le **code** de refus attendu. Une réécriture
 dans un autre langage doit donner le même verdict **et le même code**. `octets_signes` donne les valeurs intermédiaires, pour
-trouver où deux réalisations divergent.
+trouver où deux réalisations divergent. `vols` donne des scénarios : des textes reçus dans l'ordre, le refus attendu ou `null`, puis qui tient
+le rôle du principal à la fin (`complet`, `limite`, `null`, ou le code qui refuse son certificat).
 
-## 12. Relais du contrôleur principal — PRÉVU, NON CODÉ
+## 12. Relais du contrôleur principal — vol CODÉ, panne PRÉVUE, NON CODÉE
 
-Seule la réserve de format existe : `mandats` et `mandat`, et une fonction unique (`Confiance.signe_pour`) qui dit qui signe pour une zone sous
-un mandat. **En v1, un sous-contrôleur est toujours refusé.**
+`Confiance.role` dit seule qui tient le rôle du principal, et `Confiance.signe_pour` qui signe pour une zone. **Hors vol déclaré, un
+sous-contrôleur est toujours refusé.** Cette première partie, sur la panne, n'est pas codée.
 
 - **Document de succession**, signé d'avance par le contrôleur **principal** (ni secours, ni arbitre, ni successeur), avec la confirmation d'un
   administrateur selon le réglage : un successeur
@@ -718,15 +721,67 @@ un mandat. **En v1, un sous-contrôleur est toujours refusé.**
   primaire devient obligatoire ; le secondaire reste facultatif. *À confirmer* : l'outil refuse d'ajouter le 101e sans primaire, et de retirer
   le primaire au-dessus de 100 ; la passerelle le signale, sans jamais couper une zone qui fonctionne.
 
-**Principal volé** — différent d'une panne :
+**Principal volé** — différent d'une panne, et **codé** (`releve.py`, essais `test_releve.py`, vecteurs `vols`) :
 
-- Le primaire devient le principal **aussitôt**, sans délai ni arbitre, et c'est lui qui restaure la machine volée. Preuve chez un partenaire :
-  document de succession et **déclaration de vol**.
-- Un seul texte écarte le certificat du principal **et son secours** `admin-<organisation>-1`. C'est la seule exception au § 2, qui interdit à un
-  contrôleur d'écarter un secours. C'est un document de plus : le format des listes de révocation ne change pas.
-- Le principal restauré a des clés et un secours **neufs**. Déclaré volé, il ne reprend jamais son rôle par sa seule signature, même sous un
-  mandat plus grand : le primaire fait certifier la nouvelle machine, puis lui rend le rôle.
+- Le primaire devient le principal **aussitôt**, sans délai ni arbitre, et c'est lui qui restaure la machine volée.
 - Principal, primaire et secondaire ont chacun un secours, pour tout restaurer à la main s'ils tombent tous.
+
+Trois textes, sous la même forme : `{"corps", "signatures", "accords"}`. `signatures` et `accords` comme pour les réglages (§ 3), 4 au plus. Octets
+signés : `agentbus-<texte>-v1\n` + `corps`, et `agentbus-<texte>-accord-v1\n` + `corps` pour un administrateur, avec `<texte>` = `succession`, `vol`
+ou `retour`. Tous ont `v`, `organisation`, `zone`, `version`, `emis`, sans mandat : seul un numéro de version plus grand remplace.
+
+```json
+succession : {"primaire": {"nom": "serveur-g", "adresse": "claude@serveur-g"}, "secondaire": null, "panne": null}
+vol        : {"succession": "<empreinte>", "accuse": {"cn": "controleur-zone-a", "certificat": "<empreinte>"},
+              "secours": ["<empreinte>"], "documents_gardes": ["<empreinte>"]}
+retour     : {"certificat": "<empreinte du nouveau principal>", "documents_gardes": []}
+```
+
+*Succession*
+
+- Signée par le principal **seul**. Un administrateur de toute la zone la confirme, selon le réglage `successeur`, **y compris pour retirer** le
+  primaire (`accord_manquant`). Sans réglages connus, l'accord est exigé.
+- `nom` : nom d'origine d'un **sous-contrôleur**, donc un certificat renouvelé ne change rien. Ni la machine d'un contrôleur, ni un
+  administrateur. Pas de secondaire sans primaire. `panne` : réservé, refusé clairement (`pas_encore_code`) tant qu'il n'est pas `null`.
+- Une fois acceptée, elle compte même si le certificat de son signataire est écarté ensuite.
+
+*Déclaration de vol* — porte aussi, dans `succession`, le texte complet de la succession qu'elle cite : un partenaire peut ne l'avoir jamais vue.
+Une succession plus récente en vigueur la fait refuser (`succession_depassee`).
+
+| Accusé | Qui le prouve (sinon `vol_non_prouve`) |
+|---|---|
+| le principal | un administrateur de toute la zone ; ou deux secours non visés ; ou le primaire seul, selon le réglage `vol` |
+| un successeur, en fonction ou non | un secours **et** un administrateur ; ou deux secours |
+
+- Elle est jugée **une fois**, à la réception, puis gardée : perdre l'administrateur qui l'a signée ne l'annule pas.
+- `accuse` est écarté **pour toujours et dans toutes les zones** de l'organisation. `secours` : seulement ceux nommés `admin-<organisation>` ou
+  `admin-<organisation>-1`, et seulement si l'accusé est le principal. C'est la seule exception au § 2, qui interdit à un contrôleur d'écarter un
+  secours. Le format des listes de révocation ne change pas.
+- `documents_gardes` : ce que les écartés avaient signé et qui reste. Les réglages signés par un secours visé, **de toutes les zones**, y sont
+  obligatoires (`reglages_a_garder`) : sinon la zone perdrait ses administrateurs.
+- Après elle, le nom `controleur-<zone>` ne suffit plus : un autre certificat du même nom ne vaut rien sans acte de retour. Le rôle revient au
+  premier successeur ni déclaré volé, ni exclu par une liste qui compte. Sans successeur valable, personne ne le tient.
+- Le titulaire a les droits, l'adresse et le rang du principal. En mode `2` et sans preuve, l'intérim est `limite` : il révoque des téléphones et
+  des agents, rien d'autre.
+- **Règle de l'accusé** : ce qu'il a signé seul ne compte ni pour écarter un juge, ni pour en ajouter un (blocages, listes, déclarations). Le
+  dernier blocage signé par un secours compte toujours, même si l'accusé a publié ensuite. Exception : la succession en vigueur.
+- Déclaration faite par un primaire seul, lui-même déclaré volé ensuite : elle **tombe**, et le principal revient avec son secours. Prouvée par
+  d'autres, elle reste, et le secondaire prend la suite.
+
+*Retour* — nomme le certificat du nouveau principal, dont les clés sont neuves. Un certificat déclaré volé n'y figure jamais.
+
+- Signé par celui qui tient le rôle en entier (primaire, ou principal rétabli qui renouvelle son certificat) ; ou deux secours ; ou un administrateur
+  avec un secours ou avec l'intérimaire `limite` (`retour_non_signe`). Un intérimaire limité ne signe jamais seul : volé, il nommerait un complice.
+- Signé par quelqu'un déclaré volé ensuite, il tombe, sauf si cette déclaration le garde. L'outil le garde quand le retour était honnête.
+
+*Limites*
+
+- Modes `2` et `3` : un primaire volé, et révoqué par le seul principal, peut revenir par sa propre déclaration. Il faut aussi le faire révoquer par
+  un secours, ou publier une succession sans lui.
+- Un administrateur nommé **sans** le secours (§ 3) peut être retiré par le principal seul, et ne peut alors plus juger. Ceux des réglages, non.
+- Un administrateur volé et bloqué par le seul principal peut encore l'accuser. Il ne prend pas la zone, mais il la dérange : l'outil propose de
+  faire signer aussi ce blocage par un secours.
+- Déclaration tombée : un certificat `controleur-<zone>` émis entre-temps par l'AC redevient valable par son nom seul ; l'outil le révoque.
 
 **Réglages de la zone** (signés par le secours, jamais dans la succession : le principal ne doit pas pouvoir les affaiblir) :
 
@@ -763,8 +818,8 @@ nommant le primaire, et affiche que la nomination n'est pas terminée tant que c
 - L'AC de l'organisation est le dernier recours de toute zone, et toute nouvelle machine en a besoin. Elle reste hors ligne, jamais sur une
   machine de la zone ; l'installateur l'exige.
 - *Zone contestée* : voleur et propriétaire réunissent chacun deux clés. Rien de signé ne les départage ; il reste le fichier de confiance.
-- La reprise du mode `3` suppose d'étendre la règle de l'accusé à **tout** ce qu'il a signé, secours écarté compris, et à un primaire devenu
-  principal. *À confirmer.*
+- La règle de l'accusé s'étend à **tout** ce qu'il a signé seul, secours écarté compris, et à un primaire devenu principal : c'est ce qui rend
+  possible la reprise du mode `3`.
 
 ## 13. Tout faire sans téléphone
 

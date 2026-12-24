@@ -145,6 +145,17 @@ def test_succession_confirmee_par_un_administrateur_de_toute_la_zone():
     m.succeder()
 
 
+@pytest.mark.parametrize("mode,role", [(2, "limite"), (3, "complet")])
+def test_succession_du_principal_seul_designe_encore_le_primaire(mode, role):
+    """Le risque que décrit l'avertissement : c'est la seule chose signée par l'accusé seul qui compte."""
+    m = Monde(vol=mode, successeur="principal")
+    m.succession = m.succeder(primaire="machine-d", secondaire=None, accord=False)
+    m.voler(["souscontroleur-machine-d"])
+    assert (m.role(MAITRE), m.role("souscontroleur-machine-d"), m.role(PRIMAIRE)) == ("certificat_revoque", role, None)
+    m = Monde(vol=mode)                              # au départ, le complice n'est jamais nommé
+    assert code_de(lambda: m.succeder(primaire="machine-d", accord=False)) == "accord_manquant"
+
+
 def test_retirer_le_primaire_demande_la_meme_confirmation():
     m = Monde()
     assert code_de(lambda: m.succeder(primaire=None, secondaire=None, accord=False)) == "accord_manquant"
