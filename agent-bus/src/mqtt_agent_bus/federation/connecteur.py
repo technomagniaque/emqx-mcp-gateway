@@ -12,7 +12,7 @@ from .adresses import lire_adresse
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import NON_LU, PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
+from .enveloppe import NON_LU, PASSAGERS, TOLERANCE_HORLOGE, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
@@ -102,14 +102,17 @@ class Connecteur:
     def echoir(self, jointes: Iterable[str], maintenant: datetime) -> None:
         """Avis pour les messages arrivés ici et expirés sans ``pris``. ``jointes`` : passerelles reliées ; pour les autres, l'avis attend.
         Il ne dit jamais pourquoi ni depuis quand : agent absent, occupé ou boîte pleine, cela regarde cette zone."""
+        perdus = {s.numero for s in self._etat.expires(maintenant - TOLERANCE_HORLOGE)}       # leur auteur est déjà oublié sur le chemin
         for s in self._etat.expires(maintenant - GRACE):
             f = json.loads(s.texte)["federation"]
             ailleurs, passerelle = f["zone_origine"], f["chemin"][-1]
             if ailleurs != self.zone and not (self._avis_non_lu and {(self.zone, ailleurs), (ailleurs, self.zone)} <= self.vigueur.droits.keys()):
-                continue                           # effacé plus tard, sans rien dire
-            if passerelle in jointes:
+                pass                               # effacé sans rien dire
+            elif passerelle in jointes:
                 self._envois.append((passerelle, l.ecrire_json({"v": 1, "avis": {"id": f["enveloppe_id"], "code": NON_LU, "raison": ""}})))
-                self._etat.envoye(s.numero)
+            elif s.numero not in perdus:
+                continue
+            self._etat.envoye(s.numero)
 
     def prendre_envois(self) -> list[tuple[str, str]]:
         """(passerelle, texte) à publier sur ``montee``. Un envoi perdu revient avec le prochain échange de listes."""
