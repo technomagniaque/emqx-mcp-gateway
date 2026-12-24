@@ -1890,7 +1890,7 @@ class MachineHub:
         except ErreurFederation as exc:
             raise BusError(str(exc)) from exc
         self._deposer(enveloppe)
-        return {"id": ident, "thread": thread or ident, "to": to, "zone": zone, "etat": "confié au connecteur ; un refus arrivera dans la boîte"}
+        return {"id": ident, "thread": thread or ident, "to": to, "zone": zone, "etat": "confié au connecteur ; un refus arrivera dans la boîte, mais pas un avis de lecture"}
 
     def _deposer(self, enveloppe: str) -> None:
         self._raw_publish(f"federation/v1/depot/{self._compte_federation}", enveloppe.encode(), 1, False, [])

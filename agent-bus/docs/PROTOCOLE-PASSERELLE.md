@@ -734,8 +734,12 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
 - **Outils des agents** (`depots.py`, CODÉS) : `agent_send` reçoit `zone` et `sujet`, ensemble ; `agent_reply` à un message vérifié d'une autre zone
   y repart tout seul, sur le même sujet et le même fil ; `agent_inbox` montre le bloc `zone` (§ 6). Le hub signe l'enveloppe avec le certificat de sa
   machine, la dépose, et la garde jusqu'au `pris` du connecteur : renvoi à la reconnexion, sinon après 60, 120, puis 240 secondes. L'agent apprend le
-  premier refus, puis `expire` si le message n'est finalement pas passé, ou `sans_reponse` si le connecteur n'a rien dit en 10 minutes. Toujours
+  premier refus passager, tout refus définitif, puis `expire` si le message n'est finalement pas passé, ou `sans_reponse` si le connecteur n'a rien dit en 10 minutes. Toujours
   `nature: donnee`. Réglage `MQTT_AGENT_BUS_ZONE` = `<organisation>/<zone>` ; vide, rien ne part vers une autre zone.
+  Sans fil donné, l'`id` de l'enveloppe devient le fil : la réponse revient sur un fil que l'auteur connaît.
+  *Limite* : `pris` veut dire que le connecteur d'origine a gardé le message, pas qu'un agent l'a lu. Un message arrivé dans l'autre zone et jamais lu
+  (agent absent) disparaît à son `expire`, et l'auteur n'en sait rien. De même s'il est chassé d'une boîte pleine : son renvoi est pris pour un double.
+  *Prévu, non codé* : un avis `non_lu`.
   *Limites* : 1000 messages en attente ; ils sont en mémoire, donc perdus si le hub s'arrête avant `pris`. Une réponse du connecteur n'est pas
   signée : c'est la règle d'accès du serveur MQTT qui garantit que lui seul l'écrit.
   Aucun changement de comportement pour les échanges dans une même zone.

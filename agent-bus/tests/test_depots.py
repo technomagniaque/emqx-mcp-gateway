@@ -76,3 +76,18 @@ def test_borne(b):
     b.d._depots = {str(i): None for i in range(MAX_DEPOTS)}
     with pytest.raises(ErreurFederation, match="connecteur"):
         b.creer()
+
+
+def test_refus_definitif_annonce_meme_apres_un_refus_passager(b):
+    ident, texte = b.creer()
+    assert not b.dire(code="droits_absents", id=ident).definitif
+    n = b.dire(code="sujet_refuse", id=ident)
+    assert n and n.definitif and n.code == "sujet_refuse" and b.dire(code="sujet_refuse", id=ident) is None
+    b.dire(pris=[e.cle_annoncee(texte)])
+    b.t += timedelta(minutes=10)
+    assert b.d.echus() == [] and b.d.a_renvoyer(tous=True) == []
+
+
+def test_sans_fil_l_enveloppe_porte_son_identifiant(b):
+    ident, texte = b.creer()
+    assert e.lire_message(texte).fil == ident and e.lire_message(b.creer(fil="fil-1")[1]).fil == "fil-1"

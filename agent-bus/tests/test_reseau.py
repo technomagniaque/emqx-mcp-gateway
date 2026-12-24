@@ -417,10 +417,11 @@ def test_question_et_reponse_par_les_outils_des_agents(r):
     a = Hub(r, "a")
     r.fils.append(a)
     assert attendre(r.prets)
-    a.outils["agent_send"](to="claude@serveur-b", text="quel disque ?", zone="zone-b", sujet="questions/materiel")
+    envoi = a.outils["agent_send"](to="claude@serveur-b", text="quel disque ?", zone="zone-b", sujet="questions/materiel")
     assert attendre(lambda: r.recepteur.recus)
     r.recepteur.outils["agent_reply"](message_id=r.recepteur.recus[0]["id"], text="un NVMe")
     assert attendre(lambda: a.recus)
+    assert r.recepteur.recus[0]["thread"] == a.recus[0]["thread"] == envoi["thread"] and a.recus[0]["reply_to"] == envoi["id"]
     assert a.recus[0]["text"] == "un NVMe" and a.recus[0]["zone"]["verifiee"] and a.recus[0]["zone"]["zone_origine"] == "zone-b"
     assert attendre(lambda: not a.hub._depots._depots and not r.recepteur.hub._depots._depots)
 
