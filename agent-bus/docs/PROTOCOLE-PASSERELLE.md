@@ -534,6 +534,31 @@ un message pour lui irait au connecteur, qui le refuserait. *Limite* : déplacer
 organisation changent ses réglages (membres, coupures, limites), par demande signée, avec anti-rejeu et journal. Le contrôleur
 d'une autre organisation n'y dépose que **ses** documents signés.
 
+**Configuration signée** (`configuration.py`, essais `test_configuration.py`) : un document **complet**, qui remplace le précédent. Genre `configuration`
+de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membres au plus. `corps` :
+
+```json
+{"v": 1, "organisation": "organisation-a", "passerelle": "passerelle-1", "zone": "zone-a", "mandat": 1, "version": 1, "emis": "…",
+ "membres": [{"nom": "organisation-a/connecteur-zone-a", "zones": ["zone-a"], "groupe": null, "par": null}],
+ "coupures": ["organisation-b/passerelle-2"], "limites": {"reserve": 1000, "par_seconde": 30}}
+```
+
+- **Qui signe** : une seule signature, de l'organisation propriétaire : le contrôleur de `zone`, ou un secours. `zone` doit être une **zone de gestion**,
+  nommée dans le fichier local de la passerelle, jamais dans ce document : une configuration ne change donc pas qui peut configurer. Sans zone de
+  gestion (réglage de départ), tout message de configuration est refusé, et seul le fichier local compte.
+- **Rejeu** : une seule suite de versions par passerelle, quel que soit le signataire ; le mandat du contrôleur compte aussi.
+- **Effet** : tout de suite et sans redémarrage. Elle passe avant la table du fichier local, qui ne sert que jusqu'à la première.
+- **`coupures`** : membres inscrits mais suspendus. Rien n'est accepté d'eux et rien ne part vers eux, même par un autre chemin.
+- **`limites`** : débit par membre. `reserve` de 10 à 100 000 messages, `par_seconde` de 1 à 10 000.
+- **Jamais s'enfermer** : refusée (`passerelle_fermee`) si aucun connecteur d'une zone de gestion ne reste en service.
+- **Signataire révoqué ou expiré** : la configuration **reste en vigueur** jusqu'à la suivante, contrairement aux droits. La faire tomber couperait tous
+  les membres d'un coup. Après le vol d'un contrôleur de gestion, le successeur ou un secours doit donc la relire et en signer une nouvelle.
+- **Secret** : elle nomme tous les membres. Seuls les connecteurs des zones de gestion, de cette organisation, la reçoivent.
+- **Réponse** au déposant : `{"v":1,"configuration":{"empreinte":"…","code":null}}`, ou le code du refus ; son connecteur en fait l'alerte
+  `configuration_acceptee` ou `configuration_refusee`.
+- **Journal** : table `configurations` de la base (date, version, signataire, membres ajoutés, retirés, modifiés, coupés, rétablis), jamais effacée.
+- *Limites* : l'adresse et le certificat d'une voisine appelée restent dans le fichier local. Inscrire un téléphone demande une nouvelle configuration.
+
 **Le type se lie aussi à l'autorité sur les serveurs MQTT — PRÉVU, NON CODÉ** (étapes 3 à 5, avec un essai sur un vrai serveur). Une ACL par `%u`
 ne regarde que le CN, pas l'autorité qui l'a donné. Donc :
 

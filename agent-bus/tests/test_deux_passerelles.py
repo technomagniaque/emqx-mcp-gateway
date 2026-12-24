@@ -17,6 +17,7 @@ from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import mosquitto, reseau
 from mqtt_agent_bus.federation.connecteur import Connecteur
 from mqtt_agent_bus.federation.relais import Inscrit, Passerelle, Table
+from mqtt_agent_bus.federation.configuration import signer_configuration
 from mqtt_agent_bus.federation.remise import inventaire
 
 reel = pytest.mark.skipif(not shutil.which("mosquitto"), reason="Mosquitto absent : à lancer dans l'image d'essai")
@@ -32,7 +33,7 @@ class Deux(Reseau):
     def passerelle(self):
         etat = self.etat("passerelle")
         table = Table([Inscrit(f"{A}/connecteur-zone-a", frozenset({"zone-a"})), Inscrit(P2, frozenset({"zone-b"}))])
-        p = Passerelle(self.identite_p, A, etat, self.locale, table, reseau.maintenant_utc())
+        p = Passerelle(self.identite_p, A, etat, self.locale, table, reseau.maintenant_utc(), ["zone-a"])
         self.demarrer("passerelle", reseau.ServicePasserelle(
             p, etat, ("127.0.0.1", self.serveur_p.port), self.tls(self.ac[A], self.lien, "passerelle-1"), locale=self.locale,
             voisines={P2: (("127.0.0.1", self.serveur_p2.port), self.tls(self.ac[B], self.lien2, "passerelle-1"))}))
@@ -236,3 +237,36 @@ def test_presence_de_l_autre_zone(r):
     r.serveur_p2.allumer()
     r.serveur_p.allumer()
     assert attendre(lambda: vue("a") == {"zone-b": True} and vue("b") == {"zone-a": True}, 40)
+
+
+@reel
+@pytest.mark.parametrize("r", [Deux, Mutuel], indirect=True)
+def test_configuration_appliquee_en_marche(r):
+    """Le contrôleur suspend la voisine, puis la rétablit, puis la retire : sans redémarrage, et même après un redémarrage."""
+    def configurer(version, membres=("connecteur-zone-a", "passerelle-2"), coupures=()):
+        noms = {"connecteur-zone-a": (f"{A}/connecteur-zone-a", "zone-a"), "passerelle-2": (P2, "zone-b")}
+        corps = json.dumps({"v": 1, "organisation": A, "passerelle": "passerelle-1", "zone": "zone-a", "mandat": 1, "version": version,
+                            "emis": reseau.l.ecrire_date(reseau.maintenant_utc()), "coupures": list(coupures), "limites": {"reserve": 1000, "par_seconde": 30},
+                            "membres": [{"nom": noms[m][0], "zones": [noms[m][1]], "groupe": None, "par": None} for m in membres]})
+        s = r.services["a"]
+        assert s._c.publier("configuration", signer_configuration(corps, r.ac[A].signataire("controleur-zone-a")), reseau.maintenant_utc()) is None
+        s._suites()
+
+    def vue():
+        return r.services["a"]._c.zones_presentes["zone-b"]
+    assert attendre(r.prets, 25) and attendre(lambda: vue() is True, 20)
+    configurer(1, coupures=[P2])
+    assert attendre(lambda: vue() is False, 15)
+    envoyer(r, "message-0001")
+    time.sleep(3)
+    assert recus(r) == []
+    configurer(2)
+    assert attendre(lambda: vue() is True, 15)
+    envoyer(r, "message-0002")
+    assert attendre(lambda: "message-0002" in str(r.recepteur.recus), 20)
+    configurer(3, ["connecteur-zone-a"])
+    assert attendre(lambda: vue() is False, 15)
+    r.services.pop("passerelle").arreter()
+    r.passerelle()                                                     # le fichier local nomme encore la voisine : la configuration signée passe avant
+    assert attendre(lambda: r.services["a"]._c.zones_presentes == {"zone-b": False}, 20)
+    assert r.services["passerelle"]._p.configuration.version == 3
