@@ -40,6 +40,7 @@ class Revocations:
     garde: bool = False           # signataire révoqué, liste gardée par le secours
     limitee: bool = False         # publiée par un intérim limité : téléphones et agents seulement
     de_panne: bool = False        # publiée par l'intérimaire d'une panne
+    listes_levees: tuple[str, ...] = ()      # listes d'un intérimaire que le principal, revenu, écarte en les citant
 
     def silencieuse(self, maintenant: datetime) -> bool:
         """Vraie si l'organisation n'a rien republié depuis 30 jours : une passerelle retient peut-être la suite."""
@@ -53,17 +54,14 @@ def _groupe(valeur: object, nom: str) -> str:
 
 
 def _lire_corps(corps: str) -> Revocations:
-    c = l.lire_champs(l.lire_objet(corps, MAX_REVOCATIONS), {
+    objet = l.lire_objet(corps, MAX_REVOCATIONS)
+    c = l.lire_champs(objet, {
         "v": l.version_1, "organisation": l.identifiant, "mandat": l.entier_positif, "version": l.entier_positif, "emis": l.date_utc,
         "revoques": l.liste(l.empreinte_sha256, MAX_EMPREINTES), "groupes": l.liste(_groupe, 1000),
-        "pour_zone": l.facultatif(l.identifiant), "documents_gardes": l.liste(l.empreinte_sha256, 1000)}, "révocations")
+        "pour_zone": l.facultatif(l.identifiant), "documents_gardes": l.liste(l.empreinte_sha256, 1000),
+        **({"listes_levees": l.liste(l.empreinte_sha256, 1000)} if "listes_levees" in objet else {})}, "révocations")
     del c["v"]
     return Revocations(**c, empreinte=hashlib.sha256(corps.encode("utf-8")).hexdigest())
-
-
-def lire_revocations(brut: str) -> Revocations:
-    """Contenu d'une liste déjà vérifiée et gardée."""
-    return _lire_corps(l.lire_objet(brut, MAX_REVOCATIONS)["corps"])
 
 
 def octets_revocations(corps: str) -> bytes:
@@ -89,6 +87,8 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
         raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne révoque aucun groupe")
     if liste.documents_gardes and not confiance.garde_des_documents(cert, liste.pour_zone, liste.mandat):
         raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne garde aucun document")
+    if liste.listes_levees and (liste.pour_zone is None or cert.membre.type is not Type.CONTROLEUR):
+        raise ErreurFederation("revocations_non_signees", "seul le principal lève la liste d'un intérimaire")
     verifier_signature(cert.cle, c["sig"], octets_revocations(c["corps"]))
     controler_dates(liste.emis, maintenant, liste.version, liste.mandat)
     return replace(liste, signataire=cert.cn, garde=cert.garde, limitee=limitee,
@@ -103,9 +103,14 @@ class Jugement:
 
 
 def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[Revocations], bool]) -> Confiance:
+    """Celle d'un intérimaire dure après son relais, et ne remplace pas celle d'un relais précédent."""
+    listes = list(listes)
+    levees = {(x.organisation, x.pour_zone, e) for x in listes for e in x.listes_levees}
     for x in listes:
-        confiance = confiance.avec_revocations(x.organisation, x.signataire, x.revoques, x.groupes,
-                                               gardes=x.documents_gardes, pour_zone=x.pour_zone, agit=agit(x), limitee=x.limitee, de_panne=x.de_panne)
+        if x.de_panne and (x.organisation, x.pour_zone, x.empreinte) in levees:
+            continue
+        confiance = confiance.avec_revocations(x.organisation, x.signataire, x.revoques, x.groupes, gardes=x.documents_gardes,
+                                               pour_zone=f"{x.pour_zone}/{x.mandat}" if x.de_panne else x.pour_zone, agit=agit(x), limitee=x.limitee, de_panne=x.de_panne)
     return confiance
 
 

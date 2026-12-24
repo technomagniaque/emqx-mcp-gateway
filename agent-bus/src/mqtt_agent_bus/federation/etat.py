@@ -42,7 +42,7 @@ from .releve import (
     verifier_retour,
     verifier_succession,
 )
-from .revocations import Revocations, appliquer, juger, lire_revocations, verifier_revocations
+from .revocations import Revocations, appliquer, juger, verifier_revocations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
@@ -254,6 +254,8 @@ class Etat:
         """Une liste publiée au nom d'une zone suit le mandat de cette zone. En son propre nom, un signataire n'en exerce
         aucun : sa liste n'est comparée qu'à elle-même. Ce sont deux documents distincts."""
         document = f"revocations/{liste.organisation}/{liste.signataire}/{liste.pour_zone or ''}"
+        if liste.de_panne:
+            document += f"/{liste.mandat}"       # un second relais ne fait pas oublier les appareils bloqués pendant le premier
         titulaire = f"{liste.pour_zone}/{liste.organisation}" if liste.pour_zone else document
         self._accepter(document, {titulaire: liste.mandat}, liste.version, liste.empreinte, brut,
                        revoque, liste.garde)
@@ -350,7 +352,7 @@ class Etat:
         aucune liste. La juger avec la confiance déjà réduite ferait dépendre le résultat de l'ordre d'arrivée."""
         en_vigueur = self.confiance(locale, maintenant)
         conf = locale.avec_releves(en_vigueur.releves).avec_relais(en_vigueur.relais)
-        j = juger(conf, [*self._listes(), brut], maintenant)
+        j = juger(conf, [*self.documents("revocations"), brut], maintenant)
         liste = j.retenues.get(brut)
         if liste is None:
             # La liste d'un secours révoqué est gardée sans agir : elle compte pour juger les autres secours, et la
@@ -368,7 +370,7 @@ class Etat:
         ``sans``, ``sans_vol`` : listes et déclarations à ignorer, pour juger un accusé sans ce qu'il a signé seul."""
         vols = [(n, v) for n, v in self._vols() if not sans_vol(n, v)]
         retours = [lire_retour(b) for b in self.documents("retours")]
-        listes, actes = [b for b in self._listes() if not sans(b)], self._actes()
+        listes, actes = [b for b in self.documents("revocations") if not sans(b)], self._actes()
         relais = self._relais(actes)
         finis = [replace(r, actif=False) for r in relais]          # ce qu'ils ont laissé compte, avant de savoir s'ils agissent encore
         conf, tombes = locale, set[tuple[str, str]]()
@@ -382,19 +384,6 @@ class Etat:
             tombes |= neufs
         arbitres = _si_revoque(lambda a: conf.verifier(a.cert_pem, a.organisation, maintenant))
         return conf.avec_relais(replace(r, actif=r.actif and r.fin > maintenant and not arbitres(a)) for r, a in zip(relais, actes, strict=True))
-
-    def _listes(self) -> list[str]:
-        """Listes de révocation gardées. Celle que l'intérimaire d'une panne a publiée vaut jusqu'à la suivante du principal."""
-        gardees = []
-        for document, brut in self._sous("revocations"):
-            _, organisation, signataire, zone = document.split("/")
-            if zone and lire_cn(signataire).type is Type.SOUSCONTROLEUR:
-                mandat = lire_revocations(brut).mandat
-                du_principal = self.documents(f"revocations/{organisation}/controleur-{zone}/{zone}")
-                if self.documents(f"relais/{organisation}/{zone}/{mandat}") and any(lire_revocations(b).mandat > mandat for b in du_principal):
-                    continue
-            gardees.append(brut)
-        return gardees
 
     # --- panne du principal -----------------------------------------------------------------------------
     def _actes(self, lieu: str = "") -> list[Acte]:
@@ -450,9 +439,11 @@ class Etat:
             "INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", reperes))
         return self.confiance(locale, maintenant)
 
-    def decider_relais(self, organisation: str, zone: str, moi: str, locale: Confiance, maintenant: datetime) -> tuple[str, str] | None:
+    def decider_relais(self, organisation: str, zone: str, moi: str, locale: Confiance, maintenant: datetime,
+                       ecoute: datetime) -> tuple[str, str] | None:
         """Chez l'arbitre, à chaque minute : (corps, succession) de l'acte à signer (``panne.signer_acte``), ou ``None``. ``moi`` : CN de
-        cette passerelle. Il applique ensuite son propre acte par ``recevoir_relais``."""
+        cette passerelle. ``ecoute`` : depuis quand elle reçoit les signes de vie **sans coupure** ; à remettre à l'heure présente à chaque
+        démarrage et à chaque perte du serveur MQTT. Il applique ensuite son propre acte par ``recevoir_relais``."""
         lieu, conf = f"{organisation}/{zone}", self.confiance(locale, maintenant)
         for texte in self.documents(f"successions/{lieu}"):
             s = lire_succession(texte)
@@ -462,7 +453,7 @@ class Etat:
             exclus = [x.nom for x in (s.primaire, s.secondaire) if x and conf.groupe_exclu(organisation, x.nom)]
             with self._verrou:
                 mandat = self._mandat(f"{zone}/{organisation}")
-            corps = decider(s, vies, exclus, self._actes(f"/{lieu}"), mandat, maintenant)
+            corps = decider(s, vies, exclus, self._actes(f"/{lieu}"), mandat, maintenant, ecoute)
             return (corps, texte) if corps else None
         return None
 

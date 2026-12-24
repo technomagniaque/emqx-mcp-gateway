@@ -167,11 +167,13 @@ def verifier_acte(brut: str | bytes, confiance: Confiance, maintenant: datetime)
 
 
 def decider(succession: Succession, vies: Sequence[Vie], exclus: Sequence[str], actes: Sequence[Acte], mandat: int,
-            maintenant: datetime) -> str | None:
+            maintenant: datetime, ecoute: datetime) -> str | None:
     """Corps de l'acte que l'arbitre doit signer maintenant, ou ``None``.
 
     ``vies`` : derniers signes de vie ; ``actes`` : tous ceux gardés ; ``mandat`` : le plus grand connu pour la zone."""
     p = succession.panne
+    if maintenant - ecoute < p.delai:
+        return None                     # il a pu manquer un signe de vie : son propre silence n'est pas celui du principal
     vivants = {v.successeur for v in vies if maintenant - v.emis <= p.delai}
     if None in vivants or not any(v.successeur is None for v in vies):
         return None                     # le principal est là, ou n'a jamais donné signe de vie : son absence ne se prouve pas

@@ -739,8 +739,11 @@ lisent dans la succession, **jamais dans l'acte**.
 - **Retour** : la seule signature du principal, sous un mandat plus grand que celui de l'acte ; son signe de vie suffit. Sous le mandat de l'acte ou
   un plus petit, son signe de vie est refusé (`mandat_depasse`) : il lit donc l'acte, puis prend le mandat suivant.
 - **Documents de l'intérimaire** : sous le mandat de l'acte, et aucun autre. Un document **nouveau** n'est accepté qu'avant `fin` ; celui déjà gardé
-  vaut jusqu'à ce que le principal en publie un autre, listes de révocation comprises. L'outil du principal lui montre donc ce que l'intérimaire a
-  signé et recopie ce qui doit rester, d'abord les appareils révoqués. Une passerelle éteinte pendant l'acte refuse ensuite ces documents.
+  vaut jusqu'à ce que le principal en publie un autre. L'outil du principal lui montre ce que l'intérimaire a signé. Une passerelle éteinte pendant l'acte refuse ensuite ces documents.
+- **Un appareil bloqué pendant la panne le reste.** La liste de révocation de l'intérimaire compte encore après le retour et après un autre relais. Pour
+  l'écarter, le principal cite son empreinte dans `listes_levees` (champ facultatif de sa propre liste, au nom de la zone ; tout autre signataire :
+  `revocations_non_signees`), et recopie ce qui doit rester. Il redit cette levée dans chaque liste suivante : un oubli bloque, il ne réadmet jamais.
+  De même, un document d'identifiants qui oublie un numéro brûlé par l'intérimaire est refusé (`identifiant_oublie`).
 - **Documents du principal arrivés en retard** : signés sous son dernier mandat, ils sont encore acceptés pendant l'acte, jamais par-dessus un document
   de l'intérimaire. Sinon, sa dernière liste de révocation, partie juste avant la panne, serait perdue.
 - Pendant l'acte, l'intérimaire a **aussi** l'adresse et le rang du principal pour les messages ; le principal garde les siens.
@@ -760,6 +763,8 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 
 *Arbitre* (`Etat.decider_relais`, à appeler chaque minute ; il rend le texte à signer, ou rien)
 
+- Il ne juge une absence qu'après avoir écouté **sans coupure** pendant au moins `delai`. Le compte repart de zéro à chaque démarrage et à chaque
+  perte du serveur MQTT : sinon, revenu d'une panne, il prendrait son propre silence pour celui du principal.
 - Absent : dernier signe de vie daté de plus de `delai`. S'il n'a **jamais** vu celui du principal, il ne décide rien.
 - Il choisit le premier successeur présent et non révoqué : le secondaire si le primaire est absent, puis de nouveau le primaire dès qu'il revient,
   même avant le principal. Personne de présent : aucun acte, les documents signés restent en vigueur.
@@ -769,6 +774,7 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 
 *Limites*
 
+- Une liste tombe avec le certificat de son signataire, expiré ou révoqué. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
 - Après un vol, le successeur en fonction n'a pas de relais pour panne : il faut d'abord rendre le rôle à un principal.
 - L'heure du principal, de l'arbitre et des successeurs doit être juste : une horloge en retard de plus de `delai` passe pour une absence.
 - L'installateur avertit si l'arbitre partage la machine ou le courant du principal : ils tomberaient ensemble, sans relais possible.

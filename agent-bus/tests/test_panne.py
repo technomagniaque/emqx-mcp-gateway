@@ -91,10 +91,19 @@ class Panne(Monde):
     def nb_droits(self, quand):
         return len(self.etat.droits(self.etat.confiance(self.locale, quand), quand))
 
-    def exclure(self, qui, *certs, mandat=2, quand=DEBUT, groupes=()):
+    def exclure(self, qui, *certs, mandat=2, quand=DEBUT, groupes=(), levees=None):
         corps = l.ecrire_json({"v": 1, "organisation": O, "mandat": mandat, "version": self.suite(), "emis": l.ecrire_date(quand),
-                               "revoques": [marque(c) for c in certs], "groupes": list(groupes), "pour_zone": Z, "documents_gardes": []})
-        self.conf = self.etat.recevoir_revocations(r.signer_revocations(corps, CERTS[qui]), self.locale, quand)
+                               "revoques": [marque(c) for c in certs], "groupes": list(groupes), "pour_zone": Z, "documents_gardes": [],
+                               **({} if levees is None else {"listes_levees": list(levees)})})
+        s = CERTS[qui] if isinstance(qui, str) else qui
+        self.conf = self.etat.recevoir_revocations(r.signer_revocations(corps, s), self.locale, quand)
+        return rl.empreinte_du_corps(l.ecrire_json({"corps": corps}))
+
+    def bruler(self, qui, mandat, quand=DEBUT, **brules):
+        corps = l.ecrire_json({"v": 1, "organisation": O, "zone": Z, "groupe": None, "mandat": mandat, "version": self.suite(),
+                               "emis": l.ecrire_date(quand), "brules": {k.replace("_", "-"): n for k, n in brules.items()}, "suspendus": [],
+                               "preuves": []})
+        self.etat.recevoir_identifiants(idf.signer_identifiants(corps, CERTS[qui]), self.etat.confiance(self.locale, quand), quand)
 
     def exclu(self, s, quand=DEBUT):
         conf = self.etat.confiance(self.locale, quand)
@@ -351,14 +360,60 @@ def test_interim_limite_revoque_un_agent_et_rien_d_autre():
     assert m.exclu(AGENT, FIN + H)
 
 
-def test_liste_de_l_interimaire_vaut_jusqu_a_celle_du_principal():
+def test_appareil_revoque_par_l_interimaire_le_reste_au_retour():
+    """Un oubli du principal ne réadmet jamais un appareil volé pendant la panne."""
     m = Panne()
+    m.relayer()
+    liste = m.exclure(PRIMAIRE, AGENT)
+    m.exclure(MAITRE, mandat=3, quand=DEBUT + H)
+    assert m.exclu(AGENT, FIN + H)
+    m.exclure(MAITRE, mandat=3, quand=DEBUT + H, levees=["0" * 64])
+    assert m.exclu(AGENT, FIN + H)
+    m.exclure(MAITRE, mandat=3, quand=DEBUT + H, levees=[liste])
+    assert not m.exclu(AGENT, FIN + H)
+    m.exclure(MAITRE, mandat=3, quand=DEBUT + H)                     # la levée aussi se redit, sinon l'appareil est de nouveau bloqué
+    assert m.exclu(AGENT, FIN + H)
+
+
+def test_second_relais_ne_fait_pas_oublier_la_liste_du_premier():
+    m, autre = Panne(), AC_APPAREILS.signataire("agent-machine-f")
     m.relayer()
     m.exclure(PRIMAIRE, AGENT)
     m.vivre(mandat=3, quand=DEBUT + H)
-    assert m.exclu(AGENT, DEBUT + H)
-    m.exclure(MAITRE, mandat=3, quand=DEBUT + H)
-    assert not m.exclu(AGENT, DEBUT + H)
+    m.relayer(mandat=4, debut=DEBUT + 2 * H)
+    m.exclure(PRIMAIRE, autre, mandat=4, quand=DEBUT + 2 * H)
+    assert m.exclu(AGENT, DEBUT + 2 * H) and m.exclu(autre, DEBUT + 2 * H)
+
+
+def test_levee_signee_par_un_principal_vole_ne_compte_plus():
+    m = Panne()
+    m.relayer()
+    liste = m.exclure(PRIMAIRE, AGENT)
+    m.exclure(MAITRE, mandat=3, levees=[liste])
+    assert not m.exclu(AGENT)
+    m.voler(admin=ADMIN)
+    assert m.exclu(AGENT)
+
+
+def test_seul_le_principal_leve_une_liste_et_jamais_la_sienne():
+    m = Panne("complet")
+    m.relayer()
+    liste = m.exclure(PRIMAIRE, AGENT)
+    m.relayer(rang="secondaire", mandat=3)
+    assert code_de(lambda: m.exclure(SECONDAIRE, mandat=3, levees=[liste])) == "revocations_non_signees"
+    m.vivre(mandat=4, quand=DEBUT)
+    liste = m.exclure(MAITRE, CERTS[SECONDAIRE], mandat=4)
+    m.exclure(MAITRE, CERTS[SECONDAIRE], mandat=4, levees=[liste])
+    assert m.exclu(CERTS[SECONDAIRE]) and m.exclu(AGENT)
+
+
+def test_identifiant_brule_par_l_interimaire_le_reste_au_retour():
+    m = Panne("complet")
+    m.relayer()
+    m.bruler(PRIMAIRE, 2, machine_e=1)
+    m.vivre(mandat=3, quand=FIN + H)
+    assert code_de(lambda: m.bruler(MAITRE, 3, FIN + H, machine_f=1)) == "identifiant_oublie"
+    m.bruler(MAITRE, 3, FIN + H, machine_e=1, machine_f=1)
 
 
 def test_interim_complet_n_ecarte_ni_le_principal_ni_un_secours():
@@ -492,9 +547,11 @@ def test_message_de_l_interimaire_au_nom_de_la_zone_pendant_l_acte_seulement():
 # --- l'arbitre --------------------------------------------------------------------------------------------------------------
 
 class Arbitre(Panne):
+    ecoute = MAINTENANT - H
+
     def decide(self, quand):
         """L'arbitre applique et signe ce qu'il décide ; rend (rang, mandat) ou ``None``."""
-        texte = self.etat.decider_relais(O, Z, ARBITRE, self.locale, quand)
+        texte = self.etat.decider_relais(O, Z, ARBITRE, self.locale, quand, self.ecoute)
         if texte is None:
             return None
         self.conf = self.etat.recevoir_relais(pn.signer_acte(*texte, ARBITRE_CERT), self.locale, quand)
@@ -519,10 +576,24 @@ def test_arbitre_qui_n_a_jamais_vu_le_principal_ne_decide_rien():
     assert m.decide(DEBUT) is None
 
 
+def test_arbitre_qui_revient_ecoute_d_abord_pendant_tout_le_delai():
+    """Éteint une heure, il garde un vieux signe de vie du principal, qui va pourtant bien."""
+    m = Arbitre()
+    m.ecoute = DEBUT
+    m.vivre(PRIMAIRE, quand=DEBUT)
+    assert m.decide(DEBUT) is None
+    juste_avant = DEBUT + timedelta(seconds=899)
+    assert m.decide(juste_avant) is None
+    m.ecoute = juste_avant                                           # broker perdu : l'écoute repart de zéro
+    assert m.decide(DEBUT + timedelta(seconds=900)) is None
+    m.ecoute = DEBUT
+    assert m.decide(DEBUT + timedelta(seconds=900)) == ("primaire", 2)
+
+
 def test_autre_passerelle_ne_decide_rien():
     m = Panne()
     m.vivre(PRIMAIRE, quand=DEBUT)
-    assert m.etat.decider_relais(O, Z, "passerelle-autre", m.locale, DEBUT) is None
+    assert m.etat.decider_relais(O, Z, "passerelle-autre", m.locale, DEBUT, MAINTENANT) is None
 
 
 def test_primaire_absent_puis_revenu_avant_le_principal():

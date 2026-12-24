@@ -1833,9 +1833,10 @@ def pannes(at: Atelier) -> dict:
         c = corps_de(a, succession=rl.empreinte_du_corps(suc[1]), rang=rang, mandat=mandat, debut=quand(debut), fin=quand(fin or a + jour))
         return "relais", pn.signer_acte(c, suc[1], at.s(qui)), a if recu is None else recu
 
-    def liste(qui, *vises, mandat=2, a=heure, zone="zone-a"):
+    def liste(qui, *vises, mandat=2, a=heure, zone="zone-a", levees=()):
         c = l.ecrire_json({"v": 1, "organisation": A, "mandat": mandat, "version": next(versions), "emis": quand(a), "pour_zone": zone,
-                           "revoques": [empreinte(lire_certificat(at.s(v).cert_pem)) for v in vises], "groupes": [], "documents_gardes": []})
+                           "revoques": [empreinte(lire_certificat(at.s(v).cert_pem)) for v in vises], "groupes": [], "documents_gardes": [],
+                           **({"listes_levees": [rl.empreinte_du_corps(x[1]) for x in levees]} if levees else {})})
         return "revocations", r.signer_revocations(c, at.s(qui)), a
 
     def nommes(qui, a=heure):
@@ -1853,7 +1854,7 @@ def pannes(at: Atelier) -> dict:
 
     regl, lim, com, bat = reglages(), succession(), succession("complet"), vie()
     seul, sans, autre = reglages("principal"), succession(prevue=False), succession(primaire="serveur-h2")
-    ecarte = "certificat_revoque"
+    ecarte, par_g = "certificat_revoque", liste("souscontroleur_g", "serveur_a")
     # nom, [texte ou (texte, code du refus)], heure de la fin, {identité: rôle ou code du refus de son certificat}
     cas = [
         ("sans_acte", [regl, lim, bat], 2 * jour, {"controleur_a": "complet", "souscontroleur_g": None}),
@@ -1890,8 +1891,11 @@ def pannes(at: Atelier) -> dict:
         ("interim_complet_epargne_principal_et_secours",
          [regl, com, bat, acte(com), liste("souscontroleur_g", "serveur_a", "souscontroleur_h", "controleur_a", "admin_a_1")], heure,
          {"serveur_a": ecarte, "souscontroleur_h": ecarte, "controleur_a": "complet", "admin_a_1": None}),
-        ("liste_remplacee_au_retour", [regl, lim, bat, acte(lim), liste("souscontroleur_g", "serveur_a"), liste("controleur_a", mandat=3, a=2 * heure)],
-         2 * heure, {"serveur_a": None}),
+        ("liste_oubliee_au_retour", [regl, lim, bat, acte(lim), par_g, liste("controleur_a", mandat=3, a=2 * heure)], 2 * heure, {"serveur_a": ecarte}),
+        ("liste_levee_au_retour", [regl, lim, bat, acte(lim), par_g, liste("controleur_a", mandat=3, a=2 * heure, levees=[par_g])], 2 * heure,
+         {"serveur_a": None}),
+        ("liste_levee_par_un_autre", [regl, com, bat, acte(com), par_g, (liste("souscontroleur_g", levees=[par_g]), "revocations_non_signees")], heure,
+         {"serveur_a": ecarte}),
         ("interim_complet_ne_nomme_personne", [regl, com, bat, acte(com), (nommes("souscontroleur_g"), "nominations_non_signees")], heure, {}),
         ("vol_pendant_l_acte", [regl, lim, bat, acte(lim, "secondaire"), vol(lim), (acte(lim, "secondaire", 5, 2 * heure), "principal_vole")], 2 * heure,
          {"controleur_a": ecarte, "souscontroleur_g": "complet", "souscontroleur_h": None}),
