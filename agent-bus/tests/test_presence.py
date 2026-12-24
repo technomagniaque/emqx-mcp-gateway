@@ -204,3 +204,24 @@ def test_cote_connecteur():
     assert z.etat("zone-a", accords) == {"zone-b": False}
     with pytest.raises(ErreurFederation):
         z.recevoir("p1", {"v": 1, "presentes": {"zone-b": True}})
+
+
+def test_une_annonce_en_attente_survit_a_un_rafraichissement():
+    p = Presences(f"{A}/passerelle-1")
+    p.accorder(AB)
+    p.arrive(CONNECTEUR_A)
+    p.accorder(AB)
+    assert len(p.annoncer()) == 1
+
+
+def test_les_deux_defenses_contre_les_boucles():
+    p, v = Presences(f"{A}/passerelle-1"), passerelle(2, "zone-a", "zone-b")
+    p.accorder(AB)
+    p.arrive(v)
+    p.arrive(CONNECTEUR_A)
+    p.recevoir(v, {"v": 1, "presentes": {"zone-b": [f"{A}/passerelle-1", v.nom]}})     # passé par nous : ignoré
+    assert dict(p.annoncer())["connecteur-zone-a"]["presentes"] == []
+    p.recevoir(v, {"v": 1, "presentes": {"zone-b": [v.nom]}})
+    p.redire(v.cn)
+    dits = dict(p.annoncer())
+    assert dits["connecteur-zone-a"]["presentes"] == ["zone-b"] and "zone-b" not in dits["passerelle-2"]["presentes"]     # jamais rendu à qui l'a dit
