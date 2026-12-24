@@ -905,7 +905,7 @@ def test_un_signataire_ne_compte_qu_une_fois_et_vient_de_l_organisation():
     m = Monde()
     objet = json.loads(m.texte_vol([S2, S3]))
     double = {**objet, "signatures": [*objet["signatures"], objet["signatures"][0]]}
-    ailleurs = {**objet, "signatures": [*objet["signatures"], {**objet["signatures"][0], "organisation": "organisation-b"}]}
-    for faux in (double, ailleurs):
-        with pytest.raises(ErreurFederation, match="un signataire ne compte|seule l'organisation"):
+    ailleurs = {**objet, "signatures": [objet["signatures"][0], {**objet["signatures"][1], "organisation": "organisation-b"}]}
+    for faux, message in ((double, "un signataire ne compte"), (ailleurs, "seule l'organisation")):
+        with pytest.raises(ErreurFederation, match=message):
             m.etat.recevoir_vol(l.ecrire_json(faux), m.locale, MAINTENANT)
