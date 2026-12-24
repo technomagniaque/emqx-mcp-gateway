@@ -646,6 +646,10 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
 - **Réutiliser** `MachineHub` (connexion, signature, vérification, présence) avec la configuration du connecteur, plutôt
   qu'un nouveau client. L'agent dépose l'enveloppe qu'il a signée par son hub dans le champ `text` d'un message ordinaire
   adressé au connecteur (`data` est limité à 16 Kio).
+- **File de sortie** (`Etat.marquer`, `a_envoyer`, `envoye`, CODÉE) : un message est marqué comme vu et mis dans la file dans **une seule** écriture
+  SQLite. Il quitte la file à l'accusé du serveur MQTT, ou à son `expire`. Un arrêt brutal ne perd donc rien ; au pire, le message part deux fois et
+  le suivant refuse le doublon (`rejeu`). Au plus 1000 messages et 16 Mio par destinataire ; au-delà, `file_pleine` : le message n'est pas marqué,
+  il peut être représenté, et les autres destinataires ne sont pas gênés.
 - **Outils des agents** : `agent_send` reçoit `zone` et `sujet` (facultatifs) ; `agent_reply` à un message d'une autre zone
   repart automatiquement vers elle ; `agent_inbox` montre un bloc `zone` calculé par le hub (`inter_zone`, `verifiee`,
   `raison`…), vérifié seulement si le message est signé par un connecteur déclaré (`MQTT_AGENT_BUS_CONNECTEURS`).

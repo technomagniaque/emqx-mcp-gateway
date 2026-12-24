@@ -12,7 +12,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping, Set
 from datetime import datetime
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
@@ -47,6 +47,10 @@ from .revocations import Revocations, appliquer, juger, verifier_revocations
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS vus_fin ON vus (fin);
+CREATE TABLE IF NOT EXISTS sortie (
+    numero INTEGER PRIMARY KEY AUTOINCREMENT, sujet TEXT NOT NULL, texte TEXT NOT NULL, octets INTEGER NOT NULL, fin INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS sortie_sujet ON sortie (sujet, octets);
+CREATE INDEX IF NOT EXISTS sortie_fin ON sortie (fin);
 CREATE TABLE IF NOT EXISTS documents (
     document TEXT PRIMARY KEY, mandats TEXT NOT NULL, version INTEGER NOT NULL, empreinte TEXT NOT NULL,
     brut TEXT NOT NULL);
@@ -70,6 +74,7 @@ def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
 
 
 _AVANT, _RELAYE = "avant-relais/", "relais/"          # dans ``mandats`` : dernier mandat du principal, et celui de l'acte qui a suivi
+MAX_FILE, MAX_FILE_OCTETS = 1000, 16 * 1024 * 1024      # par destinataire : un membre absent ne remplit pas le disque
 MAX_ACCORDS = 20000              # accords retenus par document de droits, hors signataires révoqués
 _ECARTE = {"certificat_revoque", "groupe_revoque"}
 
@@ -104,6 +109,13 @@ def _signataires_revoques(confiance: Confiance, maintenant: datetime) -> Callabl
     return juge
 
 
+@dataclass(frozen=True)
+class Sortie:
+    numero: int
+    sujet: str
+    texte: str
+
+
 class Etat:
     def __init__(self, chemin: str | Path):
         self._verrou = threading.Lock()
@@ -117,14 +129,41 @@ class Etat:
         with self._verrou:
             self._base.close()
 
-    def marquer(self, message: Message, maintenant: datetime) -> None:
-        """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce message est déjà passé ici."""
+    def marquer(self, message: Message, maintenant: datetime, sorties: Iterable[tuple[str, str]] = ()) -> None:
+        """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce message est déjà passé ici.
+
+        ``sorties`` : (sujet, texte) à envoyer, écrits **en même temps**. Séparés, un arrêt entre les deux perdrait le message : le
+        déposant le renverrait et il serait pris pour un rejeu. Refusé, le message n'est pas marqué et peut être représenté."""
+        fin = int(message.expire.timestamp())
+
+        def ecrire() -> None:
+            if not self._base.execute("INSERT OR IGNORE INTO vus (cle, fin) VALUES (?, ?)",
+                                      (message.cle_rejeu, int(message.fin_rejeu.timestamp()))).rowcount:
+                raise ErreurFederation("rejeu", "message déjà reçu")
+            for sujet, texte in sorties:
+                octets = len(texte.encode())
+                nombre, total = self._base.execute("SELECT count(*), coalesce(sum(octets), 0) FROM sortie WHERE sujet = ?",
+                                                   (sujet,)).fetchone()
+                if nombre >= MAX_FILE or total + octets > MAX_FILE_OCTETS:
+                    raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
+                self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin) VALUES (?, ?, ?, ?)", (sujet, texte, octets, fin))
+
+        heure = [(int(maintenant.timestamp()),)]
         with self._verrou:
-            self._base.execute("DELETE FROM vus WHERE fin < ?", (int(maintenant.timestamp()),))
-            ajoute = self._base.execute("INSERT OR IGNORE INTO vus (cle, fin) VALUES (?, ?)",
-                                        (message.cle_rejeu, int(message.fin_rejeu.timestamp()))).rowcount
-        if not ajoute:
-            raise ErreurFederation("rejeu", "message déjà reçu")
+            self._ecrire([("DELETE FROM vus WHERE fin < ?", heure), ("DELETE FROM sortie WHERE fin < ?", heure)], ecrire)
+
+    def a_envoyer(self, maintenant: datetime, nombre: int = 100, apres: int = 0) -> list[Sortie]:
+        """Les plus anciens d'abord, jamais un message expiré. ``apres`` : dernier numéro déjà lu, pour ne pas relire ceux dont l'accusé
+        n'est pas encore venu ; 0 au démarrage et à chaque nouvelle connexion."""
+        with self._verrou:
+            return [Sortie(*x) for x in self._base.execute(
+                "SELECT numero, sujet, texte FROM sortie WHERE numero > ? AND fin >= ? ORDER BY numero LIMIT ?",
+                (apres, int(maintenant.timestamp()), nombre))]
+
+    def envoye(self, numero: int) -> None:
+        """À appeler à l'accusé du serveur MQTT, pas avant. Un arrêt entre l'envoi et cet appel renvoie le message : le rejeu l'arrête."""
+        with self._verrou:
+            self._base.execute("DELETE FROM sortie WHERE numero = ?", (numero,))
 
     def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str,
                   revoque: Callable[[str], bool] | None = None, garde: bool = False, controle: Callable[[str], None] | None = None,
