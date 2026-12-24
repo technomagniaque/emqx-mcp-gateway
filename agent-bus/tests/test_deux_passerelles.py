@@ -216,3 +216,23 @@ def test_avis_remonte_toute_la_chaine(r):
     r.services["passerelle3"]._p._entrer = _refuser
     envoyer(r, "message-0001")
     assert attendre(lambda: r.hub_a.recus) and r.hub_a.recus[0]["zone"]["avis"]["code"] == "sujet_refuse"
+
+
+@reel
+@pytest.mark.parametrize("r", [Deux, Mutuel, Chaine], indirect=True)
+def test_presence_de_l_autre_zone(r):
+    def vue(x):
+        return r.services[x]._c.zones_presentes
+    assert attendre(lambda: vue("a") == {"zone-b": True} and vue("b") == {"zone-a": True}, 25)
+    r.services.pop("b").arreter()                                      # arrêt propre, sans testament du serveur
+    assert attendre(lambda: vue("a") == {"zone-b": False}, 10)
+    r.connecteur("b")
+    assert attendre(lambda: vue("a") == {"zone-b": True}, 20)
+    r.serveur_p2.eteindre(signal.SIGKILL)
+    if not isinstance(r, Mutuel):                                      # avec deux liens, l'autre passerelle reste reliée par le second
+        assert attendre(lambda: vue("a") == {"zone-b": False}, 20)
+    r.serveur_p.eteindre(signal.SIGKILL)
+    assert attendre(lambda: vue("a") == {"zone-b": None}, 20)          # plus personne pour le dire : inconnu, pas absent
+    r.serveur_p2.allumer()
+    r.serveur_p.allumer()
+    assert attendre(lambda: vue("a") == {"zone-b": True} and vue("b") == {"zone-a": True}, 40)

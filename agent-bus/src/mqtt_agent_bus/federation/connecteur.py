@@ -16,6 +16,7 @@ from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
 from .relais import Vigueur
+from .presence_zones import ZonesPresentes
 from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents,
                      lire_inventaire, manquants, visibles)
 
@@ -52,6 +53,7 @@ class Connecteur:
         self._alertes: list[Alerte] = []
         self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
         self._avis_de_relais = tuple(avis_de_relais)
+        self._zones = ZonesPresentes()
         self.vigueur = Vigueur.lire(etat, locale, maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
@@ -119,6 +121,15 @@ class Connecteur:
         return _code_du_refus(action)
 
     @property
+    def zones_presentes(self) -> dict[str, bool | None]:
+        """Zones partenaires. Une indication seulement : un message se dépose de la même façon, que l'autre zone soit là ou non."""
+        return self._zones.etat(self.zone, self.vigueur.droits)
+
+    def perdre(self, passerelle: str) -> None:
+        """Lien coupé : ce qu'elle disait des autres zones ne vaut plus."""
+        self._zones.oublier(passerelle)
+
+    @property
     def ecarts(self) -> dict[str, tuple[str, ...]]:
         """Par passerelle, les documents qu'elle ne montre toujours pas après une remise : à signaler au contrôleur."""
         return dict(self._comparaison.ecarts)
@@ -167,6 +178,8 @@ class Connecteur:
         objet = l.lire_objet(texte, MAX_REMISE)
         if "avis" in objet:
             return self._recevoir_avis(passerelle, objet, maintenant)
+        if "presentes" in objet:
+            return self._zones.recevoir(passerelle, objet)
         if "inventaire" in objet:
             return self._comparer(passerelle, lire_inventaire(objet), maintenant)
         if "documents" in objet:

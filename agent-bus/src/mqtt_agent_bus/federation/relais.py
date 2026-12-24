@@ -20,6 +20,7 @@ from .etat import Etat
 from .membres import Type, lire_cn
 from .numeros import Identifiants
 from .panne import signer_acte
+from .presence_zones import Presences
 from .releve import lire_succession
 from .remise import (MAX_REMISE, Piece, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents, lire_inventaire, manquants,
                      visibles)
@@ -150,12 +151,13 @@ class Passerelle:
         self.nom = f"{organisation}/{signataire.cn}"
         self._signataire, self._organisation, self._etat, self._locale, self.table = signataire, organisation, etat, locale, table
         self._registre, self._ecoute = Registre(etat, locale), maintenant
-        self.debit = Debit()
+        self.debit, self.presences = Debit(), Presences(self.nom)
         self.rafraichir(maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
         """À chaque document reçu, et chaque minute : un certificat ou une signature peut expirer."""
         self.vigueur = Vigueur.lire(self._etat, self._locale, maintenant)
+        self.presences.accorder(self.vigueur.droits)
 
     def traiter(self, cn: str, texte: str, maintenant: datetime) -> Resultat:
         """``cn`` : lu dans le sujet ``montee/<cn>``. Un message accepté est déjà écrit dans la file au retour ; l'accusé MQTT peut partir."""
@@ -172,6 +174,9 @@ class Passerelle:
                 return Resultat()
             if "avis" in objet:
                 return Resultat(self._transmettre_avis(deposant, objet, maintenant))
+            if "presentes" in objet:
+                self.presences.recevoir(deposant, objet)
+                return Resultat()
             if "inventaire" in objet:
                 self.debit.prendre(cn, 10, maintenant)
                 return self._comparer(deposant, lire_inventaire(objet), maintenant)
@@ -203,6 +208,10 @@ class Passerelle:
             return _revocations(membre, pieces)
         return [(DESCENTE + cn, ecrire_inventaire(pieces))]
 
+    def annoncer(self) -> list[tuple[str, str]]:
+        """Zones présentes, à ceux pour qui la réponse a changé."""
+        return [(DESCENTE + cn, l.ecrire_json(message)) for cn, message in self.presences.annoncer()]
+
     def coupure(self, maintenant: datetime) -> None:
         """Serveur MQTT perdu puis retrouvé : les signes de vie manqués pendant ce temps ne prouvent aucune absence."""
         self._ecoute = maintenant
@@ -223,6 +232,7 @@ class Passerelle:
 
     def _comparer(self, membre: Inscrit, leur: dict[str, tuple[str, str]], maintenant: datetime) -> Resultat:
         _exiger_relais(membre)
+        self.presences.redire(membre.cn)
         lots = ecrire_documents(manquants(self._visibles(membre, inventaire(self._etat, maintenant)), leur))
         return Resultat(envois=tuple((DESCENTE + membre.cn, lot) for lot in lots))
 
