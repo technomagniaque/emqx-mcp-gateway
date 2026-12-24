@@ -29,11 +29,13 @@ MONTEE, DESCENTE = "federation/v1/montee/", "federation/v1/descente/"
 
 @dataclass(frozen=True)
 class Inscrit:
-    """Ligne de la table des membres. ``zones`` : celles qu'il peut représenter. ``groupe`` : celui d'un téléphone, qualifié."""
+    """Ligne de la table des membres. ``zones`` : celles qu'il peut représenter. ``groupe`` : celui d'un téléphone, qualifié.
+    ``par`` : passerelle voisine à laquelle ce téléphone est rattaché. Il n'est alors pas membre ici : on sait seulement par où passer."""
 
     nom: str
     zones: frozenset[str]
     groupe: str | None = None
+    par: str | None = None
 
     @property
     def cn(self) -> str:
@@ -54,13 +56,24 @@ class Table:
             membre = lire_cn(i.cn, (Type.CONNECTEUR, Type.PASSERELLE, Type.TELEPHONE))
             telephone = membre.type is Type.TELEPHONE
             if (l.nom_qualifie(i.nom, "membre") != i.nom or membre.cn != i.cn or telephone != (i.groupe is not None)
-                    or telephone and len(i.zones) != 1 or membre.type is Type.CONNECTEUR and i.zones != {membre.nom}):
+                    or telephone and len(i.zones) != 1 or membre.type is Type.CONNECTEUR and i.zones != {membre.nom}
+                    or i.par is not None and not telephone):
                 raise ErreurFederation("champ_invalide", f"{i.nom} : zones ou groupe impossibles pour ce type de membre")
-            if i.cn in self._par_cn:
+            lieu = next(iter(i.zones), ""), membre.nom
+            if i.cn in self._par_cn or telephone and any(t.cn == i.cn for t in self._telephones.values()):
                 raise ErreurFederation("identifiant_en_double", f"{i.cn} est déjà inscrit")
-            self._par_cn[i.cn] = i
             if telephone:
-                self._telephones[next(iter(i.zones)), membre.nom] = i
+                self._telephones[lieu] = i
+            if i.par is None:
+                self._par_cn[i.cn] = i
+        for t in self._telephones.values():
+            if t.par is not None and not self._mene(t):
+                raise ErreurFederation("champ_invalide", f"{t.nom} : {t.par} n'est pas une passerelle voisine de son organisation, inscrite pour sa zone")
+
+    def _mene(self, t: Inscrit) -> Inscrit | None:
+        """La passerelle voisine d'un téléphone. De son organisation : il n'écoute qu'elles."""
+        return next((v for v in self._par_cn.values() if v.nom == t.par and v.type is Type.PASSERELLE and t.zones <= v.zones
+                     and v.nom.partition("/")[0] == t.nom.partition("/")[0]), None)
 
     def __iter__(self) -> Iterator[Inscrit]:
         return iter(self._par_cn.values())
@@ -75,7 +88,11 @@ class Table:
 
     def suivant(self, m: Message, passes: frozenset[str]) -> Inscrit | None:
         """Le téléphone, sinon le connecteur de la zone, sinon une passerelle voisine par où le message n'est pas passé."""
-        direct = self.telephone(m) or self._par_cn.get(f"connecteur-{m.zone_destination}")
+        t = self.telephone(m)
+        if t and t.par:
+            voisine = self._mene(t)
+            return voisine if t.par not in passes else None
+        direct = t or self._par_cn.get(f"connecteur-{m.zone_destination}")
         return direct or next((i for i in self._par_cn.values() if i.type is Type.PASSERELLE and m.zone_destination in i.zones
                                and i.nom not in passes), None)
 
@@ -255,7 +272,7 @@ class Passerelle:
         suivant = self.table.suivant(m, frozenset({deposant.nom, *(s.nom for s in e.chemin)}))
         if interne:
             v.attributions.controler_auteur(e)
-            autoriser_interne(v.droits.get((m.zone_origine, m.zone_origine)), self._situer(e, confiance, suivant))
+            autoriser_interne(v.droits.get((m.zone_origine, m.zone_origine)), self._situer(e, confiance, self.table.telephone(m)))
         elif not voisine:
             v.attributions.controler_auteur(e)
             # Le nouveau nom d'une machine remplacée ne se donne qu'après les droits de **sa** zone, plus bas.

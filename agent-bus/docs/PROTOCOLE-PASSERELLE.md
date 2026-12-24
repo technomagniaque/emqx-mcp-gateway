@@ -508,6 +508,12 @@ Une passerelle voisine est un membre comme un autre. La table des membres dit qu
 **représenter** : une enveloppe dont la zone d'origine n'est pas représentée par ce membre est refusée. Un appareil y est
 rattaché à une seule zone ; un nom de machine n'y sert qu'une fois par zone, tous types confondus.
 
+**Téléphone rattaché à une autre passerelle** (essais `test_telephone_ailleurs.py`) : les passerelles d'une même organisation peuvent se partager les
+téléphones d'une zone. Celle qui n'a pas le téléphone l'inscrit quand même, avec son groupe et `par` = le nom de la passerelle voisine qui l'a. Elle
+sait ainsi que ce destinataire est un téléphone (jamais d'ordre) et par où passer. Pour elle, il n'est pas un membre : il n'y dépose rien et n'en
+reçoit aucun document. `par` doit être une passerelle de **son** organisation, inscrite pour sa zone, sinon la table est refusée. Sans cette ligne,
+un message pour lui irait au connecteur, qui le refuserait. *Limite* : déplacer un téléphone demande de changer la table des deux passerelles.
+
 **Propriétaire** : une passerelle appartient à une organisation, inscrite dans sa configuration. Seuls les contrôleurs de cette
 organisation changent ses réglages (membres, coupures, limites), par demande signée, avec anti-rejeu et journal. Le contrôleur
 d'une autre organisation n'y dépose que **ses** documents signés.

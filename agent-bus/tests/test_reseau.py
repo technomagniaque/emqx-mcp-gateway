@@ -148,7 +148,7 @@ class Hub:
 
 class Reseau:
     def __init__(self, tmp_path):
-        self.tmp, self.n = tmp_path, 0
+        self.tmp, self.n, self.debut = tmp_path, 0, l.ecrire_date(reseau.maintenant_utc())
         self.ac = {A: Autorite("AC a"), B: Autorite("AC b")}
         self.lien = Autorite("AC des liens de passerelle-1")
         self.zones_ac = {"zone-a": self.ac[A], "zone-b": self.ac[B]}      # un agent n'a qu'un certificat, celui de son organisation
@@ -215,7 +215,7 @@ class Reseau:
         # Sans réglages, une ouverture que personne n'a prouvée reste fermée : cette zone choisit de s'en passer.
         o = A if x == "a" else B
         reglages = l.ecrire_json({
-            "v": 1, "organisation": o, "zone": f"zone-{x}", "version": 1, "emis": l.ecrire_date(reseau.maintenant_utc()), "levee": True,
+            "v": 1, "organisation": o, "zone": f"zone-{x}", "version": 1, "emis": self.debut, "levee": True,
             "ouverture": "jamais", "nomination": "secours", "seuil": 1, "successeur": "principal", "vol": 1, "secours_partage": "deux_juges",
             "genres": ["telephone"], "administrateurs": {}, "decisions": []})
         etat = Etat(self.tmp / f"{x}.db")
