@@ -513,9 +513,25 @@ rien. La liste est toujours complète : une zone partenaire qui n'y est pas n'es
 | Sujet | Qui publie | Qui lit |
 |---|---|---|
 | `federation/v1/depot/<cn>` | le client `<cn>` seulement, une enveloppe signée | le connecteur |
-| `federation/v1/refus/<cn>` | le connecteur : `{"v":1,"code":"…","id":"<id refusé>"}`, ou `pris` (§ 9) | le client `<cn>` seulement |
+| `federation/v1/documents/<cn>` | le client `<cn>` seulement, un lot de documents signés (§ 4) | le connecteur |
+| `federation/v1/refus/<cn>` | le connecteur : `{"v":1,"code":"…","id":"<id refusé>"}`, `pris` (§ 9), ou la réponse à un lot de documents | le client `<cn>` seulement |
 | `<préfixe>/msg/<machine>/…/<cn du connecteur>` | le connecteur, un message ou un avis pour un agent, sous la forme ordinaire du bus (§ 6) | le hub de cette machine |
 | `federation/v1/alertes/<cn du connecteur>` | le connecteur : relais, blocage tardif (§ 12) | le hub |
+
+**Remettre un document signé** (essais `test_documents_de_zone.py`) : droits, attributions, réglages, révocations, configuration… Le lot a la forme de la
+remise (§ 4) : `{"v":1,"documents":[{"genre":"droits","texte":"…"}]}`. Le connecteur juge chaque document comme s'il venait d'une passerelle, le garde,
+puis le remet à toutes ses passerelles. **Celui qui le remet ne prouve rien** : seules comptent les signatures, donc un agent peut porter un document signé
+hors ligne. Réponse sur `refus/<cn>`, dans l'ordre du lot :
+
+```json
+{"v": 1, "documents": {"code": null, "resultats": [{"genre": "droits", "empreinte": "<SHA-256 du texte>", "code": null}]}}
+```
+
+- `code` d'un résultat : `null` = en vigueur ici et en route vers les passerelles. Sinon, le refus de ce document ; les autres du lot comptent quand même. S'il
+  lui manquait une autre pièce, il est rejugé quand elle arrive, sans nouvelle réponse : le remettre donne l'état du moment.
+- `code` du lot : illisible, ou `debit_depasse`. Débit par client : réserve de 200, un par seconde ; chaque document compte 1, et chaque tranche de
+  16 Kio aussi. 8 Mio au plus par lot.
+- *Limite* : `null` ne dit pas que les passerelles l'ont accepté. Pour une configuration (§ 5), l'alerte `configuration_acceptee` le dit.
 
 `mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
 certificat. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.

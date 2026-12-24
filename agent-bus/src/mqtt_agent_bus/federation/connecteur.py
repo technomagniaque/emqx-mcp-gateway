@@ -1,6 +1,7 @@
 """Cœur du connecteur de zone : juge ce qui sort de sa zone et ce qui y entre. Aucun réseau ici."""
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -16,7 +17,7 @@ from .enveloppe import NON_LU, PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_a
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
-from .relais import Vigueur
+from .relais import Debit, Vigueur
 from .presence_zones import ZonesPresentes
 from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents,
                      lire_inventaire, manquants, visibles)
@@ -57,6 +58,7 @@ class Connecteur:
         self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
         self._avis_de_relais, self._avis_non_lu = tuple(avis_de_relais), avis_non_lu
         self._zones = ZonesPresentes()
+        self.debit = Debit(200, 1)                 # documents remis par un membre de la zone : ils se signent à la main
         self._a_relire = set[tuple[str, str]]()
         self._reponses: dict[str, tuple[str, str | None]] = {}      # passerelle -> dernière réponse à une configuration
         self.vigueur = Vigueur.lire(etat, locale, maintenant)
@@ -137,6 +139,21 @@ class Connecteur:
             if code := self._garder("", [(genre, texte)], maintenant).codes.get((genre, texte)):
                 raise ErreurFederation(code, "document refusé")
         return _code_du_refus(action)
+
+    def recevoir_de_la_zone(self, cn: str, texte: str, maintenant: datetime) -> str:
+        """Lot de documents (§ 4) lu dans ``documents/<cn>``, et la réponse à lui rendre. ``cn`` ne donne aucun droit : seules comptent les
+        signatures. Un document refusé faute d'une autre pièce est rejugé quand elle arrive, sans nouvelle réponse."""
+        code, resultats = None, list[dict[str, Any]]()
+        try:
+            if not self.debit.prendre(cn, 1 + len(texte) / 16384, maintenant):
+                raise ErreurFederation("debit_depasse", "trop de documents à la fois")
+            documents = lire_documents(l.lire_objet(texte, MAX_REMISE))
+            self.debit.prendre(cn, len(documents), maintenant)
+            codes = self._garder(f"zone/{cn}", documents, maintenant).codes
+            resultats = [{"genre": g, "empreinte": hashlib.sha256(t.encode()).hexdigest(), "code": codes.get((g, t))} for g, t in documents]
+        except ErreurFederation as refus:
+            code = refus.code
+        return l.ecrire_json({"v": 1, "documents": {"code": code, "resultats": resultats}})
 
     @property
     def zones_presentes(self) -> dict[str, bool | None]:

@@ -37,7 +37,7 @@ from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
 # Dans la zone.
-DEPOT, REFUS, ALERTES = (f"federation/v1/{x}/" for x in ("depot", "refus", "alertes"))
+DEPOT, REFUS, ALERTES, DOCUMENTS = (f"federation/v1/{x}/" for x in ("depot", "refus", "alertes", "documents"))
 TOUR, LISTES = 60, 600                 # secondes : état relu et arbitrage ; échange des listes de documents
 SESSION = 3600                         # le serveur garde les messages d'un membre brièvement absent
 PAS, RENVOI, RENVOI_MAX = 5, 60, 240      # secondes : battement ; premier renvoi sans ``pris``, puis le double à chaque fois
@@ -393,7 +393,7 @@ class ServiceConnecteur(_Service):
         super().__init__(etat, horloge)
         self._c, self._cn = connecteur, connecteur.nom.partition("/")[2]
         self._bus, self._prefixe = signataire_bus, prefixe
-        self._local = _Lien(self, "zone", self._cn, *zone, [f"{DEPOT}+"])
+        self._local = _Lien(self, "zone", self._cn, *zone, [f"{DEPOT}+", f"{DOCUMENTS}+"])
         self._vers = {}
         for nom in connecteur.passerelles:
             self._vers[nom] = _Lien(self, nom, self._cn, *passerelles[nom], [DESCENTE + self._cn], PRESENCE + self._cn, _juge(locale, nom, horloge))
@@ -415,7 +415,10 @@ class ServiceConnecteur(_Service):
         self._suites()
 
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
-        if lien is self._local:
+        if lien is self._local and sujet.startswith(DOCUMENTS):
+            cn, code = sujet.removeprefix(DOCUMENTS), None
+            lien.publier(REFUS + cn, self._c.recevoir_de_la_zone(cn, texte, maintenant))
+        elif lien is self._local:
             if self._c.confirmer(sujet.removeprefix(DEPOT), texte):
                 return
             code = self._c.deposer(texte, maintenant)
