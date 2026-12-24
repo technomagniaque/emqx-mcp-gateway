@@ -1068,6 +1068,10 @@ class HubMcpServerMux:
         return infos
 
 
+def _d_une_autre_zone(entree: dict[str, Any]) -> bool:
+    return bool((entree.get("zone") or {}).get("verifiee"))
+
+
 # =========================================================================
 # Vue par agent local (compatible avec tools.build_agent_tools)
 # =========================================================================
@@ -1890,7 +1894,7 @@ class MachineHub:
         except ErreurFederation as exc:
             raise BusError(str(exc)) from exc
         self._deposer(enveloppe)
-        return {"id": ident, "thread": thread or ident, "to": to, "zone": zone, "etat": "confié au connecteur ; un refus arrivera dans la boîte, mais pas un avis de lecture"}
+        return {"id": ident, "thread": thread or ident, "to": to, "zone": zone, "etat": "confié au connecteur ; un refus arrivera dans la boîte ; une lecture non confirmée aussi, si l'autre zone accepte de le dire"}
 
     def _deposer(self, enveloppe: str) -> None:
         self._raw_publish(f"federation/v1/depot/{self._compte_federation}", enveloppe.encode(), 1, False, [])
@@ -1936,7 +1940,7 @@ class MachineHub:
 
     def lu(self, entree: dict[str, Any]) -> None:
         """Un agent vient de lire ce message. S'il vient d'une autre zone, le connecteur peut enfin l'oublier."""
-        if not (entree.get("zone") or {}).get("verifiee"):
+        if not _d_une_autre_zone(entree):
             return
         with self._lock:
             connu = self._d_ailleurs.get(str(entree["id"]))
@@ -1960,6 +1964,13 @@ class MachineHub:
         with st.cv:
             if msg_id in st.seen_ids:
                 return msg_id
+            if len(st.inbox) == st.inbox.maxlen:
+                # Un message d'une autre zone n'est pas perdu tant qu'il n'est pas lu : son connecteur le représente. Il n'en chasse donc
+                # aucun, et s'il est chassé, on oublie l'avoir vu pour que son renvoi compte.
+                if _d_une_autre_zone(entry):
+                    return msg_id
+                if _d_une_autre_zone(st.inbox[0]) and st.inbox[0]["id"] in st.seen_ids:
+                    st.seen_ids.remove(st.inbox[0]["id"])
             st.seen_ids.append(msg_id)
             st.inbox.append(entry)
             st.cv.notify_all()

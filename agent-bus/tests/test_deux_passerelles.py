@@ -5,6 +5,7 @@ import json
 import shutil
 import signal
 import time
+from datetime import timedelta
 
 import pytest
 from federation_outils import Autorite
@@ -14,7 +15,7 @@ from test_relais import A, B, CONNECTEUR_A, CONNECTEUR_B, VOISINE, Monde
 from test_reseau import REGLE, Hub, Reseau, Serveur, attendre, de_serveur, envoyer, recus
 
 from mqtt_agent_bus.federation import lecture as l
-from mqtt_agent_bus.federation import mosquitto, reseau
+from mqtt_agent_bus.federation import connecteur, mosquitto, reseau
 from mqtt_agent_bus.federation.connecteur import Connecteur
 from mqtt_agent_bus.federation.relais import Inscrit, Passerelle, Table
 from mqtt_agent_bus.federation.configuration import signer_configuration
@@ -270,3 +271,19 @@ def test_configuration_appliquee_en_marche(r):
     r.passerelle()                                                     # le fichier local nomme encore la voisine : la configuration signée passe avant
     assert attendre(lambda: r.services["a"]._c.zones_presentes == {"zone-b": False}, 20)
     assert r.services["passerelle"]._p.configuration.version == 3
+
+
+@reel
+@pytest.mark.parametrize("r", [Deux, Chaine], indirect=True)
+def test_message_jamais_lu_l_auteur_l_apprend(r, monkeypatch):
+    monkeypatch.setattr(connecteur, "GRACE", timedelta(seconds=1))
+    assert attendre(r.prets, 25)
+    r.recepteur.lire = False
+    fin = reseau.maintenant_utc() + timedelta(seconds=8)
+    envoyer(r, "message-0001", expire=reseau.l.ecrire_date(fin))
+    assert attendre(lambda: r.recepteur.vue.read_inbox(peek=True), 8)
+    assert attendre(lambda: r.hub_a.recus, 25) and reseau.maintenant_utc() > fin
+    assert r.hub_a.recus[0]["zone"]["avis"]["code"] == "non_lu"
+    r.recepteur.lire = True                                            # lu trop tard : pas d'autre avis
+    time.sleep(6)
+    assert len(r.hub_a.recus) == 1

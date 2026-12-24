@@ -15,7 +15,7 @@ from .certificats import Signataire
 from .confiance import Confiance
 from .configuration import Configuration, a_relire, lire_configuration
 from .droits import Droits, autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import DUREE_MAX, MAX_ENVELOPPE, PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_message, lire_pris, verifier, verifier_depot
+from .enveloppe import DUREE_MAX, MAX_ENVELOPPE, NON_LU, PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_message, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type, lire_cn
@@ -281,16 +281,17 @@ class Passerelle:
         self._etat.marquer(m, maintenant, [(DESCENTE + suivant.cn, suite)], auteur=f"{deposant.cn}/{suivant.cn}")
 
     def _transmettre_avis(self, voisine: Inscrit, objet: dict[str, Any], maintenant: datetime) -> str | None:
-        """Refus d'une passerelle voisine, rendu à celui qui avait déposé le message. Jamais de réponse : deux passerelles s'en renverraient sans fin."""
+        """Refus d'une passerelle voisine, ou ``non_lu`` du connecteur d'arrivée, rendu à celui qui avait déposé le message. Jamais de réponse : deux passerelles s'en renverraient sans fin."""
         def rediger(chemin: str) -> tuple[str, str]:
             deposant, vers = chemin.split("/")
             if vers != voisine.cn:
                 raise ErreurFederation("avis_sans_objet", "ce message n'a pas été confié à cette passerelle")
-            return DESCENTE + deposant, l.ecrire_json({"v": 1, "avis": {"id": ident, "code": code, "raison": "refusé par une autre passerelle"}})
+            return DESCENTE + deposant, l.ecrire_json({"v": 1, "avis": {"id": ident, "code": code, "raison": "" if code == NON_LU else "refusé par une autre passerelle"}})
         try:
-            if voisine.type is not Type.PASSERELLE:
-                raise ErreurFederation("type_refuse", "seule une passerelle voisine transmet un avis")
-            if lu := lire_avis(objet):
+            lu = lire_avis(objet)
+            if voisine.type is not Type.PASSERELLE and not (voisine.type is Type.CONNECTEUR and lu and lu[1] == NON_LU):
+                raise ErreurFederation("type_refuse", "seule une passerelle voisine transmet un avis ; un connecteur dit seulement non_lu")
+            if lu:
                 ident, code = lu
                 self._etat.prendre_avis(ident, maintenant, maintenant + DUREE_MAX, rediger)
         except ErreurFederation as refus:

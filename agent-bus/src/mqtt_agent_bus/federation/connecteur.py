@@ -1,6 +1,7 @@
 """Cœur du connecteur de zone : juge ce qui sort de sa zone et ce qui y entre. Aucun réseau ici."""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -11,7 +12,7 @@ from .adresses import lire_adresse
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
+from .enveloppe import NON_LU, PASSAGERS, TOLERANCE_HORLOGE, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
@@ -23,6 +24,7 @@ from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire
 MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
 MAX_CONFIES = 20_000
 VIE_AVIS = timedelta(hours=1)
+GRACE = timedelta(seconds=30)               # après ``expire`` : un ``pris`` peut encore être en route
 
 
 ADMINISTRATEURS, CONTROLEURS = ("principal", "administrateurs"), ("administrateurs", "controleurs")
@@ -41,8 +43,9 @@ class Alerte:
 
 class Connecteur:
     def __init__(self, signataire: Signataire, organisation: str, etat: Etat, locale: Confiance, passerelles: Iterable[str],
-                 maintenant: datetime, avis_de_relais: Iterable[str] = CONTROLEURS):
-        """``passerelles`` : noms qualifiés, par ordre de préférence. ``avis_de_relais`` : à qui dire qu'un relais commence ou finit ; vide : à personne."""
+                 maintenant: datetime, avis_de_relais: Iterable[str] = CONTROLEURS, avis_non_lu: bool = True):
+        """``passerelles`` : noms qualifiés, par ordre de préférence. ``avis_de_relais`` : à qui dire qu'un relais commence ou finit ; vide : à personne.
+        ``avis_non_lu`` : dire à une zone partenaire que son message n'a pas été lu, si les deux ont un accord ; ``False`` : à aucune."""
         self.zone = lire_cn(signataire.cn, (Type.CONNECTEUR,)).nom
         self.nom, self.passerelles = f"{organisation}/{signataire.cn}", tuple(passerelles)
         if not self.passerelles or any(lire_cn(p.partition("/")[2], RELAIS).type is not Type.PASSERELLE for p in self.passerelles):
@@ -52,7 +55,7 @@ class Connecteur:
         self._envois: list[tuple[str, str]] = []
         self._alertes: list[Alerte] = []
         self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
-        self._avis_de_relais = tuple(avis_de_relais)
+        self._avis_de_relais, self._avis_non_lu = tuple(avis_de_relais), avis_non_lu
         self._zones = ZonesPresentes()
         self._a_relire = set[tuple[str, str]]()
         self._reponses: dict[str, tuple[str, str | None]] = {}      # passerelle -> dernière réponse à une configuration
@@ -95,6 +98,21 @@ class Connecteur:
             return False
         _code_du_refus(lambda: self._etat.pris(f"{LOCAL}/{lire_cn(cn, (Type.AGENT,)).nom}", lire_pris(objet)))
         return True
+
+    def echoir(self, jointes: Iterable[str], maintenant: datetime) -> None:
+        """Avis pour les messages arrivés ici et expirés sans ``pris``. ``jointes`` : passerelles reliées ; pour les autres, l'avis attend.
+        Il ne dit jamais pourquoi ni depuis quand : agent absent, occupé ou boîte pleine, cela regarde cette zone."""
+        perdus = {s.numero for s in self._etat.expires(maintenant - TOLERANCE_HORLOGE)}       # leur auteur est déjà oublié sur le chemin
+        for s in self._etat.expires(maintenant - GRACE):
+            f = json.loads(s.texte)["federation"]
+            ailleurs, passerelle = f["zone_origine"], f["chemin"][-1]
+            if ailleurs != self.zone and not (self._avis_non_lu and {(self.zone, ailleurs), (ailleurs, self.zone)} <= self.vigueur.droits.keys()):
+                pass                               # effacé sans rien dire
+            elif passerelle in jointes:
+                self._envois.append((passerelle, l.ecrire_json({"v": 1, "avis": {"id": f["enveloppe_id"], "code": NON_LU, "raison": ""}})))
+            elif s.numero not in perdus:
+                continue
+            self._etat.envoye(s.numero)
 
     def prendre_envois(self) -> list[tuple[str, str]]:
         """(passerelle, texte) à publier sur ``montee``. Un envoi perdu revient avec le prochain échange de listes."""
@@ -234,9 +252,11 @@ class Connecteur:
         ident, code = lu
         definitif = code not in PASSAGERS
         suite = "non remis" if definitif else "pas encore remis, il sera représenté jusqu'à son expiration"
+        if code == NON_LU:
+            suite = "arrivé dans l'autre zone, mais expiré sans lecture confirmée"
         self._etat.prendre_avis(ident, maintenant, maintenant + VIE_AVIS, lambda auteur: (f"{LOCAL}/{lire_adresse(auteur, "auteur").machine}", l.ecrire_json({
             "v": 1, "vers": auteur, "texte": f"Message {ident} {suite} : {code}.",
-            "avis": {"id": ident, "code": code, "passerelle": passerelle, "definitif": definitif}})), cle=f"avis/{ident}")
+            "avis": {"id": ident, "code": code, "passerelle": passerelle, "definitif": definitif}})), genre="avis/")
 
 
 def _code_du_refus(action: Callable[[], None]) -> str | None:

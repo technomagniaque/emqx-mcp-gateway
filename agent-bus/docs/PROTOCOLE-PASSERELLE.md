@@ -784,9 +784,17 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   premier refus passager, tout refus définitif, puis `expire` si le message n'est finalement pas passé, ou `sans_reponse` si le connecteur n'a rien dit en 10 minutes. Toujours
   `nature: donnee`. Réglage `MQTT_AGENT_BUS_ZONE` = `<organisation>/<zone>` ; vide, rien ne part vers une autre zone.
   Sans fil donné, l'`id` de l'enveloppe devient le fil : la réponse revient sur un fil que l'auteur connaît.
-  *Limite* : `pris` veut dire que le connecteur d'origine a gardé le message, pas qu'un agent l'a lu. Un message arrivé dans l'autre zone et jamais lu
-  (agent absent) disparaît à son `expire`, et l'auteur n'en sait rien. De même s'il est chassé d'une boîte pleine : son renvoi est pris pour un double.
-  *Prévu, non codé* : un avis `non_lu`.
+  `pris` veut dire que le connecteur d'origine a gardé le message, pas qu'un agent l'a lu : voir `non_lu`.
+- **Avis `non_lu`** (essais `test_non_lu.py`) : un message arrivé dans l'autre zone, puis expiré sans qu'un hub ait dit `pris`. 30 s après `expire`, le
+  connecteur d'arrivée dépose `{"v":1,"avis":{"id":"…","code":"non_lu","raison":""}}` sur sa `montee` ; l'avis revient par le même chemin que les
+  refus, **une seule fois**. C'est le seul avis qu'une passerelle accepte d'un connecteur, et seulement pour un message qu'elle lui a confié.
+  - Il ne dit **jamais pourquoi** (absent, occupé, boîte pleine) ni depuis quand. Il se lit « lecture non confirmée » : un `pris` a pu se perdre.
+  - **Réglage de la zone d'arrivée** (`avis_non_lu`) : au départ, seulement aux zones qui ont avec elle un accord dans les deux sens ; autre valeur, à
+    aucune. À l'intérieur d'une même zone, il est toujours envoyé.
+  - **Boîte pleine** (1000 messages) : un message d'une autre zone n'en chasse plus aucun ; il attend, et son connecteur le représente. Chassé par un
+    message local, il revient de même. Le partenaire n'apprend donc rien de plus qu'à l'expiration.
+  - *Limites* : pas d'avis si l'auteur a déjà reçu un avis « pas encore remis » pour ce message, si la passerelle d'arrivée reste injoignable
+    jusqu'à 2 min après `expire`, ou si le destinataire est un téléphone.
   *Limites* : 1000 messages en attente ; ils sont en mémoire, donc perdus si le hub s'arrête avant `pris`. Une réponse du connecteur n'est pas
   signée : c'est la règle d'accès du serveur MQTT qui garantit que lui seul l'écrit.
   Aucun changement de comportement pour les échanges dans une même zone.

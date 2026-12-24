@@ -161,6 +161,7 @@ class _Service:
     def _evenement(self, genre: str, lien: _Lien | None, valeur: Any) -> None:
         if genre == "pas":
             self._pas += 1
+            self._battement(self._horloge())
             if any(a[2] <= time.monotonic() for a in self._attente.values()):
                 self._lu = 0
             if self._pas % max(1, round(TOUR / PAS)):
@@ -233,6 +234,9 @@ class _Service:
 
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         raise NotImplementedError
+
+    def _battement(self, maintenant: datetime) -> None:
+        """Toutes les ``PAS`` secondes."""
 
     def _connexion(self, lien: _Lien, maintenant: datetime) -> None:
         raise NotImplementedError
@@ -428,6 +432,10 @@ class ServiceConnecteur(_Service):
 
     def _dit_pris(self, sujet: str) -> bool:
         return True                                # une passerelle, ou le hub de l'agent
+
+    def _battement(self, maintenant: datetime) -> None:
+        self._c.echoir([nom for nom, lien in self._vers.items() if lien.connecte], maintenant)
+        self._suites()
 
     def _suites(self) -> None:
         for passerelle, texte in self._c.prendre_envois():
