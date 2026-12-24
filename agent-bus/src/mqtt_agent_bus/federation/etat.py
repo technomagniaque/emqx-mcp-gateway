@@ -371,9 +371,7 @@ class Etat:
 
     def _vols(self) -> list[tuple[str, Vol]]:
         """(niveau de preuve, déclaration), déjà jugées."""
-        with self._verrou:
-            lignes = self._base.execute("SELECT document, brut FROM documents WHERE document LIKE 'vols/%' ORDER BY document").fetchall()
-        return [(document.rsplit("/", 1)[1], lire_vol(brut)) for document, brut in lignes]
+        return [(document.rsplit("/", 1)[1], lire_vol(brut)) for document, brut in self._sous("vols")]
 
     def _succession(self, brut: str, confiance: Confiance, vigueur: Identifiants, maintenant: datetime) -> Succession:
         lue = lire_succession(brut)
@@ -422,9 +420,7 @@ class Etat:
     def _voix(self, v: Vol, confiance: Confiance, maintenant: datetime) -> frozenset[str]:
         """Administrateurs que l'accusé a retirés seul : ils jugent encore, mais lui seulement. Sans effet sur les droits."""
         lieu, cles = f"{v.organisation}/{v.zone}", set[str]()
-        with self._verrou:
-            voix = self._base.execute("SELECT document, brut FROM documents WHERE document LIKE ?", (f"voix/{lieu}/{v.accuse[1]}/%",)).fetchall()
-        for document, brut in voix:
+        for document, brut in self._sous(f"voix/{lieu}/{v.accuse[1]}"):
             nommes = self._pour_juger(confiance, {v.accuse[1]}, maintenant, [brut]).nommes_juges(v.organisation, v.zone)
             nomination = document.rsplit("/", 1)[1]
             if nomination in nommes and not self.documents(f"retraits/{lieu}/{nomination}"):
@@ -435,8 +431,7 @@ class Etat:
         """(voix gardées, voix enlevées). Un retrait prouvé par un secours ou par un autre administrateur enlève aussi la voix ; signé par
         le principal seul, il la laisse, même s'il avait d'abord bloqué cet administrateur."""
         lieu, restent = f"{n.organisation}/{n.zone}", {x.empreinte for x in n.nominations}
-        with self._verrou:
-            notes = {d.rsplit("/", 1)[1] for d, in self._base.execute("SELECT document FROM documents WHERE document LIKE ?", (f"voix/{lieu}/%",))}
+        notes = {d.rsplit("/", 1)[1] for d, _ in self._sous(f"voix/{lieu}")}
         auteur, voix, retraits = empreinte(lire_certificat(n.cert_pem)), [], []
         avant = self.documents(f"nominations/{lieu}")
         juges = self.identifiants(confiance, maintenant).juges(n.organisation, n.zone)
@@ -471,6 +466,12 @@ class Etat:
 
     def documents(self, genre: str) -> list[str]:
         """Textes complets gardés de ce genre ou à cet emplacement exact, à revérifier au démarrage."""
+        return [brut for _, brut in self._sous(genre)]
+
+    def _sous(self, lieu: str) -> list[tuple[str, str]]:
+        """(emplacement, texte) à ``lieu`` et sous ``lieu/``. Seule recherche par préfixe : exacte, là où LIKE prend « _ » pour un joker
+        et ignore la casse. « 0 » suit « / », donc l'intervalle contient tout ``lieu/…`` et rien d'autre."""
         with self._verrou:
-            return [ligne[0] for ligne in self._base.execute(
-                "SELECT brut FROM documents WHERE document = ? OR document LIKE ? ORDER BY document", (genre, f"{genre}/%"))]
+            return self._base.execute(
+                "SELECT document, brut FROM documents WHERE document = ? OR (document >= ? AND document < ?) ORDER BY document",
+                (lieu, f"{lieu}/", f"{lieu}0")).fetchall()

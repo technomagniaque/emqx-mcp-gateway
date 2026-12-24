@@ -909,3 +909,15 @@ def test_un_signataire_ne_compte_qu_une_fois_et_vient_de_l_organisation():
     for faux, message in ((double, "un signataire ne compte"), (ailleurs, "seule l'organisation")):
         with pytest.raises(ErreurFederation, match=message):
             m.etat.recevoir_vol(l.ecrire_json(faux), m.locale, MAINTENANT)
+
+
+@pytest.mark.parametrize("voisine", ["axb", "A_B", "a_b0", "a_b-c", "a_"])
+def test_une_zone_ne_lit_jamais_les_lignes_d_une_autre(voisine):
+    """« _ » est permis dans un nom, et c'est un joker de LIKE, qui ignore aussi la casse."""
+    etat = Etat(":memory:")
+    etat._garder([(f"{genre}/{O}/{zone}/{suite}", 1, "e", f"{genre} {zone}")
+                  for genre, suite in (("voix", "c/n"), ("retraits", "n"), ("vols", "c/juges")) for zone in ("a_b", voisine)])
+    for genre in ("voix", "retraits", "vols"):
+        assert etat.documents(f"{genre}/{O}/a_b") == [f"{genre} a_b"]
+        assert etat.documents(f"{genre}/{O}/{voisine}") == [f"{genre} {voisine}"]
+        assert len(etat.documents(genre)) == 2
