@@ -71,11 +71,11 @@ class Monde:
                                                       [signe(a, rg.octets_accord(corps)) for a in accords]), self.conf, MAINTENANT)
         return rg._lire_corps(corps).empreinte
 
-    def texte_succession(self, qui=None, primaire="machine-b", secondaire="machine-c", accord=True, cle=ADMIN):
+    def texte_succession(self, qui=None, primaire="machine-b", secondaire="machine-c", accord=True, cle=ADMIN, panne=None):
         def place(m):
             return m and {"nom": m, "adresse": f"claude@{m}/principal"}
         corps = l.ecrire_json({"v": 1, "organisation": O, "zone": Z, "version": self.suite(), "emis": DATE,
-                               "primaire": place(primaire), "secondaire": place(secondaire), "panne": None})
+                               "primaire": place(primaire), "secondaire": place(secondaire), "panne": panne})
         return rl.signer_succession(corps, qui or CERTS[MAITRE], [signe(cle, rl.octets_succession(corps, accord=True))] if accord else [])
 
     def succeder(self, **kw):
@@ -176,11 +176,11 @@ def test_successeurs_incoherents(primaire, secondaire):
     assert code_de(lambda: m.succeder(primaire=primaire, secondaire=secondaire)) == "champ_invalide"
 
 
-def test_panne_reservee_refusee_clairement():
+def test_panne_incomplete_refusee():
     m = Monde(succession=False)
     objet = json.loads(json.loads(m.texte_succession())["corps"])
     corps = l.ecrire_json({**objet, "panne": {"delai": 15}})
-    assert code_de(lambda: rl.signer_succession(corps, CERTS[MAITRE], [])) == "pas_encore_code"
+    assert code_de(lambda: rl.signer_succession(corps, CERTS[MAITRE], [])) == "champ_invalide"
 
 
 # --- déclaration de vol -----------------------------------------------------------------------------------------------------
@@ -921,3 +921,32 @@ def test_une_zone_ne_lit_jamais_les_lignes_d_une_autre(voisine):
         assert etat.documents(f"{genre}/{O}/a_b") == [f"{genre} a_b"]
         assert etat.documents(f"{genre}/{O}/{voisine}") == [f"{genre} {voisine}"]
         assert len(etat.documents(genre)) == 2
+
+
+# --- cercle du seuil et de la succession ------------------------------------------------------------------------------------
+
+def test_secours_vole_ne_redescend_pas_le_seuil_en_revoquant_le_principal():
+    m = Monde()
+    m.regler(qui=(S1, S2), seuil=2)
+    m.revoquer(S1, CERTS[MAITRE])
+    assert not m.vivant(MAITRE)
+    for seuil in (1, 2):
+        assert code_de(lambda: m.regler(qui=(S1,), seuil=seuil)) == "seuil_non_atteint"
+    m.regler(qui=(S2,), accords=[ADMIN], seuil=1)                 # un secours et un administrateur le peuvent
+
+
+def test_principal_vole_ne_monte_pas_le_seuil_en_nommant_un_complice():
+    m = Monde(successeur="principal", succession=False)
+    m.succeder(primaire="machine-d", secondaire=None, accord=False)
+    assert code_de(lambda: m.regler(qui=(MAITRE,), seuil=2)) == "reglages_non_signes"
+    assert m.etat.identifiants(m.conf, MAINTENANT).reglages[O, Z].seuil == 1
+    m.regler(qui=(S1,), seuil=1)                                  # le secours seul règle encore la zone
+
+
+def test_retour_a_un_seul_secours_refuse_avec_un_seul_secours():
+    m = Monde()
+    m.regler(qui=(S1, S2), seuil=2)
+    m.succeder(primaire=None, secondaire=None)                    # retirer le primaire ne redescend rien
+    assert code_de(lambda: m.regler(qui=(S1,), seuil=1)) == "seuil_non_atteint"
+    m.regler(qui=(S1, S2), seuil=1)
+    m.regler(qui=(S1,), seuil=1)

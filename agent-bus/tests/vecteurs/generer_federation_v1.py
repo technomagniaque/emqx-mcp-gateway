@@ -28,6 +28,7 @@ from mqtt_agent_bus.federation import invitation as i
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import reglages as rg
+from mqtt_agent_bus.federation import panne as pn
 from mqtt_agent_bus.federation import releve as rl
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.certificats import Signataire, empreinte, lire_certificat
@@ -1799,6 +1800,113 @@ def vols(at: Atelier, publies: dict) -> dict:
                 for t, code in (e if isinstance(e[0], tuple) else (e, None) for e in textes)], "roles": roles} for nom, textes, roles in cas]}
 
 
+def pannes(at: Atelier) -> dict:
+    """Panne du principal de zone-a ; arbitre : passerelle_1. Comme ``vols``, mais chaque texte arrive à une heure donnée, et les rôles
+    se lisent à l'heure ``fin`` du cas."""
+    versions, admin, heure, jour = iter(range(1, 1000)), "telephone_a_ordres", 3600, 86400
+
+    def signe(qui, octets):
+        return lire_certificat(at.s(qui).cert_pem).public_key(), at.s(qui).signer(octets)
+
+    def corps_de(a, **champs):
+        return l.ecrire_json({"v": 1, "organisation": A, "zone": "zone-a", "version": next(versions), "emis": quand(a), **champs})
+
+    def reglages(successeur="principal_et_administrateur"):
+        c = corps_de(-heure, levee=True, ouverture="sensible", nomination="secours", seuil=1, successeur=successeur, vol=1,
+                     secours_partage="deux_juges", genres=["telephone", "cle_materielle"],
+                     administrateurs={"mobile-a": administrateur(at, admin)}, decisions=[])
+        return "reglages", rg.signer_reglages(c, [at.s("admin_a_1")]), -heure
+
+    def succession(pouvoirs="limite", accord=True, primaire="serveur-g", prevue=True, **champs):
+        def place(m):
+            return m and {"nom": m, "adresse": f"claude@{m}"}
+        panne = {"arbitre": "passerelle-1", "delai": 900, "duree": jour, "pouvoirs": pouvoirs, **champs}
+        c = corps_de(-heure, primaire=place(primaire), secondaire=place("serveur-h"), panne=panne if prevue else None)
+        return "succession", rl.signer_succession(c, at.s("controleur_a"), [signe(admin, rl.octets_succession(c, accord=True))] if accord else []), 0
+
+    def vie(qui="controleur_a", mandat=1, a=0):
+        c = corps_de(a, mandat=mandat)
+        return "vie", pn.signer_vie(c, at.s(qui)), a
+
+    def acte(suc, rang="primaire", mandat=2, debut=heure, a=None, fin=None, qui="passerelle_1", recu=None):
+        a = debut if a is None else a
+        c = corps_de(a, succession=rl.empreinte_du_corps(suc[1]), rang=rang, mandat=mandat, debut=quand(debut), fin=quand(fin or a + jour))
+        return "relais", pn.signer_acte(c, suc[1], at.s(qui)), a if recu is None else recu
+
+    def liste(qui, *vises, mandat=2, a=heure, zone="zone-a", levees=()):
+        c = l.ecrire_json({"v": 1, "organisation": A, "mandat": mandat, "version": next(versions), "emis": quand(a), "pour_zone": zone,
+                           "revoques": [empreinte(lire_certificat(at.s(v).cert_pem)) for v in vises], "groupes": [], "documents_gardes": [],
+                           **({"listes_levees": [rl.empreinte_du_corps(x[1]) for x in levees]} if levees else {})})
+        return "revocations", r.signer_revocations(c, at.s(qui)), a
+
+    def nommes(qui, a=heure):
+        return "nominations", nm.signer_nominations(corps_de(a, mandat=2, nominations=[]), at.s(qui)), a
+
+    def droits(qui, mandat, a=heure):
+        c = l.ecrire_json({"v": 1, "zone": "zone-a", "avec": "zone-a", "mandats": {A: mandat}, "version": next(versions), "emis": quand(a),
+                           "sortie": [], "entree": [], "ouvertures": []})
+        return "droits", d.signer_droits(c, [(A, at.s(qui))]), a
+
+    def vol(suc, a=heure):
+        c = corps_de(a, succession=rl.empreinte_du_corps(suc[1]), secours=[], documents_gardes=[], accuse={
+            "cn": "controleur-zone-a", "certificat": empreinte(lire_certificat(at.s("controleur_a").cert_pem))})
+        return "vol", rl.signer_vol(c, suc[1], [], [signe(admin, rl.octets_vol(c, accord=True))]), a
+
+    regl, lim, com, bat = reglages(), succession(), succession("complet"), vie()
+    seul, sans, autre = reglages("principal"), succession(prevue=False), succession(primaire="serveur-h2")
+    ecarte, par_g = "certificat_revoque", liste("souscontroleur_g", "serveur_a")
+    # nom, [texte ou (texte, code du refus)], heure de la fin, {identité: rôle ou code du refus de son certificat}
+    cas = [
+        ("sans_acte", [regl, lim, bat], 2 * jour, {"controleur_a": "complet", "souscontroleur_g": None}),
+        ("acte_limite", [regl, lim, bat, acte(lim)], heure, {"controleur_a": "complet", "souscontroleur_g": "limite", "souscontroleur_h": None}),
+        ("acte_complet", [regl, com, bat, acte(com)], heure, {"souscontroleur_g": "complet"}),
+        ("acte_sans_succession_connue", [regl, acte(lim)], heure, {"souscontroleur_g": "limite"}),
+        ("acte_fini", [regl, lim, bat, acte(lim)], heure + jour, {"souscontroleur_g": None}),
+        ("acte_renouvele", [regl, lim, bat, acte(lim), acte(lim, a=heure + jour // 2)], heure + jour, {"souscontroleur_g": "limite"}),
+        ("acte_recu_trop_tard", [regl, lim, bat, (acte(lim, recu=heure + jour), "relais_termine")], heure + jour, {}),
+        ("acte_trop_long", [regl, lim, bat, (acte(lim, fin=heure + jour + 1), "champ_invalide")], heure, {"souscontroleur_g": None}),
+        ("acte_d_une_autre_passerelle", [regl, lim, bat, (acte(lim, qui="passerelle_1_de_b"), "certificat_non_reconnu")], heure, {}),
+        ("acte_du_primaire_lui_meme", [regl, lim, bat, (acte(lim, qui="souscontroleur_g"), "relais_non_signe")], heure, {"souscontroleur_g": None}),
+        ("acte_du_secours", [regl, lim, bat, (acte(lim, qui="admin_a_1"), "relais_non_signe")], heure, {}),
+        ("acte_sous_un_mandat_deja_vu", [regl, lim, vie(mandat=2), (acte(lim), "mandat_depasse")], heure, {}),
+        ("acte_non_prevu", [regl, sans, bat, (acte(sans), "relais_non_prevu")], heure, {}),
+        ("acte_d_une_ancienne_succession", [regl, lim, autre, bat, (acte(lim), "succession_depassee")], heure, {}),
+        ("succession_changee_pendant_l_acte", [regl, lim, bat, acte(lim), (*autre[:2], heure)], heure, {"souscontroleur_g": None}),
+        ("deux_actes_pour_un_mandat", [regl, lim, bat, acte(lim), (acte(lim, "secondaire"), "relais_contradictoire")], heure,
+         {"souscontroleur_g": "limite", "souscontroleur_h": None}),
+        ("primaire_absent_a_son_tour", [regl, lim, bat, acte(lim), acte(lim, "secondaire", 3, 2 * heure)], 2 * heure,
+         {"souscontroleur_g": None, "souscontroleur_h": "limite"}),
+        ("pouvoirs_complets_sans_administrateur", [seul, (succession("complet", accord=False), "accord_manquant"), succession(accord=False)], 0, {}),
+        ("retour_du_principal", [regl, com, bat, acte(com), (vie(mandat=2, a=2 * heure), "mandat_depasse"), vie(mandat=3, a=2 * heure),
+                                 (droits("souscontroleur_g", 2, 2 * heure), "droits_non_signes")], 2 * heure,
+         {"controleur_a": "complet", "souscontroleur_g": None}),
+        ("retour_par_un_autre_document", [regl, com, bat, acte(com), (droits("controleur_a", 2), "droits_non_signes"), droits("controleur_a", 3)], heure,
+         {"souscontroleur_g": None}),
+        ("vie_d_un_etranger", [regl, lim, (vie("admin_a_1"), "vie_non_signee"), vie("souscontroleur_g")], 0, {}),
+        ("interim_complet_sous_son_seul_mandat", [regl, com, bat, acte(com), (droits("souscontroleur_g", 3), "droits_non_signes"),
+                                                  droits("souscontroleur_g", 2)], heure, {"souscontroleur_g": "complet"}),
+        ("interim_limite_sans_droits", [regl, lim, bat, acte(lim), (droits("souscontroleur_g", 2), "droits_non_signes")], heure, {}),
+        ("interim_limite_revoque_un_agent", [regl, lim, bat, acte(lim), liste("souscontroleur_g", "serveur_a", "souscontroleur_h", "controleur_a")], jour * 2,
+         {"serveur_a": ecarte, "souscontroleur_h": None, "controleur_a": "complet"}),
+        ("interim_complet_epargne_principal_et_secours",
+         [regl, com, bat, acte(com), liste("souscontroleur_g", "serveur_a", "souscontroleur_h", "controleur_a", "admin_a_1")], heure,
+         {"serveur_a": ecarte, "souscontroleur_h": ecarte, "controleur_a": "complet", "admin_a_1": None}),
+        ("liste_oubliee_au_retour", [regl, lim, bat, acte(lim), par_g, liste("controleur_a", mandat=3, a=2 * heure)], 2 * heure, {"serveur_a": ecarte}),
+        ("liste_levee_au_retour", [regl, lim, bat, acte(lim), par_g, liste("controleur_a", mandat=3, a=2 * heure, levees=[par_g])], 2 * heure,
+         {"serveur_a": None}),
+        ("liste_levee_par_un_autre", [regl, com, bat, acte(com), par_g, (liste("souscontroleur_g", levees=[par_g]), "revocations_non_signees")], heure,
+         {"serveur_a": ecarte}),
+        ("interim_complet_ne_nomme_personne", [regl, com, bat, acte(com), (nommes("souscontroleur_g"), "nominations_non_signees")], heure, {}),
+        ("vol_pendant_l_acte", [regl, lim, bat, acte(lim, "secondaire"), vol(lim), (acte(lim, "secondaire", 5, 2 * heure), "principal_vole")], 2 * heure,
+         {"controleur_a": ecarte, "souscontroleur_g": "complet", "souscontroleur_h": None}),
+        ("arbitre_revoque", [regl, lim, bat, acte(lim), liste("admin_a_1", "passerelle_1", mandat=1, zone=None)], heure, {"souscontroleur_g": None}),
+    ]
+    return {"cas": [{"nom": nom, "zone": "zone-a", "textes": [
+        {"genre": t[0], "document": t[1], "recu": quand(t[2]), "refus": code}
+        for t, code in (e if isinstance(e[0], tuple) else (e, None) for e in textes)], "fin": quand(fin), "roles": roles}
+        for nom, textes, fin, roles in cas]}
+
+
 def construire(publies: dict) -> dict:
     at = Atelier(publies)
     v = Enveloppes(at)
@@ -1824,7 +1932,7 @@ def construire(publies: dict) -> dict:
         "cles_ordres": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_cles_ordres(at)],
         "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
         "invitation": invitations(at), "confiance_appareil": confiances_d_appareil(at), "serveurs_mqtt": serveurs_mqtt(at),
-        "vols": vols(at, publies)}
+        "vols": vols(at, publies), "pannes": pannes(at)}
 
 
 if __name__ == "__main__":

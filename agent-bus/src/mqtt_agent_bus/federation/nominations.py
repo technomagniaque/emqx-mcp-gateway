@@ -96,7 +96,8 @@ def verifier_nominations(brut: str | bytes, confiance: Confiance, maintenant: da
     n = _lire_corps(c["corps"])
     confiance.exiger_gestion(n.organisation, n.zone)
     cert = confiance.verifier(c["cert_pem"], n.organisation, maintenant, n.empreinte)
-    if not confiance.signe_pour(cert, n.zone, n.mandat):
+    # Un administrateur nommé pendant une panne ferait déclarer le principal volé.
+    if not confiance.signe_pour(cert, n.zone, n.mandat) or confiance.relais_de(cert, n.zone, n.mandat):
         raise ErreurFederation("nominations_non_signees", "signature ni du contrôleur de la zone ni du secours")
     verifier_signature(cert.cle, c["sig"], octets_nominations(c["corps"]))
     controler_dates(n.emis, maintenant, n.version, n.mandat)

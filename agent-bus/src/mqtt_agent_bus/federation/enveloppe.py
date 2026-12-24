@@ -332,6 +332,7 @@ def verifier_depot(brut: str | bytes, confiance: Confiance, identifiants: Identi
     Un téléphone dépose à sa passerelle : ``telephone`` est son nom qualifié, prouvé par mTLS. Les autres
     clients déposent dans leur zone, sans ``telephone``. La destination est jugée par les droits.
     """
+    confiance = confiance.a_l_heure(maintenant)
     b = _lire(brut)
     if b.chemin:
         raise ErreurFederation("chemin_incoherent", "un dépôt n'a pas encore de chemin")
@@ -357,6 +358,7 @@ def verifier(brut: str | bytes, confiance: Confiance, identifiants: Identifiants
     ``zone`` : zone du téléphone qui reçoit (un connecteur la porte dans son nom, une passerelle n'en a pas).
     ``vers_telephone`` : chez une passerelle, vrai si sa table des membres dit que ``vers`` est un téléphone.
     """
+    confiance = confiance.a_l_heure(maintenant)
     b = _lire(brut)
     m = lire_corps(b.corps)
     mon_organisation, _, mon_cn = moi.partition("/")

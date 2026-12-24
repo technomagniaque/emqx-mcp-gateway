@@ -301,24 +301,35 @@ def test_serveur_mqtt(c):
     assert juger(c["attendu"], lambda: conf.verifier_serveur(c["cert_pem"], c["organisation"], MAINTENANT)) == c["attendu"].get("nom")
 
 
-@cas(V["vols"]["cas"])
-def test_vol_du_principal(c):
+def jouer(c, fin, identites):
+    """Textes reçus dans l'ordre, chacun à son heure, puis rôles relus à ``fin`` avec une confiance refaite."""
     etat, locale = Etat(":memory:"), confiance()
     conf = locale
     try:
         for t in c["textes"]:
+            recu = l.date_utc(t["recu"], "recu") if "recu" in t else MAINTENANT
             recevoir = getattr(etat, f"recevoir_{t['genre']}")
-            selon = locale if t["genre"] in ("vol", "retour", "revocations") else conf
-            rendu = juger({"valide": t["refus"] is None, "code": t["refus"]}, lambda r=recevoir, t=t, s=selon: r(t["document"], s, MAINTENANT))
+            selon = locale if t["genre"] in ("vol", "retour", "revocations", "vie", "relais") else conf
+            rendu = juger({"valide": t["refus"] is None, "code": t["refus"]}, lambda r=recevoir, t=t, s=selon, q=recu: r(t["document"], s, q))
             if isinstance(rendu, Confiance):
                 conf = rendu
-        conf = etat.confiance(locale, MAINTENANT)
+        conf = etat.confiance(locale, fin)
     finally:
         etat.fermer()
     for nom, attendu in c["roles"].items():
-        x = V["vols"]["nouveau_principal"] if nom == "neuf" else V["identites"][nom]
+        x = identites[nom]
         try:
-            role = conf.role(conf.verifier(x["cert_pem"], x["organisation"], MAINTENANT), c["zone"])
+            role = conf.role(conf.verifier(x["cert_pem"], x["organisation"], fin), c["zone"])
         except ErreurFederation as exc:
             role = exc.code
         assert role == attendu, nom
+
+
+@cas(V["vols"]["cas"])
+def test_vol_du_principal(c):
+    jouer(c, MAINTENANT, {**V["identites"], "neuf": V["vols"]["nouveau_principal"]})
+
+
+@cas(V["pannes"]["cas"])
+def test_panne_du_principal(c):
+    jouer(c, l.date_utc(c["fin"], "fin"), V["identites"])

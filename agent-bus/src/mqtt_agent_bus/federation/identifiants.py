@@ -123,6 +123,9 @@ def verifier_identifiants(brut: str | bytes, confiance: Confiance, maintenant: d
     controler_dates(d.emis, maintenant, d.version, d.mandat)
     if d.suspendus & {a.machine for a in confiance.zone(d.zone).controleurs.values()}:
         raise ErreurFederation("champ_invalide", "la machine d'un contrôleur ne se suspend pas")
+    if d.groupe is None and confiance.relais_de(cert, d.zone, d.mandat) and any(
+            l.separer_numero(m)[0] in {a.machine for a in confiance.zone(d.zone).controleurs.values()} for m in d.brules):
+        raise ErreurFederation("champ_invalide", "pendant une panne, la machine d'un contrôleur ne se bloque pas")
     return replace(d, signataire=cert.cn, garde=cert.garde)
 
 

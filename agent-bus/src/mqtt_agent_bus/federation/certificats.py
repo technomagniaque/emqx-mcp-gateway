@@ -36,6 +36,7 @@ class CertificatVerifie:
     garde: bool = False           # certificat révoqué, mais le secours garde le document jugé
     ac_appareils: frozenset[str] = frozenset()     # ses émetteurs, s'il vient de l'autorité des appareils
     document: str | None = None   # SHA-256 du corps signé, quand c'est un document qui peut survivre à son signataire
+    vu: datetime | None = None    # heure de cette vérification : un relais pour panne finit à une heure précise
 
     @property
     def groupe(self) -> str | None:
