@@ -1,0 +1,226 @@
+"""Cœur du connecteur de zone : juge ce qui sort de sa zone et ce qui y entre. Aucun réseau ici."""
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Any
+
+from . import lecture as l
+from .certificats import Signataire
+from .confiance import Confiance
+from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
+from .enveloppe import PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_pris, verifier, verifier_depot
+from .erreurs import ErreurFederation
+from .etat import Etat, Sortie
+from .membres import RELAIS, Type, lire_cn
+from .relais import Vigueur
+from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents,
+                     lire_inventaire, manquants, visibles)
+
+MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
+MAX_CONFIES = 20_000
+VIE_AVIS = timedelta(hours=1)
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def _code(valeur: Any, nom: str) -> str:
+    if not isinstance(valeur, str) or not _CODE.fullmatch(valeur):
+        raise ErreurFederation("champ_invalide", f"{nom} : code de refus attendu")
+    return valeur
+
+
+ADMINISTRATEURS, CONTROLEURS = ("principal", "administrateurs"), ("administrateurs", "controleurs")
+
+
+@dataclass(frozen=True)
+class Alerte:
+    code: str
+    zone: str                      # zone concernée, parfois celle d'un partenaire
+    organisation: str
+    destinataires: tuple[str, ...]           # dans la zone de ce connecteur
+    remplacant: str | None = None
+    motif: str | None = None       # jamais celui d'un partenaire
+    document: str | None = None
+
+
+class Connecteur:
+    def __init__(self, signataire: Signataire, organisation: str, etat: Etat, locale: Confiance, passerelles: Iterable[str],
+                 maintenant: datetime, avis_de_relais: Iterable[str] = CONTROLEURS):
+        """``passerelles`` : noms qualifiés, par ordre de préférence. ``avis_de_relais`` : à qui dire qu'un relais commence ou finit ; vide : à personne."""
+        self.zone = lire_cn(signataire.cn, (Type.CONNECTEUR,)).nom
+        self.nom, self.passerelles = f"{organisation}/{signataire.cn}", tuple(passerelles)
+        if not self.passerelles or any(lire_cn(p.partition("/")[2], RELAIS).type is not Type.PASSERELLE for p in self.passerelles):
+            raise ErreurFederation("champ_invalide", "il faut au moins une passerelle")
+        self._signataire, self._organisation, self._etat, self._locale = signataire, organisation, etat, locale
+        self._registre, self._comparaison = Registre(etat, locale), Comparaison()
+        self._envois: list[tuple[str, str]] = []
+        self._alertes: list[Alerte] = []
+        self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
+        self._avis_de_relais = tuple(avis_de_relais)
+        self.vigueur = Vigueur.lire(etat, locale, maintenant)
+
+    def rafraichir(self, maintenant: datetime) -> None:
+        """À chaque document reçu, et chaque minute : un certificat ou une signature peut expirer."""
+        avant = self.vigueur.confiance.relais_en_cours
+        self.vigueur = Vigueur.lire(self._etat, self._locale, maintenant)
+        apres = self.vigueur.confiance.relais_en_cours
+        for (organisation, zone), r in [*apres.items(), *((lieu, r) for lieu, r in avant.items() if lieu not in apres)]:
+            debut = (organisation, zone) in apres
+            if self._avis_de_relais and not (debut and (organisation, zone) in avant and avant[organisation, zone].mandat == r.mandat):
+                self._alertes.append(Alerte("relais_debut" if debut else "relais_fin", zone, organisation, self._avis_de_relais,
+                                            remplacant=str(r.adresse), motif="panne" if zone == self.zone else None))
+
+    def deposer(self, texte: str, maintenant: datetime) -> str | None:
+        """Enveloppe signée par un membre de la zone. ``None`` : prise en charge et déjà écrite ; sinon le code du refus."""
+        return _code_du_refus(lambda: self._deposer(texte, maintenant))
+
+    def preparer(self, sortie: Sortie, passerelle: str, maintenant: datetime) -> str:
+        """Signe le saut au moment de l'envoi : il nomme la passerelle, donc un autre chemin exige une autre signature."""
+        if sortie.cle:
+            self._confies.setdefault(sortie.cle, set()).add(passerelle)
+            while len(self._confies) > MAX_CONFIES:
+                del self._confies[next(iter(self._confies))]
+        return ajouter_saut(sortie.texte, self._signataire, self._organisation, passerelle, maintenant)
+
+    def recevoir(self, passerelle: str, texte: str, maintenant: datetime) -> str | None:
+        """Texte lu dans ``descente`` chez ``passerelle``, nom prouvé par son certificat de serveur. Même retour que ``deposer``."""
+        return _code_du_refus(lambda: self._recevoir(passerelle, texte, maintenant))
+
+    def prendre_envois(self) -> list[tuple[str, str]]:
+        """(passerelle, texte) à publier sur ``montee``. Un envoi perdu revient avec le prochain échange de listes."""
+        envois, self._envois = self._envois, []
+        return envois
+
+    def prendre_alertes(self) -> list[Alerte]:
+        """À remettre dans la zone.
+
+        ``relais_debut``, ``relais_fin`` : un autre tient le rôle d'un principal, ici ou chez un partenaire, ou il ne le tient plus.
+        ``revocation_tardive`` : appareils bloqués par un intérimaire, mais la liste n'est arrivée qu'après la fin de son relais. Le principal
+        la confirme en recopiant ses blocages, ou la lève (``listes_levees``)."""
+        alertes, self._alertes = self._alertes, []
+        return alertes
+
+    def saluer(self, passerelle: str, maintenant: datetime) -> str:
+        """Liste à publier à chaque connexion à cette passerelle, puis toutes les dix minutes."""
+        return ecrire_inventaire(self._visibles(passerelle, maintenant))
+
+    def publier(self, genre: str, texte: str, maintenant: datetime) -> str | None:
+        """Document signé dans la zone, par son contrôleur ou un secours. ``None`` : en vigueur ici et en route vers les passerelles."""
+        def action() -> None:
+            refus = self._garder("", [(genre, texte)], maintenant).refus
+            if refus:
+                raise ErreurFederation(refus[0][1], "document refusé")
+        return _code_du_refus(action)
+
+    @property
+    def ecarts(self) -> dict[str, tuple[str, ...]]:
+        """Par passerelle, les documents qu'elle ne montre toujours pas après une remise : à signaler au contrôleur."""
+        return dict(self._comparaison.ecarts)
+
+    def _visibles(self, passerelle: str, maintenant: datetime, partenaires: bool = True) -> dict[str, Piece]:
+        return visibles(inventaire(self._etat, maintenant), {self.zone}, {self._organisation, passerelle.partition("/")[0]},
+                        self.vigueur.confiance, partenaires)
+
+    def _comparer(self, passerelle: str, leur: dict[str, tuple[str, str]], maintenant: datetime) -> None:
+        self._comparaison.noter(passerelle, self._visibles(passerelle, maintenant), leur)
+        # Les documents d'une zone partenaire ne se montrent pas à une passerelle : c'est à elle de choisir les siennes.
+        self._envois += [(passerelle, lot) for lot in ecrire_documents(manquants(self._visibles(passerelle, maintenant, False), leur))]
+
+    def _recevoir_documents(self, passerelle: str, documents: list[tuple[str, str]], maintenant: datetime) -> None:
+        refus = self._garder(passerelle, documents, maintenant).refus
+        if refus:
+            raise ErreurFederation(refus[0][1], "au moins un document refusé ou en attente d'une autre pièce")
+
+    def _garder(self, source: str, documents: list[tuple[str, str]], maintenant: datetime) -> Reception:
+        recu = self._registre.recevoir(source, documents, maintenant)
+        if recu.nouveaux:
+            self.rafraichir(maintenant)
+            tardives = self._etat.tardives()
+            self._alertes += [Alerte("revocation_tardive", self.zone, lieu.split("/")[1], ADMINISTRATEURS, document=lieu) for lieu, x in recu.nouveaux.items()
+                              if x.corps in tardives and lieu.split("/")[3] == self.zone]
+            for p in self.passerelles:
+                if p != source:
+                    a_moi = self._visibles(p, maintenant, False)
+                    self._envois += [(p, lot) for lot in ecrire_documents(x for lieu, x in recu.nouveaux.items() if lieu in a_moi)]
+        return recu
+
+    def _deposer(self, texte: str, maintenant: datetime) -> None:
+        v = self.vigueur
+        e = verifier_depot(texte, v.confiance, v.identifiants, zone=self.zone, maintenant=maintenant)
+        m = e.message
+        v.attributions.controler_auteur(e)
+        if m.zone_destination != self.zone:          # vers un téléphone de la zone, c'est la passerelle qui juge
+            autoriser_sortie(v.droits.get((self.zone, m.zone_destination)), replace(e, refus_destinataire=None))
+        for p in self.passerelles:                   # trop long avec son saut : l'auteur doit l'apprendre maintenant
+            ajouter_saut(texte, self._signataire, self._organisation, p, maintenant)
+        self._etat.marquer(m, maintenant, [(MONTANT, texte)], avec_auteur=True)
+
+    def _recevoir(self, passerelle: str, texte: str, maintenant: datetime) -> None:
+        if passerelle not in self.passerelles:
+            raise ErreurFederation("membre_inconnu", "cette passerelle n'est pas une des miennes")
+        objet = l.lire_objet(texte, MAX_REMISE)
+        if "avis" in objet:
+            return self._recevoir_avis(passerelle, objet, maintenant)
+        if "inventaire" in objet:
+            return self._comparer(passerelle, lire_inventaire(objet), maintenant)
+        if "documents" in objet:
+            return self._recevoir_documents(passerelle, lire_documents(objet), maintenant)
+        if "pris" in objet:                      # une passerelle ne vide la file que de ce qu'elle a reçu
+            siens = [c for c in lire_pris(objet) if passerelle in self._confies.get(c, ())]
+            self._etat.pris(MONTANT, siens)
+            for c in siens:
+                del self._confies[c]
+            return
+        code, cle = _code_du_refus(lambda: self._arriver(passerelle, texte, maintenant)), cle_annoncee(texte)
+        if cle and (code not in PASSAGERS or self._etat.deja_vu(cle)):
+            self._envois.append((passerelle, ecrire_pris(cle)))
+        if code:
+            raise ErreurFederation(code, "message refusé")
+
+    def _arriver(self, passerelle: str, texte: str, maintenant: datetime) -> None:
+        v = self.vigueur
+        confiance = v.confiance.a_l_heure(maintenant)
+        e = verifier(texte, confiance, v.identifiants, moi=self.nom, deposant=passerelle, maintenant=maintenant)
+        m = e.message
+        if m.zone_origine == self.zone:
+            v.attributions.controler_auteur(e)
+        elif e.auteur and e.auteur.membre.type is Type.TELEPHONE:
+            # Aucun connecteur n'a jugé sa sortie, seulement la passerelle de son organisation.
+            autoriser_sortie(v.droits.get((m.zone_origine, self.zone)), replace(e, refus_destinataire=None))
+        situee = v.attributions.situer(e, confiance, v.identifiants)
+        (autoriser_interne if m.zone_origine == self.zone else autoriser_entree)(v.droits.get((self.zone, m.zone_origine)), situee)
+        self._etat.marquer(m, maintenant, [(LOCAL, _message_local(e))])
+
+    def _recevoir_avis(self, passerelle: str, objet: dict[str, Any], maintenant: datetime) -> None:
+        """Le texte libre de la passerelle n'est **jamais** montré à l'agent : ce serait une porte pour lui glisser des consignes."""
+        c = l.lire_champs(objet, {"v": l.version_1, "avis": l.quelconque}, "avis")
+        a = l.lire_champs(c["avis"], {"id": l.quelconque, "code": _code, "raison": l.quelconque}, "avis")
+        if a["code"] == "rejeu":
+            return                               # déjà pris en charge
+        if not isinstance(a["id"], str):
+            raise ErreurFederation("avis_sans_objet", "la passerelle n'a pas pu lire ce message")
+        definitif = a["code"] not in PASSAGERS
+        suite = "non remis" if definitif else "pas encore remis, il sera représenté jusqu'à son expiration"
+        self._etat.prendre_avis(a["id"], maintenant, maintenant + VIE_AVIS, lambda auteur: (LOCAL, l.ecrire_json({
+            "v": 1, "vers": auteur, "texte": f"Message {a['id']} {suite} : {a['code']}.",
+            "avis": {"id": a["id"], "code": a["code"], "passerelle": passerelle, "definitif": definitif}})))
+
+
+def _code_du_refus(action: Callable[[], None]) -> str | None:
+    try:
+        action()
+    except ErreurFederation as refus:
+        return refus.code
+    return None
+
+
+def _message_local(e: EnveloppeVerifiee) -> str:
+    """Ce que le hub signera et déposera dans la boîte du destinataire (§ 6)."""
+    m = e.message
+    return l.ecrire_json({
+        "v": 1, "vers": str(m.vers), "texte": m.texte, "fil": m.fil, "reponse_a": m.reponse_a, "donnees": m.donnees, "federation": {
+            "zone_origine": m.zone_origine, "zone_destination": m.zone_destination, "organisation": m.organisation, "de": str(m.de),
+            "signe_par": f"{e.auteur.organisation}/{e.auteur.cn}", "nature": m.nature, "sujet": m.sujet,
+            "chemin": [s.nom for s in e.chemin], "enveloppe_id": m.id}})

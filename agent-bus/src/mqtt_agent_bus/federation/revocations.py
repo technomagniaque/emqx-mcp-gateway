@@ -40,6 +40,7 @@ class Revocations:
     garde: bool = False           # signataire révoqué, liste gardée par le secours
     limitee: bool = False         # publiée par un intérim limité : téléphones et agents seulement
     de_panne: bool = False        # publiée par l'intérimaire d'une panne
+    tardive: bool = False         # reçue après la fin de l'acte : téléphones et agents seulement, et elle s'ajoute sans rien remplacer
     listes_levees: tuple[str, ...] = ()      # listes d'un intérimaire que le principal, revenu, écarte en les citant
 
     def silencieuse(self, maintenant: datetime) -> bool:
@@ -82,7 +83,11 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
     cert = confiance.verifier(c["cert_pem"], liste.organisation, maintenant, liste.empreinte)
     if not confiance.revoque_pour(cert, liste.pour_zone, liste.mandat):
         raise ErreurFederation("revocations_non_signees", "ce signataire ne publie pas cette liste")
-    limitee = liste.pour_zone is not None and confiance.role(cert, liste.pour_zone, liste.mandat) == LIMITE
+    relais = confiance.relais_de(cert, liste.pour_zone, liste.mandat) if liste.pour_zone is not None else None
+    tardive = relais is not None and liste.empreinte in relais.tardives
+    if tardive:
+        liste = replace(liste, groupes=(), documents_gardes=())
+    limitee = tardive or liste.pour_zone is not None and confiance.role(cert, liste.pour_zone, liste.mandat) == LIMITE
     if liste.groupes and (limitee or liste.pour_zone is None and cert.membre.type is Type.SOUSCONTROLEUR):
         raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne révoque aucun groupe")
     if liste.documents_gardes and not confiance.garde_des_documents(cert, liste.pour_zone, liste.mandat):
@@ -91,8 +96,14 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
         raise ErreurFederation("revocations_non_signees", "seul le principal lève la liste d'un intérimaire")
     verifier_signature(cert.cle, c["sig"], octets_revocations(c["corps"]))
     controler_dates(liste.emis, maintenant, liste.version, liste.mandat)
-    return replace(liste, signataire=cert.cn, garde=cert.garde, limitee=limitee,
-                   de_panne=liste.pour_zone is not None and confiance.relais_de(cert, liste.pour_zone, liste.mandat) is not None)
+    return replace(liste, signataire=cert.cn, garde=cert.garde, limitee=limitee, de_panne=relais is not None,
+                   tardive=tardive)
+
+
+def lire_revocations(brut: str) -> Revocations:
+    """Corps d'une liste, sans vérification : pour savoir laquelle, et sous quel mandat."""
+    return _lire_corps(l.lire_champs(l.lire_objet(brut, MAX_REVOCATIONS), {
+        "corps": l.chaine(MAX_REVOCATIONS), "cert_pem": l.quelconque, "sig": l.quelconque}, "liste de révocation")["corps"])
 
 
 @dataclass(frozen=True)
@@ -109,8 +120,11 @@ def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[R
     for x in listes:
         if x.de_panne and (x.organisation, x.pour_zone, x.empreinte) in levees:
             continue
+        lieu = f"{x.pour_zone}/{x.mandat}" if x.de_panne else x.pour_zone
+        if x.tardive:
+            lieu = f"{lieu}/{x.empreinte}"
         confiance = confiance.avec_revocations(x.organisation, x.signataire, x.revoques, x.groupes, gardes=x.documents_gardes,
-                                               pour_zone=f"{x.pour_zone}/{x.mandat}" if x.de_panne else x.pour_zone, agit=agit(x), limitee=x.limitee, de_panne=x.de_panne)
+                                               pour_zone=lieu, agit=agit(x), limitee=x.limitee, de_panne=x.de_panne)
     return confiance
 
 

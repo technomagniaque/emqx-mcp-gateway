@@ -12,11 +12,11 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping, Set
 from datetime import datetime
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
-from .attributions import Attribution, verifier_attribution
+from .attributions import Attribution, Attributions, verifier_attribution
 from .certificats import empreinte, lire_certificat
 from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance, Relais
@@ -42,11 +42,20 @@ from .releve import (
     verifier_retour,
     verifier_succession,
 )
-from .revocations import Revocations, appliquer, juger, verifier_revocations
+from .revocations import Revocations, appliquer, juger, lire_revocations, verifier_revocations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS vus_fin ON vus (fin);
+CREATE TABLE IF NOT EXISTS sortie (
+    numero INTEGER PRIMARY KEY AUTOINCREMENT, sujet TEXT NOT NULL, texte TEXT NOT NULL, octets INTEGER NOT NULL, fin INTEGER NOT NULL,
+    cle TEXT);
+CREATE INDEX IF NOT EXISTS sortie_cle ON sortie (cle);
+CREATE INDEX IF NOT EXISTS sortie_sujet ON sortie (sujet, octets);
+CREATE TABLE IF NOT EXISTS auteurs (cle TEXT PRIMARY KEY, id TEXT NOT NULL, auteur TEXT NOT NULL, fin INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS auteurs_id ON auteurs (id);
+CREATE INDEX IF NOT EXISTS auteurs_fin ON auteurs (fin);
+CREATE INDEX IF NOT EXISTS sortie_fin ON sortie (fin);
 CREATE TABLE IF NOT EXISTS documents (
     document TEXT PRIMARY KEY, mandats TEXT NOT NULL, version INTEGER NOT NULL, empreinte TEXT NOT NULL,
     brut TEXT NOT NULL);
@@ -69,7 +78,10 @@ def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
     return {f"{zone}/{organisation}": mandat for organisation, mandat in mandats.items()}
 
 
+MAX_TARDIVES = 16                 # listes d'un même acte reçues après lui
+_TARDIVE = "tardive"
 _AVANT, _RELAYE = "avant-relais/", "relais/"          # dans ``mandats`` : dernier mandat du principal, et celui de l'acte qui a suivi
+MAX_FILE, MAX_FILE_OCTETS = 1000, 16 * 1024 * 1024      # par destinataire : un membre absent ne remplit pas le disque
 MAX_ACCORDS = 20000              # accords retenus par document de droits, hors signataires révoqués
 _ECARTE = {"certificat_revoque", "groupe_revoque"}
 
@@ -104,27 +116,102 @@ def _signataires_revoques(confiance: Confiance, maintenant: datetime) -> Callabl
     return juge
 
 
+@dataclass(frozen=True)
+class Sortie:
+    numero: int
+    sujet: str
+    texte: str
+    cle: str | None = None                     # celle du rejeu ; ``None`` pour un avis
+
+
 class Etat:
     def __init__(self, chemin: str | Path):
         self._verrou = threading.Lock()
         if str(chemin) != ":memory:":
             os.close(os.open(chemin, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600))
         self._base = sqlite3.connect(str(chemin), check_same_thread=False, timeout=5, isolation_level=None)
+        # WAL : une seule écriture disque par message. FULL : une ligne validée survit à une coupure de courant, NORMAL en perdrait.
+        self._base.execute("PRAGMA journal_mode=WAL")
         self._base.execute("PRAGMA synchronous=FULL")
         self._base.executescript(_SCHEMA)
+
+    def sauvegarder(self, vers: Path) -> None:
+        """Copie cohérente pendant le service. Copier les fichiers à la main perdrait ce qui est encore dans ``-wal``."""
+        os.close(os.open(vers, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        copie = sqlite3.connect(str(vers))
+        try:
+            with self._verrou:
+                self._base.backup(copie)
+        finally:
+            copie.close()
 
     def fermer(self) -> None:
         with self._verrou:
             self._base.close()
 
-    def marquer(self, message: Message, maintenant: datetime) -> None:
-        """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce message est déjà passé ici."""
+    def marquer(self, message: Message, maintenant: datetime, sorties: Iterable[tuple[str, str]] = (),
+                avec_auteur: bool = False) -> None:
+        """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce message est déjà passé ici.
+
+        ``sorties`` : (sujet, texte) à envoyer, écrits **en même temps**. Séparés, un arrêt entre les deux perdrait le message : le
+        déposant le renverrait et il serait pris pour un rejeu. Refusé, le message n'est pas marqué et peut être représenté.
+        ``avec_auteur`` : retient qui l'a écrit, pour lui remettre un avis de refus (``prendre_avis``)."""
+        fin = int(message.expire.timestamp())
+
+        def ecrire() -> None:
+            if not self._base.execute("INSERT OR IGNORE INTO vus (cle, fin) VALUES (?, ?)",
+                                      (message.cle_rejeu, int(message.fin_rejeu.timestamp()))).rowcount:
+                raise ErreurFederation("rejeu", "message déjà reçu")
+            for sujet, texte in sorties:
+                self._mettre_en_file(sujet, texte, fin, message.cle_rejeu)
+            if avec_auteur:
+                self._base.execute("INSERT INTO auteurs (cle, id, auteur, fin) VALUES (?, ?, ?, ?)",
+                                   (message.cle_rejeu, message.id, str(message.de), int(message.fin_rejeu.timestamp())))
+
+        heure = [(int(maintenant.timestamp()),)]
         with self._verrou:
-            self._base.execute("DELETE FROM vus WHERE fin < ?", (int(maintenant.timestamp()),))
-            ajoute = self._base.execute("INSERT OR IGNORE INTO vus (cle, fin) VALUES (?, ?)",
-                                        (message.cle_rejeu, int(message.fin_rejeu.timestamp()))).rowcount
-        if not ajoute:
-            raise ErreurFederation("rejeu", "message déjà reçu")
+            self._ecrire([(f"DELETE FROM {t} WHERE fin < ?", heure) for t in ("vus", "sortie", "auteurs")], ecrire)
+
+    def _mettre_en_file(self, sujet: str, texte: str, fin: int, cle: str | None = None) -> None:
+        """Dans une écriture déjà ouverte."""
+        octets = len(texte.encode())
+        nombre, total = self._base.execute("SELECT count(*), coalesce(sum(octets), 0) FROM sortie WHERE sujet = ?", (sujet,)).fetchone()
+        if nombre >= MAX_FILE or total + octets > MAX_FILE_OCTETS:
+            raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
+        self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin, cle) VALUES (?, ?, ?, ?, ?)", (sujet, texte, octets, fin, cle))
+
+    def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]]) -> None:
+        """Met en file l'avis rédigé pour l'auteur de ce message, une seule fois : une passerelle ne peut pas l'inonder."""
+        with self._verrou:
+            lignes = self._base.execute("SELECT cle, auteur FROM auteurs WHERE id = ? AND fin >= ?",
+                                        (ident, int(maintenant.timestamp()))).fetchall()
+            if len(lignes) != 1:             # deux organisations d'une même zone peuvent avoir pris le même identifiant
+                raise ErreurFederation("avis_sans_objet", "aucun message en attente d'avis sous cet identifiant")
+            cle, auteur = lignes[0]
+            self._ecrire([("DELETE FROM auteurs WHERE cle = ?", [(cle,)])],
+                         lambda: self._mettre_en_file(*rediger(auteur), int(fin.timestamp())))
+
+    def a_envoyer(self, maintenant: datetime, nombre: int = 100, apres: int = 0) -> list[Sortie]:
+        """Les plus anciens d'abord, jamais un message expiré. ``apres`` : dernier numéro déjà lu, pour ne pas relire ceux dont l'accusé
+        n'est pas encore venu ; 0 au démarrage et à chaque nouvelle connexion."""
+        with self._verrou:
+            return [Sortie(*x) for x in self._base.execute(
+                "SELECT numero, sujet, texte, cle FROM sortie WHERE numero > ? AND fin >= ? ORDER BY numero LIMIT ?",
+                (apres, int(maintenant.timestamp()), nombre))]
+
+    def envoye(self, numero: int) -> None:
+        """Destinataire qui ne dit pas ``pris`` : à appeler à l'accusé du serveur MQTT, pas avant. Un arrêt entre l'envoi et cet appel renvoie le message : le rejeu l'arrête."""
+        with self._verrou:
+            self._base.execute("DELETE FROM sortie WHERE numero = ?", (numero,))
+
+    def pris(self, sujet: str, cles: Iterable[str]) -> None:
+        """Le destinataire de ``sujet`` a écrit ces messages, ou les a refusés pour de bon. Une clé inconnue ne fait rien."""
+        with self._verrou:
+            self._ecrire([("DELETE FROM sortie WHERE cle = ? AND sujet = ?", [(c, sujet) for c in cles])])
+
+    def deja_vu(self, cle: str) -> bool:
+        with self._verrou:
+            return self._base.execute("SELECT 1 FROM vus WHERE cle = ?", (cle,)).fetchone() is not None
 
     def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str,
                   revoque: Callable[[str], bool] | None = None, garde: bool = False, controle: Callable[[str], None] | None = None,
@@ -239,6 +326,16 @@ class Etat:
         self.accepter_attribution(a, brut, _si_revoque(lambda b: verifier_attribution(b, confiance, maintenant)))
         return a
 
+    def attributions(self, confiance: Confiance, maintenant: datetime) -> Attributions:
+        """En vigueur. Un document qui se contredit avec un autre ne compte pas : ses appareils sont alors refusés."""
+        registre = Attributions()
+        for brut in self.documents("attributions"):
+            try:
+                registre = registre.avec(verifier_attribution(brut, confiance, maintenant))
+            except ErreurFederation:
+                continue
+        return registre
+
     def accepter_droits(self, droits: Droits, brut: str, revoque: Callable[[str], bool] | None = None,
                         revoques: Callable[[str, str], bool] = lambda certificats, document: False) -> None:
         """(mandat, version) ne fait que croître ; deux textes pour un même numéro sont refusés."""
@@ -250,12 +347,21 @@ class Etat:
         self._accepter(f"attributions/{a.zone}/{a.souscontroleur}", _titulaires(a.zone, a.mandats), a.version,
                        a.empreinte, brut, revoque, a.garde)
 
-    def accepter_revocations(self, liste: Revocations, brut: str, revoque: Callable[[str], bool] | None = None) -> None:
+    def accepter_revocations(self, liste: Revocations, brut: str, revoque: Callable[[str], bool] | None = None,
+                            avec: Callable[[], None] | None = None) -> None:
         """Une liste publiée au nom d'une zone suit le mandat de cette zone. En son propre nom, un signataire n'en exerce
         aucun : sa liste n'est comparée qu'à elle-même. Ce sont deux documents distincts."""
         document = f"revocations/{liste.organisation}/{liste.signataire}/{liste.pour_zone or ''}"
         if liste.de_panne:
             document += f"/{liste.mandat}"       # un second relais ne fait pas oublier les appareils bloqués pendant le premier
+        if liste.tardive:
+            # À côté des autres : antidatée par un voleur, elle bloque peut-être trop, mais elle n'efface aucun blocage.
+            document += f"/{_TARDIVE}/{liste.empreinte}"
+            autres = {d for d, _ in self._sous(document.rpartition("/")[0])} - {document}
+            if len(autres) >= MAX_TARDIVES:
+                raise ErreurFederation("trop_de_listes", "trop de listes reçues après la fin de cet acte")
+            self._accepter(document, {document: 1}, liste.version, liste.empreinte, brut, avec=avec)
+            return
         titulaire = f"{liste.pour_zone}/{liste.organisation}" if liste.pour_zone else document
         self._accepter(document, {titulaire: liste.mandat}, liste.version, liste.empreinte, brut,
                        revoque, liste.garde)
@@ -350,7 +456,62 @@ class Etat:
     def recevoir_revocations(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Juge et garde une liste reçue, puis rend la confiance à utiliser. ``locale`` : celle du fichier, sans
         aucune liste. La juger avec la confiance déjà réduite ferait dépendre le résultat de l'ordre d'arrivée."""
-        en_vigueur = self.confiance(locale, maintenant)
+        return self._recevoir_liste(brut, locale, self.confiance(locale, maintenant), maintenant)
+
+    def recevoir_revocations_de_panne(self, acte: str, liste: str, locale: Confiance, maintenant: datetime) -> Confiance:
+        """Liste d'un intérimaire, avec l'acte qui lui donnait le droit de la signer : elle compte aussi chez qui n'a rien reçu à temps.
+        Bloquer ne se perd jamais ; tout autre document de l'intérimaire arrivé après l'acte reste refusé."""
+        try:
+            self.recevoir_relais(acte, locale, maintenant)
+        except ErreurFederation:
+            pass                                 # terminé ou dépassé : il est rejugé plus bas, pour cette liste seulement
+        try:
+            return self.recevoir_revocations(liste, locale, maintenant)
+        except ErreurFederation as exc:
+            if exc.code != "revocations_non_signees":
+                raise
+        lue, en_vigueur = lire_revocations(liste), self.confiance(locale, maintenant)
+        a = verifier_acte(acte, en_vigueur, maintenant, termine=True)
+        if (lue.organisation, lue.pour_zone, lue.mandat) != (a.organisation, a.zone, a.mandat) or not a.debut <= lue.emis < a.fin:
+            raise ErreurFederation("revocations_hors_relais", "cette liste n'a pas été signée pendant l'acte qui l'accompagne")
+        self._non_contredit(a)
+        autres = [r for r in en_vigueur.relais if (r.organisation, r.zone, r.mandat) != (a.organisation, a.zone, a.mandat)]
+        siennes = frozenset({lue.empreinte}) | frozenset().union(*(r.tardives for r in en_vigueur.relais))
+        tardif = Relais(a.organisation, a.zone, a.successeur.nom, a.successeur.adresse, a.mandat, a.fin, a.succession.panne.complet, False,
+                        siennes, siennes)
+        return self._recevoir_liste(liste, locale, en_vigueur.avec_relais([*autres, tardif]), maintenant, lambda: self._noter_acte(a, acte))
+
+    def _noter_acte(self, a: Acte, brut: str) -> None:
+        """Garde un acte terminé, sans lequel sa liste ne se juge plus. Le verrou est déjà pris."""
+        lieu, titulaire = f"relais/{a.organisation}/{a.zone}/{a.mandat}", f"{a.zone}/{a.organisation}"
+        place = self._base.execute("SELECT version FROM documents WHERE document = ?", (lieu,)).fetchone()
+        if place is None or place[0] < a.version:
+            self._base.execute("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) VALUES (?, ?, ?, ?, ?)",
+                               (lieu, json.dumps({titulaire: a.mandat}), a.version, a.empreinte, brut))
+        vu = self._mandat(titulaire)
+        if a.mandat > vu:
+            self._base.executemany("INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", [
+                (f"{_AVANT}{titulaire}", self._plancher(titulaire, vu)), (f"{_RELAYE}{titulaire}", a.mandat), (titulaire, a.mandat)])
+
+    def mandat_du_principal(self, organisation: str, zone: str) -> tuple[int, bool]:
+        """(mandat sous lequel il signe maintenant, vrai s'il a été remplacé et doit donc en changer)."""
+        with self._verrou:
+            vu = self._mandat(f"{zone}/{organisation}")
+        remplace = bool(self.documents(f"relais/{organisation}/{zone}/{vu}"))
+        return (vu + 1 if remplace else max(vu, 1)), remplace
+
+    def tardives(self) -> frozenset[str]:
+        """Empreintes des listes d'intérimaires reçues après leur acte : peut-être antidatées, donc à montrer au principal."""
+        return frozenset(d.rpartition("/")[2] for d, _ in self._sous("revocations") if f"/{_TARDIVE}/" in d)
+
+    def _non_contredit(self, a: Acte) -> list[Acte]:
+        meme = self._actes(f"/{a.organisation}/{a.zone}/{a.mandat}")
+        if any((x.rang, x.debut, x.succession.empreinte) != (a.rang, a.debut, a.succession.empreinte) for x in meme):
+            raise ErreurFederation("relais_contradictoire", "ce mandat a déjà été donné par un autre acte")
+        return meme
+
+    def _recevoir_liste(self, brut: str, locale: Confiance, en_vigueur: Confiance, maintenant: datetime,
+                        avec: Callable[[], None] | None = None) -> Confiance:
         conf = locale.avec_releves(en_vigueur.releves).avec_relais(en_vigueur.relais)
         j = juger(conf, [*self.documents("revocations"), brut], maintenant)
         liste = j.retenues.get(brut)
@@ -360,7 +521,7 @@ class Etat:
             liste = verifier_revocations(brut, conf, maintenant)
             if lire_cn(liste.signataire).type is not Type.ADMIN:
                 raise j.ecartees[brut]
-        self.accepter_revocations(liste, brut, lambda b: b in j.ecartees and j.ecartees[b].code in _ECARTE)
+        self.accepter_revocations(liste, brut, lambda b: b in j.ecartees and j.ecartees[b].code in _ECARTE, avec)
         return self.confiance(locale, maintenant)
 
     def confiance(self, locale: Confiance, maintenant: datetime, sans: Callable[[str], bool] = lambda _: False,
@@ -397,10 +558,11 @@ class Etat:
         with self._verrou:
             gardes = frozenset(e for e, in self._base.execute("SELECT empreinte FROM documents"))
             mandats = dict(self._base.execute("SELECT titulaire, mandat FROM mandats"))
+        tardives = self.tardives()
         successions = {lire_succession(b).empreinte for b in self.documents("successions")}
         return [Relais(a.organisation, a.zone, a.successeur.nom, a.successeur.adresse, a.mandat, a.fin, a.succession.panne.complet,
                        mandats.get(f"{a.zone}/{a.organisation}") == a.mandat
-                       and a.succession.empreinte in successions, gardes) for a in actes]
+                       and a.succession.empreinte in successions, gardes, tardives) for a in actes]
 
     def recevoir_vie(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Signe de vie du principal ou d'un successeur, puis confiance à utiliser. ``locale`` : comme ``recevoir_revocations``."""
@@ -425,9 +587,7 @@ class Etat:
             raise ErreurFederation("principal_vole", "le vol déclaré dit déjà qui tient le rôle")
         if any(lire_succession(b).version > a.succession.version for b in self.documents(f"successions/{lieu}")):
             raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
-        meme = [lire_acte(b) for b in self.documents(f"relais/{lieu}/{a.mandat}")]
-        if any((x.rang, x.debut, x.succession.empreinte) != (a.rang, a.debut, a.succession.empreinte) for x in meme):
-            raise ErreurFederation("relais_contradictoire", "ce mandat a déjà été donné par un autre acte")
+        meme = self._non_contredit(a)
         with self._verrou:
             vu = self._mandat(titulaire)
             if a.mandat < vu or a.mandat == vu and not meme:
@@ -515,21 +675,33 @@ class Etat:
                 cles.add(nommes[nomination])
         return frozenset(cles)
 
-    def _retraits(self, n: Nominations, confiance: Confiance, maintenant: datetime) -> tuple[list[tuple], list[tuple]]:
+    def _retraits(self, n: Nominations, confiance: Confiance, maintenant: datetime, avant: list[str] | None = None) -> tuple[
+            list[tuple], list[tuple]]:
         """(voix gardées, voix enlevées). Un retrait prouvé par un secours ou par un autre administrateur enlève aussi la voix ; signé par
         le principal seul, il la laisse, même s'il avait d'abord bloqué cet administrateur."""
         lieu, restent = f"{n.organisation}/{n.zone}", {x.empreinte for x in n.nominations}
         notes = {d.rsplit("/", 1)[1] for d, _ in self._sous(f"voix/{lieu}")}
         auteur, voix, retraits = empreinte(lire_certificat(n.cert_pem)), [], []
-        avant = self.documents(f"nominations/{lieu}")
+        nominations, avant = avant, self.documents(f"nominations/{lieu}") if avant is None else avant
         juges = self.identifiants(confiance, maintenant).juges(n.organisation, n.zone)
-        nommes = self._pour_juger(confiance, {auteur}, maintenant).nommes_juges(n.organisation, n.zone)
+        nommes = self._pour_juger(confiance, {auteur}, maintenant, nominations).nommes_juges(n.organisation, n.zone)
         for e in (nommes.keys() | notes) - restent:
             if est_secours(n.signataire, n.organisation) or n.accords & juges - {nommes.get(e)}:
                 retraits.append((f"retraits/{lieu}/{e}", n.version, n.empreinte, e))
             elif e in nommes:
                 voix += [(f"voix/{lieu}/{auteur}/{e}", n.version, n.empreinte, brut) for brut in avant]
         return voix, retraits
+
+    def recevoir_anciennes_nominations(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
+        """Nominations remplacées par un document du principal seul : un administrateur qu'il a retiré garde sa voix contre lui, chez ceux
+        aussi qui n'avaient pas vu l'ancien texte. Elles ne redonnent aucun droit."""
+        n = verifier_nominations(brut, confiance, maintenant)
+        lieu = f"{n.organisation}/{n.zone}"
+        en_place = [verifier_nominations(b, confiance, maintenant) for b in self.documents(f"nominations/{lieu}")]
+        if not en_place or (en_place[0].mandat, en_place[0].version) <= (n.mandat, n.version):
+            raise ErreurFederation("nominations_en_vigueur", "aucun document plus récent ne les a encore remplacées")
+        self._garder(self._retraits(en_place[0], confiance, maintenant, [brut])[0])
+        return self.identifiants(confiance, maintenant)
 
     def _garder(self, lignes: list[tuple]) -> None:
         with self._verrou:
@@ -544,8 +716,12 @@ class Etat:
                           self.documents("nominations") if nominations is None else nominations)[0]
 
     def recevoir_retour(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
-        """Le rôle du principal revient à un certificat neuf."""
-        conf, lu = self.confiance(locale, maintenant), lire_retour(brut)
+        """Le rôle du principal revient à un certificat neuf.
+
+        Une déclaration ou une liste qui garde ce retour ne compte pas contre lui : son signataire se juge tel qu'il était en signant."""
+        lu = lire_retour(brut)
+        conf = self.confiance(locale, maintenant, lambda b: lu.empreinte in lire_revocations(b).documents_gardes,
+                              lambda _, v: not v.du_principal and lu.empreinte in v.gardes)
         document = f"retours/{lu.organisation}/{lu.zone}"
         if brut not in self.documents(document):
             verifier_retour(brut, conf, maintenant, self.identifiants(conf, maintenant).juges(lu.organisation, lu.zone))
@@ -555,6 +731,11 @@ class Etat:
     def documents(self, genre: str) -> list[str]:
         """Textes complets gardés de ce genre ou à cet emplacement exact, à revérifier au démarrage."""
         return [brut for _, brut in self._sous(genre)]
+
+    def pieces(self) -> list[tuple[str, str, str]]:
+        """(emplacement, empreinte du corps, texte) de tout ce qui est gardé, notes internes comprises."""
+        with self._verrou:
+            return self._base.execute("SELECT document, empreinte, brut FROM documents ORDER BY document").fetchall()
 
     def _sous(self, lieu: str) -> list[tuple[str, str]]:
         """(emplacement, texte) à ``lieu`` et sous ``lieu/``. Seule recherche par préfixe : exacte, là où LIKE prend « _ » pour un joker

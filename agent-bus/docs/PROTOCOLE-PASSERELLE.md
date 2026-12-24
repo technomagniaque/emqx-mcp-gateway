@@ -429,8 +429,52 @@ certificat, organisation qui ne gère pas la zone d'origine **ou celle du premie
 dernier saut, `suivant` qui n'est pas celui qui reçoit, et rejeu. Clé d'anti-rejeu : organisation, zone d'origine et
 `id`, un seul passage par récepteur ; elle est gardée jusqu'à `expire` + 120 s, redémarrage compris.
 
-**Avis de refus** : la passerelle répond sur `descente` au connecteur d'origine
-`{"v":1,"avis":{"id","code","raison"}}` ; le connecteur le transmet à l'auteur, qui sait donc pourquoi rien n'est arrivé.
+**Avis de refus** : la passerelle répond sur `descente` au **déposant** `{"v":1,"avis":{"id","code","raison"}}` (`id` : `null` si le texte est
+illisible) ; le connecteur le transmet à l'auteur, qui sait donc pourquoi rien n'est arrivé. *Prévu, non codé* : une passerelle voisine ne le fait pas
+encore remonter jusqu'à l'origine.
+
+- Ce que refusent les documents de la zone d'**arrivée** donne toujours `destinataire_refuse`, sans dire si le destinataire existe ; la vraie raison
+  reste dans le journal de la passerelle. Seule exception : le nouveau numéro d'une machine remplacée, dit à qui a le droit de lui écrire.
+- Une zone inconnue et une zone sans accord avec la sienne donnent toutes deux `droits_absents`.
+- `rejeu` n'est pas un échec : le message était déjà pris en charge. `file_pleine` : à représenter plus tard, avant `expire`.
+
+**Connecteur** (`connecteur.py`) :
+
+- Il ne signe son saut qu'au moment de l'envoi, car le saut nomme la passerelle : si elle ne répond pas, il signe pour une autre. La taille, saut
+  compris, est contrôlée dès le dépôt.
+- Il remet un avis à l'auteur **une seule fois**, et seulement pour un message que cet auteur a déposé. Il n'en garde que le `code`
+  (`[a-z][a-z0-9_]*`, 64 caractères au plus) : la `raison` est un texte libre d'un tiers, elle n'est **jamais** montrée à un agent IA.
+- Pour l'auteur `telephone` d'une autre zone, il juge aussi `sortie` : aucun connecteur ne l'a fait avant lui.
+
+**Plusieurs passerelles** (`relais.py`) : celle à qui l'origine dépose applique `sortie`, celle qui remet au connecteur ou au téléphone applique
+`entree`, et une passerelle de passage n'applique aucun droit, car elle n'a pas les attributions de ces zones. Le premier saut prouve que `sortie` a été
+jugée. Toutes vérifient signatures, chemin, dates et rejeu, et que le déposant représente la zone d'origine (`zone_non_representee`).
+
+### Remise des documents signés
+
+Sur les mêmes sujets que les messages (`montee`, `descente`), au plus 8 Mio par texte. Un téléphone n'échange pas de documents (`type_refuse`) : il reçoit les
+révocations (§ 7).
+
+1. À chaque connexion, puis toutes les dix minutes, **chacun** envoie sa liste : `{"v":1,"inventaire":{"<emplacement>":["<empreinte du corps>","<SHA-256 du
+   texte>"],…}}`.
+2. L'autre renvoie ce qui manque ou diffère : `{"v":1,"documents":[{"genre":"droits","texte":"<document signé>"},…]}`, un nouveau texte après 1 Mio.
+3. Un document nouveau et juste repart aussitôt vers les autres membres qui ont le droit de le voir ; un texte déjà connu ne repart pas.
+
+- **Celui qui apporte ne prouve rien** : chaque document se juge sur ses signatures et ses numéros.
+- **L'ordre d'arrivée ne compte pas.** Les documents se jugent par date de signature ; un document refusé parce qu'une pièce manque attend, et se représente
+  à chaque lot suivant : 200 documents, 16 Mio et 40 essais au plus par membre qui les apporte. L'attente n'est qu'en mémoire : la liste suivante redemande.
+- **Un nouveau venu fait confiance aux mêmes que les autres** : ce qui a servi à juger voyage aussi. L'acte accompagne la liste de l'intérimaire ;
+  d'anciennes nominations (`anciennes_nominations`) laissent à un administrateur retiré par l'accusé seul sa voix contre lui, et rien d'autre ; un retour du
+  principal se juge sans la déclaration ou la liste qui le garde.
+- **Chacun ne voit que ses zones** : tout de sa zone ; d'une autre zone, seulement si des droits existent **dans les deux sens**, ce qui sert à juger
+  ses messages, jamais ses attributions ni ses droits avec elle-même ou avec d'autres. Un connecteur ne donne jamais à une passerelle les documents d'une zone partenaire.
+- **Au plus 50 documents par message.** Un document en attente n'est rejugé qu'à un envoi du même membre, ou quand une pièce nouvelle est acceptée. Une signature
+  fausse est refusée pour de bon.
+- **Débit par membre** (`Debit`) : réserve de 1000, remplie de 30 par seconde. Un message coûte 1, plus 1 par 16 Kio, plus 1 par document, ou 10 pour une liste. Réserve
+  vide : `debit_depasse`, sans réponse, sauf à un téléphone. Les autres membres ne sont pas gênés. *Prévu* : en faire un réglage du propriétaire.
+- **Accord neuf** : dès que les droits existent dans les deux sens, chacun reçoit aussi ce que l'autre zone avait déjà déposé.
+- **Passerelle qui retient** : elle ne peut rien inventer. Si une liste ne montre toujours pas un document déjà remis après la liste précédente, le connecteur le
+  signale à son contrôleur, avec le nom de la passerelle.
 
 ## 5. Sujets MQTT sur la passerelle
 
@@ -438,10 +482,22 @@ dernier saut, `suivant` qui n'est pas celui qui reçoit, et rejeu. Clé d'anti-r
 |---|---|---|
 | `federation/v1/montee/<cn>` | le membre `<cn>` seulement | la passerelle |
 | `federation/v1/descente/<cn>` | la passerelle | le membre `<cn>` seulement |
-| `federation/v1/presence/<cn>` | le membre `<cn>` (retenu, testament) | **la passerelle seulement** |
+| `federation/v1/presence/<cn>` | le membre `<cn>` (retenu, testament) : `1`, `1 pris` (§ 9) ou `0` | **la passerelle seulement** |
 
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
+
+**Sur le serveur de la zone**, le connecteur a ses propres sujets :
+
+| Sujet | Qui publie | Qui lit |
+|---|---|---|
+| `federation/v1/depot/<cn>` | le client `<cn>` seulement, une enveloppe signée | le connecteur |
+| `federation/v1/refus/<cn>` | le connecteur, `{"v":1,"code":"…"}` | le client `<cn>` seulement |
+| `federation/v1/arrivee/<cn du connecteur>` | le connecteur, un message ou un avis pour la zone (§ 6) | le hub |
+| `federation/v1/alertes/<cn du connecteur>` | le connecteur : relais, blocage tardif (§ 12) | le hub |
+
+`mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
+certificat. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.
 
 Une passerelle voisine est un membre comme un autre. La table des membres dit quelles zones chaque membre peut
 **représenter** : une enveloppe dont la zone d'origine n'est pas représentée par ce membre est refusée. Un appareil y est
@@ -600,7 +656,8 @@ faut l'autorité hors ligne de son organisation, que la passerelle ne doit pas p
   - *Limite* : une troisième autorité n'est connue que des appareils invités après sa création. L'installateur propose donc de la créer dès
     que la seconde entre en service.
 - **Révocations — PRÉVU, NON CODÉ** (avec le relais) : la passerelle remet sur `descente`, à chaque connexion et à chaque changement,
-  `{"v":1,"revocations":["<liste signée, texte exact>",…]}`. L'appareil les juge comme tout membre (§ 2), avec les mêmes numéros de mandat et de version, et les
+  `{"v":1,"revocations":["<liste signée, texte exact>",…]}`, et en plus, seulement s'il y en a, `"revocations_de_panne":[{"acte":"<acte de
+  relais>","liste":"<liste signée>"},…]` : la liste d'un intérimaire ne se juge qu'avec son acte (§ 12). L'appareil les juge comme tout membre (§ 2), avec les mêmes numéros de mandat et de version, et les
   garde au redémarrage. *Limite* : une passerelle volée peut les **retenir**, jamais les inventer ; l'appareil affiche la date de la dernière reçue.
 
 **Limites** (valeurs de départ, par minute) : 30 demandes par adresse IPv4 ou /64, 60 par /48, 300 en tout. Un appareil qui présente un
@@ -646,6 +703,14 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
 - **Réutiliser** `MachineHub` (connexion, signature, vérification, présence) avec la configuration du connecteur, plutôt
   qu'un nouveau client. L'agent dépose l'enveloppe qu'il a signée par son hub dans le champ `text` d'un message ordinaire
   adressé au connecteur (`data` est limité à 16 Kio).
+- **File de sortie** (`Etat.marquer`, `a_envoyer`, `envoye`, CODÉE) : un message est marqué comme vu et mis dans la file dans **une seule** écriture
+  SQLite. Il quitte la file quand son destinataire dit `pris` (plus bas), ou à son `expire`. Un arrêt brutal ne perd donc rien ; au pire, le message part deux fois et
+  le suivant refuse le doublon (`rejeu`). Au plus 1000 messages et 16 Mio par destinataire ; au-delà, `file_pleine` : le message n'est pas marqué,
+  il peut être représenté, et les autres destinataires ne sont pas gênés.
+- **Base SQLite** : `journal_mode=WAL` avec `synchronous=FULL`, jamais `NORMAL` : une ligne validée doit survivre à une coupure de courant. Toujours sur
+  un disque **local**, jamais sur un partage réseau (NFS, SMB). Sauvegarde par `Etat.sauvegarder` (API de SQLite) ou `VACUUM INTO`, **jamais** par
+  copie de fichiers : une partie des données est dans `-wal`. Une sauvegarde ancienne remise en place oublie les derniers numéros vus : redemander
+  d'abord tous les documents aux autres membres, avant d'accepter un message.
 - **Outils des agents** : `agent_send` reçoit `zone` et `sujet` (facultatifs) ; `agent_reply` à un message d'une autre zone
   repart automatiquement vers elle ; `agent_inbox` montre un bloc `zone` calculé par le hub (`inter_zone`, `verifiee`,
   `raison`…), vérifié seulement si le message est signé par un connecteur déclaré (`MQTT_AGENT_BUS_CONNECTEURS`).
@@ -663,6 +728,38 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   adresse et par membre, double pile IPv4 et IPv6, journal d'audit sans texte de message ni code.
 - **Installation** : un script idempotent pour Debian 13 (VPS, VM ou conteneur), modes `upnp`, `statique`, `direct`,
   `--simuler`, `--verifier`, `--retour` (sans suppression de données). Jamais lancé sur une machine réelle dans ce lot.
+
+**Réseau** (`reseau.py`, essais `test_reseau.py` sur de vrais Mosquitto) : `ServicePasserelle` et `ServiceConnecteur`. Un seul fil juge et écrit ; l'accusé MQTT d'un
+message reçu ne part qu'après son écriture sur le disque.
+
+- Le connecteur vérifie le certificat du serveur (CN `passerelle-<id>`, § 2) dès que TLS est établi, **avant** d'envoyer CONNECT : un serveur au
+  mauvais nom n'apprend même pas qui se connecte.
+- La passerelle n'envoie qu'aux membres présents ; les messages des autres attendent dans sa file jusqu'à `expire`.
+- Une base illisible ou un disque plein : le message n'est pas accusé, donc le serveur MQTT le représente. Un texte qui fait échouer le code est accusé et noté au journal.
+- Personne à l'écoute d'un sujet : le message est renvoyé 5 secondes plus tard.
+
+**Accusé du destinataire, `pris`** (essais `test_pris.py` et `test_reseau.py`). L'accusé MQTT ne suffit pas : Mosquitto accuse en mémoire et n'écrit sa base que
+toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même : `{"v":1,"pris":["<organisation>/<zone d'origine>/<id>"]}`, 1 à 100 clés de
+300 caractères au plus. L'organisation et la zone en font partie, car deux organisations peuvent choisir le même `id`.
+
+- **Quand** : après l'écriture validée sur le disque, après un refus définitif, et pour un `rejeu`. Jamais si l'écriture a échoué, ni sur un refus passager.
+- **Refus passagers** (`PASSAGERS`) : `file_pleine`, `debit_depasse`, `droits_absents`, `droits_refuses`, `identifiant_non_attribue`, `identifiant_indetermine`,
+  `cle_ordres_inconnue`, et `destinataire_refuse` d'une passerelle. Il manque peut-être un document ou de la place : pas de `pris`, l'émetteur garde le message et le
+  renvoie jusqu'à `expire`. **Tout autre refus est définitif.** `destinataire_refuse` cache la vraie raison, donc il est toujours traité comme passager : sinon, la
+  présence de `pris` dirait si la zone d'en face existe. L'auteur est prévenu dès le premier refus, une seule fois, avec `definitif` à `false` et la phrase
+  « pas encore remis, il sera représenté jusqu'à son expiration ». *Limite* : aucun second avis ne lui dit la suite.
+- **Effet** : le message quitte la file de l'émetteur, seulement s'il était destiné à ce membre (nom lu dans le sujet) ou confié à cette passerelle. Une clé
+  inconnue, ou d'un message destiné à un autre, est ignorée sans réponse.
+- **Renvoi** sans `pris` : dès que le destinataire revient, par lots de 200, sinon après 60 secondes, puis 120, puis 240, plus un hasard de 0 à 50 %. Jamais après `expire`.
+- Un renvoi reste valable tel quel : un saut déjà signé est accepté jusqu'à `expire` + 120 secondes, et la trace qui arrête un double dure exactement autant. Le
+  connecteur signe un nouveau saut à chaque envoi, car il peut changer de passerelle ; l'enveloppe de l'auteur ne change jamais.
+- Un message accepté puis jugé autrement à son renvoi (droits retirés, expiration) donne l'avis `rejeu`, jamais un faux « non remis ».
+- **Téléphones** : l'application annonce elle-même qu'elle dit `pris`, en publiant `1 pris` au lieu de `1` sur `federation/v1/presence/<cn>`. Elle le dit alors pour
+  chaque enveloppe **enregistrée** sur le téléphone, et reçoit `pris` pour les siennes. Avec `1`, rien ne change : accusé MQTT, et aucun texte `pris` ne lui est envoyé.
+  Un connecteur ou une passerelle le dit toujours.
+- *Limites* : du connecteur vers le hub, l'accusé MQTT reste seul en attendant le bloc `zone` du hub. Un renvoi resté plus de 2 minutes après `expire` dans le serveur
+  MQTT peut donner un avis `expire` pour un message déjà accepté.
+- *Prévu, non codé* : liens entre passerelles voisines, écoute à part des téléphones, présence entre zones, bloc `zone` du hub.
 
 ## 10. Ce qui grandit avec la fédération
 
@@ -739,11 +836,16 @@ lisent dans la succession, **jamais dans l'acte**.
 - **Retour** : la seule signature du principal, sous un mandat plus grand que celui de l'acte ; son signe de vie suffit. Sous le mandat de l'acte ou
   un plus petit, son signe de vie est refusé (`mandat_depasse`) : il lit donc l'acte, puis prend le mandat suivant.
 - **Documents de l'intérimaire** : sous le mandat de l'acte, et aucun autre. Un document **nouveau** n'est accepté qu'avant `fin` ; celui déjà gardé
-  vaut jusqu'à ce que le principal en publie un autre. L'outil du principal lui montre ce que l'intérimaire a signé. Une passerelle éteinte pendant l'acte refuse ensuite ces documents.
+  vaut jusqu'à ce que le principal en publie un autre. L'outil du principal lui montre ce que l'intérimaire a signé. Une passerelle éteinte pendant l'acte refuse ensuite ces documents, sauf les blocages (ci-dessous).
 - **Un appareil bloqué pendant la panne le reste.** La liste de révocation de l'intérimaire compte encore après le retour et après un autre relais. Pour
   l'écarter, le principal cite son empreinte dans `listes_levees` (champ facultatif de sa propre liste, au nom de la zone ; tout autre signataire :
   `revocations_non_signees`), et recopie ce qui doit rester. Il redit cette levée dans chaque liste suivante : un oubli bloque, il ne réadmet jamais.
   De même, un document d'identifiants qui oublie un numéro brûlé par l'intérimaire est refusé (`identifiant_oublie`).
+- **Blocage arrivé après l'acte.** Une liste de l'intérimaire voyage toujours avec son acte. Chez un membre qui n'avait rien reçu à temps, elle compte si
+  l'acte est juste, s'il vient de l'arbitre que nomme la succession, et si `debut` ≤ `emis` < `fin` (sinon `revocations_hors_relais`). Elle ne vise alors que des
+  **téléphones et des agents**, même si les pouvoirs étaient `complet`. Elle **s'ajoute** aux autres sans en remplacer aucune, 16 au plus par acte
+  (`trop_de_listes`). Rien d'autre de l'intérimaire n'est accepté en retard, et l'acte passé ne redonne aucun rôle. Une clé d'intérimaire volée plus tard peut
+  donc antidater un blocage, jamais en effacer un : le connecteur de la zone la **signale** (`revocation_tardive`), et le principal la lève par `listes_levees`.
 - **Documents du principal arrivés en retard** : signés sous son dernier mandat, ils sont encore acceptés pendant l'acte, jamais par-dessus un document
   de l'intérimaire. Sinon, sa dernière liste de révocation, partie juste avant la panne, serait perdue.
 - Pendant l'acte, l'intérimaire a **aussi** l'adresse et le rang du principal pour les messages ; le principal garde les siens.
@@ -772,6 +874,16 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
   le principal reste, ou qu'un administrateur corrige la panne. Seul l'arbitre compte ; les autres jugent chaque acte sur sa seule valeur.
 - Arbitre volé seul : il donne le rôle à un successeur honnête et oblige le principal à changer de mandat. Il dérange, il ne prend rien ; on le révoque.
 
+*Signes de vie et avis* (`presence.py`, `Passerelle.arbitrer`, `Connecteur.prendre_alertes`)
+
+- Le principal et ses successeurs signent un signe de vie tous les tiers de `delai`. Il monte par le connecteur ; une passerelle ne le fait suivre qu'aux autres
+  passerelles, car l'arbitre est peut-être derrière l'une d'elles. Les zones ne reçoivent aussitôt que celui qui met fin à un relais.
+- Un principal qui revient se tait tant qu'il n'a pas reçu les documents d'une passerelle : il lit l'acte, puis reprend sous le mandat suivant. **Reprise** :
+  automatique au départ, ou à la main (il reste muet, et l'intérim continue, jusqu'à la décision d'une personne). Ce choix se règle sur sa machine : une règle signée n'obligerait
+  pas un principal volé à la suivre.
+- **Avis** `relais_debut` et `relais_fin`, aux administrateurs et aux contrôleurs de la zone au départ (réglable, vide : personne). Une zone partenaire apprend qui
+  remplace, **jamais le motif**. Un renouvellement n'en donne pas. *Limite* : un relais fini pendant que le connecteur était éteint ne donne aucun avis de fin.
+
 *Limites*
 
 - Une liste tombe avec le certificat de son signataire, expiré ou révoqué. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
@@ -780,7 +892,7 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 - L'installateur avertit si l'arbitre partage la machine ou le courant du principal : ils tomberaient ensemble, sans relais possible.
 - **Transfert définitif**, hors vol : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
 - Zone gérée à deux : une succession par organisation, sans effet sur l'autre.
-- *Prévu, non codé* : publication des signes de vie et des actes, avis aux administrateurs et aux zones partenaires au début et à la fin.
+- *Prévu, non codé* : la remise des avis ci-dessous aux téléphones.
 - *Prévu, non codé* — **taille de la zone** : primaire et secondaire sont facultatifs, mais au-delà de **100 contrôleurs** (principal et
   sous-contrôleurs non révoqués), le primaire est obligatoire. L'outil refuse d'ajouter le 101e sans primaire, et de retirer le primaire au-dessus de
   100 ; la passerelle le signale, sans jamais couper une zone qui fonctionne.

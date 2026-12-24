@@ -86,6 +86,7 @@ class Relais:
     complet: bool
     actif: bool                    # faux dès que le principal est revenu, ou que l'acte ne vaut plus
     gardes: frozenset[str] = frozenset()      # documents déjà acceptés : ils survivent à la fin de l'acte
+    tardives: frozenset[str] = frozenset()    # listes de révocation reçues après l'acte
 
 
 @dataclass(frozen=True)
@@ -312,6 +313,11 @@ class Confiance:
                     raise ErreurFederation("certificat_revoque", "certificat révoqué par son organisation")
                 raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
         return bool(contre or vols)
+
+    @property
+    def relais_en_cours(self) -> dict[tuple[str, str], Relais]:
+        """Par organisation et zone, l'intérimaire d'une panne qui agit maintenant."""
+        return {(r.organisation, r.zone): replace(r, gardes=frozenset(), tardives=frozenset()) for r in self.relais if r.actif}
 
     def relais_de(self, cert: CertificatVerifie, zone: str, mandat: int | None = None) -> Relais | None:
         """Acte de relais sous lequel ce membre agit maintenant, ou sous lequel ce document **déjà gardé** a été accepté."""

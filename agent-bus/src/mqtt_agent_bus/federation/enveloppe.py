@@ -122,6 +122,11 @@ def lire_corps(corps: str) -> Message:
     return Message(**champs)
 
 
+def lire_message(brut: str | bytes) -> Message:
+    """Message annoncé, **sans aucune vérification** : pour choisir les documents à regarder ou nommer le message refusé."""
+    return lire_corps(_lire(brut).corps)
+
+
 def octets_message(corps: str) -> bytes:
     return PREFIXE_MESSAGE + corps.encode("utf-8")
 
@@ -400,3 +405,29 @@ def _auteur_si_connu(b: _Brute, noms: _Noms, confiance: Confiance,
         # Zone inconnue : on ne peut pas dire qui la gère, mais une fausse signature reste un refus.
         _verifier_signature_auteur(b, noms, confiance, maintenant)
     return None
+
+
+MAX_PRIS = 100
+# Il manque peut-être encore un document, ou de la place : le même message peut passer plus tard. Tous les autres refus sont définitifs.
+# ``destinataire_refuse`` est la réponse discrète d'une passerelle : elle ne dit pas ce qui manque, donc rien ne doit le trahir.
+PASSAGERS = frozenset({"file_pleine", "debit_depasse", "droits_absents", "droits_refuses", "identifiant_non_attribue", "identifiant_indetermine",
+                       "cle_ordres_inconnue", "destinataire_refuse"})
+
+
+def cle_annoncee(brut: str) -> str | None:
+    """Clé du rejeu telle que le texte la donne, sans aucune vérification ; ``None`` s'il est illisible."""
+    try:
+        return lire_message(brut).cle_rejeu
+    except ErreurFederation:
+        return None
+
+
+def ecrire_pris(cle: str) -> str:
+    return l.ecrire_json({"v": 1, "pris": [cle]})
+
+
+def lire_pris(objet: dict[str, Any]) -> list[str]:
+    cles = l.lire_champs(objet, {"v": l.version_1, "pris": l.quelconque}, "accusé")["pris"]
+    if not isinstance(cles, list) or not 0 < len(cles) <= MAX_PRIS or not all(isinstance(c, str) and 0 < len(c) <= 300 for c in cles):
+        raise ErreurFederation("champ_invalide", f"pris : 1 à {MAX_PRIS} messages")
+    return cles
