@@ -59,7 +59,10 @@ from .bus import (
     decode_payload,
 )
 from .auth import AuthError, AuthProvider, E8eClientAuth, E8eClientLease
-from .signature_ordres import SignataireMessages, VerificateurMessages
+from .federation.certificats import Signataire
+from .federation.depots import Depots, Nouvelle
+from .federation.erreurs import ErreurFederation
+from .signature_ordres import SignataireMessages, VerificateurMessages, cn_du_certificat
 from .config import BusConfig, ConfigError
 from .directory import Directory
 from .export_security import (
@@ -122,6 +125,8 @@ _CLIENT_ONLY_METHODS = frozenset({
     "notifications/initialized",
     "notifications/cancelled",
 })
+
+MAX_D_AILLEURS = 10_000
 
 
 def _now_iso() -> str:
@@ -1076,6 +1081,7 @@ class _LocalAgentState:
         self.inbox_topics = inbox_list
         self.inbox: deque[dict[str, Any]] = deque(maxlen=INBOX_MAX)
         self.seen_ids: deque[str] = deque(maxlen=SEEN_IDS_MAX)
+        self.lus: deque[dict[str, Any]] = deque(maxlen=INBOX_MAX)     # pour y répondre après les avoir lus
         self.lock = threading.RLock()
         self.cv = threading.Condition(self.lock)
 
@@ -1148,12 +1154,18 @@ class LocalAgentView:
         thread: str | None = None,
         reply_to: str | None = None,
         data: Any = None,
+        zone: str | None = None,
+        sujet: str | None = None,
     ) -> dict[str, Any]:
-        return self._hub.send_from(self._state, to=to, text=text, thread=thread, reply_to=reply_to, data=data)
+        if zone is None and sujet is None:
+            return self._hub.send_from(self._state, to=to, text=text, thread=thread, reply_to=reply_to, data=data)
+        if not zone or not sujet:
+            raise BusError("vers une autre zone, « zone » et « sujet » sont tous deux obligatoires")
+        return self._hub.send_to_zone(self._state, to=to, text=text, zone=zone, sujet=sujet, thread=thread, reply_to=reply_to, data=data)
 
     def find_message(self, message_id: str) -> dict[str, Any] | None:
         with self._state.lock:
-            for m in self._state.inbox:
+            for m in [*self._state.inbox, *self._state.lus]:
                 if m.get("id") == message_id:
                     return dict(m)
         return None
@@ -1169,8 +1181,11 @@ class LocalAgentView:
             items = list(self._state.inbox)[: max(1, limit)]
             if not peek:
                 for _ in range(len(items)):
-                    self._state.inbox.popleft()
-            return items
+                    self._state.lus.append(self._state.inbox.popleft())
+        if not peek:
+            for entree in items:
+                self._hub.lu(entree)
+        return items
 
     def set_status(self, status: str) -> None:
         with self._state.lock:
@@ -1274,6 +1289,9 @@ class MachineHub:
             hote_local=self.host,
         )
         # Ordres du propriétaire vérifiés (coordinateur seulement), gardés pour le relais : id -> (message signé, expiration)
+        self._depots = self._ouvrir_depots(config)
+        # Messages d'autres zones : id -> connecteur, clé, déjà lu par un agent. En mémoire : après un arrêt, le connecteur les renvoie.
+        self._d_ailleurs: dict[str, dict[str, Any]] = {}
         self._ordres_proprietaire: dict[str, tuple[dict[str, Any], float]] = {}
         self.server_mux = HubMcpServerMux(
             hub_id=self.hub_id,
@@ -1439,6 +1457,8 @@ class MachineHub:
     # ------------------------------------------------------------ cycle de vie
     def start(self) -> None:
         self._subscribe_many([(presence_filter(self.config.prefix), False)])
+        if self._depots is not None:
+            self._subscribe_many([(f"federation/v1/refus/{self._depots.cn}", False)])
         if self.is_mqtt5():
             meta = {"hub": self.host, "implementation": "mqtt-agent-bus/hub", "version": __version__}
             props = connect_properties(
@@ -1493,6 +1513,7 @@ class MachineHub:
         last_refresh = time.monotonic()
         while not self._stopping.wait(10):
             self.server_mux.sweep_idle()
+            self._suivre_depots()
             if self._connected.is_set() and time.monotonic() - last_refresh >= PRESENCE_REFRESH_SEC:
                 last_refresh = time.monotonic()
                 self.server_mux.refresh_exported_presences()
@@ -1628,6 +1649,7 @@ class MachineHub:
         self.server_mux.publish_all_presences(subscribe_controls=True)
         for st in locals_copy:
             self.publish_local_agent_presence(st)
+        self._suivre_depots(tous=True)
         log.info(
             "hub %s connecté à %s:%s (MQTT %s, 1 seule connexion pour %d agent(s) local(aux))",
             self.hub_id,
@@ -1667,6 +1689,11 @@ class MachineHub:
         msg_prefix = f"{self.config.prefix}/msg/"
         if topic.startswith(msg_prefix):
             self._on_agent_message(msg)
+            return
+        if self._depots is not None and topic == f"federation/v1/refus/{self._depots.cn}":
+            nouvelle = self._depots.reponse(msg.payload.decode("utf-8", "replace"))
+            if nouvelle:
+                self._prevenir(nouvelle)
             return
         # 5. Watches permanents (Directory, etc.) & collecteurs temporaires
         with self._lock:
@@ -1762,6 +1789,14 @@ class MachineHub:
             "ordre": self._verificateur.verifier(data),
         }
         self._suivre_ordre(data, enriched["ordre"], claimed_from, sender_acc)
+        enriched.pop("zone", None)                 # ce bloc ne vient jamais de l'expéditeur
+        ailleurs = data["data"].get("federation") if isinstance(data.get("data"), dict) else None
+        if isinstance(ailleurs, dict):
+            connu = self._provenance(data, ailleurs, enriched["ordre"])
+            if connu and connu["lu"]:              # ``pris`` s'est perdu en route
+                self._dire_pris(connu)
+                return
+            enriched["zone"] = {**ailleurs, "verifiee": True} if connu else {"verifiee": False, "raison": "provenance non vérifiée"}
         enriched.pop("signature", None)  # le certificat et la signature ne sont pas recopiés dans la boîte
         origine = enriched.get("data", {}).get("ordre_origine") if isinstance(enriched.get("data"), dict) else None
         if isinstance(origine, dict) and "signature" in origine:
@@ -1826,6 +1861,98 @@ class MachineHub:
         nouveau = {k: v for k, v in data.items() if k != "relayer_ordre"}
         nouveau["ordre_origine"] = original
         return nouveau
+
+    # ------------------------------------------------------------ vers une autre zone
+    @staticmethod
+    def _ouvrir_depots(config: BusConfig) -> Depots | None:
+        if not config.zone:
+            return None
+        if not (config.cert_file and config.key_file):
+            raise ConfigError("MQTT_AGENT_BUS_ZONE exige un certificat de machine (MQTT_CERT_FILE, MQTT_KEY_FILE)")
+        try:
+            signataire = Signataire(Path(config.cert_file).expanduser().read_text(), Path(config.key_file).expanduser().read_bytes())
+            return Depots(config.zone, signataire, lambda: datetime.now(timezone.utc))
+        except ErreurFederation as exc:
+            raise ConfigError(f"MQTT_AGENT_BUS_ZONE : {exc}") from exc
+
+    def send_to_zone(self, st: _LocalAgentState, *, to: str, text: str, zone: str, sujet: str, thread: str | None = None,
+                     reply_to: str | None = None, data: Any = None) -> dict[str, Any]:
+        if self._depots is None:
+            raise BusError("cette machine n'envoie rien à d'autres zones (MQTT_AGENT_BUS_ZONE non réglé)")
+        if not self._connected.is_set():
+            raise BusError(f"hub {self.hub_id} non connecté au broker ({self._last_error or 'hors ligne'})")
+        if isinstance(data, dict) and "relayer_ordre" in data:
+            raise BusError("un ordre du propriétaire ne se relaie pas vers une autre zone")
+        if data is not None and len(dumps(data)) > MAX_DATA_LEN:
+            raise BusError(f"champ data trop volumineux (> {MAX_DATA_LEN} octets)")
+        try:
+            ident, enveloppe = self._depots.creer(str(st.me), to, zone, sujet, text, thread, reply_to, data)
+        except ErreurFederation as exc:
+            raise BusError(str(exc)) from exc
+        self._deposer(enveloppe)
+        return {"id": ident, "thread": thread or ident, "to": to, "zone": zone, "etat": "confié au connecteur ; un refus arrivera dans la boîte"}
+
+    def _deposer(self, enveloppe: str) -> None:
+        self._raw_publish(f"federation/v1/depot/{self._compte_federation}", enveloppe.encode(), 1, False, [])
+
+    def _suivre_depots(self, tous: bool = False) -> None:
+        if self._depots is None:
+            return
+        for nouvelle in self._depots.echus():
+            self._prevenir(nouvelle)
+        for enveloppe in self._depots.a_renvoyer(tous) if self._connected.is_set() else ():
+            self._deposer(enveloppe)
+
+    def _prevenir(self, n: Nouvelle) -> None:
+        texte = ("message non remis à l'autre zone" if n.definitif else "pas encore remis, il sera représenté jusqu'à son expiration") + f" : {n.code}"
+        with self._lock:
+            agents = [st for st in self._local_agents.values() if str(st.me) == n.agent]
+        for st in agents:
+            self.deliver_to_agent(st, {"id": f"avis-{n.id}-{n.code}", "from": f"hub@{self.host}/federation", "to": n.agent, "text": texte, "thread": n.id,
+                                       "reply_to": n.id, "data": None, "received_at": _now_iso(),
+                                       "zone": {"verifiee": False, "raison": "réponse du serveur MQTT de la zone, non signée",
+                                                "avis": {"id": n.id, "code": n.code, "definitif": n.definitif}}})
+
+    # ------------------------------------------------------------ venu d'une autre zone
+    def _provenance(self, data: dict[str, Any], ailleurs: dict[str, Any], ordre: dict[str, Any]) -> dict[str, Any] | None:
+        """Suivi de ce message si un connecteur déclaré l'a signé. ``rejeu`` se dit seulement après une signature juste : si elle est du même
+        connecteur, c'est un renvoi. Tout membre peut provoquer un ``rejeu`` avec sa propre signature : le nom se vérifie dans les deux cas."""
+        ident, renvoi = str(data.get("id") or ""), ordre["raison"] == "rejeu"
+        if not (ordre["valide"] or renvoi) or not isinstance(ailleurs.get("cle"), str):
+            return None
+        cn = cn_du_certificat(data["signature"]["cert_pem"])
+        if cn not in self.config.connecteurs:
+            return None
+        with self._lock:
+            connu = self._d_ailleurs.get(ident)
+            if connu:
+                return connu if (connu["cn"], connu["cle"]) == (cn, ailleurs["cle"]) else None
+            if renvoi:
+                return None
+            connu = self._d_ailleurs[ident] = {"cn": cn, "cle": ailleurs["cle"], "lu": False}
+            while len(self._d_ailleurs) > MAX_D_AILLEURS:
+                del self._d_ailleurs[next(iter(self._d_ailleurs))]
+            return connu
+
+    def lu(self, entree: dict[str, Any]) -> None:
+        """Un agent vient de lire ce message. S'il vient d'une autre zone, le connecteur peut enfin l'oublier."""
+        if not (entree.get("zone") or {}).get("verifiee"):
+            return
+        with self._lock:
+            connu = self._d_ailleurs.get(str(entree["id"]))
+            if connu:
+                connu["lu"] = True
+        if connu:
+            self._dire_pris(connu)
+
+    def _dire_pris(self, connu: dict[str, Any]) -> None:
+        if self._connected.is_set():               # sinon, le renvoi du connecteur donnera une autre occasion
+            self._raw_publish(f"federation/v1/depot/{self._compte_federation}", dumps({"v": 1, "pris": [connu["cle"]]}), 1, False, [])
+
+    @property
+    def _compte_federation(self) -> str:
+        """Le nom du certificat : le serveur MQTT de la zone n'accepte un dépôt que sous ce nom."""
+        return self._signataire.cn if self._signataire is not None else self._account
 
     def deliver_to_agent(self, st: _LocalAgentState, data: dict[str, Any]) -> str:
         msg_id = str(data.get("id") or uuid.uuid4().hex)

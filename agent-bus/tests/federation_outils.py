@@ -31,6 +31,8 @@ class Autorite:
                      .public_key(self.cle.public_key()).serial_number(x509.random_serial_number())
                      .not_valid_before(DEBUT).not_valid_after(DEBUT + timedelta(days=3650))
                      .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                     .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
+                     .add_extension(x509.SubjectKeyIdentifier.from_public_key(self.cle.public_key()), critical=False)
                      .sign(self.cle, hashes.SHA384()))
         self.pem = pem(self.cert)
 
@@ -52,7 +54,8 @@ class Autorite:
         c = (x509.CertificateBuilder().subject_name(sujet).issuer_name(self.nom)
              .public_key(cle.public_key()).serial_number(x509.random_serial_number())
              .not_valid_before(debut).not_valid_after(debut + duree)
-             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self.cle.public_key()), critical=False))
         if eku is not None:
             c = c.add_extension(x509.ExtendedKeyUsage([eku]), critical=False)
         if not signature:

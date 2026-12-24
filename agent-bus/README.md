@@ -265,6 +265,8 @@ tous les agents ont le droit d'utiliser.
 | `BUS_PREFIX` | `agents` | racine des topics du bus |
 | `DISCOVERY_CLIENTS_TOPIC` | `emqx/clients` | racine de l'annuaire retenu |
 | `MQTT_AGENT_BUS_COORDINATEURS` | — | CN des certificats dont les messages signés valent un ordre, séparés par des virgules. **Vide : aucun ordre n'est reconnu**, et le démarrage l'écrit au journal |
+| `MQTT_AGENT_BUS_CONNECTEURS` | — | CN des connecteurs de cette zone, séparés par des virgules. Eux seuls peuvent attester qu'un message vient d'une autre zone. Vide : provenance jamais vérifiée |
+| `MQTT_AGENT_BUS_ZONE` | — | `<organisation>/<zone>` de cette machine. Vide : ses agents n'envoient rien à une autre zone |
 | `MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE` | — | CN des clés d'ordres du propriétaire (téléphone, biométrie), acceptées par le seul coordinateur |
 
 Passerelle, sans valeur par défaut non plus : `plain_http_allowed_networks` (HTTP en clair permis vers ces réseaux ; sinon

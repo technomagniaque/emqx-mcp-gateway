@@ -52,6 +52,14 @@ class BusConfig:
     # CN des clés du propriétaire (téléphone, biométrie) dont les messages signés valent ses ordres,
     # reconnus seulement par le hub d'un coordinateur (phase 3, règle du 2026-12-09)
     signataires_proprietaire: tuple[str, ...] = ()
+    # CN des connecteurs de cette zone : eux seuls peuvent dire qu'un message vient d'une autre zone. Vide : provenance jamais confirmée.
+    connecteurs: tuple[str, ...] = ()
+    # ``<organisation>/<zone>`` de cette machine. Vide : ses agents ne peuvent rien envoyer à une autre zone.
+    zone: str = ""
+
+    def __post_init__(self) -> None:
+        if set(self.connecteurs) & {*self.coordinateurs, *self.signataires_proprietaire}:
+            raise ConfigError("un connecteur ne peut être ni coordinateur ni clé du propriétaire : il apporte les messages d'autres zones")
 
     @property
     def client_id(self) -> str:
@@ -192,6 +200,8 @@ def load_config(env: Mapping[str, str] | None = None) -> BusConfig:
         gateway_config=settings.get("MQTT_AGENT_BUS_GATEWAY_CONFIG") or None,
         mqtt_protocol=_protocol(settings.get("MQTT_PROTOCOL", "auto")),
         coordinateurs=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_COORDINATEURS") or "").split(",") if c.strip()),
+        zone=(settings.get("MQTT_AGENT_BUS_ZONE") or "").strip(),
+        connecteurs=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_CONNECTEURS") or "").split(",") if c.strip()),
         signataires_proprietaire=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE") or "").split(",") if c.strip()),
     )
 

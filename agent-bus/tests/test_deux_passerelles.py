@@ -11,7 +11,7 @@ from federation_outils import Autorite
 from test_connecteur import P2, avis
 from test_federation import MAINTENANT
 from test_relais import A, B, CONNECTEUR_A, CONNECTEUR_B, VOISINE, Monde
-from test_reseau import REGLE, Reseau, Serveur, attendre, de_serveur, envoyer, recus
+from test_reseau import REGLE, Hub, Reseau, Serveur, attendre, de_serveur, envoyer, recus
 
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import mosquitto, reseau
@@ -57,7 +57,7 @@ class Deux(Reseau):
         nom, serveur, lien = self.chez_b()
         c = Connecteur(self.ac[B].signataire(cn), B, etat, self.locale, [nom], reseau.maintenant_utc())
         self.demarrer("b", reseau.ServiceConnecteur(c, etat, self.locale, (("127.0.0.1", self.serveurs["b"].port), self.tls(ac, ac, cn)),
-                                                    {nom: (("127.0.0.1", serveur.port), self.tls(self.ac[B], lien, cn))}))
+                                                    {nom: (("127.0.0.1", serveur.port), self.tls(self.ac[B], lien, cn))}, self.bus("b")))
 
     def prets(self):
         return super().prets() and len({q.zone for q in self.etats["passerelle2"].droits(self.locale, reseau.maintenant_utc())}) == 2
@@ -106,14 +106,8 @@ def r(tmp_path, request):
     x = getattr(request, "param", Deux)(tmp_path)
     x.droits("a", "b", sortie=[REGLE])
     x.droits("b", "a", entree=[{**REGLE, "sujets": ["questions/materiel"]}])
-    acl = x.serveurs["b"].dossier / "acl"
-    acl.write_text(acl.read_text() + "\nuser agent-hub\ntopic read federation/v1/arrivee/+\n")
-    x.serveurs["b"].processus.send_signal(signal.SIGHUP)
-    acl = x.serveurs["a"].dossier / "acl"
-    acl.write_text(acl.read_text() + "\nuser agent-hub\ntopic read federation/v1/arrivee/+\n")
-    x.serveurs["a"].processus.send_signal(signal.SIGHUP)
-    x.recepteur = x.agent("b", "agent-hub", "federation/v1/arrivee/+")
-    x.hub_a = x.agent("a", "agent-hub", "federation/v1/arrivee/+")
+    x.recepteur, x.hub_a = Hub(x, "b"), Hub(x, "a")
+    x.fils += [x.recepteur, x.hub_a]
     x.emetteur = x.agent("a", "agent-serveur-a")
     x.passerelle2()
     x.passerelle()
@@ -130,7 +124,7 @@ def test_d_une_passerelle_a_l_autre(r, chemin):
     assert attendre(r.prets, 25)
     envoyer(r, "message-0001")
     assert attendre(lambda: r.recepteur.recus)
-    assert json.loads(r.recepteur.recus[0][1])["federation"]["chemin"] == [f"{A}/connecteur-zone-a", *chemin]
+    assert r.recepteur.recus[0]["zone"]["chemin"] == [f"{A}/connecteur-zone-a", *chemin]
     time.sleep(1)
     assert len(r.recepteur.recus) == 1
     assert attendre(lambda: not any(x.a_envoyer(reseau.maintenant_utc()) for x in r.etats.values()))
@@ -160,8 +154,8 @@ def test_refus_de_la_voisine_rendu_a_l_auteur(r):
     r.services["passerelle2"]._p._entrer = _refuser
     envoyer(r, "message-0001")
     assert attendre(lambda: r.hub_a.recus)
-    m = json.loads(r.hub_a.recus[0][1])
-    assert m["vers"] == "claude@serveur-a" and m["avis"]["code"] == "sujet_refuse" and m["avis"]["definitif"]
+    m = r.hub_a.recus[0]
+    assert m["to"] == "claude@serveur-a" and m["zone"]["verifiee"] and m["zone"]["avis"]["code"] == "sujet_refuse" and m["zone"]["avis"]["definitif"]
     assert not r.recepteur.recus
 
 
@@ -221,4 +215,4 @@ def test_avis_remonte_toute_la_chaine(r):
         r.services[nom]._p._entrer = lambda *a: None
     r.services["passerelle3"]._p._entrer = _refuser
     envoyer(r, "message-0001")
-    assert attendre(lambda: r.hub_a.recus) and json.loads(r.hub_a.recus[0][1])["avis"]["code"] == "sujet_refuse"
+    assert attendre(lambda: r.hub_a.recus) and r.hub_a.recus[0]["zone"]["avis"]["code"] == "sujet_refuse"

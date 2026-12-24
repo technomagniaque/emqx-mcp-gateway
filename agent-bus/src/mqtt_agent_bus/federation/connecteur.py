@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from . import lecture as l
+from .adresses import lire_adresse
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
@@ -79,6 +80,17 @@ class Connecteur:
     def recevoir(self, passerelle: str, texte: str, maintenant: datetime) -> str | None:
         """Texte lu dans ``descente`` chez ``passerelle``, nom prouvé par son certificat de serveur. Même retour que ``deposer``."""
         return _code_du_refus(lambda: self._recevoir(passerelle, texte, maintenant))
+
+    def confirmer(self, cn: str, texte: str) -> bool:
+        """``pris`` d'un hub, lu dans ``depot/<cn>`` : un agent de **sa** machine a lu ces messages. ``False`` : ce texte est autre chose."""
+        try:
+            objet = l.lire_objet(texte, MAX_REMISE)
+        except ErreurFederation:
+            return False
+        if "pris" not in objet:
+            return False
+        _code_du_refus(lambda: self._etat.pris(f"{LOCAL}/{lire_cn(cn, (Type.AGENT,)).nom}", lire_pris(objet)))
+        return True
 
     def prendre_envois(self) -> list[tuple[str, str]]:
         """(passerelle, texte) à publier sur ``montee``. Un envoi perdu revient avec le prochain échange de listes."""
@@ -183,7 +195,7 @@ class Connecteur:
             autoriser_sortie(v.droits.get((m.zone_origine, self.zone)), replace(e, refus_destinataire=None))
         situee = v.attributions.situer(e, confiance, v.identifiants)
         (autoriser_interne if m.zone_origine == self.zone else autoriser_entree)(v.droits.get((self.zone, m.zone_origine)), situee)
-        self._etat.marquer(m, maintenant, [(LOCAL, _message_local(e))])
+        self._etat.marquer(m, maintenant, [(f"{LOCAL}/{m.vers.machine}", _message_local(e))])
 
     def _recevoir_avis(self, passerelle: str, objet: dict[str, Any], maintenant: datetime) -> None:
         if not (lu := lire_avis(objet)):
@@ -191,9 +203,9 @@ class Connecteur:
         ident, code = lu
         definitif = code not in PASSAGERS
         suite = "non remis" if definitif else "pas encore remis, il sera représenté jusqu'à son expiration"
-        self._etat.prendre_avis(ident, maintenant, maintenant + VIE_AVIS, lambda auteur: (LOCAL, l.ecrire_json({
+        self._etat.prendre_avis(ident, maintenant, maintenant + VIE_AVIS, lambda auteur: (f"{LOCAL}/{lire_adresse(auteur, "auteur").machine}", l.ecrire_json({
             "v": 1, "vers": auteur, "texte": f"Message {ident} {suite} : {code}.",
-            "avis": {"id": ident, "code": code, "passerelle": passerelle, "definitif": definitif}})))
+            "avis": {"id": ident, "code": code, "passerelle": passerelle, "definitif": definitif}})), cle=f"avis/{ident}")
 
 
 def _code_du_refus(action: Callable[[], None]) -> str | None:

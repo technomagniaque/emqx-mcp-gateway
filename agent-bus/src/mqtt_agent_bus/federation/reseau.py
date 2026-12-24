@@ -4,6 +4,8 @@ Les retours de paho ne font que remplir une file ; un seul fil de travail juge e
 sur le disque : un arrêt brutal fait revenir le message, il ne le perd pas."""
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import random
 import queue
@@ -19,9 +21,13 @@ import paho.mqtt.client as mqtt
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
+from ..addressing import message_topic, parse_address
+from ..config import DEFAULT_PREFIX
+from ..signature_ordres import SignataireMessages
 from . import lecture as l
 from .confiance import Confiance
 from .connecteur import LOCAL, MONTANT, Alerte, Connecteur
+from .enveloppe import PASSAGERS, cle_annoncee, ecrire_pris
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
@@ -30,7 +36,7 @@ from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
 # Dans la zone.
-DEPOT, REFUS, ARRIVEE, ALERTES = (f"federation/v1/{x}/" for x in ("depot", "refus", "arrivee", "alertes"))
+DEPOT, REFUS, ALERTES = (f"federation/v1/{x}/" for x in ("depot", "refus", "alertes"))
 TOUR, LISTES = 60, 600                 # secondes : état relu et arbitrage ; échange des listes de documents
 SESSION = 3600                         # le serveur garde les messages d'un membre brièvement absent
 PAS, RENVOI, RENVOI_MAX = 5, 60, 240      # secondes : battement ; premier renvoi sans ``pris``, puis le double à chaque fois
@@ -328,11 +334,13 @@ class ServiceConnecteur(_Service):
     """Le connecteur, client du serveur MQTT de sa zone et de chaque passerelle."""
 
     def __init__(self, connecteur: Connecteur, etat: Etat, locale: Confiance, zone: tuple[Adresse, ssl.SSLContext],
-                 passerelles: Mapping[str, tuple[Adresse, ssl.SSLContext]], horloge: Callable[[], datetime] = maintenant_utc):
-        """``passerelles`` : par nom qualifié. Le premier lien ouvert dans l'ordre de préférence du connecteur sert aux messages ; les documents
+                 passerelles: Mapping[str, tuple[Adresse, ssl.SSLContext]], signataire_bus: SignataireMessages, prefixe: str = DEFAULT_PREFIX,
+                 horloge: Callable[[], datetime] = maintenant_utc):
+        """``signataire_bus`` : certificat du connecteur dans sa zone, celui que les hubs déclarent. ``passerelles`` : par nom qualifié. Le premier lien ouvert dans l'ordre de préférence du connecteur sert aux messages ; les documents
         vont à toutes."""
         super().__init__(etat, horloge)
         self._c, self._cn = connecteur, connecteur.nom.partition("/")[2]
+        self._bus, self._prefixe = signataire_bus, prefixe
         self._local = _Lien(self, "zone", self._cn, *zone, [f"{DEPOT}+"])
         self._vers = {}
         for nom in connecteur.passerelles:
@@ -353,9 +361,14 @@ class ServiceConnecteur(_Service):
 
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
         if lien is self._local:
+            if self._c.confirmer(sujet.removeprefix(DEPOT), texte):
+                return
             code = self._c.deposer(texte, maintenant)
+            reponse, cle = REFUS + sujet.removeprefix(DEPOT), cle_annoncee(texte)
             if code and code != "rejeu":           # déjà pris en charge : MQTT peut livrer deux fois
-                lien.publier(REFUS + sujet.removeprefix(DEPOT), l.ecrire_json({"v": 1, "code": code}))
+                lien.publier(reponse, l.ecrire_json({"v": 1, "code": code, **({"id": cle.rpartition("/")[2]} if cle else {})}))
+            if cle and code not in PASSAGERS:
+                lien.publier(reponse, ecrire_pris(cle))
         else:
             code = self._c.recevoir(lien.nom, texte, maintenant)
         if code:
@@ -363,7 +376,7 @@ class ServiceConnecteur(_Service):
         self._suites()
 
     def _dit_pris(self, sujet: str) -> bool:
-        return sujet.startswith(MONTEE)            # le hub : prévu avec son bloc ``zone``
+        return True                                # une passerelle, ou le hub de l'agent
 
     def _suites(self) -> None:
         for passerelle, texte in self._c.prendre_envois():
@@ -373,11 +386,23 @@ class ServiceConnecteur(_Service):
             self._local.publier(ALERTES + self._cn, _alerte(a))
 
     def _chemin(self, s: Sortie, maintenant: datetime) -> tuple[_Lien, str, str] | None:
-        if s.sujet == LOCAL:
-            return (self._local, ARRIVEE + self._cn, s.texte) if self._local.connecte else None
+        if s.sujet.startswith(LOCAL):
+            return (self._local, *message_de_bus(s, self._cn, self._c.zone, self._bus, self._prefixe, maintenant)) if self._local.connecte else None
         assert s.sujet == MONTANT
         lien = next((x for x in self._vers.values() if x.connecte), None)
         return (lien, MONTEE + self._cn, self._c.preparer(s, lien.nom, maintenant)) if lien else None
+
+
+def message_de_bus(s: Sortie, cn: str, zone: str, signataire: SignataireMessages, prefixe: str, maintenant: datetime) -> tuple[str, str]:
+    """(sujet, texte) d'un message ordinaire du bus, signé par le connecteur (§ 6). ``id`` ne change pas d'un renvoi à l'autre. L'expéditeur affiché
+    est le connecteur, jamais l'auteur : son adresse peut exister aussi dans cette zone, et une réponse irait à la mauvaise machine."""
+    m = json.loads(s.texte)
+    ident = hashlib.sha256(s.cle.encode()).hexdigest()[:32]
+    ailleurs = {**m.get("federation", {}), **({"avis": m["avis"]} if "avis" in m else {}), "cle": s.cle}
+    corps = {"id": ident, "from": f"connecteur@{zone}/federation", "to": m["vers"], "text": m["texte"], "thread": m.get("fil") or ident,
+             "reply_to": m.get("reponse_a"), "data": {"federation": ailleurs, "donnees": m.get("donnees")}, "sent_at": maintenant.isoformat(timespec="seconds")}
+    corps["signature"] = signataire.signer(corps, maintenant=maintenant)
+    return message_topic(prefixe, parse_address(m["vers"]), cn), l.ecrire_json(corps)
 
 
 def _alerte(a: Alerte) -> str:

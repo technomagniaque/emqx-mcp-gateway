@@ -20,6 +20,8 @@ CONNECTEUR_B = Inscrit(f"{B}/connecteur-zone-b", frozenset({"zone-b"}))
 MOBILE_G = Inscrit(f"{A}/telephone-mobile-g", frozenset({"zone-a"}), f"{A}/serveur-g")
 VOISINE = Inscrit(f"{B}/passerelle-2", frozenset({"zone-b"}))
 VOISINE_A = Inscrit(f"{A}/passerelle-1", frozenset({"zone-a"}))
+SOEUR = Inscrit(f"{A}/passerelle-2", frozenset({"zone-a"}))
+AILLEURS = Inscrit(MOBILE_G.nom, MOBILE_G.zones, MOBILE_G.groupe, SOEUR.nom)        # rattaché à l'autre passerelle de son organisation
 TOUS = ["agent", "controleur", "souscontroleur", "telephone"]
 
 
@@ -102,6 +104,23 @@ def test_vers_un_telephone():
     de_b = m.message("serveur_b", "claude@serveur-b", "agent@mobile-g", ("zone-b", "zone-a"), "connecteur_b")
     assert m.deposer("connecteur-zone-b", de_b)[0] is None
     assert [cn for cn, _ in m.file()] == ["telephone-mobile-g"] * 2
+
+
+def test_telephone_rattache_a_l_autre_passerelle_de_sa_zone():
+    m = Monde(CONNECTEUR_A, CONNECTEUR_B, SOEUR, AILLEURS)
+    m.droits("zone-b", "zone-a", sortie=[regle()], entree=[regle()])
+    m.droits("zone-a", "zone-b", sortie=[regle()], entree=[regle()])
+    assert m.deposer("connecteur-zone-a", m.message(vers="agent@mobile-g", zones=("zone-a", "zone-a")))[0] is None
+    assert m.deposer("connecteur-zone-b", m.message("serveur_b", "claude@serveur-b", "agent@mobile-g", ("zone-b", "zone-a"), "connecteur_b"))[0] is None
+    assert [cn for cn, _ in m.file()] == ["passerelle-2"] * 2
+    # Ici, ce n'est pas un membre : il ne dépose rien et ne reçoit aucun document.
+    assert code_de(lambda: m.p.table.membre("telephone-mobile-g")) == "membre_inconnu" and AILLEURS not in list(m.p.table)
+
+
+def test_ordre_a_un_telephone_d_une_autre_passerelle_refuse_des_la_premiere():
+    m = Monde(CONNECTEUR_A, SOEUR, AILLEURS)
+    ordre = m.message(vers="agent@mobile-g", zones=("zone-a", "zone-a"), nature="ordre")
+    assert m.deposer("connecteur-zone-a", ordre)[0] == "pas_controleur"
 
 
 def test_deux_passerelles_chacune_applique_les_droits_de_son_cote():
@@ -247,6 +266,12 @@ def test_file_pleine_du_destinataire(monkeypatch):
     [Inscrit(f"{A}/telephone-mobile-g-ordres", frozenset({"zone-a"}), f"{A}/serveur-g")],
     [Inscrit(f"{A}/passerelle-2", frozenset({"zone-a"}), f"{A}/serveur-g")],
     [Inscrit(f"{A}/agent-serveur-a", frozenset({"zone-a"}))],
+    [AILLEURS],                                                                                       # sa passerelle n'est pas une voisine
+    [AILLEURS, SOEUR, MOBILE_G],                                                                      # rattaché ici et ailleurs
+    [AILLEURS, Inscrit(SOEUR.nom, frozenset({"zone-b"}))],                                            # voisine d'une autre zone
+    [Inscrit(MOBILE_G.nom, MOBILE_G.zones, MOBILE_G.groupe, f"{B}/passerelle-2"), Inscrit(f"{B}/passerelle-2", frozenset({"zone-a"}))],
+    [CONNECTEUR_B, Inscrit(MOBILE_G.nom, MOBILE_G.zones, MOBILE_G.groupe, CONNECTEUR_A.nom), CONNECTEUR_A],
+    [SOEUR, Inscrit(CONNECTEUR_A.nom, CONNECTEUR_A.zones, None, SOEUR.nom)],
 ])
 def test_table_impossible(inscrits):
     assert code_de(lambda: Table(inscrits)) in ("identifiant_en_double", "champ_invalide", "type_inconnu")

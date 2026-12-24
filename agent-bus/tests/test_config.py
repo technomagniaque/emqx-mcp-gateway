@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from mqtt_agent_bus.config import ConfigError, load_config, parse_env_file
@@ -72,3 +74,11 @@ def test_password_file(tmp_path):
     secret.write_text("s3cret\n")
     cfg = load_config(base_env(tmp_path, MQTT_USERNAME="u", MQTT_PASSWORD_FILE=str(secret)))
     assert cfg.password == "s3cret"
+
+
+def test_un_connecteur_n_est_jamais_coordinateur():
+    base = {"MQTT_HOST": "broker.test", "MQTT_AGENT_BUS_CONNECTEURS": "connecteur-zone-a, connecteur-zone-b"}
+    assert load_config(base).connecteurs == ("connecteur-zone-a", "connecteur-zone-b")
+    for champ in ("coordinateurs", "signataires_proprietaire"):
+        with pytest.raises(ConfigError, match="connecteur"):
+            replace(load_config(base), **{champ: ("agent-x", "connecteur-zone-b")})

@@ -180,7 +180,8 @@ class Etat:
             raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
         self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin, cle) VALUES (?, ?, ?, ?, ?)", (sujet, texte, octets, fin, cle))
 
-    def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]]) -> None:
+    def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]],
+                     cle: str | None = None) -> None:
         """Met en file l'avis rédigé pour l'auteur de ce message, une seule fois : une passerelle ne peut pas l'inonder."""
         with self._verrou:
             lignes = self._base.execute("SELECT cle, auteur FROM auteurs WHERE id = ? AND fin >= ?",
@@ -189,7 +190,7 @@ class Etat:
                 raise ErreurFederation("avis_sans_objet", "aucun message en attente d'avis sous cet identifiant")
             cle, auteur = lignes[0]
             self._ecrire([("DELETE FROM auteurs WHERE cle = ?", [(cle,)])],
-                         lambda: self._mettre_en_file(*rediger(auteur), int(fin.timestamp())))
+                         lambda: self._mettre_en_file(*rediger(auteur), int(fin.timestamp()), cle))
 
     def a_envoyer(self, maintenant: datetime, nombre: int = 100, apres: int = 0) -> list[Sortie]:
         """Les plus anciens d'abord, jamais un message expiré. ``apres`` : dernier numéro déjà lu, pour ne pas relire ceux dont l'accusé

@@ -1,6 +1,7 @@
 """Remise des documents : l'ordre d'arrivée ne change rien, chacun ne voit que ses zones, une passerelle qui retient se remarque."""
 import json
 import random
+from datetime import timedelta
 
 import pytest
 from test_connecteur import P1, P2
@@ -161,8 +162,11 @@ def test_l_attente_est_bornee_par_membre(monkeypatch):
     for _ in range(MAX_ESSAIS):
         registre.recevoir("bavard", [], MAINTENANT)
     assert list(registre._attente["honnête"]) == [succession]             # les envois d'un autre n'usent pas ses essais
-    for _ in range(MAX_ESSAIS):
+    monkeypatch.undo()                                                    # seul le compteur d'essais doit agir ici
+    for _ in range(MAX_ESSAIS - 2):                                       # le premier envoi en était déjà un
         registre.recevoir("honnête", [], MAINTENANT)
+        assert list(registre._attente["honnête"]) == [succession]
+    registre.recevoir("honnête", [], MAINTENANT)
     assert not registre._attente["honnête"]
 
 
@@ -315,3 +319,60 @@ def test_nombre_de_documents_par_message():
     m = Monde()
     trop = {"v": 1, "documents": [{"genre": "droits", "texte": "{}"}] * (rm.MAX_DOCUMENTS + 1)}
     assert m.p.traiter("connecteur-zone-a", json.dumps(trop), MAINTENANT).code
+
+
+def piece(genre="droits", corps="c1"):
+    return rm.Piece(genre, corps, corps, "texte")
+
+
+def vues(lieux, zones=("zone-a",), organisations=(A,), **kw):
+    return set(rm.visibles({x: piece() for x in lieux}, zones, organisations, confiance(), **kw))
+
+
+def test_revocation_propre_a_une_zone_invisible_des_autres_zones_de_la_meme_organisation():
+    generale, ici, ailleurs = f"revocations/{A}/controleur-x/", f"revocations/{A}/controleur-x/zone-a", f"revocations/{A}/controleur-x/zone-z"
+    assert vues([generale, ici, ailleurs]) == {generale, ici}
+
+
+def test_moitie_d_accord_visible_seulement_par_la_passerelle_de_la_zone_nommee():
+    moitie = "droits/zone-b/zone-a"
+    assert vues([moitie]) == set() and vues([moitie], voisine=True) == {moitie}
+    assert vues([moitie], zones=("zone-c",), voisine=True) == set()                    # jamais plus loin
+
+
+def test_ordre_de_jugement_par_date_de_signature():
+    def signe(jour):
+        return json.dumps({"corps": json.dumps({"emis": f"2026-01-{jour:02}T00:00:00Z"})})
+    tardive = json.dumps({"acte": signe(1), "liste": signe(9)})
+    assert rm._rang("droits", signe(5))[0] < rm._rang("revocations_de_panne", tardive)[0] == "2026-01-09T00:00:00Z"
+    for illisible in ("", "[]", "{}", '{"corps":"{}"}', '{"corps":"{\\"emis\\":3}"}'):
+        assert rm._rang("droits", illisible)[0] == ""
+
+
+def test_une_piece_jugee_quitte_l_attente_et_une_nouvelle_version_est_annoncee():
+    m, neuf = Monde(), Etat(":memory:")
+    registre = Registre(neuf, confiance())
+    premieres = [(p.genre, p.texte) for p in inventaire(m.etat, MAINTENANT).values()]
+    assert registre.recevoir("source", premieres, MAINTENANT).refus == [] and registre._attente["source"] == {}
+    m.droits("zone-a", "zone-b", sortie=[regle(sujets=["autre"])])
+    [suivante] = [p for lieu, p in inventaire(m.etat, MAINTENANT).items() if lieu == "droits/zone-a/zone-b"]
+    assert set(registre.recevoir("source", [("droits", suivante.texte)], MAINTENANT).nouveaux) == {"droits/zone-a/zone-b"}
+
+
+def test_passerelle_restee_sur_un_ancien_texte():
+    c, attendus = Comparaison(), {"droits/zone-a/zone-b": piece(corps="neuf"), "vie/x": piece("vie"), "n/x": piece("anciennes_nominations")}
+    for _ in range(2):
+        c.noter("p", attendus, {"droits/zone-a/zone-b": ("ancien", "ancien")})
+    assert c.ecarts["p"] == ("droits/zone-a/zone-b",)                                  # les deux autres genres ne comptent pas
+    c.noter("p", attendus, {"droits/zone-a/zone-b": ("neuf", "neuf")})
+    assert c.ecarts["p"] == ()
+
+
+def test_un_acte_de_relais_n_est_plus_propose_apres_sa_fin():
+    c = next(c for c in V["pannes"]["cas"] if c["nom"] == "acte_limite")
+    etat, fin = Etat(":memory:"), l.date_utc(c["fin"], "fin")
+    Registre(etat, confiance()).recevoir("un", [(t["genre"], t["document"]) for t in c["textes"]], fin)
+    [acte] = [p for p in inventaire(etat, fin).values() if p.genre == "relais"]
+    terme = rm.lire_acte(acte.texte).fin
+    assert "relais" in {p.genre for p in inventaire(etat, terme - timedelta(seconds=1)).values()}
+    assert "relais" not in {p.genre for p in inventaire(etat, terme).values()}

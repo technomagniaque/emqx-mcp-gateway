@@ -25,7 +25,7 @@ class Zone(Monde):
         return self.etat.a_envoyer(MAINTENANT)
 
     def locaux(self):
-        return [json.loads(s.texte) for s in self.sorties() if s.sujet == LOCAL]
+        return [json.loads(s.texte) for s in self.sorties() if s.sujet.startswith(LOCAL)]
 
     def depot(self, **kw):
         return self.message(**{"saut": None, **kw})
