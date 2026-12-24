@@ -62,9 +62,12 @@ def inventaire(etat: Etat, maintenant: datetime) -> dict[str, Piece]:
 
 
 def visibles(pieces: Mapping[str, Piece], zones: Collection[str], organisations: Collection[str], confiance: Confiance,
-             partenaires: bool = True) -> dict[str, Piece]:
+             partenaires: bool = True, voisine: bool = False) -> dict[str, Piece]:
     """Ce qu'un membre qui représente ``zones`` a le droit de recevoir : tout de ses zones, et ce qui sert à juger les messages des zones avec
-    qui un accord existe **dans les deux sens**. Il n'apprend pas l'existence des autres. ``organisations`` : la sienne et celle d'en face."""
+    qui un accord existe **dans les deux sens**. Il n'apprend pas l'existence des autres. ``organisations`` : la sienne et celle d'en face.
+
+    ``voisine`` : une passerelle reçoit aussi la moitié d'accord signée **avec** une zone qu'elle représente. Sans cela, deux passerelles qui en
+    ont chacune une moitié attendraient l'autre pour toujours. Elle ne la montre à sa zone qu'une fois l'accord complet."""
     miennes = frozenset(zones)
     amies = frozenset(p[2] for p in (lieu.split("/") for lieu in pieces) if p[0] == "droits" and p[1] in miennes
                       and f"droits/{p[2]}/{p[1]}" in pieces) if partenaires else frozenset()
@@ -74,7 +77,7 @@ def visibles(pieces: Mapping[str, Piece], zones: Collection[str], organisations:
     def permis(lieu: str) -> bool:
         p = lieu.split("/")
         if p[0] == "droits":
-            return p[1] in miennes or p[1] in amies and p[2] in miennes
+            return p[1] in miennes or (voisine or p[1] in amies) and p[2] in miennes
         if p[0] == "attributions":
             return p[1] in miennes
         if p[0] == "revocations":

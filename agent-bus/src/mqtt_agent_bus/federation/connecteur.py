@@ -1,7 +1,6 @@
 """Cœur du connecteur de zone : juge ce qui sort de sa zone et ce qui y entre. Aucun réseau ici."""
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -11,7 +10,7 @@ from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_pris, verifier, verifier_depot
+from .enveloppe import PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
@@ -22,13 +21,6 @@ from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire
 MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
 MAX_CONFIES = 20_000
 VIE_AVIS = timedelta(hours=1)
-_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
-
-
-def _code(valeur: Any, nom: str) -> str:
-    if not isinstance(valeur, str) or not _CODE.fullmatch(valeur):
-        raise ErreurFederation("champ_invalide", f"{nom} : code de refus attendu")
-    return valeur
 
 
 ADMINISTRATEURS, CONTROLEURS = ("principal", "administrateurs"), ("administrateurs", "controleurs")
@@ -155,7 +147,7 @@ class Connecteur:
             autoriser_sortie(v.droits.get((self.zone, m.zone_destination)), replace(e, refus_destinataire=None))
         for p in self.passerelles:                   # trop long avec son saut : l'auteur doit l'apprendre maintenant
             ajouter_saut(texte, self._signataire, self._organisation, p, maintenant)
-        self._etat.marquer(m, maintenant, [(MONTANT, texte)], avec_auteur=True)
+        self._etat.marquer(m, maintenant, [(MONTANT, texte)], auteur=str(m.de))
 
     def _recevoir(self, passerelle: str, texte: str, maintenant: datetime) -> None:
         if passerelle not in self.passerelles:
@@ -194,18 +186,14 @@ class Connecteur:
         self._etat.marquer(m, maintenant, [(LOCAL, _message_local(e))])
 
     def _recevoir_avis(self, passerelle: str, objet: dict[str, Any], maintenant: datetime) -> None:
-        """Le texte libre de la passerelle n'est **jamais** montré à l'agent : ce serait une porte pour lui glisser des consignes."""
-        c = l.lire_champs(objet, {"v": l.version_1, "avis": l.quelconque}, "avis")
-        a = l.lire_champs(c["avis"], {"id": l.quelconque, "code": _code, "raison": l.quelconque}, "avis")
-        if a["code"] == "rejeu":
-            return                               # déjà pris en charge
-        if not isinstance(a["id"], str):
-            raise ErreurFederation("avis_sans_objet", "la passerelle n'a pas pu lire ce message")
-        definitif = a["code"] not in PASSAGERS
+        if not (lu := lire_avis(objet)):
+            return
+        ident, code = lu
+        definitif = code not in PASSAGERS
         suite = "non remis" if definitif else "pas encore remis, il sera représenté jusqu'à son expiration"
-        self._etat.prendre_avis(a["id"], maintenant, maintenant + VIE_AVIS, lambda auteur: (LOCAL, l.ecrire_json({
-            "v": 1, "vers": auteur, "texte": f"Message {a['id']} {suite} : {a['code']}.",
-            "avis": {"id": a["id"], "code": a["code"], "passerelle": passerelle, "definitif": definitif}})))
+        self._etat.prendre_avis(ident, maintenant, maintenant + VIE_AVIS, lambda auteur: (LOCAL, l.ecrire_json({
+            "v": 1, "vers": auteur, "texte": f"Message {ident} {suite} : {code}.",
+            "avis": {"id": ident, "code": code, "passerelle": passerelle, "definitif": definitif}})))
 
 
 def _code_du_refus(action: Callable[[], None]) -> str | None:

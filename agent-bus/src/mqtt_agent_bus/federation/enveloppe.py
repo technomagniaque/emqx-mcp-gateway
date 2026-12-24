@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -431,3 +432,23 @@ def lire_pris(objet: dict[str, Any]) -> list[str]:
     if not isinstance(cles, list) or not 0 < len(cles) <= MAX_PRIS or not all(isinstance(c, str) and 0 < len(c) <= 300 for c in cles):
         raise ErreurFederation("champ_invalide", f"pris : 1 à {MAX_PRIS} messages")
     return cles
+
+
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def _code(valeur: Any, nom: str) -> str:
+    if not isinstance(valeur, str) or not _CODE.fullmatch(valeur):
+        raise ErreurFederation("champ_invalide", f"{nom} : code de refus attendu")
+    return valeur
+
+
+def lire_avis(objet: dict[str, Any]) -> tuple[str, str] | None:
+    """(id, code) d'un avis de refus ; ``None`` pour un ``rejeu``. Le texte libre d'une autre passerelle n'est **jamais** montré ni transmis."""
+    c = l.lire_champs(objet, {"v": l.version_1, "avis": l.quelconque}, "avis")
+    a = l.lire_champs(c["avis"], {"id": l.quelconque, "code": _code, "raison": l.quelconque}, "avis")
+    if a["code"] == "rejeu":
+        return None                              # déjà pris en charge
+    if not isinstance(a["id"], str):
+        raise ErreurFederation("avis_sans_objet", "la passerelle n'a pas pu lire ce message")
+    return a["id"], a["code"]
