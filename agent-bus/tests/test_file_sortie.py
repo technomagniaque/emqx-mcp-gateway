@@ -1,6 +1,7 @@
 """File de sortie durable : un message marqué comme vu est toujours dans la file, et l'inverse, même après un arrêt brutal."""
 import os
 import signal
+import stat
 from dataclasses import replace
 from datetime import timedelta
 
@@ -117,3 +118,24 @@ def test_arret_brutal(tmp_path, message, etape):
         assert file(etat) == []
         etat.marquer(message, MAINTENANT, attendu)                   # renvoyé par le déposant : ni perdu, ni vu comme un rejeu
     assert file(etat) == attendu
+
+
+def test_ecriture_durable_et_fichiers_prives(tmp_path, message):
+    etat = Etat(tmp_path / "etat.sqlite")
+    etat.marquer(message, MAINTENANT, [(VERS_B, "un")])
+    assert etat._base.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+    assert etat._base.execute("PRAGMA synchronous").fetchone() == (2,)      # FULL
+    fichiers = sorted(tmp_path.iterdir())
+    assert len(fichiers) == 3 and {stat.S_IMODE(f.stat().st_mode) for f in fichiers} == {0o600}
+
+
+def test_sauvegarde_pendant_le_service(tmp_path, message):
+    etat, copie = Etat(tmp_path / "etat.sqlite"), tmp_path / "copie.sqlite"
+    etat.marquer(message, MAINTENANT, [(VERS_B, "un")])
+    etat.sauvegarder(copie)
+    assert stat.S_IMODE(copie.stat().st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        etat.sauvegarder(copie)                                      # n'écrase jamais une sauvegarde
+    relu = Etat(copie)
+    assert file(relu) == [(VERS_B, "un")]
+    assert code_de(lambda: relu.marquer(message, MAINTENANT)) == "rejeu"

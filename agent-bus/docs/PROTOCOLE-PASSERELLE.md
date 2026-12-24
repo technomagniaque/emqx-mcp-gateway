@@ -668,6 +668,10 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   SQLite. Il quitte la file à l'accusé du serveur MQTT, ou à son `expire`. Un arrêt brutal ne perd donc rien ; au pire, le message part deux fois et
   le suivant refuse le doublon (`rejeu`). Au plus 1000 messages et 16 Mio par destinataire ; au-delà, `file_pleine` : le message n'est pas marqué,
   il peut être représenté, et les autres destinataires ne sont pas gênés.
+- **Base SQLite** : `journal_mode=WAL` avec `synchronous=FULL`, jamais `NORMAL` : une ligne validée doit survivre à une coupure de courant. Toujours sur
+  un disque **local**, jamais sur un partage réseau (NFS, SMB). Sauvegarde par `Etat.sauvegarder` (API de SQLite) ou `VACUUM INTO`, **jamais** par
+  copie de fichiers : une partie des données est dans `-wal`. Une sauvegarde ancienne remise en place oublie les derniers numéros vus : redemander
+  d'abord tous les documents aux autres membres, avant d'accepter un message.
 - **Outils des agents** : `agent_send` reçoit `zone` et `sujet` (facultatifs) ; `agent_reply` à un message d'une autre zone
   repart automatiquement vers elle ; `agent_inbox` montre un bloc `zone` calculé par le hub (`inter_zone`, `verifiee`,
   `raison`…), vérifié seulement si le message est signé par un connecteur déclaré (`MQTT_AGENT_BUS_CONNECTEURS`).

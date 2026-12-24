@@ -125,8 +125,20 @@ class Etat:
         if str(chemin) != ":memory:":
             os.close(os.open(chemin, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600))
         self._base = sqlite3.connect(str(chemin), check_same_thread=False, timeout=5, isolation_level=None)
+        # WAL : une seule écriture disque par message. FULL : une ligne validée survit à une coupure de courant, NORMAL en perdrait.
+        self._base.execute("PRAGMA journal_mode=WAL")
         self._base.execute("PRAGMA synchronous=FULL")
         self._base.executescript(_SCHEMA)
+
+    def sauvegarder(self, vers: Path) -> None:
+        """Copie cohérente pendant le service. Copier les fichiers à la main perdrait ce qui est encore dans ``-wal``."""
+        os.close(os.open(vers, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        copie = sqlite3.connect(str(vers))
+        try:
+            with self._verrou:
+                self._base.backup(copie)
+        finally:
+            copie.close()
 
     def fermer(self) -> None:
         with self._verrou:
