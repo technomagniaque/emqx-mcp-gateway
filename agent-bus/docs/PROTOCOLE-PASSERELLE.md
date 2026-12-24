@@ -497,8 +497,8 @@ elles : personne ne voit la liste des clients.
 | Sujet | Qui publie | Qui lit |
 |---|---|---|
 | `federation/v1/depot/<cn>` | le client `<cn>` seulement, une enveloppe signée | le connecteur |
-| `federation/v1/refus/<cn>` | le connecteur, `{"v":1,"code":"…"}` | le client `<cn>` seulement |
-| `federation/v1/arrivee/<cn du connecteur>` | le connecteur, un message ou un avis pour la zone (§ 6) | le hub |
+| `federation/v1/refus/<cn>` | le connecteur : `{"v":1,"code":"…","id":"<id refusé>"}`, ou `pris` (§ 9) | le client `<cn>` seulement |
+| `<préfixe>/msg/<machine>/…/<cn du connecteur>` | le connecteur, un message ou un avis pour un agent, sous la forme ordinaire du bus (§ 6) | le hub de cette machine |
 | `federation/v1/alertes/<cn du connecteur>` | le connecteur : relais, blocage tardif (§ 12) | le hub |
 
 `mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
@@ -523,10 +523,19 @@ ne regarde que le CN, pas l'autorité qui l'a donné. Donc :
 
 ## 6. Arrivée dans la zone
 
-Le connecteur vérifie tout (§ 3, § 4), puis dépose le message dans la boîte de l'agent, signé par lui, avec
-`data.federation` = `{zone_origine, zone_destination, organisation, de, signe_par, nature, sujet, chemin, enveloppe_id}`.
-L'agent voit donc toujours qu'un message vient d'une autre zone. Ce bloc n'est affiché comme vérifié que si le
-message est signé par un connecteur déclaré ; sinon il est affiché « **provenance non vérifiée** ».
+Le connecteur vérifie tout (§ 3, § 4), puis dépose dans la boîte de l'agent un message ordinaire du bus, signé par lui. `from` est
+`connecteur@<zone>/federation`, jamais l'auteur : son adresse peut exister aussi dans cette zone. `data` =
+`{"donnees","federation":{zone_origine, zone_destination, organisation, de, signe_par, nature, sujet, chemin, enveloppe_id, cle}}` ;
+un avis de refus porte `avis` = `{id, code, definitif}` et `cle` seulement.
+
+Le hub en tire le bloc **`zone`** du message, le seul qu'un agent doive croire ; un bloc `zone` déjà présent est jeté.
+
+- Signé par un certificat nommé dans `MQTT_AGENT_BUS_CONNECTEURS` : les mêmes champs, et `verifiee: true`.
+- Sinon : `{"verifiee": false, "raison": "provenance non vérifiée"}`, sans rien de ce que l'expéditeur affirme. Liste vide : jamais vérifié.
+- Un connecteur ne peut être ni coordinateur ni signataire du propriétaire : le hub refuse de démarrer.
+- **`pris`** (§ 9) part quand un agent **lit** le message, pas quand il arrive : la boîte est en mémoire. Si le hub ou le serveur MQTT meurt avant, le
+  connecteur le représente. Un message à plusieurs agents est pris dès que le premier l'a lu.
+
 Un ordre d'une autre zone n'est remis qu'au **contrôleur**, qui décide ; il ne vaut jamais ordre du contrôleur local.
 
 ## 7. Inscription
@@ -716,9 +725,13 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   un disque **local**, jamais sur un partage réseau (NFS, SMB). Sauvegarde par `Etat.sauvegarder` (API de SQLite) ou `VACUUM INTO`, **jamais** par
   copie de fichiers : une partie des données est dans `-wal`. Une sauvegarde ancienne remise en place oublie les derniers numéros vus : redemander
   d'abord tous les documents aux autres membres, avant d'accepter un message.
-- **Outils des agents** : `agent_send` reçoit `zone` et `sujet` (facultatifs) ; `agent_reply` à un message d'une autre zone
-  repart automatiquement vers elle ; `agent_inbox` montre un bloc `zone` calculé par le hub (`inter_zone`, `verifiee`,
-  `raison`…), vérifié seulement si le message est signé par un connecteur déclaré (`MQTT_AGENT_BUS_CONNECTEURS`).
+- **Outils des agents** (`depots.py`, CODÉS) : `agent_send` reçoit `zone` et `sujet`, ensemble ; `agent_reply` à un message vérifié d'une autre zone
+  y repart tout seul, sur le même sujet et le même fil ; `agent_inbox` montre le bloc `zone` (§ 6). Le hub signe l'enveloppe avec le certificat de sa
+  machine, la dépose, et la garde jusqu'au `pris` du connecteur : renvoi à la reconnexion, sinon après 60, 120, puis 240 secondes. L'agent apprend le
+  premier refus, puis `expire` si le message n'est finalement pas passé, ou `sans_reponse` si le connecteur n'a rien dit en 10 minutes. Toujours
+  `nature: donnee`. Réglage `MQTT_AGENT_BUS_ZONE` = `<organisation>/<zone>` ; vide, rien ne part vers une autre zone.
+  *Limites* : 1000 messages en attente ; ils sont en mémoire, donc perdus si le hub s'arrête avant `pris`. Une réponse du connecteur n'est pas
+  signée : c'est la règle d'accès du serveur MQTT qui garantit que lui seul l'écrit.
   Aucun changement de comportement pour les échanges dans une même zone.
 - **Existant éprouvé** : Mosquitto (paquet Debian) pour le serveur MQTT de la passerelle, `upnpc` (paquet `miniupnpc`) pour
   UPnP, SQLite pour l'anti-rejeu et les invitations, `cryptography` pour les certificats, vérification d'attestation reprise
@@ -762,12 +775,12 @@ toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même :
 - **Téléphones** : l'application annonce elle-même qu'elle dit `pris`, en publiant `1 pris` au lieu de `1` sur `federation/v1/presence/<cn>`. Elle le dit alors pour
   chaque enveloppe **enregistrée** sur le téléphone, et reçoit `pris` pour les siennes. Avec `1`, rien ne change : accusé MQTT, et aucun texte `pris` ne lui est envoyé.
   Un connecteur ou une passerelle le dit toujours.
-- *Limites* : du connecteur vers le hub, l'accusé MQTT reste seul en attendant le bloc `zone` du hub. Un renvoi resté plus de 2 minutes après `expire` dans le serveur
+- *Limite* : un renvoi resté plus de 2 minutes après `expire` dans le serveur
   MQTT peut donner un avis `expire` pour un message déjà accepté.
 - **Passerelles voisines** (essais `test_deux_passerelles.py` : appel simple, appel mutuel, trois en chaîne) : l'une se connecte au serveur MQTT de l'autre avec un certificat de lien, comme un membre ordinaire, et le
   lien sert dans les deux sens. Il suffit donc qu'une seule des deux soit joignable de l'extérieur. Si chacune appelle l'autre, chacune envoie par le lien
   qu'elle a ouvert, et repasse par son propre serveur s'il tombe.
-- *Prévu, non codé* : écoute à part des téléphones, présence entre zones, bloc `zone` du hub.
+- *Prévu, non codé* : écoute à part des téléphones, présence entre zones.
 
 ## 10. Ce qui grandit avec la fédération
 

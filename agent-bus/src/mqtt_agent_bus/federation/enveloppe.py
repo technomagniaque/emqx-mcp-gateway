@@ -437,7 +437,7 @@ def lire_pris(objet: dict[str, Any]) -> list[str]:
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
-def _code(valeur: Any, nom: str) -> str:
+def code_de_refus(valeur: Any, nom: str) -> str:
     if not isinstance(valeur, str) or not _CODE.fullmatch(valeur):
         raise ErreurFederation("champ_invalide", f"{nom} : code de refus attendu")
     return valeur
@@ -446,7 +446,7 @@ def _code(valeur: Any, nom: str) -> str:
 def lire_avis(objet: dict[str, Any]) -> tuple[str, str] | None:
     """(id, code) d'un avis de refus ; ``None`` pour un ``rejeu``. Le texte libre d'une autre passerelle n'est **jamais** montré ni transmis."""
     c = l.lire_champs(objet, {"v": l.version_1, "avis": l.quelconque}, "avis")
-    a = l.lire_champs(c["avis"], {"id": l.quelconque, "code": _code, "raison": l.quelconque}, "avis")
+    a = l.lire_champs(c["avis"], {"id": l.quelconque, "code": code_de_refus, "raison": l.quelconque}, "avis")
     if a["code"] == "rejeu":
         return None                              # déjà pris en charge
     if not isinstance(a["id"], str):

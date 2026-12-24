@@ -61,13 +61,21 @@ def build_agent_tools(bus: AgentBus, directory: Directory, mcp: McpMqttClientMan
     def agents_list() -> dict:
         return {"agents": bus.list_agents()}
 
-    def agent_send(to: str, text: str, thread: str | None = None, data: Any = None) -> dict:
-        return bus.send(to=to, text=text, thread=thread, data=data)
+    def agent_send(to: str, text: str, thread: str | None = None, data: Any = None,
+                   zone: str | None = None, sujet: str | None = None) -> dict:
+        ailleurs = {} if zone is None and sujet is None else {"zone": zone, "sujet": sujet}
+        return bus.send(to=to, text=text, thread=thread, data=data, **ailleurs)
 
     def agent_reply(message_id: str, text: str, data: Any = None) -> dict:
         original = bus.find_message(message_id)
         if original is None:
             raise ToolError(f"message {message_id} introuvable dans la boîte de réception")
+        zone = original.get("zone")
+        if zone is not None:
+            if not zone.get("verifiee") or "avis" in zone:
+                raise ToolError("ce message ne permet pas de réponse : sa provenance n'est pas vérifiée, ou c'est un avis")
+            return bus.send(to=zone["de"], text=text, thread=original.get("thread"), reply_to=zone["enveloppe_id"], data=data,
+                            zone=zone["zone_origine"], sujet=zone["sujet"])
         return bus.send(
             to=original["from"], text=text, thread=original.get("thread"),
             reply_to=message_id, data=data,
@@ -303,8 +311,9 @@ def build_agent_tools(bus: AgentBus, directory: Directory, mcp: McpMqttClientMan
              "Envoie un message à un ou plusieurs agents. 'to' : kind@host/instance, "
              "jokers '*' (ex. 'gemini@*', '*@portable', '*' pour tous). Coordinateur seulement : "
              "data={\"relayer_ordre\": <id d'un ordre reçu avec ordre.etienne=true>} relaie cet ordre "
-             "du propriétaire, signé, sous la signature du coordinateur.",
-             schema({"to": s, "text": s, "thread": s, "data": any_json}, ["to", "text"]),
+             "du propriétaire, signé, sous la signature du coordinateur. Vers une autre zone : 'zone' et 'sujet' "
+             "(ex. 'questions/materiel'), 'to' sans joker ; ce qui passe est décidé par les droits des deux zones.",
+             schema({"to": s, "text": s, "thread": s, "data": any_json, "zone": s, "sujet": s}, ["to", "text"]),
              agent_send),
         Tool("agent_reply", "Répond à un message reçu (même fil de discussion).",
              schema({"message_id": s, "text": s, "data": any_json}, ["message_id", "text"]),

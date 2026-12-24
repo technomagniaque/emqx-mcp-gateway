@@ -73,6 +73,12 @@ def message_canonique(payload: dict[str, Any], expires_at: str, cert_sha256: str
     return f"mqtt-agent-bus-msg-v{VERSION}|{cert_sha256}|{expires_at}|{hashlib.sha256(brut.encode()).hexdigest()}".encode()
 
 
+def cn_du_certificat(cert_pem: str) -> str:
+    """Nom écrit dans le certificat, sans rien vérifier."""
+    noms = x509.load_pem_x509_certificate(cert_pem.encode()).subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
+    return str(noms[0].value) if noms else ""
+
+
 class SignataireMessages:
     """Signe les messages sortants avec la clé du certificat client de la machine."""
 
@@ -133,8 +139,7 @@ class VerificateurMessages:
             raise AuthError("version", "version de signature inconnue")
         cert_pem = str(bloc.get("cert_pem", ""))
         cert = x509.load_pem_x509_certificate(cert_pem.encode())
-        cn_attrs = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
-        cn = str(cn_attrs[0].value) if cn_attrs else ""
+        cn = cn_du_certificat(cert_pem)
         # Chaîne de l'autorité du bus, usage clientAuth, P-256, CN présent dans le certificat
         _c, cle_pub = verify_client_certificate(cert_pem, self.ca_file, cn, ())
         expires = _parse(bloc.get("expires_at", ""))
