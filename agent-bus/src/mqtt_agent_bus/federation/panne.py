@@ -127,6 +127,8 @@ def lire_acte(brut: str | bytes) -> Acte:
     a = Acte(**{**c, "succession": s}, texte=d["succession"], cert_pem=d["cert_pem"])
     if not a.debut <= a.emis < a.fin <= a.emis + s.panne.duree:
         raise ErreurFederation("champ_invalide", "un acte commence avant sa date, et ne dépasse pas la durée prévue")
+    if a.mandat == 1:
+        raise ErreurFederation("champ_invalide", "le premier mandat est celui du principal")
     a.successeur                        # lève si personne n'est nommé à ce rang
     return a
 

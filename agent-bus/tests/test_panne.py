@@ -153,6 +153,18 @@ def test_principal_vole_ne_donne_plus_signe_de_vie():
     assert code_de(lambda: m.vivre(version=90)) == "certificat_revoque"
 
 
+def test_signe_de_vie_d_un_successeur_sans_succession_connue():
+    assert code_de(lambda: Panne(succession=False).vivre(PRIMAIRE)) == "vie_non_signee"
+
+
+def test_apres_un_vol_seul_le_principal_retabli_donne_signe_de_vie():
+    m = Panne()
+    m.voler(admin=ADMIN)
+    assert code_de(lambda: m.vivre(NEUF, mandat=2)) == "vie_non_signee"
+    m.vivre(PRIMAIRE, mandat=9)                      # il tient le rôle, mais ne devient pas le principal
+    assert [d.rsplit("/", 1)[1] for d, _ in m.etat._sous("vies")] == ["", "machine-b"]
+
+
 # --- acte de relais ---------------------------------------------------------------------------------------------------------
 
 def test_sans_acte_personne_ne_se_proclame():
@@ -182,7 +194,7 @@ def test_seul_l_arbitre_nomme_signe(kw):
 
 
 @pytest.mark.parametrize(("kw", "code"), [
-    ({"mandat": 1}, "mandat_depasse"), ({"fin": FIN + timedelta(seconds=1)}, "champ_invalide"), ({"fin": DEBUT}, "champ_invalide"),
+    ({"fin": FIN + timedelta(seconds=1)}, "champ_invalide"), ({"fin": DEBUT}, "champ_invalide"),
     ({"debut": DEBUT + H, "emis": DEBUT}, "champ_invalide"), ({"rang": "tertiaire"}, "champ_invalide"),
     ({"quand": FIN}, "relais_termine"), ({"quand": MAINTENANT}, "dates_incoherentes")])
 def test_acte_refuse(kw, code):
@@ -205,11 +217,53 @@ def test_acte_qui_cite_une_ancienne_succession():
     assert code_de(lambda: m.relayer(succession=ancienne)) == "succession_depassee"
 
 
+def test_acte_qui_apporte_une_autre_succession():
+    m = Panne()
+    corps = json.loads(m.texte_acte())["corps"]
+    autre = Panne(secondaire=False).succession
+    assert code_de(lambda: m.etat.recevoir_relais(pn.signer_acte(corps, autre, ARBITRE_CERT), m.locale, DEBUT)) == "champ_invalide"
+    d = json.loads(corps)
+    corps = l.ecrire_json({**d, "zone": "zone-b"})
+    assert code_de(lambda: pn.lire_acte(pn.signer_acte(corps, m.succession, ARBITRE_CERT))) == "champ_invalide"
+
+
+def test_acte_qui_apporte_la_meme_succession_signee_une_autre_fois():
+    m, resignee = Panne(), Panne().succession
+    assert resignee != m.succession and rl.empreinte_du_corps(resignee) == rl.empreinte_du_corps(m.succession)
+    m.relayer(succession=resignee)
+    assert m.tient(PRIMAIRE) == "limite"
+
+
+def test_un_ancien_acte_ne_revit_pas_quand_le_suivant_finit():
+    m = Panne()
+    m.relayer()
+    m.relayer(rang="secondaire", mandat=3, fin=DEBUT + H)
+    b, c = (lire_adresse(f"claude@{x}/principal", "a") for x in ("machine-b", "machine-c"))
+    conf = m.etat.confiance(m.locale, DEBUT)
+    assert not conf.zone(Z).est_controleur(b) and conf.zone(Z).est_controleur(c)
+    apres = conf.a_l_heure(DEBUT + H)
+    assert not apres.zone(Z).est_controleur(b) and not apres.zone(Z).est_controleur(c)
+    assert [conf.role(conf.verifier(CERTS[SECONDAIRE].cert_pem, O, q), Z) for q in (DEBUT, DEBUT + H)] == ["limite", None]
+
+
+def test_signe_de_vie_d_un_successeur_sous_le_mandat_de_l_acte():
+    m = Panne()
+    m.relayer()
+    m.vivre(PRIMAIRE, mandat=2, quand=DEBUT)
+    assert m.tient(PRIMAIRE) == "limite"
+
+
 def test_nouvelle_succession_met_fin_a_l_acte():
     m = Panne()
     m.relayer()
     m.succeder(primaire="machine-c", secondaire=None)
     assert m.tient(PRIMAIRE) is None
+
+
+def test_acte_sous_un_mandat_deja_vu():
+    m = Panne()
+    m.vivre(mandat=2)
+    assert code_de(m.relayer) == "mandat_depasse"
 
 
 def test_un_mandat_ne_nomme_qu_un_successeur():
@@ -343,6 +397,37 @@ def test_interim_complet_ne_change_pas_la_succession():
     assert code_de(lambda: m.succeder(qui=CERTS[PRIMAIRE])) == "succession_non_signee"
 
 
+# --- ce que le principal avait publié juste avant sa panne ------------------------------------------------------------------
+
+def test_document_du_principal_arrive_apres_l_acte():
+    """L'ordre d'arrivée ne compte pas : la dernière liste du principal, reçue en retard, coupe encore un appareil volé."""
+    m = Panne("complet")
+    m.relayer()
+    m.exclure(MAITRE, AGENT, mandat=1)
+    assert m.exclu(AGENT)
+    m.droits(MAITRE, 1)
+    assert (m.nb_droits(DEBUT), m.tient(PRIMAIRE)) == (1, "complet")
+    m.droits(PRIMAIRE)
+    assert code_de(lambda: m.droits(MAITRE, 1)) == "mandat_depasse"           # jamais par-dessus celui de l'intérimaire
+    m.relayer(rang="secondaire", mandat=3)
+    m.exclure(MAITRE, mandat=1)
+    assert not m.exclu(AGENT)
+    assert code_de(lambda: m.droits(PRIMAIRE, 2)) == "droits_non_signes"
+
+
+def test_ancien_mandat_refuse_malgre_l_acte():
+    m = Panne("complet")
+    m.vivre(mandat=5)
+    m.relayer(mandat=6)
+    assert code_de(lambda: m.droits(MAITRE, 4)) == "mandat_depasse"
+    m.vivre(mandat=7, quand=DEBUT)
+    assert code_de(lambda: m.droits(MAITRE, 5)) == "mandat_depasse"
+
+
+def test_premier_mandat_reserve_au_principal():
+    assert code_de(lambda: pn.lire_acte(Panne().texte_acte(mandat=1))) == "champ_invalide"
+
+
 # --- vol pendant une panne --------------------------------------------------------------------------------------------------
 
 def test_vol_l_emporte_sur_l_acte():
@@ -427,10 +512,8 @@ def test_arbitre_attend_le_delai_puis_nomme_le_primaire():
 
 
 def test_arbitre_qui_n_a_jamais_vu_le_principal_ne_decide_rien():
-    m = Arbitre(succession=False)
-    m.succession = m.succeder()
-    etat = m.etat._base
-    etat.execute("DELETE FROM documents WHERE document LIKE 'vies/%'")
+    m = Arbitre()
+    m.etat._base.execute("DELETE FROM documents WHERE document LIKE 'vies/%'")
     m.vivre(PRIMAIRE, quand=DEBUT)
     assert m.decide(DEBUT) is None
 
@@ -472,3 +555,31 @@ def test_principal_vole_l_arbitre_ne_decide_rien():
     m.voler(admin=ADMIN)
     m.vivre(SECONDAIRE, quand=DEBUT)
     assert m.decide(DEBUT) is None
+
+
+def test_arbitre_sans_relais_prevu():
+    m = Arbitre()
+    m.panne = None
+    m.succeder()
+    m.vivre(PRIMAIRE, quand=DEBUT)
+    assert m.decide(DEBUT) is None
+
+
+def test_arbitre_passe_un_successeur_revoque():
+    m = Arbitre()
+    for x in (PRIMAIRE, SECONDAIRE):
+        m.vivre(x, quand=DEBUT)
+    m.revoquer(S1, groupes=["machine-b"])
+    assert m.decide(DEBUT) == ("secondaire", 2)
+
+
+def test_chaque_successeur_a_son_compte_de_relais():
+    m, vus = Arbitre(), []
+    for i, vivants in enumerate([(PRIMAIRE,), (SECONDAIRE,), (PRIMAIRE,), (SECONDAIRE,), (PRIMAIRE,), (SECONDAIRE, PRIMAIRE)]):
+        for x in vivants:
+            m.vivre(x, quand=DEBUT + i * H)
+        vus.append(m.decide(DEBUT + i * H))
+    assert vus == [("primaire", 2), ("secondaire", 3), ("primaire", 4), ("secondaire", 5), None, None]
+    for x in (SECONDAIRE, PRIMAIRE):
+        m.vivre(x, quand=DEBUT + 16 * H)
+    assert m.decide(DEBUT + 16 * H) == ("secondaire", 5)                  # renouvelé : le primaire a épuisé son compte du jour

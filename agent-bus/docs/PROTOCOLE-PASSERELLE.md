@@ -164,9 +164,10 @@ la passerelle et à ces deux zones.
   connecteur d'origine applique `sortie`, celui de destination `entree` : aucun ne peut accorder le droit de l'autre.
 - `version` ne fait que croître ; un même numéro avec un autre texte est refusé.
 - **Mandats** : `mandats` donne, pour **exactement** les organisations de la zone, le mandat de leur contrôleur (à partir de 1 ; il augmentera
-  quand un autre contrôleur prendra le relais, § 12). Le dernier mandat vu est retenu par zone **et** organisation, tous documents
+  quand un autre contrôleur prend le relais, § 12). Le dernier mandat vu est retenu par zone **et** organisation, tous documents
   confondus : un document **nouveau** signé sous un mandat plus petit est refusé (`mandat_depasse`), même s'il n'avait jamais été vu. Un
-  document **déjà accepté** reste en vigueur, redémarrage compris. Un mandat plus grand repart avec sa propre suite de versions.
+  document **déjà accepté** reste en vigueur, redémarrage compris. Un mandat plus grand repart avec sa propre suite de versions. Seule exception :
+  pendant un relais pour panne, le dernier mandat du principal reste accepté (§ 12).
 - Une liste de révocation porte un seul `mandat`. Celle d'un contrôleur suit le mandat de sa zone ; celles du secours et d'un
   sous-contrôleur, qui n'exercent aucun mandat, ne sont comparées qu'à elles-mêmes.
 - Version et mandat ne dépassent **jamais `emis` en secondes** (époque Unix) : sinon un contrôleur volé publierait le plus grand numéro
@@ -689,41 +690,94 @@ zones et 10 000 appareils inscrits sur une passerelle.
 (champ `maintenant`). Chaque section donne des cas valides et des cas hostiles, avec le **code** de refus attendu. Une réécriture
 dans un autre langage doit donner le même verdict **et le même code**. `octets_signes` donne les valeurs intermédiaires, pour
 trouver où deux réalisations divergent. `vols` donne des scénarios : des textes reçus dans l'ordre, le refus attendu ou `null`, puis qui tient
-le rôle du principal à la fin (`complet`, `limite`, `null`, ou le code qui refuse son certificat).
+le rôle du principal à la fin (`complet`, `limite`, `null`, ou le code qui refuse son certificat). `pannes` : de même, avec l'heure de réception de
+chaque texte (`recu`) et celle où les rôles se lisent (`fin`).
 
-## 12. Relais du contrôleur principal — vol CODÉ, panne PRÉVUE, NON CODÉE
+## 12. Relais du contrôleur principal — vol et panne, CODÉS
 
-`Confiance.role` dit seule qui tient le rôle du principal, et `Confiance.signe_pour` qui signe pour une zone. **Hors vol déclaré, un
-sous-contrôleur est toujours refusé.** Cette première partie, sur la panne, n'est pas codée.
+`Confiance.role` dit seule qui tient le rôle du principal, et `Confiance.signe_pour` qui signe pour une zone. **Hors vol déclaré et hors acte de
+relais, un sous-contrôleur est toujours refusé.**
 
-- **Document de succession**, signé d'avance par le contrôleur **principal** (ni secours, ni arbitre, ni successeur), avec la confirmation d'un
-  administrateur selon le réglage : un successeur
-  `primaire` et, au besoin, un `secondaire`, avec leurs adresses ; délai d'absence ; pouvoirs ; durée maximale d'un acte ; passerelle
-  arbitre ; réserve d'identifiants que le successeur peut attribuer. Sans lui, aucun relais.
-- **Arbitre** : une passerelle de l'organisation reçoit les signes de vie signés du principal. Après le délai, elle signe un **acte de
-  relais** : empreinte du document de succession, successeur, nouveau mandat, début et fin, empreintes des documents en vigueur (qui restent
-  acceptés). Elle le renouvelle tant que le principal est absent. Un successeur ne se proclame jamais lui-même. Primaire absent : le
-  secondaire. Les trois absents : les droits signés restent en vigueur et rien ne peut changer.
-- **Vérification chez un partenaire** : il exige les **deux** pièces. Il accepte si le successeur est nommé dans le document, si l'acte ne
-  dépasse pas la durée prévue et si le mandat est plus grand. Les pouvoirs se lisent dans le document, **jamais dans l'acte** : l'arbitre
-  n'est cru que sur l'absence du principal.
-- **Retour** : la seule signature du principal, sous un mandat plus grand, met fin à l'intérim, sans dépendre de l'arbitre.
-- **Pouvoirs de l'intérim pendant une panne** (réglage) : `limite` au départ (ordres, attribution depuis la réserve, révocation d'appareils,
-  **document de coupures** qui ne sait que retirer des droits ; jamais ouvrir un droit) ou `complet`. Dans les **deux** cas, il ne change pas la
-  succession et n'écarte pas le principal hors déclaration de vol. Aucun autre chemin ne doit donner le même résultat, donc il ne peut pas :
-  - révoquer le certificat d'un contrôleur ou d'un secours, dans aucune liste ;
-  - mettre la machine d'un contrôleur dans `brules` (`suspendus` le refuse déjà pour tous) : ses messages seraient refusés sans révocation ;
-  - choisir son mandat : c'est celui de l'acte, et rien d'autre n'est accepté ;
-  - changer les réglages de la zone ou d'une passerelle.
-- *À confirmer* : ce qu'il a signé reste en vigueur au retour, et le principal en reçoit la liste ; les administrateurs sont prévenus au début
-  et à la fin.
-- **Transfert définitif**, hors vol : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
-- Zone gérée à deux : une succession par organisation, sans effet sur l'autre. Chaque relais et chaque retour : journal, avis aux zones
-  partenaires, alerte aux téléphones du groupe principal.
+**Principal en panne** (`panne.py`, essais `test_panne.py`, vecteurs `pannes`). Le principal n'est pas écarté : quelqu'un agit à côté de lui, un
+temps, sous un mandat à part. Trois pièces, sans nouvelle clé :
+
+```json
+succession, champ panne : {"arbitre": "passerelle-1", "delai": 900, "duree": 86400, "pouvoirs": "limite"}
+signe de vie            : {"v": 1, "organisation", "zone", "mandat": 1, "version", "emis"}
+acte de relais          : {"v": 1, "organisation", "zone", "version", "emis", "succession": "<empreinte>", "rang": "primaire", "mandat": 2,
+                           "debut", "fin"}
+```
+
+Vie et acte : `{"corps", "cert_pem", "sig"}` ; l'acte porte en plus, dans `succession`, le texte complet de la succession qu'il cite. Octets signés :
+`agentbus-vie-v1\n` + `corps`, et `agentbus-relais-v1\n` + `corps`.
+
+*Champ `panne` de la succession* — `null` : aucun relais.
+
+- `arbitre` : CN d'une passerelle de l'organisation. `delai` : absence tolérée, de 60 s à 7 jours (15 minutes proposées). `duree` : d'un acte, de
+  300 s à 7 jours (un jour proposé). `pouvoirs` : `limite` au départ, ou `complet`. Il faut un `primaire`.
+- `complet` exige **toujours** l'accord d'un administrateur sur la succession, même si `successeur` vaut `principal` : arbitre et primaire volés
+  ensemble prendraient sinon la zone. Cet accord est donné d'avance, donc le relais reste automatique.
+
+*Signe de vie* — du principal, ou d'un successeur nommé dans la succession en vigueur (`vie_non_signee`), que l'arbitre doit savoir présent. Celui d'un
+successeur ne touche pas au mandat de la zone.
+
+*Acte de relais* — signé par l'arbitre nommé (`relais_non_signe`), qui n'est cru que sur l'absence du principal. Noms, adresses, durée et pouvoirs se
+lisent dans la succession, **jamais dans l'acte**.
+
+| Refus | Raison |
+|---|---|
+| `relais_non_prevu` | `panne` vaut `null` |
+| `champ_invalide` | personne à ce rang ; `debut` ≤ `emis` < `fin` ≤ `emis` + `duree` non respecté ; mandat 1, réservé au principal |
+| `relais_termine` | `fin` est passée |
+| `mandat_depasse` | mandat déjà vu pour cette zone |
+| `relais_contradictoire` | même mandat, mais autre rang, autre `debut` ou autre succession |
+| `succession_depassee` | une succession plus récente est en vigueur |
+| `principal_vole` | un vol déclaré l'emporte toujours ; il dit déjà qui tient le rôle |
+
+- **Renouvellement** : même mandat, même `debut`, version et `fin` plus grandes. Autre successeur : mandat plus grand.
+- L'acte cesse à `fin`, ou dès qu'un document plus grand en mandat est vu pour la zone, ou si la succession change, ou si l'arbitre est révoqué.
+- **Retour** : la seule signature du principal, sous un mandat plus grand que celui de l'acte ; son signe de vie suffit. Sous le mandat de l'acte ou
+  un plus petit, son signe de vie est refusé (`mandat_depasse`) : il lit donc l'acte, puis prend le mandat suivant.
+- **Documents de l'intérimaire** : sous le mandat de l'acte, et aucun autre. Un document **nouveau** n'est accepté qu'avant `fin` ; celui déjà gardé
+  vaut jusqu'à ce que le principal en publie un autre, listes de révocation comprises. L'outil du principal lui montre donc ce que l'intérimaire a
+  signé et recopie ce qui doit rester, d'abord les appareils révoqués. Une passerelle éteinte pendant l'acte refuse ensuite ces documents.
+- **Documents du principal arrivés en retard** : signés sous son dernier mandat, ils sont encore acceptés pendant l'acte, jamais par-dessus un document
+  de l'intérimaire. Sinon, sa dernière liste de révocation, partie juste avant la panne, serait perdue.
+- Pendant l'acte, l'intérimaire a **aussi** l'adresse et le rang du principal pour les messages ; le principal garde les siens.
+
+| Pouvoirs | Il signe | Jamais |
+|---|---|---|
+| `limite` | ordres ; révocation de téléphones et d'agents, un par un | droits, attributions, identifiants, groupes révoqués |
+| `complet` | comme le principal | voir ci-dessous |
+
+Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne peut pas :
+
+- changer la succession (`succession_non_signee`) ni les réglages, que signent le principal et le secours ;
+- écarter un contrôleur ou un secours : sa liste de révocation est acceptée, mais **sans effet sur eux** ;
+- mettre la machine d'un contrôleur dans `brules` (`champ_invalide`) ;
+- publier des nominations (`nominations_non_signees`) : un complice nommé administrateur déclarerait ensuite le principal volé ;
+- inviter hors de son propre groupe : la réserve d'identifiants n'est pas codée, ni le document de coupures.
+
+*Arbitre* (`Etat.decider_relais`, à appeler chaque minute ; il rend le texte à signer, ou rien)
+
+- Absent : dernier signe de vie daté de plus de `delai`. S'il n'a **jamais** vu celui du principal, il ne décide rien.
+- Il choisit le premier successeur présent et non révoqué : le secondaire si le primaire est absent, puis de nouveau le primaire dès qu'il revient,
+  même avant le principal. Personne de présent : aucun acte, les documents signés restent en vigueur.
+- Il renouvelle l'acte à la moitié de sa durée. **Pas de va-et-vient** : deux relais par successeur et par 24 heures au plus ; il attend ensuite que
+  le principal reste, ou qu'un administrateur corrige la panne. Seul l'arbitre compte ; les autres jugent chaque acte sur sa seule valeur.
+- Arbitre volé seul : il donne le rôle à un successeur honnête et oblige le principal à changer de mandat. Il dérange, il ne prend rien ; on le révoque.
+
+*Limites*
+
+- Après un vol, le successeur en fonction n'a pas de relais pour panne : il faut d'abord rendre le rôle à un principal.
+- L'heure du principal, de l'arbitre et des successeurs doit être juste : une horloge en retard de plus de `delai` passe pour une absence.
 - L'installateur avertit si l'arbitre partage la machine ou le courant du principal : ils tomberaient ensemble, sans relais possible.
-- **Taille de la zone** : primaire et secondaire sont facultatifs. Au-delà de **100 contrôleurs** (principal et sous-contrôleurs non révoqués), le
-  primaire devient obligatoire ; le secondaire reste facultatif. *À confirmer* : l'outil refuse d'ajouter le 101e sans primaire, et de retirer
-  le primaire au-dessus de 100 ; la passerelle le signale, sans jamais couper une zone qui fonctionne.
+- **Transfert définitif**, hors vol : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
+- Zone gérée à deux : une succession par organisation, sans effet sur l'autre.
+- *Prévu, non codé* : publication des signes de vie et des actes, avis aux administrateurs et aux zones partenaires au début et à la fin.
+- *Prévu, non codé* — **taille de la zone** : primaire et secondaire sont facultatifs, mais au-delà de **100 contrôleurs** (principal et
+  sous-contrôleurs non révoqués), le primaire est obligatoire. L'outil refuse d'ajouter le 101e sans primaire, et de retirer le primaire au-dessus de
+  100 ; la passerelle le signale, sans jamais couper une zone qui fonctionne.
 
 **Principal volé** — différent d'une panne, et **codé** (`releve.py`, essais `test_releve.py`, vecteurs `vols`) :
 
@@ -746,7 +800,7 @@ retour     : {"certificat": "<empreinte du nouveau principal>", "documents_garde
 - Signée par le principal **seul**. Un administrateur de toute la zone la confirme, selon le réglage `successeur`, **y compris pour retirer** le
   primaire (`accord_manquant`). Sans réglages connus, l'accord est exigé.
 - `nom` : nom d'origine d'un **sous-contrôleur**, donc un certificat renouvelé ne change rien. Ni la machine d'un contrôleur, ni un
-  administrateur. Pas de secondaire sans primaire. `panne` : réservé, refusé clairement (`pas_encore_code`) tant qu'il n'est pas `null`.
+  administrateur. Pas de secondaire sans primaire. `panne` : voir plus haut.
 - Une fois acceptée, elle compte même si le certificat de son signataire est écarté ensuite.
 
 *Déclaration de vol* — porte aussi, dans `succession`, le texte complet de la succession qu'elle cite : un partenaire peut ne l'avoir jamais vue.

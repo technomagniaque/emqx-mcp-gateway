@@ -69,6 +69,7 @@ def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
     return {f"{zone}/{organisation}": mandat for organisation, mandat in mandats.items()}
 
 
+_AVANT, _RELAYE = "avant-relais/", "relais/"          # dans ``mandats`` : dernier mandat du principal, et celui de l'acte qui a suivi
 MAX_ACCORDS = 20000              # accords retenus par document de droits, hors signataires révoqués
 _ECARTE = {"certificat_revoque", "groupe_revoque"}
 
@@ -148,10 +149,10 @@ class Etat:
             vus = {t: self._mandat(t) for t in mandats}
             if garde and revoque and (connu is None or revoque(connu[3])):
                 connu, nouveaux = None, {t: max(m, vus[t]) for t, m in mandats.items()}
-            elif any(mandats[t] < vus[t] for t in mandats):
+            elif any(m < self._plancher(t, vus[t]) or connu and m < json.loads(connu[0]).get(t, 0) for t, m in mandats.items()):
                 raise ErreurFederation("mandat_depasse", "document signé sous un mandat qui n'a plus cours")
             else:
-                nouveaux = dict(mandats)
+                nouveaux = {t: max(m, vus[t]) for t, m in mandats.items()}
             # Un mandat plus grand repart avec sa propre suite de versions.
             if connu and mandats == json.loads(connu[0]):
                 if version < connu[1]:
@@ -181,6 +182,11 @@ class Etat:
     def _mandat(self, titulaire: str) -> int:
         ligne = self._base.execute("SELECT mandat FROM mandats WHERE titulaire = ?", (titulaire,)).fetchone()
         return ligne[0] if ligne else 0
+
+    def _plancher(self, titulaire: str, vu: int) -> int:
+        """Plus petit mandat encore accepté. Un relais pour panne n'écarte pas le principal : ce qu'il avait publié juste avant et qui
+        arrive en retard compte encore, jamais par-dessus un document plus récent."""
+        return self._mandat(f"{_AVANT}{titulaire}") if self._mandat(f"{_RELAYE}{titulaire}") == vu else vu
 
     def recevoir_droits(self, brut: str, confiance: Confiance, maintenant: datetime) -> Droits:
         """Juge un document reçu avec la confiance **en vigueur**, puis le garde."""
@@ -402,9 +408,10 @@ class Etat:
         with self._verrou:
             gardes = frozenset(e for e, in self._base.execute("SELECT empreinte FROM documents"))
             mandats = dict(self._base.execute("SELECT titulaire, mandat FROM mandats"))
+        successions = {lire_succession(b).empreinte for b in self.documents("successions")}
         return [Relais(a.organisation, a.zone, a.successeur.nom, a.successeur.adresse, a.mandat, a.fin, a.succession.panne.complet,
                        mandats.get(f"{a.zone}/{a.organisation}") == a.mandat
-                       and a.texte in self.documents(f"successions/{a.organisation}/{a.zone}"), gardes) for a in actes]
+                       and a.succession.empreinte in successions, gardes) for a in actes]
 
     def recevoir_vie(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Signe de vie du principal ou d'un successeur, puis confiance à utiliser. ``locale`` : comme ``recevoir_revocations``."""
@@ -413,7 +420,9 @@ class Etat:
         en_place = [lire_succession(b) for b in self.documents(f"successions/{lieu}")]
         v = verifier_vie(brut, conf, maintenant, en_place[0] if en_place else None)
         document = f"vies/{lieu}/{v.successeur or ''}"
-        if v.successeur is None and self.documents(f"relais/{lieu}/{v.mandat}"):
+        with self._verrou:
+            depasse = v.successeur is None and v.mandat < self._mandat(f"{v.zone}/{v.organisation}")
+        if depasse or v.successeur is None and self.documents(f"relais/{lieu}/{v.mandat}"):
             raise ErreurFederation("mandat_depasse", "ce mandat est celui d'un relais : le principal revient sous un plus grand")
         self._accepter(document, {document if v.successeur else f"{v.zone}/{v.organisation}": v.mandat}, v.version, v.empreinte, brut)
         return self.confiance(locale, maintenant)
@@ -431,10 +440,14 @@ class Etat:
         if any((x.rang, x.debut, x.succession.empreinte) != (a.rang, a.debut, a.succession.empreinte) for x in meme):
             raise ErreurFederation("relais_contradictoire", "ce mandat a déjà été donné par un autre acte")
         with self._verrou:
-            if not meme and a.mandat <= self._mandat(titulaire):
+            vu = self._mandat(titulaire)
+            if a.mandat < vu or a.mandat == vu and not meme:
                 raise ErreurFederation("mandat_depasse", "un relais prend un mandat plus grand que tous ceux déjà vus")
+            avant = self._plancher(titulaire, vu)
         self._succession(a.texte, conf, self.identifiants(conf, maintenant), maintenant)
-        self._accepter(f"relais/{lieu}/{a.mandat}", {titulaire: a.mandat}, a.version, a.empreinte, brut)
+        reperes = [(f"{_AVANT}{titulaire}", avant), (f"{_RELAYE}{titulaire}", a.mandat)]
+        self._accepter(f"relais/{lieu}/{a.mandat}", {titulaire: a.mandat}, a.version, a.empreinte, brut, avec=lambda: self._base.executemany(
+            "INSERT OR REPLACE INTO mandats (titulaire, mandat) VALUES (?, ?)", reperes))
         return self.confiance(locale, maintenant)
 
     def decider_relais(self, organisation: str, zone: str, moi: str, locale: Confiance, maintenant: datetime) -> tuple[str, str] | None:
