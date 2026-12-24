@@ -475,6 +475,8 @@ révocations (§ 7).
   vide : `debit_depasse`, sans réponse, sauf à un téléphone. Les autres membres ne sont pas gênés. *Prévu* : en faire un réglage du propriétaire.
 - **Entre passerelles** : une voisine reçoit aussi la moitié d'accord signée **avec** une zone qu'elle représente. Sinon, deux passerelles qui ont chacune une moitié
   attendraient l'autre pour toujours. Un connecteur ne voit rien d'une autre zone avant l'accord complet.
+  **À dire au propriétaire quand il signe** : « La passerelle qui dessert zone-b apprend tout de suite que votre zone existe, et tout le contenu de cet accord :
+  auteurs, sujets et destinataires permis. » Le document ne va qu'aux passerelles inscrites comme représentant zone-b, de proche en proche jusqu'à elle.
 - **Accord neuf** : dès que les droits existent dans les deux sens, chacun reçoit aussi ce que l'autre zone avait déjà déposé.
 - **Passerelle qui retient** : elle ne peut rien inventer. Si une liste ne montre toujours pas un document déjà remis après la liste précédente, le connecteur le
   signale à son contrôleur, avec le nom de la passerelle.
@@ -762,7 +764,7 @@ toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même :
   Un connecteur ou une passerelle le dit toujours.
 - *Limites* : du connecteur vers le hub, l'accusé MQTT reste seul en attendant le bloc `zone` du hub. Un renvoi resté plus de 2 minutes après `expire` dans le serveur
   MQTT peut donner un avis `expire` pour un message déjà accepté.
-- **Passerelles voisines** (essais `test_deux_passerelles.py`) : l'une se connecte au serveur MQTT de l'autre avec un certificat de lien, comme un membre ordinaire, et le
+- **Passerelles voisines** (essais `test_deux_passerelles.py` : appel simple, appel mutuel, trois en chaîne) : l'une se connecte au serveur MQTT de l'autre avec un certificat de lien, comme un membre ordinaire, et le
   lien sert dans les deux sens. Il suffit donc qu'une seule des deux soit joignable de l'extérieur. Si chacune appelle l'autre, chacune envoie par le lien
   qu'elle a ouvert, et repasse par son propre serveur s'il tombe.
 - *Prévu, non codé* : écoute à part des téléphones, présence entre zones, bloc `zone` du hub.

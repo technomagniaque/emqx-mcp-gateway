@@ -20,7 +20,7 @@ from mqtt_agent_bus.federation.relais import Inscrit, Passerelle, Table
 from mqtt_agent_bus.federation.remise import inventaire
 
 reel = pytest.mark.skipif(not shutil.which("mosquitto"), reason="Mosquitto absent : à lancer dans l'image d'essai")
-P1 = f"{A}/passerelle-1"
+P1, P3 = f"{A}/passerelle-1", f"{B}/passerelle-3"
 
 
 class Deux(Reseau):
@@ -37,20 +37,27 @@ class Deux(Reseau):
             p, etat, ("127.0.0.1", self.serveur_p.port), self.tls(self.ac[A], self.lien, "passerelle-1"), locale=self.locale,
             voisines={P2: (("127.0.0.1", self.serveur_p2.port), self.tls(self.ac[B], self.lien2, "passerelle-1"))}))
 
-    def passerelle2(self):
+    def voisines_de_2(self):
+        return {}
+
+    def passerelle2(self, vers_b=f"{B}/connecteur-zone-b"):
         etat = self.etat("passerelle2")
-        table = Table([Inscrit(f"{B}/connecteur-zone-b", frozenset({"zone-b"})), Inscrit(P1, frozenset({"zone-a"}))])
+        table = Table([Inscrit(vers_b, frozenset({"zone-b"})), Inscrit(P1, frozenset({"zone-a"}))])
         p = Passerelle(self.identite_p2, B, etat, self.locale, table, reseau.maintenant_utc())
-        self.demarrer("passerelle2", reseau.ServicePasserelle(p, etat, ("127.0.0.1", self.serveur_p2.port),
-                                                              self.tls(self.ac[B], self.lien2, "passerelle-2")))
+        self.demarrer("passerelle2", reseau.ServicePasserelle(
+            p, etat, ("127.0.0.1", self.serveur_p2.port), self.tls(self.ac[B], self.lien2, "passerelle-2"), locale=self.locale, voisines=self.voisines_de_2()))
+
+    def chez_b(self):
+        return P2, self.serveur_p2, self.lien2
 
     def connecteur(self, x):
         if x == "a":
             return super().connecteur(x)
         etat, cn, ac = self.etat("b"), "connecteur-zone-b", self.zones_ac["zone-b"]
-        c = Connecteur(self.ac[B].signataire(cn), B, etat, self.locale, [P2], reseau.maintenant_utc())
+        nom, serveur, lien = self.chez_b()
+        c = Connecteur(self.ac[B].signataire(cn), B, etat, self.locale, [nom], reseau.maintenant_utc())
         self.demarrer("b", reseau.ServiceConnecteur(c, etat, self.locale, (("127.0.0.1", self.serveurs["b"].port), self.tls(ac, ac, cn)),
-                                                    {P2: (("127.0.0.1", self.serveur_p2.port), self.tls(self.ac[B], self.lien2, cn))}))
+                                                    {nom: (("127.0.0.1", serveur.port), self.tls(self.ac[B], lien, cn))}))
 
     def prets(self):
         return super().prets() and len({q.zone for q in self.etats["passerelle2"].droits(self.locale, reseau.maintenant_utc())}) == 2
@@ -61,9 +68,42 @@ class Deux(Reseau):
             self.serveur_p2.eteindre()
 
 
+class Mutuel(Deux):
+    """Chacune appelle l'autre : deux liens ouverts en même temps."""
+
+    def voisines_de_2(self):
+        return {P1: (("127.0.0.1", self.serveur_p.port), self.tls(self.ac[A], self.lien, "passerelle-2"))}
+
+
+class Chaine(Deux):
+    """zone-a, passerelle-1, passerelle-2, passerelle-3, zone-b."""
+
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.lien3, self.identite_p3 = Autorite("AC des liens de passerelle-3"), self.ac[B].signataire("passerelle-3")
+        self.serveur_p3 = Serveur(tmp_path / "passerelle3", self.lien3, de_serveur(self.ac[B], "passerelle-3"), mosquitto.acl_passerelle("passerelle-3"))
+
+    def voisines_de_2(self):
+        return {P3: (("127.0.0.1", self.serveur_p3.port), self.tls(self.ac[B], self.lien3, "passerelle-2"))}
+
+    def chez_b(self):
+        return P3, self.serveur_p3, self.lien3
+
+    def passerelle2(self):
+        etat = self.etat("passerelle3")
+        table = Table([Inscrit(f"{B}/connecteur-zone-b", frozenset({"zone-b"})), Inscrit(P2, frozenset({"zone-a"}))])
+        p = Passerelle(self.identite_p3, B, etat, self.locale, table, reseau.maintenant_utc())
+        self.demarrer("passerelle3", reseau.ServicePasserelle(p, etat, ("127.0.0.1", self.serveur_p3.port), self.tls(self.ac[B], self.lien3, "passerelle-3")))
+        super().passerelle2(P3)
+
+    def fermer(self):
+        super().fermer()
+        self.serveur_p3.eteindre()
+
+
 @pytest.fixture
-def r(tmp_path):
-    x = Deux(tmp_path)
+def r(tmp_path, request):
+    x = getattr(request, "param", Deux)(tmp_path)
     x.droits("a", "b", sortie=[REGLE])
     x.droits("b", "a", entree=[{**REGLE, "sujets": ["questions/materiel"]}])
     acl = x.serveurs["b"].dossier / "acl"
@@ -84,12 +124,15 @@ def r(tmp_path):
 
 
 @reel
-def test_d_une_passerelle_a_l_autre(r):
+@pytest.mark.parametrize("r, chemin", [(Deux, [P1, P2]), (Mutuel, [P1, P2]), (Chaine, [P1, P2, P3])], indirect=["r"])
+def test_d_une_passerelle_a_l_autre(r, chemin):
     """Les documents font le tour des deux passerelles, puis le message suit ; chaque file se vide."""
     assert attendre(r.prets, 25)
     envoyer(r, "message-0001")
     assert attendre(lambda: r.recepteur.recus)
-    assert json.loads(r.recepteur.recus[0][1])["federation"]["chemin"] == [f"{A}/connecteur-zone-a", P1, P2]
+    assert json.loads(r.recepteur.recus[0][1])["federation"]["chemin"] == [f"{A}/connecteur-zone-a", *chemin]
+    time.sleep(1)
+    assert len(r.recepteur.recus) == 1
     assert attendre(lambda: not any(x.a_envoyer(reseau.maintenant_utc()) for x in r.etats.values()))
 
 
@@ -155,3 +198,27 @@ def test_moitie_d_accord_montree_a_la_passerelle_mais_pas_a_la_zone():
     vus = {cn: {lieu for lieu in m.p._visibles(m.p.table.membre(cn), inventaire(m.etat, MAINTENANT)) if "zone-a" in lieu}
            for cn in ("connecteur-zone-b", "passerelle-2", "passerelle-3")}
     assert vus == {"connecteur-zone-b": set(), "passerelle-2": {"droits/zone-a/zone-b"}, "passerelle-3": set()}
+
+
+@reel
+@pytest.mark.parametrize("r", [Mutuel], indirect=True)
+def test_un_des_deux_liens_tombe(r):
+    """Le serveur de passerelle-2 meurt : passerelle-1 passe par le sien, où passerelle-2 est encore connectée."""
+    assert attendre(r.prets, 25)
+    r.serveur_p2.eteindre(signal.SIGKILL)
+    envoyer(r, "message-0001")
+    assert attendre(lambda: r.etats["b"] and not r.etats["passerelle"].a_envoyer(reseau.maintenant_utc())
+                    and r.etats["passerelle2"].a_envoyer(reseau.maintenant_utc()), 20)
+    r.serveur_p2.allumer()
+    assert attendre(lambda: recus(r) == ["bonjour"], 40)
+
+
+@reel
+@pytest.mark.parametrize("r", [Chaine], indirect=True)
+def test_avis_remonte_toute_la_chaine(r):
+    assert attendre(r.prets, 25)
+    for nom in ("passerelle", "passerelle2"):
+        r.services[nom]._p._entrer = lambda *a: None
+    r.services["passerelle3"]._p._entrer = _refuser
+    envoyer(r, "message-0001")
+    assert attendre(lambda: r.hub_a.recus) and json.loads(r.hub_a.recus[0][1])["avis"]["code"] == "sujet_refuse"
