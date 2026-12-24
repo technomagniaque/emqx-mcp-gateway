@@ -8,9 +8,11 @@ from datetime import timedelta
 import pytest
 from test_connecteur import P1, P2, Zone, arriver
 from test_federation import MAINTENANT
-from test_relais import CONNECTEUR_A, CONNECTEUR_B, Monde
+from test_relais import CONNECTEUR_A, CONNECTEUR_B, Monde, regle
 
 from mqtt_agent_bus.federation import enveloppe as e
+from mqtt_agent_bus.federation import etat as et
+from mqtt_agent_bus.federation import relais as rl
 from mqtt_agent_bus.federation.connecteur import MONTANT
 from mqtt_agent_bus.federation.relais import DESCENTE
 
@@ -97,3 +99,69 @@ def test_un_renvoi_refuse_plus_tard_n_annonce_pas_un_echec():
     m.deposer("connecteur-zone-a", texte)
     m.droits("zone-a", "zone-b")
     assert m.deposer("connecteur-zone-a", texte) == ("droits_refuses", "rejeu")
+
+
+@pytest.mark.parametrize("droits, code, dit", [(("entree",), "droits_absents", "droits_absents"), (("sortie",), "droits_absents", "destinataire_refuse")])
+def test_refus_passager_laisse_le_message_a_l_emetteur(droits, code, dit):
+    """Les documents peuvent arriver juste après le message : le même texte, renvoyé, passe alors."""
+    m = Monde(droits=droits)
+    texte = m.message()
+    r = m.p.traiter("connecteur-zone-a", texte, MAINTENANT)
+    assert (r.code, r.pris, json.loads(r.avis[1])["avis"]["code"]) == (code, None, dit)
+    m.droits("zone-a", "zone-b", sortie=[regle()])
+    m.droits("zone-b", "zone-a", entree=[regle()])
+    r = m.p.traiter("connecteur-zone-a", texte, MAINTENANT)
+    assert r.code is None and r.pris
+
+
+def test_file_pleine_puis_videe(monkeypatch):
+    monkeypatch.setattr(et, "MAX_FILE", 1)
+    m = Monde()
+    un, deux = m.message(), m.message()
+    m.deposer("connecteur-zone-a", un)
+    r = m.p.traiter("connecteur-zone-a", deux, MAINTENANT)
+    assert (r.code, r.pris) == ("file_pleine", None)
+    assert m.p.traiter("connecteur-zone-a", un, MAINTENANT).pris          # déjà écrit : ``pris``, même file pleine
+    m.p.traiter("connecteur-zone-b", pris(cle(un)), MAINTENANT)
+    assert m.p.traiter("connecteur-zone-a", deux, MAINTENANT).code is None
+
+
+def test_refus_discrets_indiscernables():
+    """Destination inconnue, injoignable ou qui refuse : le même avis, et ``pris`` absent dans les trois cas."""
+    inconnue = Monde(droits=("sortie",))
+    refusee = Monde(droits=("sortie",))
+    refusee.droits("zone-b", "zone-a", entree=[regle(sujets=["autre/*"])])
+    seule = Monde(CONNECTEUR_A)
+    vus = set()
+    for m in (inconnue, refusee, seule):
+        r = m.p.traiter("connecteur-zone-a", m.message(id="message-0001"), MAINTENANT)
+        vus.add((r.avis, r.pris))
+    assert len(vus) == 1 and vus.pop()[1] is None
+
+
+def test_le_connecteur_ne_dit_pas_pris_sur_un_refus_passager():
+    source, z = Zone(), Zone("b", droits=("sortie",))
+    texte = arriver(source)
+    assert z.c.recevoir(P1, texte, MAINTENANT) == "droits_absents" and z.c.prendre_envois() == []
+    z.droits("zone-b", "zone-a", entree=[regle()])
+    z.c.rafraichir(MAINTENANT)
+    assert z.c.recevoir(P1, texte, MAINTENANT) is None and len(z.c.prendre_envois()) == 1
+
+
+def test_l_auteur_sait_que_son_message_sera_represente():
+    for code, definitif in (("file_pleine", False), ("destinataire_refuse", False), ("sujet_refuse", True)):
+        z = Zone()
+        z.c.deposer(z.depot(id="message-un"), MAINTENANT)
+        z.c.recevoir(P1, json.dumps({"v": 1, "avis": {"id": "message-un", "code": code, "raison": ""}}), MAINTENANT)
+        [m] = z.locaux()
+        assert m["avis"]["definitif"] is definitif and ("non remis" in m["texte"]) is definitif
+
+
+def test_debit_par_membre():
+    """Un membre bavard s'arrête seul ; les autres passent, et sa réserve se remplit avec le temps."""
+    m = Monde()
+    m.p.debit = rl.Debit(3, 1)
+    codes = [m.p.traiter("connecteur-zone-a", m.message(), MAINTENANT) for _ in range(5)]
+    assert [r.code for r in codes][:2] == [None, None] and codes[-1] == rl.Resultat("debit_depasse")
+    assert m.p.traiter("connecteur-zone-b", pris("inconnu"), MAINTENANT).code is None
+    assert m.p.traiter("connecteur-zone-a", m.message(), MAINTENANT + timedelta(seconds=60)).code is None

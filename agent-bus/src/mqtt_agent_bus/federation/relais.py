@@ -13,7 +13,7 @@ from .attributions import Attributions
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import Droits, autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import MAX_ENVELOPPE, EnveloppeVerifiee, Message, ajouter_saut, cle_annoncee, ecrire_pris, lire_message, lire_pris, verifier, verifier_depot
+from .enveloppe import MAX_ENVELOPPE, PASSAGERS, EnveloppeVerifiee, Message, ajouter_saut, cle_annoncee, ecrire_pris, lire_message, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type, lire_cn
@@ -110,12 +110,29 @@ class _RefusDiscret(Exception):
     """Refus décidé avec les documents de la zone d'arrivée : le déposant n'apprend pas si le destinataire existe."""
 
 
+class Debit:
+    """Réserve par membre, qui se remplit avec le temps : un membre bavard ou malveillant s'arrête seul, sans ralentir les autres zones."""
+
+    def __init__(self, reserve: float = 1000, par_seconde: float = 30):
+        self._reserve, self._par_seconde = reserve, par_seconde
+        self._reste: dict[str, tuple[float, datetime]] = {}
+
+    def prendre(self, cn: str, cout: float, maintenant: datetime) -> bool:
+        """Il suffit qu'il reste quelque chose : un message plus cher que la réserve passe, et se paie ensuite."""
+        reste, quand = self._reste.get(cn, (self._reserve, maintenant))
+        reste = min(self._reserve, reste + max(0.0, (maintenant - quand).total_seconds()) * self._par_seconde)
+        permis = reste > 0
+        self._reste[cn] = (reste - cout if permis else reste, maintenant)
+        return permis
+
+
 class Passerelle:
     def __init__(self, signataire: Signataire, organisation: str, etat: Etat, locale: Confiance, table: Table, maintenant: datetime):
         lire_cn(signataire.cn, (Type.PASSERELLE,))
         self.nom = f"{organisation}/{signataire.cn}"
         self._signataire, self._organisation, self._etat, self._locale, self.table = signataire, organisation, etat, locale, table
         self._registre, self._ecoute = Registre(etat, locale), maintenant
+        self.debit = Debit()
         self.rafraichir(maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
@@ -128,15 +145,20 @@ class Passerelle:
             deposant = self.table.membre(cn)
         except ErreurFederation as refus:
             return Resultat(refus.code)
+        if not self.debit.prendre(cn, 1 + len(texte) / 16384, maintenant):       # avant de lire quoi que ce soit
+            return Resultat("debit_depasse", _avis(cn, texte, "debit_depasse", "trop de messages à la fois") if deposant.type is Type.TELEPHONE else None)
         try:
             objet = l.lire_objet(texte, MAX_ENVELOPPE if deposant.type is Type.TELEPHONE else MAX_REMISE)
             if "pris" in objet:
                 self._etat.pris(DESCENTE + cn, lire_pris(objet))
                 return Resultat()
             if "inventaire" in objet:
+                self.debit.prendre(cn, 10, maintenant)
                 return self._comparer(deposant, lire_inventaire(objet), maintenant)
             if "documents" in objet:
-                return self._recevoir_documents(deposant, lire_documents(objet), maintenant)
+                documents = lire_documents(objet)
+                self.debit.prendre(cn, len(documents), maintenant)
+                return self._recevoir_documents(deposant, documents, maintenant)
         except ErreurFederation as refus:
             return Resultat(refus.code, _avis(cn, texte, refus.code, refus.message))
         cle = cle_annoncee(texte)
@@ -148,6 +170,8 @@ class Passerelle:
                                  (refus.__cause__.code, "destinataire_refuse", "message non permis à l'arrivée, ou destinataire inconnu"))
             if cle and self._etat.deja_vu(cle):    # accepté la première fois : un renvoi jugé plus tard ne le dit pas « non remis »
                 dit, raison = "rejeu", "message déjà reçu"
+            elif dit in PASSAGERS:                 # il manque peut-être un document : l'émetteur le garde et le renvoie
+                pris = None
             return Resultat(code, _avis(cn, texte, dit, raison), pris=pris)
         return Resultat(pris=pris)
 

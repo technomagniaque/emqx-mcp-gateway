@@ -68,6 +68,7 @@ class _Lien:
         c.max_queued_messages_set(4 * EN_COURS)
         if testament:
             c.will_set(testament, b"0", qos=1, retain=True)
+        c.on_socket_open = self._socket_ouvert
         c.on_connect, c.on_disconnect, c.on_message, c.on_publish = self._connexion, self._perte, self._message, self._accuse
 
     def ouvrir(self) -> None:
@@ -83,18 +84,21 @@ class _Lien:
     def publier(self, sujet: str, texte: str | bytes, retenu: bool = False) -> int:
         return self.client.publish(sujet, texte, qos=1, retain=retenu).mid
 
+    def _socket_ouvert(self, _c: Any, _u: Any, prise: Any) -> None:
+        """TLS est établi, CONNECT n'est pas encore parti : un serveur au mauvais nom n'apprend même pas qui se connecte."""
+        if self._juger:
+            try:
+                self._juger(ssl.DER_cert_to_PEM_cert(prise.getpeercert(True)))
+            except ErreurFederation as refus:
+                journal.error("%s : serveur refusé (%s)", self.nom, refus.code)
+                prise.close()
+                raise ConnectionAbortedError("serveur refusé") from refus         # paho réessaiera, avec son délai
+
     # --- fil réseau de paho : ne fait que transmettre ----------------------------------------------------------------------------
     def _connexion(self, client: mqtt.Client, _u: Any, _f: Any, raison: Any, _p: Any) -> None:
         if raison.is_failure:
             journal.warning("%s : connexion refusée (%s)", self.nom, raison)
             return
-        if self._juger:
-            try:
-                self._juger(ssl.DER_cert_to_PEM_cert(client.socket().getpeercert(True)))
-            except ErreurFederation as refus:
-                journal.error("%s : serveur refusé (%s)", self.nom, refus.code)
-                client.disconnect()
-                return
         for sujet in self._abonnements:
             client.subscribe(sujet, qos=1)
         self._service.file.put(("connexion", self, None))

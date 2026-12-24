@@ -19,7 +19,7 @@ from .panne import MAX_ACTE, lire_acte
 from .revocations import MAX_REVOCATIONS
 
 MAX_REMISE = 8 * 1024 * 1024           # un document fait 1 Mio au plus, et l'écriture JSON d'un texte JSON l'allonge
-MAX_LOT = 1024 * 1024                  # au-delà, un nouveau message
+MAX_LOT, MAX_DOCUMENTS = 1024 * 1024, 50        # au-delà, un nouveau message
 MAX_ATTENTE, MAX_ATTENTE_OCTETS, MAX_ESSAIS = 200, 16 * 1024 * 1024, 40        # par membre
 
 # Dans l'ordre où ils s'appuient les uns sur les autres. (emplacement, méthode, jugé avec la confiance du fichier)
@@ -34,7 +34,7 @@ _GENRES = {"reglages": ("reglages", "recevoir_reglages", False), "succession": (
 _ORDRE = {genre: n for n, genre in enumerate(_GENRES)}
 _GENRE_DE = {lieu: genre for genre, (lieu, _, _) in _GENRES.items()}
 # Aucune pièce manquante n'y changera rien. Les autres refus se représentent.
-_DEFINITIFS = frozenset({"json_invalide", "cle_en_double", "version_inconnue", "trop_gros", "document_ancien", "succession_depassee",
+_DEFINITIFS = frozenset({"signature_invalide", "json_invalide", "cle_en_double", "version_inconnue", "trop_gros", "document_ancien", "succession_depassee",
                          "relais_termine", "version_excessive", "revocations_hors_relais", "trop_de_listes"})
 
 
@@ -122,7 +122,7 @@ def ecrire_documents(pieces: Iterable[Piece]) -> list[str]:
     lots, taille = list[list[dict[str, str]]](), 0
     for p in sorted(pieces, key=lambda p: _rang(p.genre, p.texte)):
         octets = len(p.texte.encode())
-        if not lots or taille + octets > MAX_LOT:
+        if not lots or taille + octets > MAX_LOT or len(lots[-1]) >= MAX_DOCUMENTS:
             lots.append([])
             taille = 0
         lots[-1].append({"genre": p.genre, "texte": p.texte})
@@ -138,7 +138,7 @@ def _document(valeur: Any, nom: str) -> tuple[str, str]:
 
 
 def lire_documents(objet: dict[str, Any]) -> list[tuple[str, str]]:
-    return list(l.lire_champs(objet, {"v": l.version_1, "documents": l.liste(_document, 10000)}, "documents")["documents"])
+    return list(l.lire_champs(objet, {"v": l.version_1, "documents": l.liste(_document, MAX_DOCUMENTS)}, "documents")["documents"])
 
 
 @dataclass(frozen=True)
@@ -157,20 +157,23 @@ class Registre:
         self._attente: dict[str, dict[tuple[str, str], int]] = {}
 
     def recevoir(self, source: str, documents: Iterable[tuple[str, str]], maintenant: datetime) -> Reception:
-        """``source`` : le membre qui les apporte. Il ne remplit que sa propre attente."""
+        """``source`` : le membre qui les apporte. Il ne remplit que sa propre attente, et ne fait rejuger celle des autres que s'il apporte une
+        pièce nouvelle : sinon, un seul membre ralentirait toutes les zones."""
         avant, refus = inventaire(self._etat, maintenant), dict[tuple[str, str], str]()
         miens = self._attente.setdefault(source, {})
         for d in documents:
             miens.setdefault(d, 0)
-        progres = True
+        progres, tous, confiance = True, False, None
         while progres:
             progres = False
-            en_attente = sorted(((d, s) for s, ds in self._attente.items() for d in ds), key=lambda x: _rang(*x[0]))
+            en_attente = sorted(((d, s) for s, ds in self._attente.items() if tous or s == source for d in ds), key=lambda x: _rang(*x[0]))
             for d, s in en_attente:
-                code = self._juger(*d, maintenant)
+                confiance = confiance or self._etat.confiance(self._locale, maintenant)
+                code = self._juger(*d, confiance, maintenant)
                 self._attente[s][d] += 1
                 if code is None:
-                    progres = True
+                    progres = tous = True
+                    confiance = None                       # un refus n'écrit rien : elle ne se relit qu'après une pièce acceptée
                     refus.pop(d, None)
                 else:
                     refus[d] = code
@@ -180,10 +183,10 @@ class Registre:
         nouveaux = {lieu: p for lieu, p in inventaire(self._etat, maintenant).items() if lieu not in avant or avant[lieu] != p}
         return Reception(nouveaux, [(genre, code) for (genre, _), code in refus.items()], avant)
 
-    def _juger(self, genre: str, texte: str, maintenant: datetime) -> str | None:
+    def _juger(self, genre: str, texte: str, en_vigueur: Confiance, maintenant: datetime) -> str | None:
         _, methode, avec_locale = _GENRES[genre]
         try:
-            confiance = self._locale if avec_locale else self._etat.confiance(self._locale, maintenant)
+            confiance = self._locale if avec_locale else en_vigueur
             textes = [texte]
             if genre == "revocations_de_panne":
                 textes = [*l.lire_champs(l.lire_objet(texte, MAX_REMISE), {"acte": l.chaine(MAX_ACTE), "liste": l.chaine(MAX_REVOCATIONS)},

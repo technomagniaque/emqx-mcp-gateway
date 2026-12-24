@@ -468,6 +468,10 @@ révocations (§ 7).
   principal se juge sans la déclaration ou la liste qui le garde.
 - **Chacun ne voit que ses zones** : tout de sa zone ; d'une autre zone, seulement si des droits existent **dans les deux sens**, ce qui sert à juger
   ses messages, jamais ses attributions ni ses droits avec elle-même ou avec d'autres. Un connecteur ne donne jamais à une passerelle les documents d'une zone partenaire.
+- **Au plus 50 documents par message.** Un document en attente n'est rejugé qu'à un envoi du même membre, ou quand une pièce nouvelle est acceptée. Une signature
+  fausse est refusée pour de bon.
+- **Débit par membre** (`Debit`) : réserve de 1000, remplie de 30 par seconde. Un message coûte 1, plus 1 par 16 Kio, plus 1 par document, ou 10 pour une liste. Réserve
+  vide : `debit_depasse`, sans réponse, sauf à un téléphone. Les autres membres ne sont pas gênés. *Prévu* : en faire un réglage du propriétaire.
 - **Accord neuf** : dès que les droits existent dans les deux sens, chacun reçoit aussi ce que l'autre zone avait déjà déposé.
 - **Passerelle qui retient** : elle ne peut rien inventer. Si une liste ne montre toujours pas un document déjà remis après la liste précédente, le connecteur le
   signale à son contrôleur, avec le nom de la passerelle.
@@ -728,7 +732,8 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
 **Réseau** (`reseau.py`, essais `test_reseau.py` sur de vrais Mosquitto) : `ServicePasserelle` et `ServiceConnecteur`. Un seul fil juge et écrit ; l'accusé MQTT d'un
 message reçu ne part qu'après son écriture sur le disque.
 
-- Le connecteur vérifie le certificat du serveur (CN `passerelle-<id>`, § 2) **avant** de s'abonner ou de publier quoi que ce soit.
+- Le connecteur vérifie le certificat du serveur (CN `passerelle-<id>`, § 2) dès que TLS est établi, **avant** d'envoyer CONNECT : un serveur au
+  mauvais nom n'apprend même pas qui se connecte.
 - La passerelle n'envoie qu'aux membres présents ; les messages des autres attendent dans sa file jusqu'à `expire`.
 - Une base illisible ou un disque plein : le message n'est pas accusé, donc le serveur MQTT le représente. Un texte qui fait échouer le code est accusé et noté au journal.
 - Personne à l'écoute d'un sujet : le message est renvoyé 5 secondes plus tard.
@@ -737,7 +742,12 @@ message reçu ne part qu'après son écriture sur le disque.
 toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même : `{"v":1,"pris":["<organisation>/<zone d'origine>/<id>"]}`, 1 à 100 clés de
 300 caractères au plus. L'organisation et la zone en font partie, car deux organisations peuvent choisir le même `id`.
 
-- **Quand** : après l'écriture validée sur le disque, après un refus (définitif lui aussi), et pour un `rejeu`. Jamais si l'écriture a échoué.
+- **Quand** : après l'écriture validée sur le disque, après un refus définitif, et pour un `rejeu`. Jamais si l'écriture a échoué, ni sur un refus passager.
+- **Refus passagers** (`PASSAGERS`) : `file_pleine`, `debit_depasse`, `droits_absents`, `droits_refuses`, `identifiant_non_attribue`, `identifiant_indetermine`,
+  `cle_ordres_inconnue`, et `destinataire_refuse` d'une passerelle. Il manque peut-être un document ou de la place : pas de `pris`, l'émetteur garde le message et le
+  renvoie jusqu'à `expire`. **Tout autre refus est définitif.** `destinataire_refuse` cache la vraie raison, donc il est toujours traité comme passager : sinon, la
+  présence de `pris` dirait si la zone d'en face existe. L'auteur est prévenu dès le premier refus, une seule fois, avec `definitif` à `false` et la phrase
+  « pas encore remis, il sera représenté jusqu'à son expiration ». *Limite* : aucun second avis ne lui dit la suite.
 - **Effet** : le message quitte la file de l'émetteur, seulement s'il était destiné à ce membre (nom lu dans le sujet) ou confié à cette passerelle. Une clé
   inconnue, ou d'un message destiné à un autre, est ignorée sans réponse.
 - **Renvoi** sans `pris` : dès que le destinataire revient, par lots de 200, sinon après 60 secondes, puis 120, puis 240, plus un hasard de 0 à 50 %. Jamais après `expire`.

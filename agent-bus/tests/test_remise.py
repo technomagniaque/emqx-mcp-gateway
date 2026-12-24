@@ -160,6 +160,9 @@ def test_l_attente_est_bornee_par_membre(monkeypatch):
     assert len(registre._attente["bavard"]) <= 1
     for _ in range(MAX_ESSAIS):
         registre.recevoir("bavard", [], MAINTENANT)
+    assert list(registre._attente["honnête"]) == [succession]             # les envois d'un autre n'usent pas ses essais
+    for _ in range(MAX_ESSAIS):
+        registre.recevoir("honnête", [], MAINTENANT)
     assert not registre._attente["honnête"]
 
 
@@ -276,3 +279,39 @@ def test_le_second_accord_montre_aussitot_l_autre_zone_a_chacun():
     tout = inventaire(m.etat, MAINTENANT)
     assert tout["droits/zone-a/zone-b"].texte in recus["connecteur-zone-b"] and texte not in recus["connecteur-zone-b"]
     assert texte in recus["connecteur-zone-a"] and tout["reglages/organisation-b/zone-b"].texte in recus["connecteur-zone-a"]
+
+
+def _droits_faux(m, nombre):
+    """Bien formés, avec le certificat du vrai contrôleur, mais une signature qui ne correspond pas."""
+    bon = json.loads(next(p.texte for lieu, p in inventaire(m.etat, MAINTENANT).items() if lieu == "droits/zone-a/zone-b"))
+    corps = json.loads(bon["corps"])
+    return [("droits", json.dumps({**bon, "corps": json.dumps({**corps, "version": 1000 + n})})) for n in range(nombre)]
+
+
+def test_signature_fausse_refusee_une_fois_pour_toutes():
+    m = Monde()
+    registre = Registre(m.etat, m.locale)
+    recu = registre.recevoir("bavard", _droits_faux(m, 3), MAINTENANT)
+    assert {c for _, c in recu.refus} == {"signature_invalide"} and not registre._attente["bavard"]
+
+
+def test_l_attente_d_un_membre_ne_ralentit_pas_les_autres(monkeypatch):
+    """Rejugée seulement quand une pièce nouvelle peut y changer quelque chose, ou à son propre envoi."""
+    m, juges = Monde(), []
+    registre, vrai = Registre(m.etat, m.locale), Registre._juger
+    monkeypatch.setattr(Registre, "_juger", lambda soi, genre, texte, *a: juges.append(texte) or vrai(soi, genre, texte, *a))
+    monkeypatch.setattr(rm, "_DEFINITIFS", frozenset())
+    faux = _droits_faux(m, 20)
+    registre.recevoir("bavard", faux[:19], MAINTENANT)
+    juges.clear()
+    registre.recevoir("honnête", faux[19:], MAINTENANT)
+    assert juges == [faux[19][1]]
+
+
+def test_nombre_de_documents_par_message():
+    piece = rm.Piece("droits", "x", "x", "{}")
+    lots = [rm.lire_documents(json.loads(t)) for t in rm.ecrire_documents([piece] * (rm.MAX_DOCUMENTS + 1))]
+    assert [len(x) for x in lots] == [rm.MAX_DOCUMENTS, 1] and rm.MAX_DOCUMENTS <= 50
+    m = Monde()
+    trop = {"v": 1, "documents": [{"genre": "droits", "texte": "{}"}] * (rm.MAX_DOCUMENTS + 1)}
+    assert m.p.traiter("connecteur-zone-a", json.dumps(trop), MAINTENANT).code

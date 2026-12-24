@@ -354,6 +354,30 @@ def test_serveur_qui_porte_un_autre_nom(tmp_path):
         x.fermer()
 
 
+def test_serveur_remplace_pendant_que_des_messages_attendent(r):
+    """Bon émetteur, mauvais nom : la connexion tombe avant CONNECT, donc pas même un nom de client ne sort."""
+    assert attendre(r.prets)
+    r.arreter("passerelle")
+    envoyer(r, "message-0001")
+    assert attendre(lambda: r.services["a"]._attente)                      # parti, accusé par le serveur, pas encore ``pris``
+    r.serveur_p.eteindre(signal.SIGKILL)
+    (r.serveur_p.dossier / "journal").rename(r.serveur_p.dossier / "journal-avant")
+    vrais = {n: (r.serveur_p.dossier / n).read_text() for n in ("serveur.pem", "serveur.key")}
+    faux = de_serveur(r.ac[A], "passerelle-9")
+    (r.serveur_p.dossier / "serveur.pem").write_text(faux.cert_pem)
+    (r.serveur_p.dossier / "serveur.key").write_text(faux.cle_pem)
+    r.serveur_p.allumer()
+    time.sleep(8)
+    vu = (r.serveur_p.dossier / "journal").read_text()
+    assert "New connection" in vu and "connecteur-zone" not in vu
+    r.serveur_p.eteindre()
+    for n, texte in vrais.items():
+        (r.serveur_p.dossier / n).write_text(texte)
+    r.serveur_p.allumer()
+    r.passerelle()
+    assert attendre(lambda: recus(r) == ["bonjour"], 40)                  # le lien se rétablit seul
+
+
 def test_echange_de_cles_post_quantique_et_ipv6(r):
     sortie = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{r.serveur_p.port}", "-tls1_3"], input=b"", capture_output=True, timeout=10)
     assert b"Negotiated TLS1.3 group: X25519MLKEM768" in sortie.stdout

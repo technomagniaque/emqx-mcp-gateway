@@ -11,7 +11,7 @@ from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_pris, verifier, verifier_depot
+from .enveloppe import PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
@@ -174,7 +174,7 @@ class Connecteur:
                 del self._confies[c]
             return
         code, cle = _code_du_refus(lambda: self._arriver(passerelle, texte, maintenant)), cle_annoncee(texte)
-        if cle:
+        if cle and (code not in PASSAGERS or self._etat.deja_vu(cle)):
             self._envois.append((passerelle, ecrire_pris(cle)))
         if code:
             raise ErreurFederation(code, "message refusé")
@@ -201,9 +201,11 @@ class Connecteur:
             return                               # déjà pris en charge
         if not isinstance(a["id"], str):
             raise ErreurFederation("avis_sans_objet", "la passerelle n'a pas pu lire ce message")
+        definitif = a["code"] not in PASSAGERS
+        suite = "non remis" if definitif else "pas encore remis, il sera représenté jusqu'à son expiration"
         self._etat.prendre_avis(a["id"], maintenant, maintenant + VIE_AVIS, lambda auteur: (LOCAL, l.ecrire_json({
-            "v": 1, "vers": auteur, "texte": f"Message {a['id']} non remis : {a['code']}.",
-            "avis": {"id": a["id"], "code": a["code"], "passerelle": passerelle}})))
+            "v": 1, "vers": auteur, "texte": f"Message {a['id']} {suite} : {a['code']}.",
+            "avis": {"id": a["id"], "code": a["code"], "passerelle": passerelle, "definitif": definitif}})))
 
 
 def _code_du_refus(action: Callable[[], None]) -> str | None:

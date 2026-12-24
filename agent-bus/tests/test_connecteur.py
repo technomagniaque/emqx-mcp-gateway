@@ -156,7 +156,7 @@ def test_avis_remis_une_fois_a_l_auteur_sans_le_texte_de_la_passerelle():
     z.c.deposer(z.depot(id="message-refuse", fil="fil-7"), MAINTENANT)
     assert z.c.recevoir(P1, avis("message-refuse"), MAINTENANT) is None
     [m] = z.locaux()
-    assert m["vers"] == "claude@serveur-a" and m["avis"] == {"id": "message-refuse", "code": "destinataire_refuse", "passerelle": P1}
+    assert m["vers"] == "claude@serveur-a" and m["avis"] == {"id": "message-refuse", "code": "destinataire_refuse", "passerelle": P1, "definitif": False}
     assert "consignes" not in json.dumps(m)
     assert z.c.recevoir(P1, avis("message-refuse"), MAINTENANT) == "avis_sans_objet"
     assert len(z.locaux()) == 1
