@@ -5,10 +5,12 @@ sur le disque : un arrêt brutal fait revenir le message, il ne le perd pas."""
 from __future__ import annotations
 
 import logging
+import random
 import queue
 import sqlite3
 import ssl
 import threading
+import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
@@ -23,6 +25,7 @@ from .connecteur import LOCAL, MONTANT, Alerte, Connecteur
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
+from .membres import Type
 from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
@@ -30,6 +33,8 @@ MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
 DEPOT, REFUS, ARRIVEE, ALERTES = (f"federation/v1/{x}/" for x in ("depot", "refus", "arrivee", "alertes"))
 TOUR, LISTES = 60, 600                 # secondes : état relu et arbitrage ; échange des listes de documents
 SESSION = 3600                         # le serveur garde les messages d'un membre brièvement absent
+PAS, RENVOI, RENVOI_MAX = 5, 60, 240      # secondes : battement ; premier renvoi sans ``pris``, puis le double à chaque fois
+PRESENT, PRESENT_PRIS = "1", "1 pris"  # le second : ce membre dit ``pris``
 EN_COURS = 200                         # envois sans accusé en même temps
 _SANS_LECTEUR = 0x10                   # MQTT 5 : personne n'écoutait ce sujet
 Adresse = tuple[str, int]
@@ -59,7 +64,7 @@ class _Lien:
         self._service, self._adresse, self._abonnements, self._juger = service, adresse, abonnements, juger_serveur
         self.client = c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cn, protocol=mqtt.MQTTv5, manual_ack=True)
         c.tls_set_context(tls)
-        c.reconnect_delay_set(1, 60)
+        c.reconnect_delay_set(1 + 2 * random.random(), 60)
         c.max_queued_messages_set(4 * EN_COURS)
         if testament:
             c.will_set(testament, b"0", qos=1, retain=True)
@@ -110,7 +115,8 @@ class _Service:
         self._etat, self._horloge, self._liens = etat, horloge, list[_Lien]()
         self._fil = threading.Thread(target=self._travailler, name=type(self).__name__, daemon=True)
         self._arret = threading.Event()
-        self._tours = self._lu = 0              # ``_lu`` : tout ce qui précède est parti, ou attend un membre absent
+        self._attente: dict[int, tuple[_Lien, str, float, int]] = {}     # numéro -> lien, sujet, prochain envoi, essais
+        self._pas = self._tours = self._lu = 0              # ``_lu`` : tout ce qui précède est parti, ou attend un membre absent
 
     def demarrer(self) -> None:
         self._fil.start()
@@ -126,8 +132,8 @@ class _Service:
             lien.fermer()
 
     def _minuter(self) -> None:
-        while not self._arret.wait(TOUR):
-            self.file.put(("tour", None, None))
+        while not self._arret.wait(PAS):
+            self.file.put(("pas", None, None))
 
     def _travailler(self) -> None:
         while True:
@@ -141,15 +147,22 @@ class _Service:
                 journal.exception("événement %s non traité", genre)
 
     def _evenement(self, genre: str, lien: _Lien | None, valeur: Any) -> None:
-        if genre == "tour":
+        if genre == "pas":
+            self._pas += 1
+            if any(a[2] <= time.monotonic() for a in self._attente.values()):
+                self._lu = 0
+            if self._pas % max(1, round(TOUR / PAS)):
+                return
             self._tours += 1
             self._lu = 0
+            self._attente = {n: a for n, a in self._attente.items() if a[2] > time.monotonic() - 2 * TOUR}      # pris ou expirés
             self._tour(self._horloge(), self._tours % (LISTES // TOUR) == 0)
         elif genre == "connexion":
             lien.connecte, self._lu = True, 0
             self._connexion(lien, self._horloge())
         elif genre == "perte":
             lien.connecte, self._lu = False, 0
+            self._renvoyer(lambda a: a[0] is lien)
             lien.en_cours.clear()                  # repartiront, peut-être par un autre chemin ; l'anti-rejeu écarte les doubles
             self._perte(lien)
         elif genre == "accuse":
@@ -157,8 +170,11 @@ class _Service:
             numero = lien.en_cours.pop(mid, None)
             if numero is None:
                 return
-            if raison == _SANS_LECTEUR:
-                pass                               # annoncé présent, mais il n'écoute pas encore : repris au prochain tour
+            if raison == _SANS_LECTEUR:            # annoncé présent, mais il n'écoute pas encore
+                if a := self._attente.get(numero):
+                    self._attente[numero] = (*a[:2], time.monotonic() + PAS, a[3])
+            elif raison < 0x80 and numero in self._attente:
+                pass                               # le serveur l'a en mémoire ; seul ``pris`` prouve qu'il est écrit
             elif raison < 0x80:
                 self._etat.envoye(numero)
             else:
@@ -184,10 +200,24 @@ class _Service:
         while len(partis) < EN_COURS and (sorties := self._etat.a_envoyer(maintenant, EN_COURS - len(partis), self._lu)):
             for s in sorties:
                 self._lu = s.numero
-                if s.numero not in partis and (chemin := self._chemin(s, maintenant)):
+                _, _, quand, essais = self._attente.get(s.numero, (None, "", 0.0, 0))
+                if s.numero not in partis and quand <= time.monotonic() and (chemin := self._chemin(s, maintenant)):
                     lien, sujet, texte = chemin
+                    if s.cle and self._dit_pris(sujet):
+                        delai = min(RENVOI * 2 ** essais, RENVOI_MAX) * random.uniform(1, 1.5)
+                        self._attente[s.numero] = (lien, sujet, time.monotonic() + delai, essais + 1)
+                    else:
+                        self._attente.pop(s.numero, None)
                     lien.en_cours[lien.publier(sujet, texte)] = s.numero
                     partis.add(s.numero)
+
+    def _renvoyer(self, lesquels: Callable[[tuple[_Lien, str, float, int]], bool]) -> None:
+        """Le destinataire est revenu, ou le chemin a changé : ce qui n'est pas ``pris`` repart tout de suite, par lots de ``EN_COURS``."""
+        self._attente = {n: (*a[:2], 0.0, a[3]) if lesquels(a) else a for n, a in self._attente.items()}
+        self._lu = 0
+
+    def _dit_pris(self, sujet: str) -> bool:
+        raise NotImplementedError
 
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         raise NotImplementedError
@@ -210,7 +240,7 @@ class ServicePasserelle(_Service):
 
     def __init__(self, passerelle: Passerelle, etat: Etat, adresse: Adresse, tls: ssl.SSLContext, horloge: Callable[[], datetime] = maintenant_utc):
         super().__init__(etat, horloge)
-        self._p, self._presents = passerelle, set[str]()
+        self._p, self._presents = passerelle, dict[str, bool]()           # présent -> dit ``pris``
         cn = passerelle.nom.partition("/")[2]
         self._lien = _Lien(self, passerelle.nom, cn, adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"])
         self._liens.append(self._lien)
@@ -229,27 +259,32 @@ class ServicePasserelle(_Service):
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         self._p.rafraichir(maintenant)
         self._publier(self._p.arbitrer(maintenant))
-        for cn in self._presents if listes else ():
+        for cn in list(self._presents) if listes else ():
             self._publier(self._p.accueillir(cn, maintenant))
 
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
         if sujet.startswith(PRESENCE):
             cn = sujet.removeprefix(PRESENCE)
-            if texte != "1":
-                self._presents.discard(cn)
+            if texte not in (PRESENT, PRESENT_PRIS):
+                self._presents.pop(cn, None)
             elif cn not in self._presents:
                 try:
                     envois = self._p.accueillir(cn, maintenant)
                 except ErreurFederation:
                     return                         # certificat de lien valable, mais plus dans la table des membres
-                self._presents.add(cn)
-                self._lu = 0
+                # Un téléphone l'annonce lui-même ; un connecteur ou une passerelle le dit toujours.
+                self._presents[cn] = texte == PRESENT_PRIS or self._p.table.membre(cn).type is not Type.TELEPHONE
+                self._renvoyer(lambda a: a[1] == DESCENTE + cn)
                 self._publier(envois)
             return
         r = self._p.traiter(sujet.removeprefix(MONTEE), texte, maintenant)
         if r.code:
             journal.info("refus %s pour %s", r.code, sujet.removeprefix(MONTEE))
-        self._publier([*([r.avis] if r.avis else []), *r.envois])
+        parle = r.pris and self._presents.get(sujet.removeprefix(MONTEE))
+        self._publier([*([r.avis] if r.avis else []), *r.envois, *([r.pris] if parle else [])])
+
+    def _dit_pris(self, sujet: str) -> bool:
+        return self._presents.get(sujet.removeprefix(DESCENTE), False)
 
     def _chemin(self, s: Sortie, maintenant: datetime) -> tuple[_Lien, str, str] | None:
         return (self._lien, s.sujet, s.texte) if s.sujet.removeprefix(DESCENTE) in self._presents else None
@@ -275,7 +310,7 @@ class ServiceConnecteur(_Service):
 
     def _connexion(self, lien: _Lien, maintenant: datetime) -> None:
         if lien is not self._local:
-            lien.publier(PRESENCE + self._cn, b"1", retenu=True)
+            lien.publier(PRESENCE + self._cn, PRESENT_PRIS, retenu=True)
             lien.publier(MONTEE + self._cn, self._c.saluer(lien.nom, maintenant))
 
     def _tour(self, maintenant: datetime, listes: bool) -> None:
@@ -295,6 +330,9 @@ class ServiceConnecteur(_Service):
         if code:
             journal.info("refus %s venant de %s", code, sujet)
         self._suites()
+
+    def _dit_pris(self, sujet: str) -> bool:
+        return sujet.startswith(MONTEE)            # le hub : prévu avec son bloc ``zone``
 
     def _suites(self) -> None:
         for passerelle, texte in self._c.prendre_envois():

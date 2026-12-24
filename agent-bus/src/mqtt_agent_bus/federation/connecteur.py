@@ -11,7 +11,7 @@ from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import EnveloppeVerifiee, ajouter_saut, verifier, verifier_depot
+from .enveloppe import EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
@@ -20,6 +20,7 @@ from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire
                      lire_inventaire, manquants, visibles)
 
 MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
+MAX_CONFIES = 20_000
 VIE_AVIS = timedelta(hours=1)
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
@@ -56,6 +57,7 @@ class Connecteur:
         self._registre, self._comparaison = Registre(etat, locale), Comparaison()
         self._envois: list[tuple[str, str]] = []
         self._alertes: list[Alerte] = []
+        self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
         self._avis_de_relais = tuple(avis_de_relais)
         self.vigueur = Vigueur.lire(etat, locale, maintenant)
 
@@ -76,6 +78,10 @@ class Connecteur:
 
     def preparer(self, sortie: Sortie, passerelle: str, maintenant: datetime) -> str:
         """Signe le saut au moment de l'envoi : il nomme la passerelle, donc un autre chemin exige une autre signature."""
+        if sortie.cle:
+            self._confies.setdefault(sortie.cle, set()).add(passerelle)
+            while len(self._confies) > MAX_CONFIES:
+                del self._confies[next(iter(self._confies))]
         return ajouter_saut(sortie.texte, self._signataire, self._organisation, passerelle, maintenant)
 
     def recevoir(self, passerelle: str, texte: str, maintenant: datetime) -> str | None:
@@ -161,6 +167,19 @@ class Connecteur:
             return self._comparer(passerelle, lire_inventaire(objet), maintenant)
         if "documents" in objet:
             return self._recevoir_documents(passerelle, lire_documents(objet), maintenant)
+        if "pris" in objet:                      # une passerelle ne vide la file que de ce qu'elle a reçu
+            siens = [c for c in lire_pris(objet) if passerelle in self._confies.get(c, ())]
+            self._etat.pris(MONTANT, siens)
+            for c in siens:
+                del self._confies[c]
+            return
+        code, cle = _code_du_refus(lambda: self._arriver(passerelle, texte, maintenant)), cle_annoncee(texte)
+        if cle:
+            self._envois.append((passerelle, ecrire_pris(cle)))
+        if code:
+            raise ErreurFederation(code, "message refusé")
+
+    def _arriver(self, passerelle: str, texte: str, maintenant: datetime) -> None:
         v = self.vigueur
         confiance = v.confiance.a_l_heure(maintenant)
         e = verifier(texte, confiance, v.identifiants, moi=self.nom, deposant=passerelle, maintenant=maintenant)

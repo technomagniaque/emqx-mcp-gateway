@@ -48,7 +48,9 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS vus_fin ON vus (fin);
 CREATE TABLE IF NOT EXISTS sortie (
-    numero INTEGER PRIMARY KEY AUTOINCREMENT, sujet TEXT NOT NULL, texte TEXT NOT NULL, octets INTEGER NOT NULL, fin INTEGER NOT NULL);
+    numero INTEGER PRIMARY KEY AUTOINCREMENT, sujet TEXT NOT NULL, texte TEXT NOT NULL, octets INTEGER NOT NULL, fin INTEGER NOT NULL,
+    cle TEXT);
+CREATE INDEX IF NOT EXISTS sortie_cle ON sortie (cle);
 CREATE INDEX IF NOT EXISTS sortie_sujet ON sortie (sujet, octets);
 CREATE TABLE IF NOT EXISTS auteurs (cle TEXT PRIMARY KEY, id TEXT NOT NULL, auteur TEXT NOT NULL, fin INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS auteurs_id ON auteurs (id);
@@ -119,6 +121,7 @@ class Sortie:
     numero: int
     sujet: str
     texte: str
+    cle: str | None = None                     # celle du rejeu ; ``None`` pour un avis
 
 
 class Etat:
@@ -160,7 +163,7 @@ class Etat:
                                       (message.cle_rejeu, int(message.fin_rejeu.timestamp()))).rowcount:
                 raise ErreurFederation("rejeu", "message déjà reçu")
             for sujet, texte in sorties:
-                self._mettre_en_file(sujet, texte, fin)
+                self._mettre_en_file(sujet, texte, fin, message.cle_rejeu)
             if avec_auteur:
                 self._base.execute("INSERT INTO auteurs (cle, id, auteur, fin) VALUES (?, ?, ?, ?)",
                                    (message.cle_rejeu, message.id, str(message.de), int(message.fin_rejeu.timestamp())))
@@ -169,13 +172,13 @@ class Etat:
         with self._verrou:
             self._ecrire([(f"DELETE FROM {t} WHERE fin < ?", heure) for t in ("vus", "sortie", "auteurs")], ecrire)
 
-    def _mettre_en_file(self, sujet: str, texte: str, fin: int) -> None:
+    def _mettre_en_file(self, sujet: str, texte: str, fin: int, cle: str | None = None) -> None:
         """Dans une écriture déjà ouverte."""
         octets = len(texte.encode())
         nombre, total = self._base.execute("SELECT count(*), coalesce(sum(octets), 0) FROM sortie WHERE sujet = ?", (sujet,)).fetchone()
         if nombre >= MAX_FILE or total + octets > MAX_FILE_OCTETS:
             raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
-        self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin) VALUES (?, ?, ?, ?)", (sujet, texte, octets, fin))
+        self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin, cle) VALUES (?, ?, ?, ?, ?)", (sujet, texte, octets, fin, cle))
 
     def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]]) -> None:
         """Met en file l'avis rédigé pour l'auteur de ce message, une seule fois : une passerelle ne peut pas l'inonder."""
@@ -193,13 +196,22 @@ class Etat:
         n'est pas encore venu ; 0 au démarrage et à chaque nouvelle connexion."""
         with self._verrou:
             return [Sortie(*x) for x in self._base.execute(
-                "SELECT numero, sujet, texte FROM sortie WHERE numero > ? AND fin >= ? ORDER BY numero LIMIT ?",
+                "SELECT numero, sujet, texte, cle FROM sortie WHERE numero > ? AND fin >= ? ORDER BY numero LIMIT ?",
                 (apres, int(maintenant.timestamp()), nombre))]
 
     def envoye(self, numero: int) -> None:
-        """À appeler à l'accusé du serveur MQTT, pas avant. Un arrêt entre l'envoi et cet appel renvoie le message : le rejeu l'arrête."""
+        """Destinataire qui ne dit pas ``pris`` : à appeler à l'accusé du serveur MQTT, pas avant. Un arrêt entre l'envoi et cet appel renvoie le message : le rejeu l'arrête."""
         with self._verrou:
             self._base.execute("DELETE FROM sortie WHERE numero = ?", (numero,))
+
+    def pris(self, sujet: str, cles: Iterable[str]) -> None:
+        """Le destinataire de ``sujet`` a écrit ces messages, ou les a refusés pour de bon. Une clé inconnue ne fait rien."""
+        with self._verrou:
+            self._ecrire([("DELETE FROM sortie WHERE cle = ? AND sujet = ?", [(c, sujet) for c in cles])])
+
+    def deja_vu(self, cle: str) -> bool:
+        with self._verrou:
+            return self._base.execute("SELECT 1 FROM vus WHERE cle = ?", (cle,)).fetchone() is not None
 
     def _accepter(self, document: str, mandats: Mapping[str, int], version: int, empreinte: str, brut: str,
                   revoque: Callable[[str], bool] | None = None, garde: bool = False, controle: Callable[[str], None] | None = None,

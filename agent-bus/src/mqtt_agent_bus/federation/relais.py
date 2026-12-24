@@ -13,7 +13,7 @@ from .attributions import Attributions
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import Droits, autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import MAX_ENVELOPPE, EnveloppeVerifiee, Message, ajouter_saut, lire_message, verifier, verifier_depot
+from .enveloppe import MAX_ENVELOPPE, EnveloppeVerifiee, Message, ajouter_saut, cle_annoncee, ecrire_pris, lire_message, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type, lire_cn
@@ -103,6 +103,7 @@ class Resultat:
     code: str | None = None
     avis: tuple[str, str] | None = None
     envois: tuple[tuple[str, str], ...] = ()
+    pris: tuple[str, str] | None = None        # (sujet, texte) : jugé pour de bon et écrit, le déposant ne doit plus l'envoyer
 
 
 class _RefusDiscret(Exception):
@@ -129,16 +130,26 @@ class Passerelle:
             return Resultat(refus.code)
         try:
             objet = l.lire_objet(texte, MAX_ENVELOPPE if deposant.type is Type.TELEPHONE else MAX_REMISE)
+            if "pris" in objet:
+                self._etat.pris(DESCENTE + cn, lire_pris(objet))
+                return Resultat()
             if "inventaire" in objet:
                 return self._comparer(deposant, lire_inventaire(objet), maintenant)
             if "documents" in objet:
                 return self._recevoir_documents(deposant, lire_documents(objet), maintenant)
-            self._relayer(deposant, texte, maintenant)
         except ErreurFederation as refus:
             return Resultat(refus.code, _avis(cn, texte, refus.code, refus.message))
-        except _RefusDiscret as refus:
-            return Resultat(refus.__cause__.code, _avis(cn, texte, "destinataire_refuse", "message non permis à l'arrivée, ou destinataire inconnu"))
-        return Resultat()
+        cle = cle_annoncee(texte)
+        pris = (DESCENTE + cn, ecrire_pris(cle)) if cle else None
+        try:
+            self._relayer(deposant, texte, maintenant)
+        except (ErreurFederation, _RefusDiscret) as refus:
+            code, dit, raison = ((refus.code, refus.code, refus.message) if isinstance(refus, ErreurFederation) else
+                                 (refus.__cause__.code, "destinataire_refuse", "message non permis à l'arrivée, ou destinataire inconnu"))
+            if cle and self._etat.deja_vu(cle):    # accepté la première fois : un renvoi jugé plus tard ne le dit pas « non remis »
+                dit, raison = "rejeu", "message déjà reçu"
+            return Resultat(code, _avis(cn, texte, dit, raison), pris=pris)
+        return Resultat(pris=pris)
 
     def accueillir(self, cn: str, maintenant: datetime) -> list[tuple[str, str]]:
         """À chaque connexion d'un membre, puis toutes les dix minutes."""

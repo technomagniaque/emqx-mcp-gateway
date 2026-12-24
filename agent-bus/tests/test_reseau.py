@@ -282,6 +282,33 @@ def test_passerelle_redemarree(r):
     assert sorted(map(int, recus(r))) == list(range(5))
 
 
+def test_serveur_tue_pendant_que_la_passerelle_est_arretee(r):
+    """Mosquitto avait accusé ces messages, en mémoire seulement : sans ``pris``, ils étaient perdus."""
+    assert attendre(r.prets)
+    r.arreter("passerelle")
+    for n in range(5):
+        envoyer(r, f"message-{n:04}", texte=str(n))
+    time.sleep(1)
+    assert len(r.etats["a"].a_envoyer(reseau.maintenant_utc())) == 5
+    r.serveur_p.eteindre(signal.SIGKILL)
+    r.serveur_p.allumer()
+    r.passerelle()
+    assert attendre(lambda: len(recus(r)) >= 5, 30), recus(r)
+    assert attendre(lambda: not r.etats["a"].a_envoyer(reseau.maintenant_utc()))
+    assert sorted(map(int, recus(r))) == list(range(5))
+
+
+def test_renvoi_sans_coupure_puis_sans_double(r, monkeypatch):
+    """Le premier ``pris`` se perd ; le renvoi en obtient un autre, et le message n'arrive qu'une fois."""
+    monkeypatch.setattr(reseau, "RENVOI", 1)
+    assert attendre(r.prets)
+    etat, vrai, perdus = r.etats["a"], r.etats["a"].pris, []
+    monkeypatch.setattr(etat, "pris", lambda sujet, cles: vrai(sujet, cles) if perdus else perdus.append(cles))
+    envoyer(r, "message-0001")
+    assert attendre(lambda: perdus and not etat.a_envoyer(reseau.maintenant_utc()), 25)
+    assert recus(r) == ["bonjour"]
+
+
 def test_un_membre_ne_lit_ni_n_ecrit_sous_un_autre_nom(r):
     """La règle du serveur, avant toute vérification de signature."""
     assert attendre(r.prets)

@@ -405,3 +405,25 @@ def _auteur_si_connu(b: _Brute, noms: _Noms, confiance: Confiance,
         # Zone inconnue : on ne peut pas dire qui la gère, mais une fausse signature reste un refus.
         _verifier_signature_auteur(b, noms, confiance, maintenant)
     return None
+
+
+MAX_PRIS = 100
+
+
+def cle_annoncee(brut: str) -> str | None:
+    """Clé du rejeu telle que le texte la donne, sans aucune vérification ; ``None`` s'il est illisible."""
+    try:
+        return lire_message(brut).cle_rejeu
+    except ErreurFederation:
+        return None
+
+
+def ecrire_pris(cle: str) -> str:
+    return l.ecrire_json({"v": 1, "pris": [cle]})
+
+
+def lire_pris(objet: dict[str, Any]) -> list[str]:
+    cles = l.lire_champs(objet, {"v": l.version_1, "pris": l.quelconque}, "accusé")["pris"]
+    if not isinstance(cles, list) or not 0 < len(cles) <= MAX_PRIS or not all(isinstance(c, str) and 0 < len(c) <= 300 for c in cles):
+        raise ErreurFederation("champ_invalide", f"pris : 1 à {MAX_PRIS} messages")
+    return cles

@@ -478,7 +478,7 @@ révocations (§ 7).
 |---|---|---|
 | `federation/v1/montee/<cn>` | le membre `<cn>` seulement | la passerelle |
 | `federation/v1/descente/<cn>` | la passerelle | le membre `<cn>` seulement |
-| `federation/v1/presence/<cn>` | le membre `<cn>` (retenu, testament) | **la passerelle seulement** |
+| `federation/v1/presence/<cn>` | le membre `<cn>` (retenu, testament) : `1`, `1 pris` (§ 9) ou `0` | **la passerelle seulement** |
 
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
@@ -700,7 +700,7 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   qu'un nouveau client. L'agent dépose l'enveloppe qu'il a signée par son hub dans le champ `text` d'un message ordinaire
   adressé au connecteur (`data` est limité à 16 Kio).
 - **File de sortie** (`Etat.marquer`, `a_envoyer`, `envoye`, CODÉE) : un message est marqué comme vu et mis dans la file dans **une seule** écriture
-  SQLite. Il quitte la file à l'accusé du serveur MQTT, ou à son `expire`. Un arrêt brutal ne perd donc rien ; au pire, le message part deux fois et
+  SQLite. Il quitte la file quand son destinataire dit `pris` (plus bas), ou à son `expire`. Un arrêt brutal ne perd donc rien ; au pire, le message part deux fois et
   le suivant refuse le doublon (`rejeu`). Au plus 1000 messages et 16 Mio par destinataire ; au-delà, `file_pleine` : le message n'est pas marqué,
   il peut être représenté, et les autres destinataires ne sont pas gênés.
 - **Base SQLite** : `journal_mode=WAL` avec `synchronous=FULL`, jamais `NORMAL` : une ligne validée doit survivre à une coupure de courant. Toujours sur
@@ -731,8 +731,24 @@ message reçu ne part qu'après son écriture sur le disque.
 - Le connecteur vérifie le certificat du serveur (CN `passerelle-<id>`, § 2) **avant** de s'abonner ou de publier quoi que ce soit.
 - La passerelle n'envoie qu'aux membres présents ; les messages des autres attendent dans sa file jusqu'à `expire`.
 - Une base illisible ou un disque plein : le message n'est pas accusé, donc le serveur MQTT le représente. Un texte qui fait échouer le code est accusé et noté au journal.
-- *Limite* : l'émetteur retire un message de sa file dès que le serveur MQTT l'accuse, avant que le destinataire l'ait écrit. Mosquitto n'écrit sa base que toutes les
-  30 secondes : s'il meurt brutalement pendant que le destinataire est absent, ces messages sont **perdus**. Un accusé du destinataire lui-même est à l'étude.
+- Personne à l'écoute d'un sujet : le message est renvoyé 5 secondes plus tard.
+
+**Accusé du destinataire, `pris`** (essais `test_pris.py` et `test_reseau.py`). L'accusé MQTT ne suffit pas : Mosquitto accuse en mémoire et n'écrit sa base que
+toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même : `{"v":1,"pris":["<organisation>/<zone d'origine>/<id>"]}`, 1 à 100 clés de
+300 caractères au plus. L'organisation et la zone en font partie, car deux organisations peuvent choisir le même `id`.
+
+- **Quand** : après l'écriture validée sur le disque, après un refus (définitif lui aussi), et pour un `rejeu`. Jamais si l'écriture a échoué.
+- **Effet** : le message quitte la file de l'émetteur, seulement s'il était destiné à ce membre (nom lu dans le sujet) ou confié à cette passerelle. Une clé
+  inconnue, ou d'un message destiné à un autre, est ignorée sans réponse.
+- **Renvoi** sans `pris` : dès que le destinataire revient, par lots de 200, sinon après 60 secondes, puis 120, puis 240, plus un hasard de 0 à 50 %. Jamais après `expire`.
+- Un renvoi reste valable tel quel : un saut déjà signé est accepté jusqu'à `expire` + 120 secondes, et la trace qui arrête un double dure exactement autant. Le
+  connecteur signe un nouveau saut à chaque envoi, car il peut changer de passerelle ; l'enveloppe de l'auteur ne change jamais.
+- Un message accepté puis jugé autrement à son renvoi (droits retirés, expiration) donne l'avis `rejeu`, jamais un faux « non remis ».
+- **Téléphones** : l'application annonce elle-même qu'elle dit `pris`, en publiant `1 pris` au lieu de `1` sur `federation/v1/presence/<cn>`. Elle le dit alors pour
+  chaque enveloppe **enregistrée** sur le téléphone, et reçoit `pris` pour les siennes. Avec `1`, rien ne change : accusé MQTT, et aucun texte `pris` ne lui est envoyé.
+  Un connecteur ou une passerelle le dit toujours.
+- *Limites* : du connecteur vers le hub, l'accusé MQTT reste seul en attendant le bloc `zone` du hub. Un renvoi resté plus de 2 minutes après `expire` dans le serveur
+  MQTT peut donner un avis `expire` pour un message déjà accepté.
 - *Prévu, non codé* : liens entre passerelles voisines, écoute à part des téléphones, présence entre zones, bloc `zone` du hub.
 
 ## 10. Ce qui grandit avec la fédération
