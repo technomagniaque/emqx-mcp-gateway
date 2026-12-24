@@ -468,6 +468,7 @@ révocations (§ 7).
   principal se juge sans la déclaration ou la liste qui le garde.
 - **Chacun ne voit que ses zones** : tout de sa zone ; d'une autre zone, seulement si des droits existent **dans les deux sens**, ce qui sert à juger
   ses messages, jamais ses attributions ni ses droits avec elle-même ou avec d'autres. Un connecteur ne donne jamais à une passerelle les documents d'une zone partenaire.
+- **Accord neuf** : dès que les droits existent dans les deux sens, chacun reçoit aussi ce que l'autre zone avait déjà déposé.
 - **Passerelle qui retient** : elle ne peut rien inventer. Si une liste ne montre toujours pas un document déjà remis après la liste précédente, le connecteur le
   signale à son contrôleur, avec le nom de la passerelle.
 
@@ -481,6 +482,18 @@ révocations (§ 7).
 
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
+
+**Sur le serveur de la zone**, le connecteur a ses propres sujets :
+
+| Sujet | Qui publie | Qui lit |
+|---|---|---|
+| `federation/v1/depot/<cn>` | le client `<cn>` seulement, une enveloppe signée | le connecteur |
+| `federation/v1/refus/<cn>` | le connecteur, `{"v":1,"code":"…"}` | le client `<cn>` seulement |
+| `federation/v1/arrivee/<cn du connecteur>` | le connecteur, un message ou un avis pour la zone (§ 6) | le hub |
+| `federation/v1/alertes/<cn du connecteur>` | le connecteur : relais, blocage tardif (§ 12) | le hub |
+
+`mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
+certificat. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.
 
 Une passerelle voisine est un membre comme un autre. La table des membres dit quelles zones chaque membre peut
 **représenter** : une enveloppe dont la zone d'origine n'est pas représentée par ce membre est refusée. Un appareil y est
@@ -711,6 +724,16 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   adresse et par membre, double pile IPv4 et IPv6, journal d'audit sans texte de message ni code.
 - **Installation** : un script idempotent pour Debian 13 (VPS, VM ou conteneur), modes `upnp`, `statique`, `direct`,
   `--simuler`, `--verifier`, `--retour` (sans suppression de données). Jamais lancé sur une machine réelle dans ce lot.
+
+**Réseau** (`reseau.py`, essais `test_reseau.py` sur de vrais Mosquitto) : `ServicePasserelle` et `ServiceConnecteur`. Un seul fil juge et écrit ; l'accusé MQTT d'un
+message reçu ne part qu'après son écriture sur le disque.
+
+- Le connecteur vérifie le certificat du serveur (CN `passerelle-<id>`, § 2) **avant** de s'abonner ou de publier quoi que ce soit.
+- La passerelle n'envoie qu'aux membres présents ; les messages des autres attendent dans sa file jusqu'à `expire`.
+- Une base illisible ou un disque plein : le message n'est pas accusé, donc le serveur MQTT le représente. Un texte qui fait échouer le code est accusé et noté au journal.
+- *Limite* : l'émetteur retire un message de sa file dès que le serveur MQTT l'accuse, avant que le destinataire l'ait écrit. Mosquitto n'écrit sa base que toutes les
+  30 secondes : s'il meurt brutalement pendant que le destinataire est absent, ces messages sont **perdus**. Un accusé du destinataire lui-même est à l'étude.
+- *Prévu, non codé* : liens entre passerelles voisines, écoute à part des téléphones, présence entre zones, bloc `zone` du hub.
 
 ## 10. Ce qui grandit avec la fédération
 

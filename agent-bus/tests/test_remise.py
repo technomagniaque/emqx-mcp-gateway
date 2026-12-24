@@ -263,3 +263,16 @@ def test_affaires_internes_d_une_autre_zone_invisibles():
                         "reglages/organisation-b/zone-b"}
     assert "reglages/organisation-b/zone-b" not in rm.visibles(pieces, {"zone-a"}, {A}, confiance(), False)
     assert rm.visibles(pieces, {"zone-inconnue"}, {A}, confiance()).keys() == {"revocations/organisation-a/x/"}
+
+
+def test_le_second_accord_montre_aussitot_l_autre_zone_a_chacun():
+    """Celui qui dépose le dernier reçoit tout de suite ce que l'autre avait déposé avant lui, mais pas son propre texte."""
+    m = Monde(droits=("sortie",))
+    complet = Monde()
+    [texte] = [p.texte for lieu, p in inventaire(complet.etat, MAINTENANT).items() if lieu == "droits/zone-b/zone-a"]
+    envois = m.p.traiter("connecteur-zone-b", json.dumps({"v": 1, "documents": [{"genre": "droits", "texte": texte}]}), MAINTENANT).envois
+    recus = {s.removeprefix(DESCENTE): {rm.lire_documents(json.loads(t))[n][1] for n in range(len(json.loads(t)["documents"]))}
+             for s, t in envois if "documents" in t}
+    tout = inventaire(m.etat, MAINTENANT)
+    assert tout["droits/zone-a/zone-b"].texte in recus["connecteur-zone-b"] and texte not in recus["connecteur-zone-b"]
+    assert texte in recus["connecteur-zone-a"] and tout["reglages/organisation-b/zone-b"].texte in recus["connecteur-zone-a"]

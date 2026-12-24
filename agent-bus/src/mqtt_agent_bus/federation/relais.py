@@ -162,8 +162,8 @@ class Passerelle:
                 envois += self._garder(None, [("relais", signer_acte(*decision, self._signataire))], maintenant).envois
         return envois
 
-    def _visibles(self, membre: Inscrit, pieces: dict[str, Piece]) -> dict[str, Piece]:
-        return visibles(pieces, membre.zones, {self._organisation, membre.nom.partition("/")[0]}, self.vigueur.confiance)
+    def _visibles(self, membre: Inscrit, pieces: dict[str, Piece], confiance: Confiance | None = None) -> dict[str, Piece]:
+        return visibles(pieces, membre.zones, {self._organisation, membre.nom.partition("/")[0]}, confiance or self.vigueur.confiance)
 
     def _comparer(self, membre: Inscrit, leur: dict[str, tuple[str, str]], maintenant: datetime) -> Resultat:
         _exiger_relais(membre)
@@ -180,18 +180,20 @@ class Passerelle:
         recu = self._registre.recevoir(deposant.nom if deposant else self.nom, documents, maintenant)
         envois = list[tuple[str, str]]()
         if recu.nouveaux:
-            avant = self.vigueur.confiance.relais_en_cours
+            avant, conf = self.vigueur.confiance.relais_en_cours, self.vigueur.confiance
+            accord = any(p.genre == "droits" for p in recu.nouveaux.values())
             self.rafraichir(maintenant)
             # Un signe de vie ordinaire n'intéresse que l'arbitre, peut-être derrière une autre passerelle.
             retour = avant != self.vigueur.confiance.relais_en_cours
             tout = inventaire(self._etat, maintenant)
             for m in self.table:
-                # Un accord neuf peut ouvrir la vue sur toute une zone : elle suit avec le prochain échange de listes.
-                vus = {lieu: p for lieu, p in self._visibles(m, tout).items() if lieu in recu.nouveaux
+                # Un accord neuf ouvre la vue sur une zone : ses documents déjà gardés partent avec lui, même vers celui qui l'a apporté.
+                deja = self._visibles(m, recu.avant, conf) if accord else tout
+                vus = {lieu: p for lieu, p in self._visibles(m, tout).items() if (m != deposant if lieu in recu.nouveaux else lieu not in deja)
                        and (retour or p.genre != "vie" or m.type is Type.PASSERELLE)}
                 if m.type is Type.TELEPHONE:
                     envois += _revocations(m, vus)
-                elif m != deposant:
+                else:
                     envois += [(DESCENTE + m.cn, lot) for lot in ecrire_documents(vus.values())]
         return Resultat(recu.refus[0][1] if recu.refus else None, envois=tuple(envois))
 
