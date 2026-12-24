@@ -100,6 +100,16 @@ def test_discret(kw):
     assert c.echoir() == []
 
 
+@pytest.mark.parametrize("kw, quand", [({"avis_non_lu": False}, APRES), ({}, FIN + timedelta(seconds=121))])
+def test_ce_qui_ne_sera_jamais_dit_est_efface_sans_attendre_un_autre_message(kw, quand):
+    """Muette, la zone l'efface tout de suite. Passerelle injoignable, deux minutes après ``expire`` : l'auteur est oublié sur le chemin."""
+    c = Chaine(**kw)
+    c.envoyer()
+    assert c.echoir(quand - timedelta(seconds=2), jointes=()) == [] and len(c.b.etat.expires(quand)) == 1
+    assert c.echoir(quand, jointes=()) == [] and c.b.etat.expires(quand) == []
+    assert c.echoir(quand) == []
+
+
 def test_dans_une_meme_zone_toujours():
     p, a = Zone(), Zone()
     depot = p.message(qui="telephone_g", de="agent@mobile-g", saut=None, zones=("zone-a", "zone-a"), vers="claude@serveur-a", id="message-du-tel")
