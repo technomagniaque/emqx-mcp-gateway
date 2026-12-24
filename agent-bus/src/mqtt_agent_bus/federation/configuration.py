@@ -72,7 +72,7 @@ def _limites(valeur: Any, nom: str) -> dict[str, int]:
     return l.lire_champs(valeur, {"reserve": _entre(RESERVE), "par_seconde": _entre(PAR_SECONDE)}, nom)
 
 
-def _membre(valeur: Any, nom: str) -> Inscrit:
+def lire_membre(valeur: Any, nom: str) -> Inscrit:
     c = l.lire_champs(valeur, {"nom": l.nom_qualifie, "zones": l.liste(l.identifiant, MAX_ZONES), "groupe": l.facultatif(l.nom_qualifie),
                                "par": l.facultatif(l.nom_qualifie)}, nom)
     return Inscrit(c["nom"], frozenset(c["zones"]), c["groupe"], c["par"])
@@ -81,7 +81,7 @@ def _membre(valeur: Any, nom: str) -> Inscrit:
 def lire_corps(corps: str) -> Configuration:
     c = l.lire_champs(l.lire_objet(corps, MAX_CONFIGURATION), {
         "v": l.version_1, "organisation": l.identifiant, "passerelle": _passerelle, "zone": l.identifiant, "mandat": l.entier_positif,
-        "version": l.entier_positif, "emis": l.date_utc, "membres": l.liste(_membre, MAX_MEMBRES),
+        "version": l.entier_positif, "emis": l.date_utc, "membres": l.liste(lire_membre, MAX_MEMBRES),
         "coupures": l.liste(l.nom_qualifie, MAX_MEMBRES), "limites": _limites}, "configuration")
     resultat = Configuration(c["organisation"], c["passerelle"], c["zone"], c["mandat"], c["version"], c["emis"], tuple(c["membres"]),
                              frozenset(c["coupures"]), **c["limites"], empreinte=hashlib.sha256(corps.encode()).hexdigest())

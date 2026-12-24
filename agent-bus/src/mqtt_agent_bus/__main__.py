@@ -1,4 +1,4 @@
-"""Point d'entrée : ``mqtt-agent-bus [hub|serve|gateway|check]``."""
+"""Point d'entrée : ``mqtt-agent-bus [hub|serve|gateway|check|passerelle|connecteur]``."""
 
 from __future__ import annotations
 
@@ -135,6 +135,31 @@ def cmd_check(args) -> int:
     return 0 if ok else 2
 
 
+def cmd_federation(args) -> int:
+    """Passerelle entre zones, ou connecteur d'une zone : un programme par rôle, jusqu'à SIGTERM."""
+    from .federation.erreurs import ErreurFederation
+    from .federation.lancement import preparer
+
+    try:
+        service = preparer(args.command, Path(args.fichier).expanduser(), essai=args.verifier)
+    except ErreurFederation as exc:
+        log.error("configuration : %s : %s", exc.code, exc.message)
+        return 78
+    if args.verifier:
+        log.info("%s : fichier, certificats et droits d'accès justes ; rien n'a été ouvert", args.command)
+        return 0
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    service.demarrer()
+    log.info("%s en service", args.command)
+    try:
+        stop.wait()
+    finally:
+        service.arreter()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mqtt-agent-bus", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
@@ -157,6 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     chk.add_argument("--socket", default=None)
     chk.add_argument("--direct", action="store_true", help="ouvre une connexion directe au broker sans passer par le hub")
 
+    for role, aide in (("passerelle", "relie les zones entre elles"), ("connecteur", "relie le serveur MQTT de cette zone à ses passerelles")):
+        p_fed = sub.add_parser(role, help=aide)
+        p_fed.add_argument("--fichier", required=True, help="configuration locale (JSON)")
+        p_fed.add_argument("--verifier", action="store_true", help="juge le fichier, les clés et les certificats, puis s'arrête sans rien ouvrir")
+
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -169,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
         "serve": cmd_serve,
         "gateway": cmd_gateway,
         "check": cmd_check,
+        "passerelle": cmd_federation,
+        "connecteur": cmd_federation,
         None: cmd_serve,
     }
     try:
