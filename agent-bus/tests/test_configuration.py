@@ -156,7 +156,9 @@ def test_montree_seulement_au_gestionnaire():
     assert m.configurer(signee(1, (CONNECTEUR_A, CONNECTEUR_B, VOISINE, SOEUR))) is None
     vus = {i.cn: LIEU in m.p.accueillir(i.cn, MAINTENANT)[0][1] for i in m.p.table}
     assert vus == {"connecteur-zone-a": True, "connecteur-zone-b": False, "passerelle-2": False, "passerelle-3": False}
-    assert not m.p._gere(autre)
+    ici = cf.Inscrit(f"{A}/connecteur-zone-c", frozenset({"zone-c"}))                 # même organisation, mais zone qui ne gère pas
+    assert not m.p._gere(autre) and not m.p._gere(ici) and m.p._gere(CONNECTEUR_A)
+    assert m.configurer(signee(2, (autre, CONNECTEUR_B))) == "passerelle_fermee"      # zone de gestion, mais connecteur d'une autre organisation
 
 
 def test_de_la_zone_a_la_passerelle_et_retour():
