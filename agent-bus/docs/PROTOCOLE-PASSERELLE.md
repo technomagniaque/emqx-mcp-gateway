@@ -472,7 +472,7 @@ révocations (§ 7).
 - **Au plus 50 documents par message.** Un document en attente n'est rejugé qu'à un envoi du même membre, ou quand une pièce nouvelle est acceptée. Une signature
   fausse est refusée pour de bon.
 - **Débit par membre** (`Debit`) : réserve de 1000, remplie de 30 par seconde. Un message coûte 1, plus 1 par 16 Kio, plus 1 par document, ou 10 pour une liste. Réserve
-  vide : `debit_depasse`, sans réponse, sauf à un téléphone. Les autres membres ne sont pas gênés. *Prévu* : en faire un réglage du propriétaire.
+  vide : `debit_depasse`, sans réponse, sauf à un téléphone. Les autres membres ne sont pas gênés. Le propriétaire règle ces deux nombres dans la configuration signée (§ 5).
 - **Entre passerelles** : une voisine reçoit aussi la moitié d'accord signée **avec** une zone qu'elle représente. Sinon, deux passerelles qui ont chacune une moitié
   attendraient l'autre pour toujours. Un connecteur ne voit rien d'une autre zone avant l'accord complet.
   **À dire au propriétaire quand il signe** : « La passerelle qui dessert zone-b apprend tout de suite que votre zone existe, et tout le contenu de cet accord :
