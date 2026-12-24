@@ -254,7 +254,7 @@ def test_configuration_appliquee_en_marche(r):
         s._suites()
 
     def vue():
-        return r.services["a"]._c.zones_presentes["zone-b"]
+        return r.services["a"]._c.zones_presentes.get("zone-b")          # absente tant que les droits lus en base ne sont pas en mémoire
     assert attendre(r.prets, 25) and attendre(lambda: vue() is True, 20)
     configurer(1, coupures=[P2])
     assert attendre(lambda: vue() is False, 15)
