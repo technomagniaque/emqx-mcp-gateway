@@ -262,9 +262,10 @@ class Inscription:
 
     def _confiance_a_jour(self, confiance: Confiance, texte: str, zone: str) -> bool:
         """La passerelle ne peut pas juger le sceau. Elle compare : un sous-contrôleur volé, qui scelle avec son propre code, ne
-        donne donc pas d'autres autorités à un appareil, et personne n'en reçoit de périmées."""
+        donne donc pas d'autres autorités à un appareil, et personne n'en reçoit de périmées. Les certificats révoqués de la
+        passerelle doivent tous y être ; le contrôleur peut en connaître d'autres."""
         remise, nom = ca.lire(texte)
-        return nom == zone and remise.zone(nom) == confiance.zone(nom) and all(
+        return nom == zone and remise.zone(nom) == confiance.zone(nom) and remise.revoques >= confiance.revoques and all(
             o == confiance.organisations[x] for x, o in remise.organisations.items())
 
     def _invitation(self, r: Registre, confiance: Confiance, public: str, maintenant: datetime) -> sqlite3.Row | None:

@@ -92,7 +92,8 @@ class Essai:
             **commun, "groupe": None, "mandat": 1, "suspendus": list(suspendus), "preuves": [preuve(x) for x in textes],
             "brules": {**{m: n - 1 for m, n in remplaces.items()}, **leves, **dict(bloques)}}), self.controleur)
         reglages = rg.signer_reglages(l.ecrire_json({
-            **commun, "levee": True, "ouverture": "sensible", "nomination": "secours", "seuil": 1, "successeur": "principal_et_administrateur", "vol": 1, "genres": ["phrase"],
+            **commun, "levee": True, "ouverture": "sensible", "nomination": "secours", "seuil": 1,
+            "successeur": "principal_et_administrateur", "vol": 1, "genres": ["phrase"],
             "administrateurs": {"cle-bureau": {"genre": "phrase", "cle": "0" * 64, "groupe": None}},
             "decisions": [hashlib.sha256(x.encode()).hexdigest() for x in textes]}), [self.racine.signataire(f"admin-{ORG}")])
         self.identifiants, ecartes = idf.en_vigueur([document], [reglages], self.confiance, MAINTENANT)

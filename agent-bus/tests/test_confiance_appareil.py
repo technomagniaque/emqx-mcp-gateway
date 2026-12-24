@@ -162,3 +162,46 @@ def test_serveur_mqtt_de_la_passerelle(e):
         assert code_de(lambda p=pem: conf.verifier_serveur(p, ORG, MAINTENANT)) == code
     coupee = conf.avec_revocations(ORG, f"admin-{ORG}", [empreinte(lire_certificat(bon))])
     assert code_de(lambda: coupee.verifier_serveur(bon, ORG, MAINTENANT)) == "certificat_revoque"
+
+
+def _avec(texte, **champs):
+    return l.ecrire_json({**json.loads(texte), **champs})
+
+
+def test_revocations_de_la_passerelle_jamais_oubliees(e):
+    """La confiance remise en contient au moins autant : un sous-contrôleur volé ne cache pas une révocation à ses appareils."""
+    un, deux = "ab" * 32, "cd" * 32
+    e.texte_confiance = _avec(e.texte_confiance, certificats_revoques=[un])
+    e.confiance = type(e.confiance).lire(e.texte_confiance)
+    entiere = ca.reduire(e.texte_confiance, ZONE)
+    assert code_de(lambda: e.inviter_g(confiance=_avec(entiere, certificats_revoques=[]))) == "demande_refusee"
+    assert code_de(lambda: e.inviter_g(confiance=_avec(entiere, certificats_revoques=[deux]))) == "demande_refusee"
+    i = e.inviter_g(confiance=_avec(entiere, certificats_revoques=[deux, un]))      # le contrôleur peut en savoir plus
+    e.ouvrir(i["code"])
+    e.confiance = type(e.confiance).lire(_avec(e.texte_confiance, certificats_revoques=[un, "ef" * 32]))
+    assert code_de(lambda: e.ouvrir(i["code"])) == "invitation_inconnue"
+
+
+def test_autorite_des_appareils_suivante_connue_d_avance(e):
+    """Deux autorités épinglées dès le départ : le service passe à la seconde sans réinviter personne."""
+    suivante = Autorite("appareils a, suivante")
+    objet = json.loads(e.texte_confiance)
+    objet["organisations"][ORG]["ac_appareils_pem"] += suivante.pem
+    e.texte_confiance = l.ecrire_json(objet)
+    e.confiance = type(e.confiance).lire(e.texte_confiance)
+    i = e.inviter()
+    conf = juger(*rendu(e, i))
+    ancien = e.inscrire(i["code"])["certificats"]["tls"]
+    premiere, e.appareils = e.appareils, suivante
+    e.service = e.demarrer()
+    plus_tard = MAINTENANT + timedelta(days=50)
+    neuf = e.renouveler(ancien, quand=plus_tard)
+    for pem in neuf["certificats"].values():
+        lu = conf.verifier(pem, ORG, plus_tard)
+        assert lu.ac_appareils == {empreinte(suivante.cert)}
+    assert neuf["ca_pem"] == suivante.pem
+    juger(*rendu(e, e.inviter(identifiant="mobile-a2")))
+    # La première volée et révoquée : tout ce qu'elle a émis tombe, pas ce que la suivante a émis.
+    coupee = conf.avec_revocations(ORG, f"admin-{ORG}", [empreinte(premiere.cert)])
+    assert code_de(lambda: coupee.verifier(ancien, ORG, MAINTENANT)) == "certificat_revoque"
+    coupee.verifier(neuf["certificats"]["tls"], ORG, plus_tard)

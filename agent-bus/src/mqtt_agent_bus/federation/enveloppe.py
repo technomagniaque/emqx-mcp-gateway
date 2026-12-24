@@ -345,7 +345,7 @@ def verifier_depot(brut: str | bytes, confiance: Confiance, identifiants: Identi
     attendu = f"{m.organisation}/{auteur.membre.cn}" if auteur.membre.type is Type.TELEPHONE else None
     if telephone != attendu:
         raise ErreurFederation("deposant_incoherent", "un téléphone dépose ses propres messages, à sa passerelle")
-    return noms.enveloppe(verifie, ())
+    return noms.enveloppe(verifie, (), confiance)
 
 
 def verifier(brut: str | bytes, confiance: Confiance, identifiants: Identifiants, *, moi: str, deposant: str, maintenant: datetime,
@@ -386,7 +386,7 @@ def verifier(brut: str | bytes, confiance: Confiance, identifiants: Identifiants
             raise ErreurFederation("mauvais_destinataire", "ce message est destiné à un autre téléphone")
         if noms.refus_destinataire:
             raise noms.refus_destinataire          # aucun droit n'est jugé ici : c'est le dernier contrôle
-    return noms.enveloppe(verifie, sauts)
+    return noms.enveloppe(verifie, sauts, confiance)
 
 
 def _auteur_si_connu(b: _Brute, noms: _Noms, confiance: Confiance,

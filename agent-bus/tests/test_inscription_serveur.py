@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import inscription_outils
-from federation_outils import pem_cle
+from federation_outils import Autorite, pem_cle
 from inscription_outils import ZONE, Essai
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
@@ -355,3 +355,27 @@ def test_certificat_du_serveur(e):
     assert [str(x) for x in noms.get_values_for_type(x509.IPAddress)] == ["2001:db8::1"]
     assert list(c.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.SERVER_AUTH]
     assert c.not_valid_after_utc - MAINTENANT() == timedelta(days=90)
+
+
+def test_certificat_de_l_ancienne_autorite_admis_pendant_le_passage(e, tmp_path):
+    """Le service est passé à l'autorité suivante ; un appareil se renouvelle encore avec le certificat de la première."""
+    suivante = Autorite("appareils a, suivante")
+    texte = json.loads(e.texte_confiance)
+    texte["organisations"][inscription_outils.ORG]["ac_appareils_pem"] += suivante.pem
+    e.texte_confiance = json.dumps(texte)
+    e.confiance = type(e.confiance).lire(e.texte_confiance)
+    certificat = e.inscrire(e.inviter()["code"])["certificats"]["tls"]
+    e.appareils = suivante
+    e.service = e.demarrer()
+    cert, cle = AutoriteAppareils(suivante.pem, pem_cle(suivante.cle)).emettre_serveur(["127.0.0.1"], MAINTENANT())
+    (tmp_path / "tls.pem").write_text(cert)
+    (tmp_path / "tls.key").write_text(cle)
+    s = srv.Serveur(("::", 0), e.service, srv.contexte_tls(tmp_path / "tls.pem", tmp_path / "tls.key",
+                                                          e.confiance.pem_des_appareils(inscription_outils.ORG)), horloge=MAINTENANT)
+    threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        code, r, _ = appeler(s, client_tls(e, (certificat, pem_cle(e.cle_tls)), tmp_path), "/v1/renouveler", '{"roles":["tls"]}')
+    finally:
+        s.shutdown()
+        s.server_close()
+    assert code == 200 and r["certificats"]["tls"] == certificat

@@ -1193,7 +1193,8 @@ def documents_reglages(at: Atelier) -> list[tuple]:
             octets=rg.octets_accord, **plus) -> str:
         texte = l.ecrire_json({
             "v": 1, "organisation": organisation, "zone": zone, "version": version, "emis": quand(-3600), "levee": True,
-            "ouverture": "sensible", "nomination": "secours", "seuil": 1, "successeur": "principal_et_administrateur", "vol": 1, "genres": ["telephone", "cle_materielle"],
+            "ouverture": "sensible", "nomination": "secours", "seuil": 1,
+            "successeur": "principal_et_administrateur", "vol": 1, "genres": ["telephone", "cle_materielle"],
             "administrateurs": {**mobile, **yubikey} if administrateurs is None else administrateurs,
             "decisions": list(decisions), **plus})
         signe = d.signer_document(texte, rg.octets_reglages(texte), [
