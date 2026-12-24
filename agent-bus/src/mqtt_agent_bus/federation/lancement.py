@@ -9,16 +9,22 @@ Passerelle :
      "gestion": [], "voisines": [{"nom": "organisation-b/passerelle-2", "hote": "…", "port": 8883, "ac": "…", "certificat": "…", "cle": "…"}]}
 
 Connecteur : ``zone`` (serveur MQTT de la zone, même forme que ``serveur``) et ``passerelles`` (même forme que ``voisines``, par ordre de préférence)
-remplacent ``serveur``, ``membres``, ``gestion`` et ``voisines`` ; s'y ajoutent ``prefixe``, ``avis_non_lu`` et ``avis_de_relais``.
+remplacent ``serveur``, ``membres``, ``gestion`` et ``voisines`` ; s'y ajoutent ``prefixe`` et les réglages de la zone, avec leur départ le plus sûr :
+``avis_non_lu`` (``true`` : aux zones qui ont un accord dans les deux sens), ``avis_de_relais`` (``["administrateurs", "controleurs"]``), ``presence``
+(``"accords"``) et ``retour_du_principal`` (``"automatique"``).
 
 Tous les champs sont obligatoires. Un chemin relatif part du dossier de ce fichier. ``hote`` : un nom, une adresse IPv4 ou IPv6."""
 from __future__ import annotations
 
+import fcntl
+import os
 import ssl
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from ..signature_ordres import SignataireMessages
+from . import disque
 from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
@@ -42,11 +48,31 @@ def _port(valeur: Any, nom: str) -> int:
     return valeur
 
 
+def _choix(code: str, prevu: str) -> l.Validateur:
+    """Une seule valeur est codée ; l'autre est réservée, et refusée clairement au lieu d'être ignorée."""
+    def lire(valeur: Any, nom: str) -> str:
+        if valeur == prevu:
+            raise ErreurFederation("reglage_pas_encore_code", f"{nom} : « {prevu} » est prévu mais pas encore codé ; écrire « {code} »")
+        if valeur != code:
+            raise ErreurFederation("champ_invalide", f"{nom} : la seule valeur possible est « {code} »")
+        return code
+    return lire
+
+
 _LIAISON = {"hote": l.chaine(253), "port": _port, "ac": _CHEMIN, **_PAIRE}
 
 
+def _champs(valeur: Any, schema: dict[str, l.Validateur], nom: str) -> dict[str, Any]:
+    """``lire_champs`` tait le nom d'un champ inconnu, qui peut venir du réseau. Ici, c'est une faute de frappe du propriétaire : on la montre."""
+    inconnus = sorted(valeur.keys() - schema.keys()) if isinstance(valeur, dict) else []
+    if inconnus:
+        raise ErreurFederation("champ_invalide", f"{nom} : champ inconnu ({', '.join(repr(x[:40]) for x in inconnus[:5])}) ; "
+                                                 f"possibles : {', '.join(schema)}")
+    return l.lire_champs(valeur, schema, nom)
+
+
 def _objet(schema: dict[str, l.Validateur]) -> l.Validateur:
-    return lambda valeur, nom: l.lire_champs(valeur, schema, nom)
+    return lambda valeur, nom: _champs(valeur, schema, nom)
 
 
 _COMMUN = {"v": l.version_1, "organisation": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN, "identite": _objet(_PAIRE)}
@@ -55,7 +81,8 @@ _SCHEMAS = {
     "passerelle": {**_COMMUN, "serveur": _objet(_LIAISON), "membres": l.liste(lire_membre, MAX_MEMBRES), "gestion": l.liste(l.identifiant, MAX_ZONES),
                    "voisines": _NOMMEES},
     "connecteur": {**_COMMUN, "zone": _objet(_LIAISON), "passerelles": _NOMMEES, "prefixe": l.chaine(200), "avis_non_lu": l.booleen,
-                   "avis_de_relais": l.liste(l.identifiant, len(CONTROLEURS))}}
+                   "avis_de_relais": l.liste(l.identifiant, len(CONTROLEURS)),
+                   "presence": _choix("accords", "personne"), "retour_du_principal": _choix("automatique", "manuel")}}
 
 
 class _Dossier:
@@ -92,12 +119,36 @@ class _Dossier:
             raise ErreurFederation("certificat_du_lien", f"{self.chemin(c['ac'])} : autorité ou certificat refusé par TLS") from exc
 
 
+def _exiger_disque_local(base: Path) -> None:
+    try:
+        genre = disque.partage(disque.montages(), base.resolve())
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ErreurFederation("fichier_illisible", "impossible de savoir sur quel disque se trouve la base") from exc
+    if genre:
+        raise ErreurFederation("base_sur_un_partage", f"{base} est sur un partage réseau ({genre}) : la mettre sur un disque de cette machine")
+
+
+def _reserver(base: Path) -> int:
+    """Un seul programme par base. Le verrou tombe avec le programme, même tué ; le fichier vide reste."""
+    try:
+        fd = os.open(f"{base}.verrou", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    except OSError as exc:
+        raise ErreurFederation("fichier_illisible", f"{base.parent} : {exc.strerror} ; ce dossier doit exister et appartenir à ce compte") from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        raise ErreurFederation("deja_lance", f"{base} : un autre programme s'en sert déjà ; l'arrêter d'abord") from exc
+    return fd
+
+
 def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle | ServiceConnecteur:
     """Service prêt à démarrer. ``essai`` : tout est jugé, mais la vraie base n'est ni créée ni ouverte."""
     d = _Dossier(fichier.absolute().parent)
-    c = l.lire_champs(l.lire_objet(d.lire(fichier.name), MAX_CONFIGURATION), _SCHEMAS[role], str(fichier))
+    c = _champs(l.lire_objet(d.lire(fichier.name), MAX_CONFIGURATION), _SCHEMAS[role], str(fichier))
     if c["base"].startswith(":"):
         raise ErreurFederation("champ_invalide", "base : il faut un fichier, sinon l'anti-rejeu s'oublie à chaque arrêt")
+    _exiger_disque_local(d.chemin(c["base"]))
     d.lire(c["confiance"])
     locale, identite, maintenant, organisation = Confiance.charger(d.chemin(c["confiance"])), d.signataire(c["identite"]), maintenant_utc(), c["organisation"]
     attendu = Type.PASSERELLE if role == "passerelle" else Type.CONNECTEUR
@@ -108,7 +159,11 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
         return d.liaison(x, identite.cn)
 
     def base() -> Etat:
-        return Etat(":memory:" if essai else d.chemin(c["base"]))
+        if essai:
+            return Etat(":memory:")
+        verrou, etat = _reserver(d.chemin(c["base"])), Etat(d.chemin(c["base"]))
+        etat.verrou = verrou                       # gardé ouvert aussi longtemps que la base
+        return etat
 
     def nommees(nom: str) -> dict[str, tuple[Adresse, ssl.SSLContext]]:
         if len({x["nom"] for x in c[nom]}) != len(c[nom]):

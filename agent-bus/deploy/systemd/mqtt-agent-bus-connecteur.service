@@ -1,0 +1,36 @@
+# Modèle : adapter le compte, le chemin du programme et celui du fichier.
+[Unit]
+Description=mqtt-agent-bus : connecteur de zone
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=mqtt-agent-bus
+ExecStartPre=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus connecteur --fichier /etc/mqtt-agent-bus/connecteur.json --verifier
+ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus connecteur --fichier /etc/mqtt-agent-bus/connecteur.json
+Restart=on-failure
+RestartSec=5
+# 78 : fichier à corriger ; recommencer ne servirait à rien.
+RestartPreventExitStatus=78
+UMask=0077
+StateDirectory=mqtt-agent-bus
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

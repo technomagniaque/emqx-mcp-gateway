@@ -6,11 +6,13 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from test_relais import A, B
 from test_reseau import REGLE, Hub, P, Reseau, attendre, envoyer, recus
 
+from mqtt_agent_bus.federation import disque
 from mqtt_agent_bus.federation import lancement as la
 from mqtt_agent_bus.federation import lecture as l
 
@@ -20,7 +22,7 @@ class Programmes(Reseau):
 
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
-        self.processus = {}
+        self.processus, self.hotes = {}, {}
         self.ecrire("confiance.json", l.ecrire_json({
             "v": 1, "organisations": {o: {"ac_pem": ac.pem, "ac_appareils_pem": "", "revoquee": False} for o, ac in self.ac.items()},
             "zones": {f"zone-{x}": {"organisations": [o], "criticite": "standard", "controleurs": {o: f"claude@maitre-{x}/principal"}}
@@ -36,7 +38,7 @@ class Programmes(Reseau):
         return {"certificat": self.ecrire(f"{nom}.pem", s.cert_pem), "cle": self.ecrire(f"{nom}.key", s.cle_pem)}
 
     def liaison(self, nom, port, ac_serveur, emetteur, cn):
-        return {"hote": "127.0.0.1", "port": port, "ac": self.ecrire(f"{nom}.ac", ac_serveur.pem), **self.paire(nom, emetteur.signataire(cn))}
+        return {"hote": self.hotes.get(nom, "127.0.0.1"), "port": port, "ac": self.ecrire(f"{nom}.ac", ac_serveur.pem), **self.paire(nom, emetteur.signataire(cn))}
 
     def fichier_passerelle(self, **change):
         membres = [{"nom": f"{o}/connecteur-zone-{x}", "zones": [f"zone-{x}"], "groupe": None, "par": None} for x, o in (("a", A), ("b", B))]
@@ -51,7 +53,8 @@ class Programmes(Reseau):
             "v": 1, "organisation": o, "confiance": "confiance.json", "base": f"{x}.db", "identite": self.paire(f"identite-{x}", self.ac[o].signataire(cn)),
             "zone": self.liaison(f"lien-{x}", self.serveurs[x].port, ac, ac, cn),
             "passerelles": [{"nom": P, **self.liaison(f"lien-{x}-p", self.serveur_p.port, self.ac[A], self.lien, cn)}],
-            "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"], **change}))
+            "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"],
+            "presence": "accords", "retour_du_principal": "automatique", **change}))
 
     def lancer(self, role, fichier, *options):
         self.processus[fichier] = subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(self.tmp / fichier), *options],
@@ -81,6 +84,7 @@ def test_trois_programmes_un_message_puis_un_arret_propre(r):
     r.recepteur = Hub(r, "b")
     r.fils.append(r.recepteur)
     r.emetteur = r.agent("a", "agent-serveur-a", "federation/v1/refus/agent-serveur-a")
+    r.hotes = {"lien-p": "::1", "lien-a": "::1", "lien-b": "localhost", "lien-b-p": "::1"}                # IPv6, IPv4 et un nom, ensemble
     r.lancer("passerelle", r.fichier_passerelle())
     r.lancer("connecteur", r.fichier_connecteur("a"))
     r.lancer("connecteur", r.fichier_connecteur("b"))
@@ -90,6 +94,14 @@ def test_trois_programmes_un_message_puis_un_arret_propre(r):
         envoyer(r, f"message-{time.monotonic_ns()}")
         return attendre(lambda: recus(r), 2)
     assert attendre(arrive, 40), {f.name: f.read_text()[-1500:] for f in r.tmp.glob("*.journal")}
+    r.processus["passerelle.json"].kill()
+    r.processus["passerelle.json"].wait()
+    r.recepteur.recus.clear()
+    envoyer(r, "message-pendant-la-panne")
+    r.lancer("passerelle", "passerelle.json")
+    assert attendre(lambda: recus(r), 40)                              # tué net, relancé : rien de perdu, rien en double
+    time.sleep(3)
+    assert len(recus(r)) == 1
     for p in r.processus.values():
         p.send_signal(signal.SIGTERM)
     assert [p.wait(20) for p in r.processus.values()] == [0, 0, 0]
@@ -143,6 +155,58 @@ def test_erreur_de_configuration_dite_sans_pile_ni_secret(r):
     assert r.lancer("passerelle", f).wait(20) == 78
     texte = (r.tmp / f"{f}.journal").read_text()
     assert "identite-p.key" in texte and "Traceback" not in texte and "PRIVATE" not in texte
+
+
+@pytest.mark.parametrize("change, dit", [({"presence": "personne"}, "accords"), ({"retour_du_principal": "manuel"}, "automatique")])
+def test_reglage_prevu_mais_pas_code_refuse_clairement(r, change, dit):
+    with pytest.raises(l.ErreurFederation) as exc:
+        la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **change), essai=True)
+    assert exc.value.code == "reglage_pas_encore_code" and dit in exc.value.message
+    faute = {nom: "acords" for nom in change}
+    assert code(lambda: la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **faute), essai=True)) == "champ_invalide"
+
+
+def test_faute_de_frappe_nommee(r):
+    with pytest.raises(l.ErreurFederation) as exc:
+        la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisine=[]), essai=True)
+    assert "'voisine'" in exc.value.message and "voisines" in exc.value.message
+    lien = {**r.liaison("lien-y", 1, r.ac[A], r.lien, "passerelle-1"), "prot": 1}
+    with pytest.raises(l.ErreurFederation) as exc:
+        la.preparer("passerelle", r.tmp / r.fichier_passerelle(serveur=lien), essai=True)
+    assert "serveur" in exc.value.message and "'prot'" in exc.value.message
+
+
+def test_deux_fois_la_meme_base(r):
+    f = r.tmp / r.fichier_passerelle()
+    premier = la.preparer("passerelle", f)
+    assert code(lambda: la.preparer("passerelle", f)) == "deja_lance"
+    assert la.preparer("passerelle", f, essai=True) and premier
+
+
+MONTAGES = """24 1 8:1 / / rw - ext4 /dev/sda1 rw
+30 24 0:40 / /mnt/partage\\040commun rw shared:5 - nfs4 nas:/x rw
+31 24 0:41 / /mnt/nuage rw - fuse.rclone r: rw
+32 30 8:2 / /mnt/partage\\040commun/local rw - xfs /dev/sdb rw
+33 24 8:3 / /mnt/cle rw - fuseblk /dev/sdc rw
+"""
+MAC = """/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled)
+//moi@nas/commun on /Volumes/Mon partage (smbfs, nodev, nosuid)
+"""
+
+
+@pytest.mark.parametrize("montages, chemin, attendu", [
+    (disque.lire_linux(MONTAGES), "/var/lib/x.db", None), (disque.lire_linux(MONTAGES), "/mnt/partage commun/x.db", "nfs4"),
+    (disque.lire_linux(MONTAGES), "/mnt/partage communal/x.db", None), (disque.lire_linux(MONTAGES), "/mnt/partage commun/local/x.db", None),
+    (disque.lire_linux(MONTAGES), "/mnt/nuage/x.db", "fuse.rclone"), (disque.lire_linux(MONTAGES), "/mnt/cle/x.db", None),
+    (disque.lire_mac(MAC), "/Volumes/Mon partage/x.db", "smbfs"), (disque.lire_mac(MAC), "/System/Volumes/Data/x.db", None)])
+def test_base_sur_un_partage_reseau(montages, chemin, attendu):
+    assert disque.partage(montages, Path(chemin)) == attendu
+
+
+def test_base_sur_un_partage_reseau_refusee(r, monkeypatch):
+    monkeypatch.setattr(disque, "montages", lambda: [("/", "cifs")])
+    assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(), essai=True)) == "base_sur_un_partage"
 
 
 def test_reglages_transmis(r):

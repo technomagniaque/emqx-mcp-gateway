@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Modèle : adapter le compte et les chemins. Aucun « ~ » ni variable : launchd ne les remplace pas. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>mqtt-agent-bus.passerelle</string>
+  <key>UserName</key><string>_mqttagentbus</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/mqtt-agent-bus/venv/bin/mqtt-agent-bus</string>
+    <string>passerelle</string>
+    <string>--fichier</string>
+    <string>/usr/local/etc/mqtt-agent-bus/passerelle.json</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardErrorPath</key><string>/usr/local/var/log/mqtt-agent-bus-passerelle.log</string>
+</dict>
+</plist>
