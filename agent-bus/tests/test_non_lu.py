@@ -124,7 +124,8 @@ def test_un_avis_local_expire_n_en_produit_pas_un_autre():
 
 
 @pytest.mark.parametrize("qui, code, attendu", [
-    ("connecteur-zone-b", "sujet_refuse", "type_refuse"), ("telephone-mobile-g", "non_lu", "type_refuse"), ("connecteur-zone-a", "non_lu", "avis_sans_objet")])
+    ("connecteur-zone-b", "sujet_refuse", "type_refuse"), ("connecteur-zone-b", "rejeu", "type_refuse"),
+    ("telephone-mobile-g", "non_lu", "type_refuse"), ("connecteur-zone-a", "non_lu", "avis_sans_objet")])
 def test_un_connecteur_ne_dit_que_non_lu_et_seulement_du_sien(qui, code, attendu):
     c = Chaine()
     c.envoyer(id="message-perdu")
