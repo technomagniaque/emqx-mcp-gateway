@@ -20,7 +20,7 @@ from .etat import Etat
 from .membres import Type, lire_cn
 from .numeros import Identifiants
 from .panne import signer_acte
-from .presence import Presences
+from .presence_zones import Presences
 from .releve import lire_succession
 from .remise import (MAX_REMISE, Piece, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents, lire_inventaire, manquants,
                      visibles)

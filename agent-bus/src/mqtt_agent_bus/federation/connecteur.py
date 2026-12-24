@@ -16,7 +16,7 @@ from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
 from .relais import Vigueur
-from .presence import ZonesPresentes
+from .presence_zones import ZonesPresentes
 from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents,
                      lire_inventaire, manquants, visibles)
 
