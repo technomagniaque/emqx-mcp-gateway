@@ -15,11 +15,14 @@ from datetime import datetime
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 from .attributions import Attribution, Attributions, verifier_attribution
+from . import lecture as l
 from .certificats import empreinte, lire_certificat
 from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance, Relais
+from .configuration import Configuration, changements, lire_configuration, verifier_configuration
 from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
 from .enveloppe import Message
 from .erreurs import ErreurFederation
@@ -71,6 +74,9 @@ CREATE TABLE IF NOT EXISTS accords (
     document TEXT NOT NULL, accord TEXT NOT NULL, signataires TEXT NOT NULL REFERENCES signataires, retrait TEXT NOT NULL,
     PRIMARY KEY (document, accord, signataires)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mandats (titulaire TEXT PRIMARY KEY, mandat INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS configurations (
+    numero INTEGER PRIMARY KEY AUTOINCREMENT, passerelle TEXT NOT NULL, recu TEXT NOT NULL, version INTEGER NOT NULL, signataire TEXT NOT NULL,
+    empreinte TEXT NOT NULL, changements TEXT NOT NULL);
 """
 
 
@@ -400,6 +406,29 @@ class Etat:
             exiger_seuil(r, en_place, frozenset() if revoque(ancien) else vigueur.administrateurs_du_secours(en_place))
         self._accepter(document, {document: 1}, r.version, r.empreinte, brut, revoque, r.garde, suite)
         return self.identifiants(confiance, maintenant)
+
+    def recevoir_configuration(self, brut: str, confiance: Confiance, maintenant: datetime) -> Configuration:
+        """Une seule suite de versions par passerelle, quel que soit le contrôleur qui signe. Elle reste en vigueur si son signataire est
+        révoqué ou expire, jusqu'à la suivante : la faire tomber couperait tous les membres d'un coup."""
+        c, signataire = verifier_configuration(brut, confiance, maintenant)
+        document, avant = f"configurations/{c.nom}", list[Configuration]()
+        with self._verrou:
+            titulaire = f"{c.zone}/{c.organisation}"
+            if c.mandat < self._plancher(titulaire, self._mandat(titulaire)):
+                raise ErreurFederation("mandat_depasse", "configuration signée sous un mandat qui n'a plus cours")
+
+        def noter() -> None:
+            self._base.execute("INSERT INTO configurations (passerelle, recu, version, signataire, empreinte, changements) VALUES (?, ?, ?, ?, ?, ?)", (
+                c.nom, l.ecrire_date(maintenant), c.version, signataire, c.empreinte, json.dumps(changements(avant[0] if avant else None, c))))
+        self._accepter(document, {document: 1}, c.version, c.empreinte, brut, controle=lambda ancien: avant.append(lire_configuration(ancien)), avec=noter)
+        return c
+
+    def journal_des_configurations(self, passerelle: str) -> list[dict[str, Any]]:
+        """Du plus ancien au plus récent. Rien n'en est jamais effacé."""
+        with self._verrou:
+            lignes = self._base.execute("SELECT recu, version, signataire, empreinte, changements FROM configurations WHERE passerelle = ? ORDER BY numero",
+                                        (passerelle,)).fetchall()
+        return [{"recu": r, "version": v, "signataire": s, "empreinte": e, "changements": json.loads(c)} for r, v, s, e, c in lignes]
 
     def recevoir_nominations(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
         n = verifier_nominations(brut, confiance, maintenant)

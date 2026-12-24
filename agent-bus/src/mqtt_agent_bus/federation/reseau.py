@@ -32,7 +32,7 @@ from .enveloppe import PASSAGERS, cle_annoncee, ecrire_pris
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
-from .membres import Type
+from .membres import Type, lire_cn
 from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
@@ -260,15 +260,23 @@ class ServicePasserelle(_Service):
         self._lien = _Lien(self, passerelle.nom, cn, adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"])
         self._cn, self._vers = cn, dict[str, _Lien]()
         for nom, (ou, contexte) in (voisines or {}).items():
-            membre = passerelle.table.membre(nom.partition("/")[2])
-            if locale is None or membre.nom != nom or membre.type is not Type.PASSERELLE:
+            voisine = lire_cn(nom.partition("/")[2], (Type.PASSERELLE,)).cn
+            membre = passerelle.table.ligne(voisine)
+            # Une configuration signée a pu la retirer depuis : le lien reste alors sans effet, au lieu d'empêcher le démarrage.
+            if locale is None or (membre is None or membre.nom != nom) and passerelle.configuration is None:
                 raise ErreurFederation("champ_invalide", f"{nom} : pas une passerelle voisine inscrite")
-            self._vers[membre.cn] = _Lien(self, membre.cn, cn, ou, contexte, [DESCENTE + cn], PRESENCE + cn, _juge(locale, nom, horloge))
+            self._vers[voisine] = _Lien(self, voisine, cn, ou, contexte, [DESCENTE + cn], PRESENCE + cn, _juge(locale, nom, horloge))
         self._liens += [self._lien, *self._vers.values()]
+        self._table, self._annonces = passerelle.table, dict[str, str]()          # CN -> dernière présence lue, même d'un non-inscrit
+
+    def _inscrit(self, cn: str) -> bool:
+        return self._p.table.ligne(cn) is not None
 
     def _route(self, cn: str) -> tuple[_Lien, str] | None:
         """Le lien ouvert vers une voisine, sinon notre propre serveur si le membre y est présent."""
         lien = self._vers.get(cn)
+        if not self._inscrit(cn):
+            return None                            # retiré ou suspendu : ce qui était en file attend, puis expire
         if lien and lien.connecte:
             return lien, MONTEE + self._cn
         return (self._lien, DESCENTE + cn) if self._lien.connecte and cn in self._presents else None
@@ -283,13 +291,15 @@ class ServicePasserelle(_Service):
             self._p.coupure(maintenant)
         else:
             lien.publier(PRESENCE + self._cn, PRESENT_PRIS, retenu=True)
-            self._publier(self._p.accueillir(lien.nom, maintenant))
-            self._arrive(lien.nom)
+            if self._inscrit(lien.nom):
+                self._publier(self._p.accueillir(lien.nom, maintenant))
+                self._arrive(lien.nom)
 
     def _perte(self, lien: _Lien) -> None:
         perdus = [lien.nom]
         if lien is self._lien:
             perdus = [*self._presents]
+            self._annonces.clear()
             self._presents.clear()                 # les présences retenues reviennent avec l'abonnement
         self._partis(perdus)
 
@@ -307,13 +317,14 @@ class ServicePasserelle(_Service):
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         self._p.rafraichir(maintenant)
         self._publier(self._p.arbitrer(maintenant))
-        for cn in {*self._presents, *self._vers} if listes else ():
+        for cn in filter(self._inscrit, {*self._presents, *self._vers}) if listes else ():
             self._publier(self._p.accueillir(cn, maintenant))
         self._publier(self._p.annoncer())
 
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
         if sujet.startswith(PRESENCE):
             cn = sujet.removeprefix(PRESENCE)
+            self._annonces[cn] = texte
             if texte not in (PRESENT, PRESENT_PRIS):
                 self._presents.pop(cn, None)
                 self._partis([cn])
@@ -334,6 +345,23 @@ class ServicePasserelle(_Service):
             journal.info("refus %s pour %s", r.code, cn)
         parle = r.pris and (cn in self._vers or self._presents.get(cn))
         self._publier([*([r.avis] if r.avis else []), *r.envois, *([r.pris] if parle else []), *self._p.annoncer()])
+        if self._p.table is not self._table:
+            self._nouvelle_table(maintenant)
+
+    def _nouvelle_table(self, maintenant: datetime) -> None:
+        """Configuration appliquée en marche. Un membre retiré ou suspendu n'est plus servi ; un nouveau l'est tout de suite s'il est déjà relié."""
+        avant, self._table = self._table, self._p.table
+        for cn in {*self._presents, *self._vers}:
+            if not self._inscrit(cn):
+                self._presents.pop(cn, None)
+                self._p.presences.parti(cn)
+            elif avant.ligne(cn) != self._table.ligne(cn) and self._route(cn):      # d'autres zones : il ne voit plus les mêmes documents
+                self._publier(self._p.accueillir(cn, maintenant))
+                self._arrive(cn)
+        for cn, texte in [*self._annonces.items()]:
+            if cn not in self._presents:
+                self._lire(self._lien, PRESENCE + cn, texte, maintenant)
+        self._publier(self._p.annoncer())
 
     def _dit_pris(self, sujet: str) -> bool:
         return sujet.startswith(MONTEE) or self._presents.get(sujet.removeprefix(DESCENTE), False)

@@ -54,6 +54,8 @@ class Connecteur:
         self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
         self._avis_de_relais = tuple(avis_de_relais)
         self._zones = ZonesPresentes()
+        self._a_relire = set[tuple[str, str]]()
+        self._reponses: dict[str, tuple[str, str | None]] = {}      # passerelle -> dernière réponse à une configuration
         self.vigueur = Vigueur.lire(etat, locale, maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
@@ -102,6 +104,8 @@ class Connecteur:
     def prendre_alertes(self) -> list[Alerte]:
         """À remettre dans la zone.
 
+        ``configuration_acceptee``, ``configuration_refusee`` : réponse d'une passerelle à la configuration envoyée, ``motif`` = code du refus.
+        ``configuration_a_relire`` : celle en vigueur a été signée par un certificat révoqué depuis.
         ``relais_debut``, ``relais_fin`` : un autre tient le rôle d'un principal, ici ou chez un partenaire, ou il ne le tient plus.
         ``revocation_tardive`` : appareils bloqués par un intérimaire, mais la liste n'est arrivée qu'après la fin de son relais. Le principal
         la confirme en recopiant ses blocages, ou la lève (``listes_levees``)."""
@@ -115,9 +119,8 @@ class Connecteur:
     def publier(self, genre: str, texte: str, maintenant: datetime) -> str | None:
         """Document signé dans la zone, par son contrôleur ou un secours. ``None`` : en vigueur ici et en route vers les passerelles."""
         def action() -> None:
-            refus = self._garder("", [(genre, texte)], maintenant).refus
-            if refus:
-                raise ErreurFederation(refus[0][1], "document refusé")
+            if code := self._garder("", [(genre, texte)], maintenant).codes.get((genre, texte)):
+                raise ErreurFederation(code, "document refusé")
         return _code_du_refus(action)
 
     @property
@@ -136,7 +139,7 @@ class Connecteur:
 
     def _visibles(self, passerelle: str, maintenant: datetime, partenaires: bool = True) -> dict[str, Piece]:
         return visibles(inventaire(self._etat, maintenant), {self.zone}, {self._organisation, passerelle.partition("/")[0]},
-                        self.vigueur.confiance, partenaires)
+                        self.vigueur.confiance, partenaires, configuration=passerelle)
 
     def _comparer(self, passerelle: str, leur: dict[str, tuple[str, str]], maintenant: datetime) -> None:
         self._comparaison.noter(passerelle, self._visibles(passerelle, maintenant), leur)
@@ -178,6 +181,8 @@ class Connecteur:
         objet = l.lire_objet(texte, MAX_REMISE)
         if "avis" in objet:
             return self._recevoir_avis(passerelle, objet, maintenant)
+        if "configuration" in objet:
+            return self._recevoir_reponse(passerelle, objet)
         if "presentes" in objet:
             return self._zones.recevoir(passerelle, objet)
         if "inventaire" in objet:
@@ -209,6 +214,19 @@ class Connecteur:
         situee = v.attributions.situer(e, confiance, v.identifiants)
         (autoriser_interne if m.zone_origine == self.zone else autoriser_entree)(v.droits.get((self.zone, m.zone_origine)), situee)
         self._etat.marquer(m, maintenant, [(f"{LOCAL}/{m.vers.machine}", _message_local(e))])
+
+    def _recevoir_reponse(self, passerelle: str, objet: dict[str, Any]) -> None:
+        c = l.lire_champs(l.lire_champs(objet, {"v": l.version_1, "configuration": l.quelconque}, "réponse")["configuration"],
+                          {"empreinte": l.empreinte_sha256, "code": l.facultatif(l.chaine(64))}, "réponse")
+        if c["code"] == "a_relire":                # redit toutes les dix minutes ; une alerte par configuration, et une de plus après un redémarrage
+            if (passerelle, c["empreinte"]) not in self._a_relire:
+                self._a_relire.add((passerelle, c["empreinte"]))
+                self._alertes.append(Alerte("configuration_a_relire", self.zone, self._organisation, CONTROLEURS, document=f"configurations/{passerelle}"))
+            return
+        if self._reponses.get(passerelle) != (c["empreinte"], c["code"]):         # un refus revient toutes les dix minutes, avec le document
+            self._reponses[passerelle] = c["empreinte"], c["code"]
+            self._alertes.append(Alerte("configuration_refusee" if c["code"] else "configuration_acceptee", self.zone, self._organisation, CONTROLEURS,
+                                        motif=c["code"], document=f"configurations/{passerelle}"))
 
     def _recevoir_avis(self, passerelle: str, objet: dict[str, Any], maintenant: datetime) -> None:
         if not (lu := lire_avis(objet)):

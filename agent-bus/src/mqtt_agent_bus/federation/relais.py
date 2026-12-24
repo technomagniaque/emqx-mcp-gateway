@@ -4,7 +4,7 @@ Elle ne remplace pas le jugement des organisations : elle applique leurs documen
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -13,8 +13,9 @@ from . import lecture as l
 from .attributions import Attributions
 from .certificats import Signataire
 from .confiance import Confiance
+from .configuration import Configuration, a_relire, lire_configuration
 from .droits import Droits, autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import DUREE_MAX, MAX_ENVELOPPE, PASSAGERS, EnveloppeVerifiee, Message, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_message, lire_pris, verifier, verifier_depot
+from .enveloppe import DUREE_MAX, MAX_ENVELOPPE, PASSAGERS, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_message, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type, lire_cn
@@ -24,78 +25,9 @@ from .presence_zones import Presences
 from .releve import lire_succession
 from .remise import (MAX_REMISE, Piece, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents, lire_inventaire, manquants,
                      visibles)
+from .table import Inscrit, Table
 
 MONTEE, DESCENTE = "federation/v1/montee/", "federation/v1/descente/"
-
-
-@dataclass(frozen=True)
-class Inscrit:
-    """Ligne de la table des membres. ``zones`` : celles qu'il peut représenter. ``groupe`` : celui d'un téléphone, qualifié.
-    ``par`` : passerelle voisine à laquelle ce téléphone est rattaché. Il n'est alors pas membre ici : on sait seulement par où passer."""
-
-    nom: str
-    zones: frozenset[str]
-    groupe: str | None = None
-    par: str | None = None
-
-    @property
-    def cn(self) -> str:
-        return self.nom.partition("/")[2]
-
-    @property
-    def type(self) -> Type:
-        return lire_cn(self.cn).type
-
-
-class Table:
-    """Membres de cette passerelle, par CN : c'est le CN que l'ACL du serveur MQTT lie au sujet."""
-
-    def __init__(self, inscrits: Iterable[Inscrit]):
-        self._par_cn: dict[str, Inscrit] = {}
-        self._telephones: dict[tuple[str, str], Inscrit] = {}
-        for i in inscrits:
-            membre = lire_cn(i.cn, (Type.CONNECTEUR, Type.PASSERELLE, Type.TELEPHONE))
-            telephone = membre.type is Type.TELEPHONE
-            if (l.nom_qualifie(i.nom, "membre") != i.nom or membre.cn != i.cn or telephone != (i.groupe is not None)
-                    or telephone and len(i.zones) != 1 or membre.type is Type.CONNECTEUR and i.zones != {membre.nom}
-                    or i.par is not None and not telephone):
-                raise ErreurFederation("champ_invalide", f"{i.nom} : zones ou groupe impossibles pour ce type de membre")
-            lieu = next(iter(i.zones), ""), membre.nom
-            if i.cn in self._par_cn or telephone and any(t.cn == i.cn for t in self._telephones.values()):
-                raise ErreurFederation("identifiant_en_double", f"{i.cn} est déjà inscrit")
-            if telephone:
-                self._telephones[lieu] = i
-            if i.par is None:
-                self._par_cn[i.cn] = i
-        for t in self._telephones.values():
-            if t.par is not None and not self._mene(t):
-                raise ErreurFederation("champ_invalide", f"{t.nom} : {t.par} n'est pas une passerelle voisine de son organisation, inscrite pour sa zone")
-
-    def _mene(self, t: Inscrit) -> Inscrit | None:
-        """La passerelle voisine d'un téléphone. De son organisation : il n'écoute qu'elles."""
-        return next((v for v in self._par_cn.values() if v.nom == t.par and v.type is Type.PASSERELLE and t.zones <= v.zones
-                     and v.nom.partition("/")[0] == t.nom.partition("/")[0]), None)
-
-    def __iter__(self) -> Iterator[Inscrit]:
-        return iter(self._par_cn.values())
-
-    def membre(self, cn: str) -> Inscrit:
-        if cn not in self._par_cn:
-            raise ErreurFederation("membre_inconnu", "ce membre n'est pas inscrit à cette passerelle")
-        return self._par_cn[cn]
-
-    def telephone(self, m: Message) -> Inscrit | None:
-        return self._telephones.get((m.zone_destination, m.vers.machine))
-
-    def suivant(self, m: Message, passes: frozenset[str]) -> Inscrit | None:
-        """Le téléphone, sinon le connecteur de la zone, sinon une passerelle voisine par où le message n'est pas passé."""
-        t = self.telephone(m)
-        if t and t.par:
-            voisine = self._mene(t)
-            return voisine if t.par not in passes else None
-        direct = t or self._par_cn.get(f"connecteur-{m.zone_destination}")
-        return direct or next((i for i in self._par_cn.values() if i.type is Type.PASSERELLE and m.zone_destination in i.zones
-                               and i.nom not in passes), None)
 
 
 @dataclass(frozen=True)
@@ -133,8 +65,11 @@ class Debit:
     """Réserve par membre, qui se remplit avec le temps : un membre bavard ou malveillant s'arrête seul, sans ralentir les autres zones."""
 
     def __init__(self, reserve: float = 1000, par_seconde: float = 30):
-        self._reserve, self._par_seconde = reserve, par_seconde
+        self.regler(reserve, par_seconde)
         self._reste: dict[str, tuple[float, datetime]] = {}
+
+    def regler(self, reserve: float, par_seconde: float) -> None:
+        self._reserve, self._par_seconde = reserve, par_seconde
 
     def prendre(self, cn: str, cout: float, maintenant: datetime) -> bool:
         """Il suffit qu'il reste quelque chose : un message plus cher que la réserve passe, et se paie ensuite."""
@@ -146,18 +81,33 @@ class Debit:
 
 
 class Passerelle:
-    def __init__(self, signataire: Signataire, organisation: str, etat: Etat, locale: Confiance, table: Table, maintenant: datetime):
+    def __init__(self, signataire: Signataire, organisation: str, etat: Etat, locale: Confiance, table: Table, maintenant: datetime,
+                 gestion: Iterable[str] = ()):
+        """``table`` : celle du fichier local, qui ne sert que jusqu'à la première configuration signée. ``gestion`` : zones de l'organisation
+        propriétaire dont le contrôleur peut signer la configuration. Vide : elle ne se change que dans le fichier local."""
         lire_cn(signataire.cn, (Type.PASSERELLE,))
         self.nom = f"{organisation}/{signataire.cn}"
         self._signataire, self._organisation, self._etat, self._locale, self.table = signataire, organisation, etat, locale, table
         self._registre, self._ecoute = Registre(etat, locale), maintenant
         self.debit, self.presences = Debit(), Presences(self.nom)
+        self.gestion, self.configuration, self._relire = frozenset(gestion), None, False
+        if self.gestion:
+            for texte in etat.documents(f"configurations/{self.nom}"):
+                self._appliquer(lire_configuration(texte))
         self.rafraichir(maintenant)
+
+    def _appliquer(self, c: Configuration) -> None:
+        self.configuration, self.table = c, c.table
+        self.debit.regler(c.reserve, c.par_seconde)
+        self._relire = False
 
     def rafraichir(self, maintenant: datetime) -> None:
         """À chaque document reçu, et chaque minute : un certificat ou une signature peut expirer."""
         self.vigueur = Vigueur.lire(self._etat, self._locale, maintenant)
         self.presences.accorder(self.vigueur.droits)
+        if self.configuration:
+            [texte] = self._etat.documents(f"configurations/{self.nom}")
+            self._relire = a_relire(texte, self.vigueur.confiance, maintenant)
 
     def traiter(self, cn: str, texte: str, maintenant: datetime) -> Resultat:
         """``cn`` : lu dans le sujet ``montee/<cn>``. Un message accepté est déjà écrit dans la file au retour ; l'accusé MQTT peut partir."""
@@ -206,7 +156,11 @@ class Passerelle:
         pieces = self._visibles(membre, inventaire(self._etat, maintenant))
         if membre.type is Type.TELEPHONE:
             return _revocations(membre, pieces)
-        return [(DESCENTE + cn, ecrire_inventaire(pieces))]
+        return [(DESCENTE + cn, ecrire_inventaire(pieces)), *self._dire_a_relire(membre)]
+
+    def _dire_a_relire(self, membre: Inscrit) -> list[tuple[str, str]]:
+        """Redit à chaque liste : un connecteur relié plus tard doit l'apprendre aussi. Il n'en fait qu'une alerte."""
+        return [(DESCENTE + membre.cn, _reponse(self.configuration, "a_relire"))] if self._relire and self._gere(membre) else []
 
     def annoncer(self) -> list[tuple[str, str]]:
         """Zones présentes, à ceux pour qui la réponse a changé."""
@@ -228,7 +182,7 @@ class Passerelle:
 
     def _visibles(self, membre: Inscrit, pieces: dict[str, Piece], confiance: Confiance | None = None) -> dict[str, Piece]:
         return visibles(pieces, membre.zones, {self._organisation, membre.nom.partition("/")[0]}, confiance or self.vigueur.confiance,
-                         voisine=membre.type is Type.PASSERELLE)
+                         voisine=membre.type is Type.PASSERELLE, configuration=self.nom if self._gere(membre) else None)
 
     def _comparer(self, membre: Inscrit, leur: dict[str, tuple[str, str]], maintenant: datetime) -> Resultat:
         _exiger_relais(membre)
@@ -240,13 +194,40 @@ class Passerelle:
         """Garde ce qui est juste, puis le remet aussitôt à tous ceux qui ont le droit de le voir. Un texte déjà connu ne repart pas : deux
         passerelles ne se le renvoient donc pas sans fin."""
         _exiger_relais(deposant)
-        return self._garder(deposant, documents, maintenant)
+        resultat = self._garder(deposant, [d for d in documents if d[0] != "configuration"], maintenant)
+        code, envois = resultat.code, [*resultat.envois]
+        for texte in (t for genre, t in documents if genre == "configuration"):
+            try:
+                envois += self._configurer(deposant, texte, maintenant)
+            except ErreurFederation as refus:      # illisible : rien à répondre, mais le reste du lot part
+                code = code or refus.code
+        return replace(resultat, code=code, envois=tuple(envois))
+
+    def _configurer(self, deposant: Inscrit, texte: str, maintenant: datetime) -> list[tuple[str, str]]:
+        """Juge, écrit, puis applique. Le déposant reçoit toujours la réponse : sans elle, il ne saurait pas pourquoi rien ne change."""
+        code, envois, c = None, list[tuple[str, str]](), lire_configuration(texte)
+        avant = self.configuration
+        try:
+            if c.nom != self.nom or c.zone not in self.gestion:
+                raise ErreurFederation("configuration_refusee", "pas pour cette passerelle, ou zone qui ne la gère pas")
+            c.exiger_gestionnaire(self.gestion)
+            self._etat.recevoir_configuration(texte, self.vigueur.confiance, maintenant)
+            if avant is None or c.empreinte != avant.empreinte:
+                self._appliquer(c)
+                lots = ecrire_documents([Piece("configuration", c.empreinte, "", texte)])
+                envois = [(DESCENTE + m.cn, lot) for m in self.table if m != deposant and self._gere(m) for lot in lots]
+        except ErreurFederation as refus:
+            code = refus.code
+        return [(DESCENTE + deposant.cn, _reponse(c, code)), *envois]
+
+    def _gere(self, m: Inscrit) -> bool:
+        return m.type is Type.CONNECTEUR and m.zones <= self.gestion and m.nom.partition("/")[0] == self._organisation
 
     def _garder(self, deposant: Inscrit | None, documents: list[tuple[str, str]], maintenant: datetime) -> Resultat:
         recu = self._registre.recevoir(deposant.nom if deposant else self.nom, documents, maintenant)
         envois = list[tuple[str, str]]()
         if recu.nouveaux:
-            avant, conf = self.vigueur.confiance.relais_en_cours, self.vigueur.confiance
+            avant, conf, relire = self.vigueur.confiance.relais_en_cours, self.vigueur.confiance, self._relire
             accord = any(p.genre == "droits" for p in recu.nouveaux.values())
             self.rafraichir(maintenant)
             # Un signe de vie ordinaire n'intéresse que l'arbitre, peut-être derrière une autre passerelle.
@@ -261,6 +242,7 @@ class Passerelle:
                     envois += _revocations(m, vus)
                 else:
                     envois += [(DESCENTE + m.cn, lot) for lot in ecrire_documents(vus.values())]
+                    envois += self._dire_a_relire(m) if not relire else []
         return Resultat(recu.refus[0][1] if recu.refus else None, envois=tuple(envois))
 
     def _relayer(self, deposant: Inscrit, texte: str, maintenant: datetime) -> None:
@@ -279,6 +261,10 @@ class Passerelle:
         else:
             e = verifier(texte, confiance, v.identifiants, moi=self.nom, deposant=deposant.nom, maintenant=maintenant,
                          vers_telephone=self.table.telephone(m) is not None)
+        try:
+            self.table.exiger_en_service(e)
+        except ErreurFederation as refus:
+            raise _RefusDiscret from refus
         suivant = self.table.suivant(m, frozenset({deposant.nom, *(s.nom for s in e.chemin)}))
         if interne:
             v.attributions.controler_auteur(e)
@@ -335,6 +321,10 @@ def _revocations(membre: Inscrit, pieces: dict[str, Piece]) -> list[tuple[str, s
     de_panne = [json.loads(p.texte) for p in pieces.values() if p.genre == "revocations_de_panne"]
     corps = {"v": 1, "revocations": listes, **({"revocations_de_panne": de_panne} if de_panne else {})}
     return [(DESCENTE + membre.cn, l.ecrire_json(corps))] if listes or de_panne else []
+
+
+def _reponse(c: Configuration, code: str | None) -> str:
+    return l.ecrire_json({"v": 1, "configuration": {"empreinte": c.empreinte, "code": code}})
 
 
 def _avis(cn: str, texte: str, code: str, raison: str) -> tuple[str, str]:
