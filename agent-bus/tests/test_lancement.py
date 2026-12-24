@@ -121,7 +121,8 @@ def code(faire):
 
 
 @pytest.mark.parametrize("change", [
-    {"v": 2}, {"inconnu": 1}, {"gestion": "zone-a"}, {"membres": [{"nom": "x"}]}, {"base": ""}, {"base": ":memory:"}, {"voisines": [{"nom": f"{B}/passerelle-2"}]}])
+    {"v": 2}, {"inconnu": 1}, {"gestion": "zone-a"}, {"membres": [{"nom": "x"}]}, {"base": ""}, {"base": ":memory:"}, {"voisines": [{"nom": f"{B}/passerelle-2"}]},
+    {"serveur": "::1"}, {"identite": None}, {"voisines": ["x"]}])
 def test_fichier_mal_ecrit(r, change):
     assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(**change), essai=True)) in ("champ_invalide", "version_inconnue")
 
