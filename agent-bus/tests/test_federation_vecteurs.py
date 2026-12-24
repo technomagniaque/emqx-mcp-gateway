@@ -299,3 +299,26 @@ def test_confiance_remise_a_un_appareil(c):
 def test_serveur_mqtt(c):
     conf = Confiance.lire(V["confiances"][c["confiance"]])
     assert juger(c["attendu"], lambda: conf.verifier_serveur(c["cert_pem"], c["organisation"], MAINTENANT)) == c["attendu"].get("nom")
+
+
+@cas(V["vols"]["cas"])
+def test_vol_du_principal(c):
+    etat, locale = Etat(":memory:"), confiance()
+    conf = locale
+    try:
+        for t in c["textes"]:
+            recevoir = getattr(etat, f"recevoir_{t['genre']}")
+            selon = locale if t["genre"] in ("vol", "retour", "revocations") else conf
+            rendu = juger({"valide": t["refus"] is None, "code": t["refus"]}, lambda r=recevoir, t=t, s=selon: r(t["document"], s, MAINTENANT))
+            if isinstance(rendu, Confiance):
+                conf = rendu
+        conf = etat.confiance(locale, MAINTENANT)
+    finally:
+        etat.fermer()
+    for nom, attendu in c["roles"].items():
+        x = V["vols"]["nouveau_principal"] if nom == "neuf" else V["identites"][nom]
+        try:
+            role = conf.role(conf.verifier(x["cert_pem"], x["organisation"], MAINTENANT), c["zone"])
+        except ErreurFederation as exc:
+            role = exc.code
+        assert role == attendu, nom

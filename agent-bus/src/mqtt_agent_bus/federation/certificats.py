@@ -35,6 +35,7 @@ class CertificatVerifie:
     ou: str | None = None         # groupe d'un téléphone ou d'un agent, sans son organisation
     garde: bool = False           # certificat révoqué, mais le secours garde le document jugé
     ac_appareils: frozenset[str] = frozenset()     # ses émetteurs, s'il vient de l'autorité des appareils
+    document: str | None = None   # SHA-256 du corps signé, quand c'est un document qui peut survivre à son signataire
 
     @property
     def groupe(self) -> str | None:

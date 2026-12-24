@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from . import lecture as l
 from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, Signataire, verifier_signature
-from .confiance import Confiance
+from .confiance import LIMITE, Confiance
 from .droits import controler_dates
 from .erreurs import ErreurFederation
 from .membres import PRINCIPAL, Type, lire_cn
@@ -38,6 +38,7 @@ class Revocations:
     empreinte: str
     signataire: str = ""          # CN de l'auteur de la liste, prouvé par son certificat
     garde: bool = False           # signataire révoqué, liste gardée par le secours
+    limitee: bool = False         # publiée par un intérim limité : téléphones et agents seulement
 
     def silencieuse(self, maintenant: datetime) -> bool:
         """Vraie si l'organisation n'a rien republié depuis 30 jours : une passerelle retient peut-être la suite."""
@@ -77,13 +78,14 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
     cert = confiance.verifier(c["cert_pem"], liste.organisation, maintenant, liste.empreinte)
     if not confiance.revoque_pour(cert, liste.pour_zone):
         raise ErreurFederation("revocations_non_signees", "ce signataire ne publie pas cette liste")
-    if liste.groupes and cert.membre.type is Type.SOUSCONTROLEUR:
+    limitee = liste.pour_zone is not None and confiance.role(cert, liste.pour_zone) == LIMITE
+    if liste.groupes and (limitee or liste.pour_zone is None and cert.membre.type is Type.SOUSCONTROLEUR):
         raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne révoque aucun groupe")
-    if liste.documents_gardes and not confiance.garde_des_documents(cert):
+    if liste.documents_gardes and not confiance.garde_des_documents(cert, liste.pour_zone):
         raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne garde aucun document")
     verifier_signature(cert.cle, c["sig"], octets_revocations(c["corps"]))
     controler_dates(liste.emis, maintenant, liste.version, liste.mandat)
-    return replace(liste, signataire=cert.cn, garde=cert.garde)
+    return replace(liste, signataire=cert.cn, garde=cert.garde, limitee=limitee)
 
 
 @dataclass(frozen=True)
@@ -96,7 +98,7 @@ class Jugement:
 def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[Revocations], bool]) -> Confiance:
     for x in listes:
         confiance = confiance.avec_revocations(x.organisation, x.signataire, x.revoques, x.groupes,
-                                               gardes=x.documents_gardes, pour_zone=x.pour_zone, agit=agit(x))
+                                               gardes=x.documents_gardes, pour_zone=x.pour_zone, agit=agit(x), limitee=x.limitee)
     return confiance
 
 
@@ -120,7 +122,8 @@ def juger(confiance: Confiance, documents: Iterable[str], maintenant: datetime) 
             except ErreurFederation as exc:
                 raisons[brut] = exc
                 continue
-            if lire_cn(liste.signataire).type is type_:
+            # Le successeur qui tient le rôle du principal publie à son rang.
+            if (Type.CONTROLEUR if liste.pour_zone else lire_cn(liste.signataire).type) is type_:
                 lues[brut] = liste
         return lues
 

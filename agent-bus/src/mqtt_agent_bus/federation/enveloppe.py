@@ -97,6 +97,8 @@ class EnveloppeVerifiee:
     refus_destinataire: ErreurFederation | None = None         # levé par ``droits.py``, après les droits de l'auteur
     groupe_destinataire: str | None = None
     situe: bool = False           # ``Attributions.situer`` a trouvé le groupe et tranché le numéro
+    role: str | None = None       # CN du principal dont l'auteur tient le rôle après un vol : les droits du principal valent aussi pour lui
+    vers_role: Adresse | None = None         # de même, adresse du principal que remplace le destinataire
 
 
 @dataclass(frozen=True)
@@ -197,22 +199,26 @@ class _Noms:
     identifiants: Identifiants
     vers: Adresse
     refus_destinataire: ErreurFederation | None
+    vers_role: Adresse | None
 
     @classmethod
     def lire(cls, m: Message, confiance: Confiance, identifiants: Identifiants) -> _Noms:
         zone = confiance.zones.get(m.zone_destination)
         possibles = identifiants.groupes_possibles(m.zone_destination, zone.organisations if zone else (), m.vers.machine)
         v = identifiants.juger(m.zone_destination, m.vers.machine, possibles, trancher=False)
-        return cls(m, identifiants, replace(m.vers, machine=v.origine), v.refus)
+        vers = replace(m.vers, machine=v.origine)
+        return cls(m, identifiants, vers, v.refus, zone.adresse_visee(vers) if zone else None)
 
     def auteur(self, auteur: CertificatVerifie) -> str:
         """Machine de l'auteur, telle qu'il l'annonce : pour un contrôleur, son certificat ne la nomme pas."""
         groupe = auteur.groupe or f"{auteur.organisation}/{PRINCIPAL}"
         return self.identifiants.exiger(self.m.zone_origine, self.m.de.machine, groupe)
 
-    def enveloppe(self, auteur: tuple[CertificatVerifie, str] | None, chemin: tuple[Saut, ...]) -> EnveloppeVerifiee:
+    def enveloppe(self, auteur: tuple[CertificatVerifie, str] | None, chemin: tuple[Saut, ...], confiance: Confiance) -> EnveloppeVerifiee:
         cert, origine = auteur or (None, "")
-        return EnveloppeVerifiee(self.m, cert, chemin, self.vers, origine, self.refus_destinataire)
+        releve = cert and cert.membre.type is Type.SOUSCONTROLEUR and confiance.role(cert, self.m.zone_origine)
+        return EnveloppeVerifiee(self.m, cert, chemin, self.vers, origine, self.refus_destinataire,
+                                 role=f"controleur-{self.m.zone_origine}" if releve else None, vers_role=self.vers_role)
 
 
 def _verifier_auteur(b: _Brute, noms: _Noms, confiance: Confiance, maintenant: datetime) -> tuple[CertificatVerifie, str]:
@@ -230,7 +236,7 @@ def _verifier_signature_auteur(b: _Brute, noms: _Noms, confiance: Confiance,
     if membre.type is Type.CONTROLEUR:
         # Son certificat nomme la zone ; la machine est celle déclarée dans la confiance locale.
         zone = confiance.zones.get(m.zone_origine)
-        coherent = membre.nom == m.zone_origine
+        coherent = membre.nom == m.zone_origine and confiance.role(auteur, m.zone_origine) is not None
     else:
         zone, coherent = None, membre.nom == m.de.machine
     if not coherent:
@@ -246,15 +252,16 @@ def _verifier_signature_auteur(b: _Brute, noms: _Noms, confiance: Confiance,
 def _verifier_ordre(m: Message, noms: _Noms, auteur: CertificatVerifie, confiance: Confiance) -> None:
     """Qui peut donner un ordre, et à qui. Les droits signés disent ensuite si cet ordre-là est permis."""
     membre, zone, vers = auteur.membre, confiance.zone(m.zone_destination), noms.vers
+    chef_de_zone = confiance.role(auteur, m.zone_origine) is not None
     if m.zone_origine != m.zone_destination:
-        permis, destinataire = membre.type is Type.CONTROLEUR, zone.est_controleur(vers)
+        permis, destinataire = chef_de_zone, zone.est_controleur(vers)
     elif membre.type is Type.TELEPHONE:
         # Seulement au contrôleur dont il dépend : celui de son organisation, ou le sous-contrôleur du groupe.
         permis = membre.cle_ordres
         destinataire = (zone.est_controleur(vers, m.organisation) if auteur.ou == PRINCIPAL
                         else vers.machine == auteur.ou)
     else:
-        permis, destinataire = membre.type in (Type.CONTROLEUR, Type.SOUSCONTROLEUR), True
+        permis, destinataire = chef_de_zone or membre.type is Type.SOUSCONTROLEUR, True
     if not permis:
         raise ErreurFederation("signataire_refuse", "cet auteur ne peut pas donner cet ordre")
     if not destinataire:
@@ -338,7 +345,7 @@ def verifier_depot(brut: str | bytes, confiance: Confiance, identifiants: Identi
     attendu = f"{m.organisation}/{auteur.membre.cn}" if auteur.membre.type is Type.TELEPHONE else None
     if telephone != attendu:
         raise ErreurFederation("deposant_incoherent", "un téléphone dépose ses propres messages, à sa passerelle")
-    return noms.enveloppe(verifie, ())
+    return noms.enveloppe(verifie, (), confiance)
 
 
 def verifier(brut: str | bytes, confiance: Confiance, identifiants: Identifiants, *, moi: str, deposant: str, maintenant: datetime,
@@ -379,7 +386,7 @@ def verifier(brut: str | bytes, confiance: Confiance, identifiants: Identifiants
             raise ErreurFederation("mauvais_destinataire", "ce message est destiné à un autre téléphone")
         if noms.refus_destinataire:
             raise noms.refus_destinataire          # aucun droit n'est jugé ici : c'est le dernier contrôle
-    return noms.enveloppe(verifie, sauts)
+    return noms.enveloppe(verifie, sauts, confiance)
 
 
 def _auteur_si_connu(b: _Brute, noms: _Noms, confiance: Confiance,
