@@ -276,7 +276,8 @@ def signe_par(brut: str, machines: Collection[str]) -> bool:
 
 
 def releves(vols: Iterable[tuple[str, Vol]], retours: Iterable[Retour], tombe: Callable[[str, str], bool]) -> list[Releve]:
-    """Ce que donnent ensemble les déclarations gardées, avec leur niveau. L'ordre ne compte pas.
+    """Ce que donnent ensemble les déclarations gardées, avec leur niveau. L'ordre ne compte pas. Un certificat déclaré volé dans une
+    zone l'est dans toutes celles de son organisation.
 
     ``tombe`` (organisation, nom d'origine) : ce sous-contrôleur est-il révoqué par une liste qui compte ?"""
     tous = list(vols)
@@ -284,25 +285,33 @@ def releves(vols: Iterable[tuple[str, Vol]], retours: Iterable[Retour], tombe: C
 
     def leve(v: Vol, niveau: str) -> bool:
         """Déclarée par un primaire seul, volé lui-même : elle tombe avec lui, sauf si son accusation la garde."""
-        return niveau != JUGES and any(x.accuse in v.signataires and (x.organisation, x.zone) == (v.organisation, v.zone)
-                                       and v.empreinte not in x.gardes for _, x in tous)
+        return niveau != JUGES and any(x.accuse in v.signataires and x.organisation == v.organisation and v.empreinte not in x.gardes
+                                       for _, x in tous)
     meilleurs: dict[tuple[str, str, Machine], tuple[int, Vol]] = {}
     for niveau, v in tous:
         cle, rang = (v.organisation, v.zone, v.accuse), NIVEAUX.index(niveau)
         if not leve(v, niveau) and rang < meilleurs.get(cle, (len(NIVEAUX), v))[0]:
             meilleurs[cle] = rang, v
-    return [r for lieu in sorted({(o, z) for o, z, _ in meilleurs})
-            for r in _d_une_zone([(NIVEAUX[n], v) for (o, z, _), (n, v) in meilleurs.items() if (o, z) == lieu],
-                                 par_retour.get(lieu), tombe)]
+    finals = list[Releve]()
+    for organisation in sorted({o for o, _, _ in meilleurs}):
+        vols_o = [(NIVEAUX[n], v) for (o, _, _), (n, v) in meilleurs.items() if o == organisation]
+        bruts = [Releve(v.organisation, v.zone, v.accuse, _secours(n, v), v.gardes, v.du_principal) for n, v in vols_o]
+        for zone in sorted({v.zone for _, v in vols_o}):
+            finals += _d_une_zone([(n, v) for n, v in vols_o if v.zone == zone], [b for b in bruts if b.zone == zone], bruts,
+                                  par_retour.get((organisation, zone)), tombe)
+    return finals
 
 
-def _d_une_zone(vols: Sequence[tuple[str, Vol]], retour: Retour | None, tombe: Callable[[str, str], bool]) -> list[Releve]:
-    def secours(niveau: str, v: Vol) -> frozenset[Machine]:
-        # Seul le secours du principal part avec lui.
-        noms = (f"admin-{v.organisation}", f"admin-{v.organisation}-1") if v.du_principal and niveau != PRIMAIRE_LIMITE else ()
-        return frozenset((cn, e) for cn in noms for e in v.secours)
-    bruts = [Releve(v.organisation, v.zone, v.accuse, secours(n, v), v.gardes, v.du_principal) for n, v in vols]
-    if retour and any(m in {b.accuse, *b.secours} and retour.empreinte not in b.gardes for m in retour.signataires for b in bruts):
+def _secours(niveau: str, v: Vol) -> frozenset[Machine]:
+    """Seul le secours du principal part avec lui, jamais sur la foi du primaire seul en mode 2."""
+    noms = (f"admin-{v.organisation}", f"admin-{v.organisation}-1") if v.du_principal and niveau != PRIMAIRE_LIMITE else ()
+    return frozenset((cn, e) for cn in noms for e in v.secours)
+
+
+def _d_une_zone(vols: Sequence[tuple[str, Vol]], bruts: list[Releve], partout: Sequence[Releve], retour: Retour | None,
+                tombe: Callable[[str, str], bool]) -> list[Releve]:
+    """``partout`` : tous les vols de l'organisation, dans toutes ses zones."""
+    if retour and any(m in {b.accuse, *b.secours} and retour.empreinte not in b.gardes for m in retour.signataires for b in partout):
         retour = None                    # signé par un voleur
     rendu = retour.certificat if retour and retour.certificat not in {b.accuse[1] for b in bruts if b.du_principal} else None
     principaux = [(v.succession.version, -NIVEAUX.index(n), v) for n, v in vols if v.du_principal]
@@ -310,7 +319,7 @@ def _d_une_zone(vols: Sequence[tuple[str, Vol]], retour: Retour | None, tombe: C
         return bruts
     # Plusieurs principaux volés l'un après l'autre : la dernière succession compte.
     _, rang, v = max(principaux, key=lambda x: x[:2])
-    accuses = {l.separer_numero(lire_cn(b.accuse[0]).nom)[0] for b in bruts if not b.du_principal}
+    accuses = {l.separer_numero(lire_cn(b.accuse[0]).nom)[0] for b in partout if not b.du_principal}
     titulaire = next((s for s in (v.succession.primaire, v.succession.secondaire)
                       if s and s.nom not in accuses and not tombe(v.organisation, s.nom)), None)
     return [replace(b, titulaire=titulaire and titulaire.nom, adresse=titulaire and titulaire.adresse, complet=NIVEAUX[-rang] != PRIMAIRE_LIMITE,

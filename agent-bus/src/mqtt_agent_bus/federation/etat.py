@@ -28,7 +28,6 @@ from .numeros import Identifiants
 from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
 from .releve import (
     JUGES,
-    PRIMAIRE_LIMITE,
     Succession,
     Vol,
     juger_vol,
@@ -387,10 +386,8 @@ class Etat:
         """Juge et garde une déclaration de vol, puis rend la confiance à utiliser. ``locale`` : comme ``recevoir_revocations``."""
         v = lire_vol(brut)
         accuse, vises = {v.accuse[1]}, {v.accuse[1], *v.secours}
-        mode = self.identifiants(self.confiance(locale, maintenant), maintenant).reglages.get((v.organisation, v.zone))
-        # Le primaire seul n'écarte aucun secours en mode 2 : leurs listes comptent alors contre lui.
-        ignores = accuse if mode and mode.vol == 2 and not v.secours else vises
-        conf = self.confiance(locale, maintenant, lambda b: signe_par(b, ignores),
+        # En mode 2, le primaire seul ne vise aucun secours : leurs listes comptent alors contre lui.
+        conf = self.confiance(locale, maintenant, lambda b: signe_par(b, vises),
                               lambda niveau, x: niveau != JUGES and v.accuse in x.signataires)
         vigueur = self._pour_juger(conf, accuse, maintenant)
         en_place = [lire_succession(b) for b in self.documents(f"successions/{v.organisation}/{v.zone}")]
@@ -400,9 +397,9 @@ class Etat:
         niveau = juger_vol(brut, conf, maintenant, r, vigueur.juges(v.organisation, v.zone))
         self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
         document = f"vols/{v.organisation}/{v.zone}/{v.accuse[1]}/{niveau}"
-        gardes = [b for b in self.documents("reglages") if (x := lire_reglages(b)) and (x.organisation, x.zone) == (v.organisation, v.zone)]
-        if niveau != PRIMAIRE_LIMITE and any(signe_par(b, v.secours) and empreinte_document(b) not in v.gardes for b in gardes):
-            raise ErreurFederation("reglages_a_garder", "les réglages de la zone tomberaient avec ce secours : la déclaration doit les garder")
+        reglages = self.documents(f"reglages/{v.organisation}")
+        if any(signe_par(b, v.secours) and empreinte_document(b) not in v.gardes for b in reglages):
+            raise ErreurFederation("reglages_a_garder", "des réglages tomberaient avec ce secours, écarté dans toutes les zones : la déclaration doit les garder")
         self._accepter(document, {document: 1}, v.version, v.empreinte, brut)
         return self.confiance(locale, maintenant)
 

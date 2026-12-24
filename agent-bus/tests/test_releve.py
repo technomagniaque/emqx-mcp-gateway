@@ -459,6 +459,202 @@ def test_second_vol_apres_un_retour():
         "certificat_revoque", "certificat_revoque", None, "complet")
 
 
+# --- cas voisins, trouvés par mutation -----------------------------------------------------------------------------------------
+
+def test_deux_souscontroleurs_ne_sont_pas_deux_secours():
+    assert code_de(lambda: Monde().voler([PRIMAIRE, SECONDAIRE])) == "vol_non_prouve"
+
+
+def test_un_agent_du_meme_nom_ne_tient_pas_le_role():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    agent = AC_APPAREILS.signataire("agent-machine-b")
+    assert m.role(agent) is None and m.role(PRIMAIRE) == "complet"
+
+
+def test_succession_vide_ou_reglages_absents():
+    m = Monde(vol=3, succession=False)
+    m.succession = m.succeder(primaire=None, secondaire=None)
+    assert code_de(lambda: m.voler([PRIMAIRE])) == "vol_non_prouve"
+    m.voler(admin=ADMIN)
+    assert m.role(MAITRE) == "certificat_revoque"
+    m = Monde(vol=3)
+    m.etat = Etat(":memory:")                       # partenaire sans réglages : le plus sûr
+    assert code_de(lambda: m.voler([PRIMAIRE])) == "vol_non_prouve"
+    assert code_de(lambda: m.voler([S2, S3])) == "accord_manquant"
+
+
+def test_succession_un_seul_signataire_et_pas_un_administrateur():
+    m = Monde(succession=False)
+    corps = json.loads(m.texte_succession())["corps"]
+    deux = json.loads(rl._signer("succession", corps, [CERTS[MAITRE], CERTS[S1]], [signe(ADMIN, rl.octets_succession(corps, accord=True))]))
+    assert code_de(lambda: m.etat.recevoir_succession(l.ecrire_json(deux), m.conf, MAINTENANT)) == "succession_non_signee"
+    autre = AC.signataire("controleur-zone-z")
+    assert code_de(lambda: m.succeder(qui=autre)) == "succession_non_signee"
+    assert code_de(lambda: m.succeder(primaire="mobile-a1", secondaire=None)) == "champ_invalide"
+
+
+def test_liste_d_un_secours_vise():
+    """Le secours volé avec le principal révoque le primaire d'avance : en mode 3, la déclaration qui le vise l'ignore."""
+    m = Monde(vol=3)
+    m.revoquer(S1, groupes=["machine-b"])
+    assert code_de(lambda: m.voler([PRIMAIRE])) == "groupe_revoque"
+    m.voler([PRIMAIRE], secours=[S1])
+    assert m.role(PRIMAIRE) == "complet"
+    m = Monde(vol=2)
+    m.revoquer(S1, groupes=["machine-b"])
+    assert code_de(lambda: m.voler([PRIMAIRE])) == "groupe_revoque"
+
+
+def test_secours_vise_qui_n_a_pas_signe_les_reglages():
+    Monde().voler(admin=ADMIN, secours=[S3], gardes=[])
+
+
+def test_declaration_signee_aussi_par_un_administrateur_reste():
+    m = Monde(vol=3)
+    m.voler([PRIMAIRE], admin=ADMIN, secours=[S1])
+    assert code_de(lambda: accuser_primaire(m, qui=[S1], admin=ADMIN)) == "certificat_revoque"
+    accuser_primaire(m, qui=[S2], admin=ADMIN)
+    assert (m.role(MAITRE), m.role(S1), m.role(SECONDAIRE)) == ("certificat_revoque", "certificat_revoque", "complet")
+
+
+def test_declaration_du_primaire_gardee_par_celle_qui_l_accuse():
+    m = Monde(vol=3)
+    brut = m.texte_vol([PRIMAIRE])
+    m.conf = m.etat.recevoir_vol(brut, m.locale, MAINTENANT)
+    accuser_primaire(m, qui=[S2], admin=ADMIN, gardes=[m.reglages, rl.empreinte_du_corps(brut)])
+    assert (m.role(MAITRE), m.role(SECONDAIRE)) == ("certificat_revoque", "complet")
+
+
+def test_accuser_un_successeur_n_ecarte_aucun_secours_ni_ne_permet_un_retour():
+    m = Monde()
+    accuser_primaire(m, qui=[S2], admin=ADMIN, secours=[S1])
+    assert m.vivant(S1) and m.role(MAITRE) == "complet"
+    assert code_de(lambda: m.rendre([S2, S3])) == "retour_sans_vol"
+
+
+def test_interim_limite_ne_signe_pas_au_nom_de_la_zone():
+    m = Monde(vol=2)
+    m.voler([PRIMAIRE])
+    assert code_de(lambda: m.bloquer(PRIMAIRE)) == "identifiants_non_signes"
+
+
+def test_documents_de_l_interim_apres_le_retour():
+    for garder in (True, False):
+        m = Monde()
+        m.voler(admin=ADMIN)
+        m.bloquer(PRIMAIRE, {"agent-machine-x": 1})
+        texte = m.etat.documents("identifiants")[0]
+        m.rendre([PRIMAIRE], gardes=[rl.empreinte_du_corps(texte)] if garder else [])
+        assert bool(m.etat.identifiants(m.conf, MAINTENANT).documents) is garder
+        assert code_de(lambda: m.bloquer(PRIMAIRE)) == "identifiants_non_signes"
+
+
+def test_adresse_de_l_interimaire():
+    m = Monde()
+    def lieu(machine, instance="principal"):
+        return lire_adresse(f"claude@{machine}/{instance}", "a")
+    assert m.conf.zone(Z).adresse_visee(lieu("machine-b")) is None
+    m.voler(admin=ADMIN)
+    z = m.conf.zone(Z)
+    assert z.adresse_visee(lieu("machine-b")) == lieu("machine-a") and z.adresse_visee(lieu("machine-c")) is None
+    m.rendre([PRIMAIRE])
+    assert m.conf.zone(Z).adresse_visee(lieu("machine-b")) is None
+    m = Monde()
+    accuser_primaire(m, qui=[S2], admin=ADMIN)
+    assert not m.conf.zone(Z).interims
+
+
+def test_autre_zone_de_la_meme_organisation_intacte():
+    m = Monde()
+    objet = {"v": 1, "organisations": {O: {"ac_pem": AC.pem, "ac_appareils_pem": "", "revoquee": False}}, "certificats_revoques": [],
+             "zones": {z: {"organisations": [O], "criticite": "standard", "controleurs": {O: f"claude@{x}/principal"}}
+                       for z, x in ((Z, "machine-a"), ("zone-b", "machine-e"))}}
+    m.locale = Confiance.lire(l.ecrire_json(objet))
+    m.voler(admin=ADMIN)
+    voisin = m.conf.verifier(AC.signataire("controleur-zone-b").cert_pem, O, MAINTENANT)
+    assert m.conf.role(voisin, "zone-b") == "complet" and m.conf.role(voisin, Z) is None
+    primaire = m.conf.verifier(CERTS[PRIMAIRE].cert_pem, O, MAINTENANT)
+    assert (m.conf.role(primaire, Z), m.conf.role(primaire, "zone-b")) == ("complet", None)
+
+
+def deux_zones(m):
+    """La même organisation, les mêmes machines, une seconde zone : ses administrateurs sont les siens."""
+    m.locale = m.conf = Confiance.lire(l.ecrire_json({
+        "v": 1, "organisations": {O: {"ac_pem": AC.pem, "ac_appareils_pem": "", "revoquee": False}}, "certificats_revoques": [],
+        "zones": {z: {"organisations": [O], "criticite": "standard", "controleurs": {O: f"claude@{x}/principal"}}
+                  for z, x in ((Z, "machine-a"), ("zone-b", "machine-e"))}}))
+
+
+def en_zone_b(brut, qui=(), admin=None, genre="vol", **autres):
+    """Le même texte, refait pour zone-b."""
+    corps = l.ecrire_json({**json.loads(json.loads(brut)["corps"]), "zone": "zone-b", **autres})
+    accords = [signe(admin, rl._OCTETS[genre](corps, accord=True))] if admin else []
+    if genre == "succession":
+        return rl.signer_succession(corps, qui[0], accords)
+    return corps, [CERTS[q] for q in qui], accords
+
+
+def test_secours_ecarte_garde_les_reglages_de_toutes_les_zones():
+    m = Monde()
+    deux_zones(m)
+    b = m.regler(zone="zone-b")
+    assert code_de(lambda: m.voler(admin=ADMIN, secours=[S1])) == "reglages_a_garder"
+    m.voler(admin=ADMIN, secours=[S1], gardes=[m.reglages, b])
+    assert set(m.etat.identifiants(m.conf, MAINTENANT).reglages) == {(O, Z), (O, "zone-b")}
+
+
+def test_primaire_vole_dans_une_zone_l_est_partout():
+    """Accusé dans zone-b, son certificat est écarté partout : sa déclaration seule tombe aussi, et le secondaire prend la suite."""
+    m = Monde(vol=3)
+    deux_zones(m)
+    m.regler(zone="zone-b")
+    succession = en_zone_b(m.succession, [AC.signataire("controleur-zone-b")], ADMIN, "succession")
+    m.voler([PRIMAIRE])
+    accusation = m.texte_vol(accuse=(PRIMAIRE, CERTS[PRIMAIRE]))
+    corps, qui, accords = en_zone_b(accusation, [S2], ADMIN, succession=rl.empreinte_du_corps(succession))
+    accuse = rl.signer_vol(corps, succession, qui, accords)
+    m.conf = m.etat.recevoir_vol(accuse, m.locale, MAINTENANT)
+    assert (m.role(MAITRE), m.role(PRIMAIRE)) == ("complet", "certificat_revoque")
+    m.voler(admin=ADMIN)
+    assert (m.role(MAITRE), m.role(SECONDAIRE)) == ("certificat_revoque", "complet")
+
+
+def test_le_primaire_seul_n_accuse_que_le_principal():
+    m = Monde(vol=3)
+    assert code_de(lambda: m.voler([PRIMAIRE], accuse=(SECONDAIRE, CERTS[SECONDAIRE]))) == "vol_non_prouve"
+
+
+def test_ancien_certificat_du_principal_ne_nomme_personne_apres_le_vol():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    assert code_de(lambda: m.succeder(qui=COMPLICE)) == "succession_non_signee"
+
+
+def test_secours_ecarte_par_un_autre_primaire_reste_sans_voix():
+    """Seules tombent, pour juger, les déclarations de l'accusé lui-même."""
+    m = Monde(vol=3)
+    m.voler([PRIMAIRE], secours=[S1])
+    assert code_de(lambda: m.voler(accuse=(SECONDAIRE, CERTS[SECONDAIRE]), qui=[S1], admin=ADMIN)) == "certificat_revoque"
+
+
+def test_un_document_garde_ne_donne_aucun_droit_nouveau():
+    m = Monde()
+    corps = l.ecrire_json({"v": 1, "organisation": O, "zone": Z, "groupe": None, "mandat": 1, "version": 900, "emis": DATE,
+                           "brules": {}, "suspendus": [], "preuves": []})
+    e = rl.empreinte_du_corps(l.ecrire_json({"corps": corps}))
+    m.voler(admin=ADMIN, gardes=[m.reglages, e])
+    m.rendre([PRIMAIRE], gardes=[e])
+    for qui in (SECONDAIRE, "souscontroleur-machine-d"):
+        assert code_de(lambda qui=qui: m.etat.recevoir_identifiants(idf.signer_identifiants(corps, CERTS[qui]), m.conf, MAINTENANT)
+                       ) == "identifiants_non_signes"
+
+
+def test_textes_qui_ne_se_confondent_pas():
+    faits = {f(c, accord=a) for f in (rl.octets_succession, rl.octets_vol, rl.octets_retour) for a in (False, True) for c in "x"}
+    assert len(faits) == 6
+
+
 # --- forme ------------------------------------------------------------------------------------------------------------------
 
 def test_signatures_fausses_et_accords_d_un_autre_texte():
