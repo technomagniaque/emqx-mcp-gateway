@@ -24,7 +24,7 @@ from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance, Relais
 from .configuration import Configuration, changements, lire_configuration, verifier_configuration
 from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
-from .enveloppe import Message
+from .enveloppe import TOLERANCE_HORLOGE, Message
 from .erreurs import ErreurFederation
 from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
 from .membres import Type, est_secours, lire_cn
@@ -176,7 +176,10 @@ class Etat:
 
         heure = [(int(maintenant.timestamp()),)]
         with self._verrou:
-            self._ecrire([(f"DELETE FROM {t} WHERE fin < ?", heure) for t in ("vus", "sortie", "auteurs")], ecrire)
+            self._ecrire([*((f"DELETE FROM {t} WHERE fin < ?", heure) for t in ("vus", "auteurs")),
+                          # Dans la zone, l'expiré reste le temps d'en prévenir l'auteur (``expires``) ; ``a_envoyer`` ne le montre plus.
+                          ("DELETE FROM sortie WHERE fin < ? - CASE WHEN sujet GLOB 'zone/*' THEN ? ELSE 0 END",
+                           [(*heure[0], int(TOLERANCE_HORLOGE.total_seconds()))])], ecrire)
 
     def _mettre_en_file(self, sujet: str, texte: str, fin: int, cle: str | None = None) -> None:
         """Dans une écriture déjà ouverte."""
@@ -187,8 +190,10 @@ class Etat:
         self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin, cle) VALUES (?, ?, ?, ?, ?)", (sujet, texte, octets, fin, cle))
 
     def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]],
-                     cle: str | None = None) -> None:
-        """Met en file l'avis rédigé pour l'auteur de ce message, une seule fois : une passerelle ne peut pas l'inonder."""
+                     genre: str = "") -> None:
+        """Met en file l'avis rédigé pour l'auteur de ce message, une seule fois : une passerelle ne peut pas l'inonder.
+
+        ``genre`` : devant la clé du message, pour que l'avis ait la sienne."""
         with self._verrou:
             lignes = self._base.execute("SELECT cle, auteur FROM auteurs WHERE id = ? AND fin >= ?",
                                         (ident, int(maintenant.timestamp()))).fetchall()
@@ -196,7 +201,7 @@ class Etat:
                 raise ErreurFederation("avis_sans_objet", "aucun message en attente d'avis sous cet identifiant")
             cle, auteur = lignes[0]
             self._ecrire([("DELETE FROM auteurs WHERE cle = ?", [(cle,)])],
-                         lambda: self._mettre_en_file(*rediger(auteur), int(fin.timestamp()), cle))
+                         lambda: self._mettre_en_file(*rediger(auteur), int(fin.timestamp()), genre + cle))
 
     def a_envoyer(self, maintenant: datetime, nombre: int = 100, apres: int = 0) -> list[Sortie]:
         """Les plus anciens d'abord, jamais un message expiré. ``apres`` : dernier numéro déjà lu, pour ne pas relire ceux dont l'accusé
@@ -205,6 +210,13 @@ class Etat:
             return [Sortie(*x) for x in self._base.execute(
                 "SELECT numero, sujet, texte, cle FROM sortie WHERE numero > ? AND fin >= ? ORDER BY numero LIMIT ?",
                 (apres, int(maintenant.timestamp()), nombre))]
+
+    def expires(self, avant: datetime) -> list[Sortie]:
+        """Messages jamais ``pris`` dans la zone, expirés avant cette heure. Un avis n'en est pas un."""
+        with self._verrou:
+            return [Sortie(*x) for x in self._base.execute(
+                "SELECT numero, sujet, texte, cle FROM sortie WHERE sujet GLOB 'zone/*' AND cle NOT GLOB 'avis/*' AND fin < ? ORDER BY numero",
+                (int(avant.timestamp()),))]
 
     def envoye(self, numero: int) -> None:
         """Destinataire qui ne dit pas ``pris`` : à appeler à l'accusé du serveur MQTT, pas avant. Un arrêt entre l'envoi et cet appel renvoie le message : le rejeu l'arrête."""

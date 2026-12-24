@@ -223,12 +223,12 @@ class Reseau:
         etat.recevoir_droits(texte, self.locale, reseau.maintenant_utc())
         etat.fermer()
 
-    def message(self, ident, texte="bonjour", sujet="questions/materiel"):
+    def message(self, ident, texte="bonjour", sujet="questions/materiel", expire=None):
         t = reseau.maintenant_utc()
         return e.creer(self.agents["a"], {
             "id": ident, "zone_origine": "zone-a", "organisation": A, "zone_destination": "zone-b", "nature": "donnee", "sujet": sujet,
             "de": "claude@serveur-a", "vers": "claude@serveur-b", "texte": texte, "fil": None, "reponse_a": None, "donnees": None,
-            "emis": l.ecrire_date(t), "expire": l.ecrire_date(t + timedelta(minutes=5))})
+            "emis": l.ecrire_date(t), "expire": expire or l.ecrire_date(t + timedelta(minutes=5))})
 
     def fil(self, serveur, ac_serveur, emetteur, cn, *sujets):
         f = Fil(serveur, self.tls(ac_serveur, emetteur, cn), cn, sujets)
