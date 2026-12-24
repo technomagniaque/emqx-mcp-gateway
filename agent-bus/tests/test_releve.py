@@ -921,3 +921,32 @@ def test_une_zone_ne_lit_jamais_les_lignes_d_une_autre(voisine):
         assert etat.documents(f"{genre}/{O}/a_b") == [f"{genre} a_b"]
         assert etat.documents(f"{genre}/{O}/{voisine}") == [f"{genre} {voisine}"]
         assert len(etat.documents(genre)) == 2
+
+
+# --- cercle du seuil et de la succession ------------------------------------------------------------------------------------
+
+def test_secours_vole_ne_redescend_pas_le_seuil_en_revoquant_le_principal():
+    m = Monde()
+    m.regler(qui=(S1, S2), seuil=2)
+    m.revoquer(S1, CERTS[MAITRE])
+    assert not m.vivant(MAITRE)
+    for seuil in (1, 2):
+        assert code_de(lambda: m.regler(qui=(S1,), seuil=seuil)) == "seuil_non_atteint"
+    m.regler(qui=(S2,), accords=[ADMIN], seuil=1)                 # un secours et un administrateur le peuvent
+
+
+def test_principal_vole_ne_monte_pas_le_seuil_en_nommant_un_complice():
+    m = Monde(successeur="principal", succession=False)
+    m.succeder(primaire="machine-d", secondaire=None, accord=False)
+    assert code_de(lambda: m.regler(qui=(MAITRE,), seuil=2)) == "reglages_non_signes"
+    assert m.etat.identifiants(m.conf, MAINTENANT).reglages[O, Z].seuil == 1
+    m.regler(qui=(S1,), seuil=1)                                  # le secours seul règle encore la zone
+
+
+def test_retour_a_un_seul_secours_refuse_avec_un_seul_secours():
+    m = Monde()
+    m.regler(qui=(S1, S2), seuil=2)
+    m.succeder(primaire=None, secondaire=None)                    # retirer le primaire ne redescend rien
+    assert code_de(lambda: m.regler(qui=(S1,), seuil=1)) == "seuil_non_atteint"
+    m.regler(qui=(S1, S2), seuil=1)
+    m.regler(qui=(S1,), seuil=1)

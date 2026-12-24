@@ -15,6 +15,7 @@ from test_releve import (
     NEUF,
     PRIMAIRE,
     S1,
+    S2,
     SECONDAIRE,
     Monde,
     O,
@@ -583,3 +584,31 @@ def test_chaque_successeur_a_son_compte_de_relais():
     for x in (SECONDAIRE, PRIMAIRE):
         m.vivre(x, quand=DEBUT + 16 * H)
     assert m.decide(DEBUT + 16 * H) == ("secondaire", 5)                  # renouvelé : le primaire a épuisé son compte du jour
+
+
+def test_arbitre_sans_secondaire_et_primaire_absent():
+    assert Arbitre(secondaire=False).decide(DEBUT) is None
+
+
+def test_arbitre_reprend_un_mandat_apres_un_changement_de_succession():
+    m = Arbitre()
+    m.vivre(PRIMAIRE, quand=DEBUT)
+    assert m.decide(DEBUT) == ("primaire", 2)
+    m.succession = m.succeder()
+    assert m.tient(PRIMAIRE) is None
+    assert m.decide(DEBUT) == ("primaire", 3)
+
+
+def test_vol_d_un_successeur_n_empeche_pas_la_panne():
+    m = Panne()
+    m.voler(qui=[S2], admin=ADMIN, accuse=(SECONDAIRE, CERTS[SECONDAIRE]))
+    m.relayer()
+    assert m.tient(PRIMAIRE) == "limite"
+
+
+def test_vol_ou_acte_d_une_autre_zone():
+    m = Panne()
+    m.relayer()
+    m.voler(admin=ADMIN)
+    assert m.conf.principal_vole(O, Z)
+    assert not m.conf.principal_vole(O, "zone-b") and not m.conf.principal_vole("organisation-b", Z)
