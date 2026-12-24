@@ -218,7 +218,7 @@ class Guichet:
                                   for n in ("ici", "passerelle-2"))
         s._lien, s._vers, s._presents, s._cn = self.lien, {"passerelle-2": self.voisin}, {}, "passerelle-1"
         s._renvoyer = lambda choisir: self.renvois.append([x for x in ("telephone-x", "telephone-y") if choisir((None, reseau.DESCENTE + x))])
-        s._p = SimpleNamespace(accueillir=lambda cn, t: [], table=SimpleNamespace(membre=lambda cn: SimpleNamespace(type=lire_cn(cn).type)),
+        s._p = SimpleNamespace(accueillir=lambda cn, t: [], annoncer=lambda: [], presences=SimpleNamespace(arrive=lambda m: None, parti=lambda cn: None), table=SimpleNamespace(membre=lambda cn: SimpleNamespace(type=lire_cn(cn).type)),
                                traiter=lambda cn, texte, t: self.traites.append(cn) or Resultat(
                                    "x", *((reseau.DESCENTE + cn, k) if k != "envois" else () for k in ("avis", "envois", "pris"))))
 

@@ -492,6 +492,22 @@ révocations (§ 7).
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
 
+Une zone est **présente** quand son connecteur est relié à une passerelle. Aucun téléphone, agent ni machine n'est nommé, et un téléphone ne reçoit
+rien. La liste est toujours complète : une zone partenaire qui n'y est pas n'est pas là.
+
+| Destinataire, sur `descente` (ou `montee` chez une voisine) | Message | Contenu |
+|---|---|---|
+| Connecteur | `{"v":1,"presentes":["zone-b"]}` | les partenaires de sa zone qui sont là |
+| Passerelle voisine | `{"v":1,"presentes":{"zone-b":["organisation-b/passerelle-3","organisation-b/passerelle-2"]}}` | les partenaires des zones qu'elle représente, avec le chemin de la nouvelle |
+
+- Le chemin finit par la passerelle qui parle, 8 au plus. Une passerelle ignore un chemin où elle figure déjà : une zone partie ne survit donc pas dans
+  une boucle. Elle ignore aussi toute zone que cette voisine ne représente pas dans sa table.
+- Annoncé à chaque changement et à chaque connexion, et redit à qui envoie son inventaire (§ 4) : une annonce faite avant que l'autre ne soit abonné se perd. Le chemin apprend à une voisine le nom des passerelles traversées,
+  comme le font déjà les messages (`chemin`).
+- C'est une **indication**, non signée : elle ne donne ni ne retire aucun droit, et un message se dépose de la même façon quand l'autre zone est absente.
+- Lien coupé : le connecteur oublie ce que cette passerelle disait. Sans aucune passerelle, la réponse est « inconnu », pas « absente ».
+- *Prévu, non codé* : la montrer aux agents de la zone, et un réglage du propriétaire pour ne pas dire sa présence.
+
 **Sur le serveur de la zone**, le connecteur a ses propres sujets :
 
 | Sujet | Qui publie | Qui lit |
@@ -790,7 +806,7 @@ toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même :
 - **Passerelles voisines** (essais `test_deux_passerelles.py` : appel simple, appel mutuel, trois en chaîne) : l'une se connecte au serveur MQTT de l'autre avec un certificat de lien, comme un membre ordinaire, et le
   lien sert dans les deux sens. Il suffit donc qu'une seule des deux soit joignable de l'extérieur. Si chacune appelle l'autre, chacune envoie par le lien
   qu'elle a ouvert, et repasse par son propre serveur s'il tombe.
-- *Prévu, non codé* : écoute à part des téléphones, présence entre zones.
+- *Prévu, non codé* : écoute à part des téléphones.
 
 ## 10. Ce qui grandit avec la fédération
 

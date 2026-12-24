@@ -1,55 +1,113 @@
-"""Signes de vie du principal d'une zone et de ses successeurs (contrat § 12). Aucun réseau : ``Connecteur.publier`` porte le texte."""
+"""Présence des zones : dite seulement entre zones qui ont un accord **dans les deux sens**, et jamais utilisée pour décider d'un droit.
+
+Une zone est présente quand son connecteur est relié. Aucun téléphone ni agent n'est nommé. Entre passerelles, chaque zone porte le chemin par où
+la nouvelle est passée : sans lui, deux passerelles pourraient se répéter sans fin qu'une zone partie est encore là."""
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any
 
 from . import lecture as l
-from .certificats import Signataire
-from .confiance import COMPLET, Confiance
-from .etat import Etat
-from .membres import Type, lire_cn
-from .panne import signer_vie
-from .releve import lire_succession
+from .enveloppe import MAX_SAUTS
+from .erreurs import ErreurFederation
+from .membres import Type
+
+if TYPE_CHECKING:
+    from .relais import Inscrit
+
+MAX_ZONES = 1000
 
 
-class Presence:
-    """Sur la machine du principal ou d'un successeur, à appeler chaque minute.
+def amies(accords: Iterable[tuple[str, str]]) -> dict[str, set[str]]:
+    """``accords`` : couples (zone, avec) des documents de droits en vigueur."""
+    tous, resultat = set(accords), dict[str, set[str]]()
+    for zone, avec in tous:
+        if zone != avec and (avec, zone) in tous:
+            resultat.setdefault(zone, set()).add(avec)
+    return resultat
 
-    ``reprise_automatique`` : le principal revenu reprend seul son rôle. Sinon il se tait jusqu'à ``reprendre()``, et l'intérim continue.
-    Choix de sa propre machine : aucune signature ne l'imposerait à un principal volé."""
 
-    def __init__(self, signataire: Signataire, organisation: str, zone: str, etat: Etat, locale: Confiance, reprise_automatique: bool = True):
-        type_ = lire_cn(signataire.cn, (Type.CONTROLEUR, Type.SOUSCONTROLEUR)).type
-        self._principal = type_ is Type.CONTROLEUR
-        self._signataire, self._lieu, self._etat, self._locale = signataire, (organisation, zone), etat, locale
-        self._automatique, self._demandee = reprise_automatique, False
-        self._dernier: datetime | None = None
+class Presences:
+    def __init__(self, nom: str):
+        self._nom = nom
+        self._presents: dict[str, Inscrit] = {}
+        self._par_voisine: dict[str, dict[str, list[str]]] = {}      # CN de la voisine -> zone -> chemin
+        self._amies: dict[str, set[str]] = {}
+        self._dites: dict[str, Any] = {}
+        self._change = False
 
-    def reprendre(self) -> None:
-        """Décision humaine de rendre son rôle au principal."""
-        self._demandee = True
+    def accorder(self, accords: Iterable[tuple[str, str]]) -> None:
+        nouvelles = amies(accords)
+        self._change, self._amies = self._change or nouvelles != self._amies, nouvelles
 
-    def signe(self, maintenant: datetime, a_jour: bool) -> str | None:
-        """Signe de vie à publier, ou ``None``. ``a_jour`` : les documents d'une passerelle sont arrivés depuis la dernière connexion. Sans eux, un
-        principal revenu parlerait sous un mandat déjà donné à un autre, et serait refusé.
+    def arrive(self, membre: Inscrit) -> None:
+        """Aussi à chaque nouveau lien d'une voisine déjà là : ce qui a été dit sur l'ancien est peut-être perdu."""
+        if membre.type is not Type.TELEPHONE:
+            self._presents[membre.cn], self._change = membre, True
+            self._dites.pop(membre.cn, None)
 
-        Lève ``certificat_revoque`` si cette machine est déclarée volée ou révoquée."""
-        organisation, zone = self._lieu
-        successions = [lire_succession(b) for b in self._etat.documents(f"successions/{organisation}/{zone}")]
-        if not a_jour or not successions or successions[0].panne is None:
-            return None
-        if self._dernier and maintenant - self._dernier < successions[0].panne.delai / 3:
-            return None
-        mandat = 1
-        if self._principal:
-            conf = self._etat.confiance(self._locale, maintenant)
-            if conf.role(conf.verifier(self._signataire.cert_pem, organisation, maintenant), zone) != COMPLET:
-                return None                      # volé : c'est une déclaration de retour qu'il faut
-            mandat, remplace = self._etat.mandat_du_principal(organisation, zone)
-            if remplace and not (self._automatique or self._demandee):
-                return None
-            self._demandee = False
-        self._dernier = maintenant
-        return signer_vie(l.ecrire_json({
-            "v": 1, "organisation": organisation, "zone": zone, "mandat": mandat, "version": int(maintenant.timestamp()),
-            "emis": l.ecrire_date(maintenant)}), self._signataire)
+    def parti(self, cn: str) -> None:
+        if self._presents.pop(cn, None):
+            self._par_voisine.pop(cn, None)
+            self._change = True
+
+    def redire(self, cn: str) -> None:
+        """Ce membre vient d'envoyer sa liste de documents, comme à chaque connexion et toutes les dix minutes : il écoute. Une annonce faite avant
+        qu'il ne soit réabonné s'est peut-être perdue."""
+        if self._dites.pop(cn, None) is not None:
+            self._change = True
+
+    def recevoir(self, voisine: Inscrit, objet: dict[str, Any]) -> None:
+        """Une voisine ne parle que des zones qu'elle représente dans notre table ; le reste est ignoré."""
+        if voisine.type is not Type.PASSERELLE:
+            raise ErreurFederation("type_refuse", "seule une passerelle voisine annonce des zones")
+        zones = l.lire_champs(objet, {"v": l.version_1, "presentes": l.quelconque}, "présences")["presentes"]
+        if not isinstance(zones, dict) or len(zones) > MAX_ZONES:
+            raise ErreurFederation("champ_invalide", "présences : objet attendu, 1000 zones au plus")
+        lues = dict[str, list[str]]()
+        for zone, valeur in zones.items():
+            chemin = l.liste(l.nom_qualifie, MAX_SAUTS)(valeur, "chemin")
+            if not chemin or chemin[-1] != voisine.nom:
+                raise ErreurFederation("champ_invalide", "présences : le chemin doit finir par la voisine qui parle")
+            if l.identifiant(zone, "zone") in voisine.zones and self._nom not in chemin:
+                lues[zone] = chemin
+        if voisine.cn in self._presents and lues != self._par_voisine.get(voisine.cn, {}):
+            self._par_voisine[voisine.cn], self._change = lues, True
+
+    def annoncer(self) -> list[tuple[str, dict[str, Any]]]:
+        """(CN, message) pour ceux à qui il y a du neuf à dire. Une liste est toujours complète : une zone absente de la liste n'est pas là."""
+        if not self._change:
+            return []
+        self._change, resultat = False, []
+        for cn, m in self._presents.items():
+            chemins = {z: c for z in set().union(*(self._amies.get(z, ()) for z in m.zones)) if (c := self._chemin(z, m)) is not None}
+            dit: Any = {z: [*c, self._nom] for z, c in sorted(chemins.items())} if m.type is Type.PASSERELLE else sorted(chemins)
+            if self._dites.get(cn) != dit:
+                self._dites[cn] = dit
+                resultat.append((cn, {"v": 1, "presentes": dit}))
+        return resultat
+
+    def _chemin(self, zone: str, pour: Inscrit) -> list[str] | None:
+        """Le plus court qui ne passe pas déjà par ``pour``."""
+        if f"connecteur-{zone}" in self._presents:
+            return []
+        connus = (v[zone] for v in self._par_voisine.values() if zone in v)
+        return min((c for c in connus if pour.nom not in c and len(c) < MAX_SAUTS), key=lambda c: (len(c), c), default=None)
+
+
+class ZonesPresentes:
+    """Côté connecteur : ce que chaque passerelle reliée dit des zones partenaires."""
+
+    def __init__(self) -> None:
+        self._dites: dict[str, frozenset[str]] = {}
+
+    def recevoir(self, passerelle: str, objet: dict[str, Any]) -> None:
+        lues = l.lire_champs(objet, {"v": l.version_1, "presentes": l.liste(l.identifiant, MAX_ZONES)}, "présences")["presentes"]
+        self._dites[passerelle] = frozenset(lues)
+
+    def oublier(self, passerelle: str) -> None:
+        self._dites.pop(passerelle, None)
+
+    def etat(self, zone: str, accords: Mapping[tuple[str, str], Any]) -> dict[str, bool | None]:
+        """Pour chaque zone partenaire : là, pas là, ou ``None`` si aucune passerelle ne l'a encore dit. Une zone sans accord n'y paraît jamais."""
+        return {z: any(z in d for d in self._dites.values()) if self._dites else None for z in sorted(amies(accords).get(zone, ()))}

@@ -20,6 +20,7 @@ from typing import Any
 import paho.mqtt.client as mqtt
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
+from paho.mqtt.reasoncodes import ReasonCode
 
 from ..addressing import message_topic, parse_address
 from ..config import DEFAULT_PREFIX
@@ -84,7 +85,8 @@ class _Lien:
         self.client.loop_start()
 
     def fermer(self) -> None:
-        self.client.disconnect()
+        # Sans ce code, un arrêt propre annule le testament : la présence retenue resterait à « là » pour toujours.
+        self.client.disconnect(ReasonCode(PacketTypes.DISCONNECT, identifier=0x04))
         self.client.loop_stop()
 
     def publier(self, sujet: str, texte: str | bytes, retenu: bool = False) -> int:
@@ -282,22 +284,39 @@ class ServicePasserelle(_Service):
         else:
             lien.publier(PRESENCE + self._cn, PRESENT_PRIS, retenu=True)
             self._publier(self._p.accueillir(lien.nom, maintenant))
+            self._arrive(lien.nom)
 
     def _perte(self, lien: _Lien) -> None:
+        perdus = [lien.nom]
         if lien is self._lien:
+            perdus = [*self._presents]
             self._presents.clear()                 # les présences retenues reviennent avec l'abonnement
+        self._partis(perdus)
+
+    def _arrive(self, cn: str) -> None:
+        self._p.presences.arrive(self._p.table.membre(cn))
+        self._publier(self._p.annoncer())
+
+    def _partis(self, cns: list[str]) -> None:
+        """Deux passerelles qui s'appellent mutuellement ont deux liens : la voisine n'est partie qu'une fois les deux perdus."""
+        for cn in cns:
+            if self._route(cn) is None:
+                self._p.presences.parti(cn)
+        self._publier(self._p.annoncer())
 
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         self._p.rafraichir(maintenant)
         self._publier(self._p.arbitrer(maintenant))
         for cn in {*self._presents, *self._vers} if listes else ():
             self._publier(self._p.accueillir(cn, maintenant))
+        self._publier(self._p.annoncer())
 
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
         if sujet.startswith(PRESENCE):
             cn = sujet.removeprefix(PRESENCE)
             if texte not in (PRESENT, PRESENT_PRIS):
                 self._presents.pop(cn, None)
+                self._partis([cn])
             elif cn not in self._presents:
                 try:
                     envois = self._p.accueillir(cn, maintenant)
@@ -307,13 +326,14 @@ class ServicePasserelle(_Service):
                 self._presents[cn] = texte == PRESENT_PRIS or self._p.table.membre(cn).type is not Type.TELEPHONE
                 self._renvoyer(lambda a: a[1] == DESCENTE + cn)
                 self._publier(envois)
+                self._arrive(cn)
             return
         cn = sujet.removeprefix(MONTEE) if lien is self._lien else lien.nom
         r = self._p.traiter(cn, texte, maintenant)
         if r.code:
             journal.info("refus %s pour %s", r.code, cn)
         parle = r.pris and (cn in self._vers or self._presents.get(cn))
-        self._publier([*([r.avis] if r.avis else []), *r.envois, *([r.pris] if parle else [])])
+        self._publier([*([r.avis] if r.avis else []), *r.envois, *([r.pris] if parle else []), *self._p.annoncer()])
 
     def _dit_pris(self, sujet: str) -> bool:
         return sujet.startswith(MONTEE) or self._presents.get(sujet.removeprefix(DESCENTE), False)
@@ -351,6 +371,9 @@ class ServiceConnecteur(_Service):
         if lien is not self._local:
             lien.publier(PRESENCE + self._cn, PRESENT_PRIS, retenu=True)
             lien.publier(MONTEE + self._cn, self._c.saluer(lien.nom, maintenant))
+
+    def _perte(self, lien: _Lien) -> None:
+        self._c.perdre(lien.nom)
 
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         self._c.rafraichir(maintenant)
