@@ -1,6 +1,7 @@
 """Remise des documents : l'ordre d'arrivée ne change rien, chacun ne voit que ses zones, une passerelle qui retient se remarque."""
 import json
 import random
+from datetime import timedelta
 
 import pytest
 from test_connecteur import P1, P2
@@ -161,8 +162,11 @@ def test_l_attente_est_bornee_par_membre(monkeypatch):
     for _ in range(MAX_ESSAIS):
         registre.recevoir("bavard", [], MAINTENANT)
     assert list(registre._attente["honnête"]) == [succession]             # les envois d'un autre n'usent pas ses essais
-    for _ in range(MAX_ESSAIS):
+    monkeypatch.undo()                                                    # seul le compteur d'essais doit agir ici
+    for _ in range(MAX_ESSAIS - 2):                                       # le premier envoi en était déjà un
         registre.recevoir("honnête", [], MAINTENANT)
+        assert list(registre._attente["honnête"]) == [succession]
+    registre.recevoir("honnête", [], MAINTENANT)
     assert not registre._attente["honnête"]
 
 
@@ -362,3 +366,13 @@ def test_passerelle_restee_sur_un_ancien_texte():
     assert c.ecarts["p"] == ("droits/zone-a/zone-b",)                                  # les deux autres genres ne comptent pas
     c.noter("p", attendus, {"droits/zone-a/zone-b": ("neuf", "neuf")})
     assert c.ecarts["p"] == ()
+
+
+def test_un_acte_de_relais_n_est_plus_propose_apres_sa_fin():
+    c = next(c for c in V["pannes"]["cas"] if c["nom"] == "acte_limite")
+    etat, fin = Etat(":memory:"), l.date_utc(c["fin"], "fin")
+    Registre(etat, confiance()).recevoir("un", [(t["genre"], t["document"]) for t in c["textes"]], fin)
+    [acte] = [p for p in inventaire(etat, fin).values() if p.genre == "relais"]
+    terme = rm.lire_acte(acte.texte).fin
+    assert "relais" in {p.genre for p in inventaire(etat, terme - timedelta(seconds=1)).values()}
+    assert "relais" not in {p.genre for p in inventaire(etat, terme).values()}
