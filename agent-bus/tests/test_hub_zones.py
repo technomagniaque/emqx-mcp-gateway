@@ -11,6 +11,9 @@ from mqtt_agent_bus.config import ConfigError, load_config
 from mqtt_agent_bus.federation import enveloppe as e
 from mqtt_agent_bus.federation import reseau
 from mqtt_agent_bus.federation.depots import RENVOI, VIE
+from mqtt_agent_bus.federation.etat import Sortie
+from mqtt_agent_bus.federation.membres import lire_cn
+from mqtt_agent_bus.federation.relais import Resultat
 from mqtt_agent_bus.hub import MachineHub
 from mqtt_agent_bus.mcp_core import ToolError
 from mqtt_agent_bus.signature_ordres import SignataireMessages
@@ -182,3 +185,62 @@ def test_le_connecteur_ne_dit_pas_pris_sur_un_refus_passager(b, code, attendu):
     dits.clear()
     s._lire(s._local, "federation/v1/depot/agent-serveur-a", "illisible", datetime.now(timezone.utc))
     assert [t for _, t in dits] == ([{"v": 1, "code": code}] if "code" in attendu else [])
+
+
+def test_un_bus_sans_zones_ne_recoit_aucun_champ_nouveau():
+    recus = []
+    bus = SimpleNamespace(send=lambda **kw: recus.append(kw) or {})
+    outils = {t.name: t.handler for t in build_agent_tools(bus, None, None)}
+    outils["agent_send"](to="claude@*", text="t")
+    assert recus == [{"to": "claude@*", "text": "t", "thread": None, "data": None}]
+
+
+@pytest.mark.parametrize("m, fil, bloc", [
+    ({"fil": "fil-7", "reponse_a": "m-1", "donnees": {"n": 1}, "federation": {"de": "x"}}, "fil-7", {"de": "x"}),
+    ({"avis": {"code": "expire"}}, None, {"avis": {"code": "expire"}})])
+def test_message_de_bus(b, m, fil, bloc):
+    t = datetime.now(timezone.utc)
+    s = Sortie(1, "zone/serveur-a", json.dumps({"v": 1, "vers": "claude@serveur-a", "texte": "t", **m}), "cle-1")
+    sujet, texte = reseau.message_de_bus(s, C1, "zone-a", b.signataires[C1], "agents", t)
+    corps = json.loads(texte)
+    assert sujet == f"agents/msg/serveur-a/claude/*/{C1}" and corps["thread"] == (fil or corps["id"]) and corps["reply_to"] == m.get("reponse_a")
+    assert corps["data"] == {"federation": {**bloc, "cle": "cle-1"}, "donnees": m.get("donnees")}
+    assert json.loads(reseau.message_de_bus(s, C1, "zone-a", b.signataires[C1], "agents", t)[1])["id"] == corps["id"]      # le même à chaque renvoi
+
+
+class Guichet:
+    """``ServicePasserelle`` avec un lien et un cœur factices : seulement qui reçoit quoi."""
+
+    def __init__(self):
+        self.dits, self.renvois, self.traites = [], [], []
+        self.s = s = object.__new__(reseau.ServicePasserelle)
+        self.lien, self.voisin = (SimpleNamespace(nom=n, connecte=True, publier=lambda sujet, texte, n=n: self.dits.append((n, sujet, texte)))
+                                  for n in ("ici", "passerelle-2"))
+        s._lien, s._vers, s._presents, s._cn = self.lien, {"passerelle-2": self.voisin}, {}, "passerelle-1"
+        s._renvoyer = lambda choisir: self.renvois.append([x for x in ("telephone-x", "telephone-y") if choisir((None, reseau.DESCENTE + x))])
+        s._p = SimpleNamespace(accueillir=lambda cn, t: [], table=SimpleNamespace(membre=lambda cn: SimpleNamespace(type=lire_cn(cn).type)),
+                               traiter=lambda cn, texte, t: self.traites.append(cn) or Resultat(
+                                   "x", *((reseau.DESCENTE + cn, k) if k != "envois" else () for k in ("avis", "envois", "pris"))))
+
+    def lire(self, sujet, texte, lien=None):
+        self.s._lire(lien or self.lien, sujet, texte, None)
+        dits, self.dits[:] = list(self.dits), []
+        return dits
+
+
+@pytest.mark.parametrize("cn, annonce, pris", [("telephone-x", "1", False), ("telephone-x", "1 pris", True), ("connecteur-zone-a", "1", True)])
+def test_pris_seulement_a_qui_l_a_annonce(cn, annonce, pris):
+    g, vers = Guichet(), reseau.DESCENTE + cn
+    assert g.lire(reseau.MONTEE + cn, "m") == []                                  # absent : rien ne part
+    g.lire(reseau.PRESENCE + cn, annonce)
+    g.lire(reseau.PRESENCE + cn, annonce)
+    assert g.renvois == [[cn] if cn == "telephone-x" else []]                      # une fois, et seulement ses messages
+    assert g.lire(reseau.MONTEE + cn, "m") == [("ici", vers, "avis"), *([("ici", vers, "pris")] if pris else [])]
+    g.lire(reseau.PRESENCE + cn, "0")
+    assert g.lire(reseau.MONTEE + cn, "m") == []
+
+
+def test_une_voisine_recoit_pris_par_le_lien_ouvert_vers_elle():
+    g = Guichet()
+    dits = g.lire(reseau.DESCENTE + "passerelle-1", "m", g.voisin)
+    assert g.traites == ["passerelle-2"] and dits == [("passerelle-2", reseau.MONTEE + "passerelle-1", x) for x in ("avis", "pris")]
