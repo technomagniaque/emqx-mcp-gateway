@@ -430,8 +430,9 @@ dernier saut, `suivant` qui n'est pas celui qui reçoit, et rejeu. Clé d'anti-r
 `id`, un seul passage par récepteur ; elle est gardée jusqu'à `expire` + 120 s, redémarrage compris.
 
 **Avis de refus** : la passerelle répond sur `descente` au **déposant** `{"v":1,"avis":{"id","code","raison"}}` (`id` : `null` si le texte est
-illisible) ; le connecteur le transmet à l'auteur, qui sait donc pourquoi rien n'est arrivé. *Prévu, non codé* : une passerelle voisine ne le fait pas
-encore remonter jusqu'à l'origine.
+illisible) ; le connecteur le transmet à l'auteur, qui sait donc pourquoi rien n'est arrivé. Une passerelle qui reçoit l'avis d'une voisine le
+rend à celui qui lui avait déposé le message, une seule fois, et seulement si elle avait confié ce message à **cette** voisine. Elle garde le `code` et remplace
+le texte libre par le sien. Un avis n'a jamais de réponse : deux passerelles s'en renverraient sans fin.
 
 - Ce que refusent les documents de la zone d'**arrivée** donne toujours `destinataire_refuse`, sans dire si le destinataire existe ; la vraie raison
   reste dans le journal de la passerelle. Seule exception : le nouveau numéro d'une machine remplacée, dit à qui a le droit de lui écrire.
@@ -472,6 +473,8 @@ révocations (§ 7).
   fausse est refusée pour de bon.
 - **Débit par membre** (`Debit`) : réserve de 1000, remplie de 30 par seconde. Un message coûte 1, plus 1 par 16 Kio, plus 1 par document, ou 10 pour une liste. Réserve
   vide : `debit_depasse`, sans réponse, sauf à un téléphone. Les autres membres ne sont pas gênés. *Prévu* : en faire un réglage du propriétaire.
+- **Entre passerelles** : une voisine reçoit aussi la moitié d'accord signée **avec** une zone qu'elle représente. Sinon, deux passerelles qui ont chacune une moitié
+  attendraient l'autre pour toujours. Un connecteur ne voit rien d'une autre zone avant l'accord complet.
 - **Accord neuf** : dès que les droits existent dans les deux sens, chacun reçoit aussi ce que l'autre zone avait déjà déposé.
 - **Passerelle qui retient** : elle ne peut rien inventer. Si une liste ne montre toujours pas un document déjà remis après la liste précédente, le connecteur le
   signale à son contrôleur, avec le nom de la passerelle.
@@ -759,7 +762,10 @@ toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même :
   Un connecteur ou une passerelle le dit toujours.
 - *Limites* : du connecteur vers le hub, l'accusé MQTT reste seul en attendant le bloc `zone` du hub. Un renvoi resté plus de 2 minutes après `expire` dans le serveur
   MQTT peut donner un avis `expire` pour un message déjà accepté.
-- *Prévu, non codé* : liens entre passerelles voisines, écoute à part des téléphones, présence entre zones, bloc `zone` du hub.
+- **Passerelles voisines** (essais `test_deux_passerelles.py`) : l'une se connecte au serveur MQTT de l'autre avec un certificat de lien, comme un membre ordinaire, et le
+  lien sert dans les deux sens. Il suffit donc qu'une seule des deux soit joignable de l'extérieur. Si chacune appelle l'autre, chacune envoie par le lien
+  qu'elle a ouvert, et repasse par son propre serveur s'il tombe.
+- *Prévu, non codé* : écoute à part des téléphones, présence entre zones, bloc `zone` du hub.
 
 ## 10. Ce qui grandit avec la fédération
 

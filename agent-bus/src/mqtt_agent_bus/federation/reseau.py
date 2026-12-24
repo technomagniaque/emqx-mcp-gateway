@@ -242,28 +242,49 @@ class _Service:
 class ServicePasserelle(_Service):
     """La passerelle, cliente de son propre serveur MQTT."""
 
-    def __init__(self, passerelle: Passerelle, etat: Etat, adresse: Adresse, tls: ssl.SSLContext, horloge: Callable[[], datetime] = maintenant_utc):
+    def __init__(self, passerelle: Passerelle, etat: Etat, adresse: Adresse, tls: ssl.SSLContext, horloge: Callable[[], datetime] = maintenant_utc,
+                 locale: Confiance | None = None, voisines: Mapping[str, tuple[Adresse, ssl.SSLContext]] | None = None):
+        """``voisines`` : par nom qualifié, celles chez qui cette passerelle se connecte, comme un membre ordinaire. Il suffit que l'une des deux
+        appelle l'autre : le lien sert dans les deux sens. ``locale`` : pour juger leurs certificats."""
         super().__init__(etat, horloge)
         self._p, self._presents = passerelle, dict[str, bool]()           # présent -> dit ``pris``
         cn = passerelle.nom.partition("/")[2]
         self._lien = _Lien(self, passerelle.nom, cn, adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"])
-        self._liens.append(self._lien)
+        self._cn, self._vers = cn, dict[str, _Lien]()
+        for nom, (ou, contexte) in (voisines or {}).items():
+            membre = passerelle.table.membre(nom.partition("/")[2])
+            if locale is None or membre.nom != nom or membre.type is not Type.PASSERELLE:
+                raise ErreurFederation("champ_invalide", f"{nom} : pas une passerelle voisine inscrite")
+            self._vers[membre.cn] = _Lien(self, membre.cn, cn, ou, contexte, [DESCENTE + cn], PRESENCE + cn, _juge(locale, nom, horloge))
+        self._liens += [self._lien, *self._vers.values()]
+
+    def _route(self, cn: str) -> tuple[_Lien, str] | None:
+        """Le lien ouvert vers une voisine, sinon notre propre serveur si le membre y est présent."""
+        lien = self._vers.get(cn)
+        if lien and lien.connecte:
+            return lien, MONTEE + self._cn
+        return (self._lien, DESCENTE + cn) if self._lien.connecte and cn in self._presents else None
 
     def _publier(self, envois: list[tuple[str, str]] | tuple[tuple[str, str], ...]) -> None:
         for sujet, texte in envois:
-            if sujet.removeprefix(DESCENTE) in self._presents:           # un absent reçoit tout au prochain échange de listes
-                self._lien.publier(sujet, texte)
+            if route := self._route(sujet.removeprefix(DESCENTE)):       # un absent reçoit tout au prochain échange de listes
+                route[0].publier(route[1], texte)
 
     def _connexion(self, lien: _Lien, maintenant: datetime) -> None:
-        self._p.coupure(maintenant)
+        if lien is self._lien:
+            self._p.coupure(maintenant)
+        else:
+            lien.publier(PRESENCE + self._cn, PRESENT_PRIS, retenu=True)
+            self._publier(self._p.accueillir(lien.nom, maintenant))
 
     def _perte(self, lien: _Lien) -> None:
-        self._presents.clear()                     # les présences retenues reviennent avec l'abonnement
+        if lien is self._lien:
+            self._presents.clear()                 # les présences retenues reviennent avec l'abonnement
 
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         self._p.rafraichir(maintenant)
         self._publier(self._p.arbitrer(maintenant))
-        for cn in list(self._presents) if listes else ():
+        for cn in {*self._presents, *self._vers} if listes else ():
             self._publier(self._p.accueillir(cn, maintenant))
 
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
@@ -281,17 +302,26 @@ class ServicePasserelle(_Service):
                 self._renvoyer(lambda a: a[1] == DESCENTE + cn)
                 self._publier(envois)
             return
-        r = self._p.traiter(sujet.removeprefix(MONTEE), texte, maintenant)
+        cn = sujet.removeprefix(MONTEE) if lien is self._lien else lien.nom
+        r = self._p.traiter(cn, texte, maintenant)
         if r.code:
-            journal.info("refus %s pour %s", r.code, sujet.removeprefix(MONTEE))
-        parle = r.pris and self._presents.get(sujet.removeprefix(MONTEE))
+            journal.info("refus %s pour %s", r.code, cn)
+        parle = r.pris and (cn in self._vers or self._presents.get(cn))
         self._publier([*([r.avis] if r.avis else []), *r.envois, *([r.pris] if parle else [])])
 
     def _dit_pris(self, sujet: str) -> bool:
-        return self._presents.get(sujet.removeprefix(DESCENTE), False)
+        return sujet.startswith(MONTEE) or self._presents.get(sujet.removeprefix(DESCENTE), False)
 
     def _chemin(self, s: Sortie, maintenant: datetime) -> tuple[_Lien, str, str] | None:
-        return (self._lien, s.sujet, s.texte) if s.sujet.removeprefix(DESCENTE) in self._presents else None
+        route = self._route(s.sujet.removeprefix(DESCENTE))
+        return (*route, s.texte) if route else None
+
+
+def _juge(locale: Confiance, nom: str, horloge: Callable[[], datetime]) -> Callable[[str], None]:
+    def juger(cert_pem: str) -> None:
+        if locale.verifier_serveur(cert_pem, nom.partition("/")[0], horloge()) != nom:
+            raise ErreurFederation("serveur_inattendu", "ce serveur porte le nom d'une autre passerelle")
+    return juger
 
 
 class ServiceConnecteur(_Service):
@@ -306,10 +336,7 @@ class ServiceConnecteur(_Service):
         self._local = _Lien(self, "zone", self._cn, *zone, [f"{DEPOT}+"])
         self._vers = {}
         for nom in connecteur.passerelles:
-            def juger(cert_pem: str, nom: str = nom) -> None:
-                if locale.verifier_serveur(cert_pem, nom.partition("/")[0], horloge()) != nom:
-                    raise ErreurFederation("serveur_inattendu", "ce serveur porte le nom d'une autre passerelle")
-            self._vers[nom] = _Lien(self, nom, self._cn, *passerelles[nom], [DESCENTE + self._cn], PRESENCE + self._cn, juger)
+            self._vers[nom] = _Lien(self, nom, self._cn, *passerelles[nom], [DESCENTE + self._cn], PRESENCE + self._cn, _juge(locale, nom, horloge))
         self._liens += [self._local, *self._vers.values()]
 
     def _connexion(self, lien: _Lien, maintenant: datetime) -> None:

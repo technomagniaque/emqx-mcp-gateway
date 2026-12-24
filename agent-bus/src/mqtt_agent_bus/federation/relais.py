@@ -7,13 +7,14 @@ import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import Any
 
 from . import lecture as l
 from .attributions import Attributions
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import Droits, autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import MAX_ENVELOPPE, PASSAGERS, EnveloppeVerifiee, Message, ajouter_saut, cle_annoncee, ecrire_pris, lire_message, lire_pris, verifier, verifier_depot
+from .enveloppe import DUREE_MAX, MAX_ENVELOPPE, PASSAGERS, EnveloppeVerifiee, Message, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_message, lire_pris, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type, lire_cn
@@ -152,6 +153,8 @@ class Passerelle:
             if "pris" in objet:
                 self._etat.pris(DESCENTE + cn, lire_pris(objet))
                 return Resultat()
+            if "avis" in objet:
+                return Resultat(self._transmettre_avis(deposant, objet, maintenant))
             if "inventaire" in objet:
                 self.debit.prendre(cn, 10, maintenant)
                 return self._comparer(deposant, lire_inventaire(objet), maintenant)
@@ -198,7 +201,8 @@ class Passerelle:
         return envois
 
     def _visibles(self, membre: Inscrit, pieces: dict[str, Piece], confiance: Confiance | None = None) -> dict[str, Piece]:
-        return visibles(pieces, membre.zones, {self._organisation, membre.nom.partition("/")[0]}, confiance or self.vigueur.confiance)
+        return visibles(pieces, membre.zones, {self._organisation, membre.nom.partition("/")[0]}, confiance or self.vigueur.confiance,
+                         voisine=membre.type is Type.PASSERELLE)
 
     def _comparer(self, membre: Inscrit, leur: dict[str, tuple[str, str]], maintenant: datetime) -> Resultat:
         _exiger_relais(membre)
@@ -261,7 +265,24 @@ class Passerelle:
         if not interne and suivant.type is not Type.PASSERELLE:
             self._entrer(e, confiance, suivant)
         suite = ajouter_saut(texte, self._signataire, self._organisation, suivant.nom, maintenant)
-        self._etat.marquer(m, maintenant, [(DESCENTE + suivant.cn, suite)])
+        self._etat.marquer(m, maintenant, [(DESCENTE + suivant.cn, suite)], auteur=f"{deposant.cn}/{suivant.cn}")
+
+    def _transmettre_avis(self, voisine: Inscrit, objet: dict[str, Any], maintenant: datetime) -> str | None:
+        """Refus d'une passerelle voisine, rendu à celui qui avait déposé le message. Jamais de réponse : deux passerelles s'en renverraient sans fin."""
+        def rediger(chemin: str) -> tuple[str, str]:
+            deposant, vers = chemin.split("/")
+            if vers != voisine.cn:
+                raise ErreurFederation("avis_sans_objet", "ce message n'a pas été confié à cette passerelle")
+            return DESCENTE + deposant, l.ecrire_json({"v": 1, "avis": {"id": ident, "code": code, "raison": "refusé par une autre passerelle"}})
+        try:
+            if voisine.type is not Type.PASSERELLE:
+                raise ErreurFederation("type_refuse", "seule une passerelle voisine transmet un avis")
+            if lu := lire_avis(objet):
+                ident, code = lu
+                self._etat.prendre_avis(ident, maintenant, maintenant + DUREE_MAX, rediger)
+        except ErreurFederation as refus:
+            return refus.code
+        return None
 
     def _situer(self, e: EnveloppeVerifiee, confiance: Confiance, suivant: Inscrit | None) -> EnveloppeVerifiee:
         return self.vigueur.attributions.situer(e, confiance, self.vigueur.identifiants, suivant.groupe if suivant else None)

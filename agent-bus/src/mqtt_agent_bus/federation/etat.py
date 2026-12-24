@@ -150,12 +150,12 @@ class Etat:
             self._base.close()
 
     def marquer(self, message: Message, maintenant: datetime, sorties: Iterable[tuple[str, str]] = (),
-                avec_auteur: bool = False) -> None:
+                auteur: str | None = None) -> None:
         """À appeler après toutes les autres vérifications ; lève ``rejeu`` si ce message est déjà passé ici.
 
         ``sorties`` : (sujet, texte) à envoyer, écrits **en même temps**. Séparés, un arrêt entre les deux perdrait le message : le
         déposant le renverrait et il serait pris pour un rejeu. Refusé, le message n'est pas marqué et peut être représenté.
-        ``avec_auteur`` : retient qui l'a écrit, pour lui remettre un avis de refus (``prendre_avis``)."""
+        ``auteur`` : retient qui l'a écrit, pour lui remettre un avis de refus (``prendre_avis``)."""
         fin = int(message.expire.timestamp())
 
         def ecrire() -> None:
@@ -164,9 +164,9 @@ class Etat:
                 raise ErreurFederation("rejeu", "message déjà reçu")
             for sujet, texte in sorties:
                 self._mettre_en_file(sujet, texte, fin, message.cle_rejeu)
-            if avec_auteur:
+            if auteur:
                 self._base.execute("INSERT INTO auteurs (cle, id, auteur, fin) VALUES (?, ?, ?, ?)",
-                                   (message.cle_rejeu, message.id, str(message.de), int(message.fin_rejeu.timestamp())))
+                                   (message.cle_rejeu, message.id, auteur, int(message.fin_rejeu.timestamp())))
 
         heure = [(int(maintenant.timestamp()),)]
         with self._verrou:
