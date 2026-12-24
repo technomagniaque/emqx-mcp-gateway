@@ -86,6 +86,7 @@ class Relais:
     complet: bool
     actif: bool                    # faux dès que le principal est revenu, ou que l'acte ne vaut plus
     gardes: frozenset[str] = frozenset()      # documents déjà acceptés : ils survivent à la fin de l'acte
+    tardives: frozenset[str] = frozenset()    # listes de révocation reçues après l'acte
 
 
 @dataclass(frozen=True)

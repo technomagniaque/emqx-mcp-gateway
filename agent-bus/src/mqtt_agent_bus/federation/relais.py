@@ -3,7 +3,8 @@
 Elle ne remplace pas le jugement des organisations : elle applique leurs documents signés, et chaque récepteur revérifie tout."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+import json
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -12,11 +13,13 @@ from .attributions import Attributions
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import Droits, autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import EnveloppeVerifiee, Message, ajouter_saut, lire_message, verifier, verifier_depot
+from .enveloppe import MAX_ENVELOPPE, EnveloppeVerifiee, Message, ajouter_saut, lire_message, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type, lire_cn
 from .numeros import Identifiants
+from .remise import (MAX_REMISE, Piece, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents, lire_inventaire, manquants,
+                     visibles)
 
 MONTEE, DESCENTE = "federation/v1/montee/", "federation/v1/descente/"
 
@@ -56,6 +59,9 @@ class Table:
             if telephone:
                 self._telephones[next(iter(i.zones)), membre.nom] = i
 
+    def __iter__(self) -> Iterator[Inscrit]:
+        return iter(self._par_cn.values())
+
     def membre(self, cn: str) -> Inscrit:
         if cn not in self._par_cn:
             raise ErreurFederation("membre_inconnu", "ce membre n'est pas inscrit à cette passerelle")
@@ -89,10 +95,12 @@ class Vigueur:
 
 @dataclass(frozen=True)
 class Resultat:
-    """``code`` : vraie raison d'un refus, pour le journal local. ``avis`` : (sujet, texte) à envoyer au déposant, qui en dit moins."""
+    """``code`` : vraie raison d'un refus, pour le journal local. ``avis`` : (sujet, texte) à envoyer au déposant, qui en dit moins.
+    ``envois`` : (sujet, texte) pour d'autres membres. Un envoi perdu revient avec le prochain échange de listes."""
 
     code: str | None = None
     avis: tuple[str, str] | None = None
+    envois: tuple[tuple[str, str], ...] = ()
 
 
 class _RefusDiscret(Exception):
@@ -104,6 +112,7 @@ class Passerelle:
         lire_cn(signataire.cn, (Type.PASSERELLE,))
         self.nom = f"{organisation}/{signataire.cn}"
         self._signataire, self._organisation, self._etat, self._locale, self.table = signataire, organisation, etat, locale, table
+        self._registre = Registre(etat, locale)
         self.rafraichir(maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
@@ -117,12 +126,51 @@ class Passerelle:
         except ErreurFederation as refus:
             return Resultat(refus.code)
         try:
+            objet = l.lire_objet(texte, MAX_ENVELOPPE if deposant.type is Type.TELEPHONE else MAX_REMISE)
+            if "inventaire" in objet:
+                return self._comparer(deposant, lire_inventaire(objet), maintenant)
+            if "documents" in objet:
+                return self._recevoir_documents(deposant, lire_documents(objet), maintenant)
             self._relayer(deposant, texte, maintenant)
         except ErreurFederation as refus:
             return Resultat(refus.code, _avis(cn, texte, refus.code, refus.message))
         except _RefusDiscret as refus:
             return Resultat(refus.__cause__.code, _avis(cn, texte, "destinataire_refuse", "message non permis à l'arrivée, ou destinataire inconnu"))
         return Resultat()
+
+    def accueillir(self, cn: str, maintenant: datetime) -> list[tuple[str, str]]:
+        """À chaque connexion d'un membre, puis toutes les dix minutes."""
+        membre = self.table.membre(cn)
+        pieces = self._visibles(membre, inventaire(self._etat, maintenant))
+        if membre.type is Type.TELEPHONE:
+            return _revocations(membre, pieces)
+        return [(DESCENTE + cn, ecrire_inventaire(pieces))]
+
+    def _visibles(self, membre: Inscrit, pieces: dict[str, Piece]) -> dict[str, Piece]:
+        return visibles(pieces, membre.zones, {self._organisation, membre.nom.partition("/")[0]}, self.vigueur.confiance)
+
+    def _comparer(self, membre: Inscrit, leur: dict[str, tuple[str, str]], maintenant: datetime) -> Resultat:
+        _exiger_relais(membre)
+        lots = ecrire_documents(manquants(self._visibles(membre, inventaire(self._etat, maintenant)), leur))
+        return Resultat(envois=tuple((DESCENTE + membre.cn, lot) for lot in lots))
+
+    def _recevoir_documents(self, deposant: Inscrit, documents: list[tuple[str, str]], maintenant: datetime) -> Resultat:
+        """Garde ce qui est juste, puis le remet aussitôt à tous ceux qui ont le droit de le voir. Un texte déjà connu ne repart pas : deux
+        passerelles ne se le renvoient donc pas sans fin."""
+        _exiger_relais(deposant)
+        recu = self._registre.recevoir(deposant.nom, documents, maintenant)
+        envois = list[tuple[str, str]]()
+        if recu.nouveaux:
+            self.rafraichir(maintenant)
+            tout = inventaire(self._etat, maintenant)
+            for m in self.table:
+                # Un accord neuf peut ouvrir la vue sur toute une zone : elle suit avec le prochain échange de listes.
+                vus = {lieu: p for lieu, p in self._visibles(m, tout).items() if lieu in recu.nouveaux}
+                if m.type is Type.TELEPHONE:
+                    envois += _revocations(m, vus)
+                elif m != deposant:
+                    envois += [(DESCENTE + m.cn, lot) for lot in ecrire_documents(vus.values())]
+        return Resultat(recu.refus[0][1] if recu.refus else None, envois=tuple(envois))
 
     def _relayer(self, deposant: Inscrit, texte: str, maintenant: datetime) -> None:
         m, v = lire_message(texte), self.vigueur
@@ -167,6 +215,18 @@ class Passerelle:
             if situee and refus is situee.refus_destinataire:
                 raise                    # il a le droit de lui écrire : il apprend le numéro valable
             raise _RefusDiscret from refus
+
+
+def _exiger_relais(membre: Inscrit) -> None:
+    if membre.type is Type.TELEPHONE:
+        raise ErreurFederation("type_refuse", "un téléphone n'échange pas de documents")
+
+
+def _revocations(membre: Inscrit, pieces: dict[str, Piece]) -> list[tuple[str, str]]:
+    listes = [p.texte for p in pieces.values() if p.genre == "revocations"]
+    de_panne = [json.loads(p.texte) for p in pieces.values() if p.genre == "revocations_de_panne"]
+    corps = {"v": 1, "revocations": listes, **({"revocations_de_panne": de_panne} if de_panne else {})}
+    return [(DESCENTE + membre.cn, l.ecrire_json(corps))] if listes or de_panne else []
 
 
 def _avis(cn: str, texte: str, code: str, raison: str) -> tuple[str, str]:

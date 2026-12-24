@@ -450,6 +450,27 @@ encore remonter jusqu'à l'origine.
 `entree`, et une passerelle de passage n'applique aucun droit, car elle n'a pas les attributions de ces zones. Le premier saut prouve que `sortie` a été
 jugée. Toutes vérifient signatures, chemin, dates et rejeu, et que le déposant représente la zone d'origine (`zone_non_representee`).
 
+### Remise des documents signés
+
+Sur les mêmes sujets que les messages (`montee`, `descente`), au plus 8 Mio par texte. Un téléphone n'échange pas de documents (`type_refuse`) : il reçoit les
+révocations (§ 7).
+
+1. À chaque connexion, puis toutes les dix minutes, **chacun** envoie sa liste : `{"v":1,"inventaire":{"<emplacement>":["<empreinte du corps>","<SHA-256 du
+   texte>"],…}}`.
+2. L'autre renvoie ce qui manque ou diffère : `{"v":1,"documents":[{"genre":"droits","texte":"<document signé>"},…]}`, un nouveau texte après 1 Mio.
+3. Un document nouveau et juste repart aussitôt vers les autres membres qui ont le droit de le voir ; un texte déjà connu ne repart pas.
+
+- **Celui qui apporte ne prouve rien** : chaque document se juge sur ses signatures et ses numéros.
+- **L'ordre d'arrivée ne compte pas.** Les documents se jugent par date de signature ; un document refusé parce qu'une pièce manque attend, et se représente
+  à chaque lot suivant : 200 documents, 16 Mio et 40 essais au plus par membre qui les apporte. L'attente n'est qu'en mémoire : la liste suivante redemande.
+- **Un nouveau venu fait confiance aux mêmes que les autres** : ce qui a servi à juger voyage aussi. L'acte accompagne la liste de l'intérimaire ;
+  d'anciennes nominations (`anciennes_nominations`) laissent à un administrateur retiré par l'accusé seul sa voix contre lui, et rien d'autre ; un retour du
+  principal se juge sans la déclaration ou la liste qui le garde.
+- **Chacun ne voit que ses zones** : tout de sa zone ; d'une autre zone, seulement si des droits existent **dans les deux sens**, ce qui sert à juger
+  ses messages, jamais ses attributions ni ses droits avec elle-même ou avec d'autres. Un connecteur ne donne jamais à une passerelle les documents d'une zone partenaire.
+- **Passerelle qui retient** : elle ne peut rien inventer. Si une liste ne montre toujours pas un document déjà remis après la liste précédente, le connecteur le
+  signale à son contrôleur, avec le nom de la passerelle.
+
 ## 5. Sujets MQTT sur la passerelle
 
 | Sujet | Qui publie | Qui lit |
@@ -618,7 +639,8 @@ faut l'autorité hors ligne de son organisation, que la passerelle ne doit pas p
   - *Limite* : une troisième autorité n'est connue que des appareils invités après sa création. L'installateur propose donc de la créer dès
     que la seconde entre en service.
 - **Révocations — PRÉVU, NON CODÉ** (avec le relais) : la passerelle remet sur `descente`, à chaque connexion et à chaque changement,
-  `{"v":1,"revocations":["<liste signée, texte exact>",…]}`. L'appareil les juge comme tout membre (§ 2), avec les mêmes numéros de mandat et de version, et les
+  `{"v":1,"revocations":["<liste signée, texte exact>",…]}`, et en plus, seulement s'il y en a, `"revocations_de_panne":[{"acte":"<acte de
+  relais>","liste":"<liste signée>"},…]` : la liste d'un intérimaire ne se juge qu'avec son acte (§ 12). L'appareil les juge comme tout membre (§ 2), avec les mêmes numéros de mandat et de version, et les
   garde au redémarrage. *Limite* : une passerelle volée peut les **retenir**, jamais les inventer ; l'appareil affiche la date de la dernière reçue.
 
 **Limites** (valeurs de départ, par minute) : 30 demandes par adresse IPv4 ou /64, 60 par /48, 300 en tout. Un appareil qui présente un
@@ -765,11 +787,16 @@ lisent dans la succession, **jamais dans l'acte**.
 - **Retour** : la seule signature du principal, sous un mandat plus grand que celui de l'acte ; son signe de vie suffit. Sous le mandat de l'acte ou
   un plus petit, son signe de vie est refusé (`mandat_depasse`) : il lit donc l'acte, puis prend le mandat suivant.
 - **Documents de l'intérimaire** : sous le mandat de l'acte, et aucun autre. Un document **nouveau** n'est accepté qu'avant `fin` ; celui déjà gardé
-  vaut jusqu'à ce que le principal en publie un autre. L'outil du principal lui montre ce que l'intérimaire a signé. Une passerelle éteinte pendant l'acte refuse ensuite ces documents.
+  vaut jusqu'à ce que le principal en publie un autre. L'outil du principal lui montre ce que l'intérimaire a signé. Une passerelle éteinte pendant l'acte refuse ensuite ces documents, sauf les blocages (ci-dessous).
 - **Un appareil bloqué pendant la panne le reste.** La liste de révocation de l'intérimaire compte encore après le retour et après un autre relais. Pour
   l'écarter, le principal cite son empreinte dans `listes_levees` (champ facultatif de sa propre liste, au nom de la zone ; tout autre signataire :
   `revocations_non_signees`), et recopie ce qui doit rester. Il redit cette levée dans chaque liste suivante : un oubli bloque, il ne réadmet jamais.
   De même, un document d'identifiants qui oublie un numéro brûlé par l'intérimaire est refusé (`identifiant_oublie`).
+- **Blocage arrivé après l'acte.** Une liste de l'intérimaire voyage toujours avec son acte. Chez un membre qui n'avait rien reçu à temps, elle compte si
+  l'acte est juste, s'il vient de l'arbitre que nomme la succession, et si `debut` ≤ `emis` < `fin` (sinon `revocations_hors_relais`). Elle ne vise alors que des
+  **téléphones et des agents**, même si les pouvoirs étaient `complet`. Elle **s'ajoute** aux autres sans en remplacer aucune, 16 au plus par acte
+  (`trop_de_listes`). Rien d'autre de l'intérimaire n'est accepté en retard, et l'acte passé ne redonne aucun rôle. Une clé d'intérimaire volée plus tard peut
+  donc antidater un blocage, jamais en effacer un : le connecteur de la zone la **signale** (`revocation_tardive`), et le principal la lève par `listes_levees`.
 - **Documents du principal arrivés en retard** : signés sous son dernier mandat, ils sont encore acceptés pendant l'acte, jamais par-dessus un document
   de l'intérimaire. Sinon, sa dernière liste de révocation, partie juste avant la panne, serait perdue.
 - Pendant l'acte, l'intérimaire a **aussi** l'adresse et le rang du principal pour les messages ; le principal garde les siens.

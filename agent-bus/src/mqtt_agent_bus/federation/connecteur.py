@@ -11,11 +11,13 @@ from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import MAX_ENVELOPPE, EnveloppeVerifiee, ajouter_saut, verifier, verifier_depot
+from .enveloppe import EnveloppeVerifiee, ajouter_saut, verifier, verifier_depot
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
 from .relais import Vigueur
+from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents,
+                     lire_inventaire, manquants, visibles)
 
 MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
 VIE_AVIS = timedelta(hours=1)
@@ -37,6 +39,9 @@ class Connecteur:
         if not self.passerelles or any(lire_cn(p.partition("/")[2], RELAIS).type is not Type.PASSERELLE for p in self.passerelles):
             raise ErreurFederation("champ_invalide", "il faut au moins une passerelle")
         self._signataire, self._organisation, self._etat, self._locale = signataire, organisation, etat, locale
+        self._registre, self._comparaison = Registre(etat, locale), Comparaison()
+        self._envois: list[tuple[str, str]] = []
+        self._alertes: list[tuple[str, str]] = []
         self.rafraichir(maintenant)
 
     def rafraichir(self, maintenant: datetime) -> None:
@@ -55,6 +60,63 @@ class Connecteur:
         """Texte lu dans ``descente`` chez ``passerelle``, nom prouvé par son certificat de serveur. Même retour que ``deposer``."""
         return _code_du_refus(lambda: self._recevoir(passerelle, texte, maintenant))
 
+    def prendre_envois(self) -> list[tuple[str, str]]:
+        """(passerelle, texte) à publier sur ``montee``. Un envoi perdu revient avec le prochain échange de listes."""
+        envois, self._envois = self._envois, []
+        return envois
+
+    def prendre_alertes(self) -> list[tuple[str, str]]:
+        """(code, emplacement du document) à montrer au contrôleur et aux administrateurs de la zone.
+
+        ``revocation_tardive`` : appareils bloqués par un intérimaire, mais la liste n'est arrivée qu'après la fin de son relais. Le principal
+        la confirme en recopiant ses blocages, ou la lève (``listes_levees``)."""
+        alertes, self._alertes = self._alertes, []
+        return alertes
+
+    def saluer(self, passerelle: str, maintenant: datetime) -> str:
+        """Liste à publier à chaque connexion à cette passerelle, puis toutes les dix minutes."""
+        return ecrire_inventaire(self._visibles(passerelle, maintenant))
+
+    def publier(self, genre: str, texte: str, maintenant: datetime) -> str | None:
+        """Document signé dans la zone, par son contrôleur ou un secours. ``None`` : en vigueur ici et en route vers les passerelles."""
+        def action() -> None:
+            refus = self._garder("", [(genre, texte)], maintenant).refus
+            if refus:
+                raise ErreurFederation(refus[0][1], "document refusé")
+        return _code_du_refus(action)
+
+    @property
+    def ecarts(self) -> dict[str, tuple[str, ...]]:
+        """Par passerelle, les documents qu'elle ne montre toujours pas après une remise : à signaler au contrôleur."""
+        return dict(self._comparaison.ecarts)
+
+    def _visibles(self, passerelle: str, maintenant: datetime, partenaires: bool = True) -> dict[str, Piece]:
+        return visibles(inventaire(self._etat, maintenant), {self.zone}, {self._organisation, passerelle.partition("/")[0]},
+                        self.vigueur.confiance, partenaires)
+
+    def _comparer(self, passerelle: str, leur: dict[str, tuple[str, str]], maintenant: datetime) -> None:
+        self._comparaison.noter(passerelle, self._visibles(passerelle, maintenant), leur)
+        # Les documents d'une zone partenaire ne se montrent pas à une passerelle : c'est à elle de choisir les siennes.
+        self._envois += [(passerelle, lot) for lot in ecrire_documents(manquants(self._visibles(passerelle, maintenant, False), leur))]
+
+    def _recevoir_documents(self, passerelle: str, documents: list[tuple[str, str]], maintenant: datetime) -> None:
+        refus = self._garder(passerelle, documents, maintenant).refus
+        if refus:
+            raise ErreurFederation(refus[0][1], "au moins un document refusé ou en attente d'une autre pièce")
+
+    def _garder(self, source: str, documents: list[tuple[str, str]], maintenant: datetime) -> Reception:
+        recu = self._registre.recevoir(source, documents, maintenant)
+        if recu.nouveaux:
+            self.rafraichir(maintenant)
+            tardives = self._etat.tardives()
+            self._alertes += [("revocation_tardive", lieu) for lieu, x in recu.nouveaux.items()
+                              if x.corps in tardives and lieu.split("/")[3] == self.zone]
+            for p in self.passerelles:
+                if p != source:
+                    a_moi = self._visibles(p, maintenant, False)
+                    self._envois += [(p, lot) for lot in ecrire_documents(x for lieu, x in recu.nouveaux.items() if lieu in a_moi)]
+        return recu
+
     def _deposer(self, texte: str, maintenant: datetime) -> None:
         v = self.vigueur
         e = verifier_depot(texte, v.confiance, v.identifiants, zone=self.zone, maintenant=maintenant)
@@ -69,9 +131,13 @@ class Connecteur:
     def _recevoir(self, passerelle: str, texte: str, maintenant: datetime) -> None:
         if passerelle not in self.passerelles:
             raise ErreurFederation("membre_inconnu", "cette passerelle n'est pas une des miennes")
-        objet = l.lire_objet(texte, MAX_ENVELOPPE)
+        objet = l.lire_objet(texte, MAX_REMISE)
         if "avis" in objet:
             return self._recevoir_avis(passerelle, objet, maintenant)
+        if "inventaire" in objet:
+            return self._comparer(passerelle, lire_inventaire(objet), maintenant)
+        if "documents" in objet:
+            return self._recevoir_documents(passerelle, lire_documents(objet), maintenant)
         v = self.vigueur
         confiance = v.confiance.a_l_heure(maintenant)
         e = verifier(texte, confiance, v.identifiants, moi=self.nom, deposant=passerelle, maintenant=maintenant)

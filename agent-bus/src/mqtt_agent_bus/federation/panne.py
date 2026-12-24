@@ -155,13 +155,13 @@ def verifier_vie(brut: str | bytes, confiance: Confiance, maintenant: datetime, 
     return Vie(**{**vars(v), "successeur": nom})
 
 
-def verifier_acte(brut: str | bytes, confiance: Confiance, maintenant: datetime) -> Acte:
-    """Signature et dates. La succession portée et le mandat se jugent dans ``etat.py``."""
+def verifier_acte(brut: str | bytes, confiance: Confiance, maintenant: datetime, termine: bool = False) -> Acte:
+    """Signature et dates. ``termine`` : accepte aussi un acte passé, pour juger ce qui a été signé pendant qu'il valait. La succession portée et le mandat se jugent dans ``etat.py``."""
     a = lire_acte(brut)
     cert = _verifier(brut, a, confiance, maintenant)
     if cert.cn != a.succession.panne.arbitre:
         raise ErreurFederation("relais_non_signe", "seule la passerelle arbitre que nomme la succession signe un acte")
-    if maintenant >= a.fin:
+    if maintenant >= a.fin and not termine:
         raise ErreurFederation("relais_termine", "acte de relais terminé")
     return a
 
