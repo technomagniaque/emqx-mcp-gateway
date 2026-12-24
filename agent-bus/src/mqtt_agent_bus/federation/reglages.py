@@ -2,7 +2,8 @@
 
     {"v": 1, "organisation": "organisation-a", "zone": "zone-a", "version": 1, "emis": "…", "levee": true,
      "ouverture": "sensible", "nomination": "secours", "seuil": 1,
-     "successeur": "principal_et_administrateur", "vol": 1, "genres": ["telephone", "cle_materielle"],
+     "successeur": "principal_et_administrateur", "vol": 1, "secours_partage": "deux_juges",
+     "genres": ["telephone", "cle_materielle"],
      "administrateurs": {"mobile-a1": {"genre": "telephone", "groupe": null,
                                      "cle": "<SHA-256 de la clé publique>"}}, "decisions": []}
 
@@ -29,8 +30,8 @@ from .droits import controler_dates, lire_signature, signer_document
 from .erreurs import ErreurFederation
 from .membres import lire_groupe
 from .preuves import MAX_CLE, lire_signee, preuve
-from .numeros import (A_DEUX, CLE_MATERIELLE, JAMAIS, PAR_LE_SECOURS, PHRASE, PRINCIPAL_SEUL, SENSIBLE, TELEPHONE, TOUJOURS, Administrateur,
-                      Reglages)
+from .numeros import (A_DEUX, CLE_MATERIELLE, DEUX_JUGES, JAMAIS, PAR_LE_SECOURS, PHRASE, PRINCIPAL_SEUL, SENSIBLE, TELEPHONE, TOUJOURS,
+                      UN_ADMINISTRATEUR, Administrateur, Reglages)
 
 MAX_REGLAGES = 1024 * 1024
 MAX_ADMINISTRATEURS = 100
@@ -42,6 +43,7 @@ OUVERTURES = (SENSIBLE, TOUJOURS, JAMAIS)
 GENRES = (TELEPHONE, CLE_MATERIELLE, PHRASE)
 NOMINATIONS = (PAR_LE_SECOURS, A_DEUX)
 SUCCESSEURS = (A_DEUX, PRINCIPAL_SEUL)
+SECOURS_PARTAGE = (DEUX_JUGES, UN_ADMINISTRATEUR)
 PREFIXE_REGLAGES = b"agentbus-reglages-v1\n"
 PREFIXE_ACCORD = b"agentbus-reglages-accord-v1\n"
 
@@ -93,7 +95,7 @@ def _lire_corps(corps: str) -> Reglages:
         "v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "version": l.entier_positif,
         "emis": l.date_utc, "levee": l.booleen, "ouverture": _parmi(OUVERTURES),
         "nomination": _parmi(NOMINATIONS), "seuil": _un_de(SEUILS), "successeur": _parmi(SUCCESSEURS), "vol": _un_de(VOLS),
-        "genres": _genres, "administrateurs": _administrateurs,
+        "secours_partage": _parmi(SECOURS_PARTAGE), "genres": _genres, "administrateurs": _administrateurs,
         "decisions": l.liste(l.empreinte_sha256, MAX_DECISIONS)}, "réglages")
     del c["v"]
     c["decisions"] = frozenset(c["decisions"])

@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
+
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import lecture as l
 from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, Signataire, verifier_signature
@@ -23,12 +26,14 @@ from .enveloppe import TOLERANCE_HORLOGE
 from .erreurs import ErreurFederation
 from .numeros import Administrateur, Nomination, Nominations
 from .preuves import empreinte_texte, lire_signee
-from .reglages import CHAMPS_ADMINISTRATEUR, MAX_ADMINISTRATEURS, exiger_cles_distinctes
+from .reglages import (CHAMPS_ADMINISTRATEUR, MAX_ACCORDS_REGLAGES, MAX_ADMINISTRATEURS, cles_des_accords, ecrire_accords,
+                       exiger_cles_distinctes, lire_accord_admin)
 
 MAX_NOMINATIONS = 256 * 1024
 MAX_NOMINATION = 4096
 PREFIXE_NOMINATIONS = b"agentbus-nominations-v1\n"
 PREFIXE_NOMINATION = b"agentbus-nomination-v1\n"
+PREFIXE_RETRAIT = b"agentbus-nominations-accord-v1\n"
 
 
 def lire_nomination(texte: str) -> tuple[str, str, Nomination]:
@@ -70,17 +75,24 @@ def octets_nominations(corps: str) -> bytes:
     return PREFIXE_NOMINATIONS + corps.encode("utf-8")
 
 
-def signer_nominations(corps: str, signataire: Signataire) -> str:
+def octets_retrait(corps: str) -> bytes:
+    return PREFIXE_RETRAIT + corps.encode("utf-8")
+
+
+def signer_nominations(corps: str, signataire: Signataire, accords: Collection[tuple[ec.EllipticCurvePublicKey, bytes]] = ()) -> str:
+    """``accords`` : administrateurs qui confirment un retrait, avec leur signature de ``octets_retrait``."""
     _lire_corps(corps)
     return l.ecrire_json({"corps": corps, "cert_pem": signataire.cert_pem,
-                          "sig": base64.b64encode(signataire.signer(octets_nominations(corps))).decode("ascii")})
+                          "sig": base64.b64encode(signataire.signer(octets_nominations(corps))).decode("ascii"),
+                          **({"accords": ecrire_accords(corps, accords)} if accords else {})})
 
 
 def verifier_nominations(brut: str | bytes, confiance: Confiance, maintenant: datetime) -> Nominations:
     """Signature et dates. Si une nomination compte : ``numeros.py``, avec les réglages de la zone."""
-    c = l.lire_champs(l.lire_objet(brut, MAX_NOMINATIONS), {
-        "corps": l.chaine(MAX_NOMINATIONS), "cert_pem": l.chaine(MAX_CERT_PEM),
-        "sig": l.base64_strict(MAX_SIGNATURE)}, "document de nominations")
+    objet = l.lire_objet(brut, MAX_NOMINATIONS)
+    c = l.lire_champs(objet, {
+        "corps": l.chaine(MAX_NOMINATIONS), "cert_pem": l.chaine(MAX_CERT_PEM), "sig": l.base64_strict(MAX_SIGNATURE),
+        **({"accords": l.liste(lire_accord_admin, MAX_ACCORDS_REGLAGES)} if "accords" in objet else {})}, "document de nominations")
     n = _lire_corps(c["corps"])
     confiance.exiger_gestion(n.organisation, n.zone)
     cert = confiance.verifier(c["cert_pem"], n.organisation, maintenant, n.empreinte)
@@ -90,4 +102,5 @@ def verifier_nominations(brut: str | bytes, confiance: Confiance, maintenant: da
     controler_dates(n.emis, maintenant, n.version, n.mandat)
     if {l.separer_numero(x.nom)[0] for x in n.nominations} & {a.machine for a in confiance.zone(n.zone).controleurs.values()}:
         raise ErreurFederation("champ_invalide", "la machine d'un contrôleur n'est pas un administrateur")
-    return replace(n, garde=cert.garde, cert_pem=c["cert_pem"])
+    accords = cles_des_accords(c.get("accords", ()), c["corps"], MAX_NOMINATIONS, octets_retrait)
+    return replace(n, garde=cert.garde, cert_pem=c["cert_pem"], signataire=cert.cn, accords=accords)

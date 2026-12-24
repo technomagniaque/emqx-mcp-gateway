@@ -49,6 +49,7 @@ class Preuve:
 
 
 SENSIBLE, TOUJOURS, JAMAIS = "sensible", "toujours", "jamais"
+DEUX_JUGES, UN_ADMINISTRATEUR = "deux_juges", "un_administrateur"
 PAR_LE_SECOURS, A_DEUX, PRINCIPAL_SEUL = "secours", "principal_et_administrateur", "principal"
 TELEPHONE, CLE_MATERIELLE, PHRASE = "telephone", "cle_materielle", "phrase"
 
@@ -86,6 +87,8 @@ class Nominations:
     empreinte: str
     garde: bool = False
     cert_pem: str = ""            # certificat du signataire : ses nommés tombent avec lui
+    signataire: str = ""          # son CN
+    accords: frozenset[str] = frozenset()     # clés qui confirment un retrait
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,7 @@ class Reglages:
     seuil: int                    # clés à réunir pour changer ces réglages : 1 ou 2
     successeur: str               # qui confirme les successeurs du principal : principal_et_administrateur, principal
     vol: int                      # qui déclare le principal volé (``releve.py``) : 1, 2 ou 3
+    secours_partage: str          # écarter un secours qui sert à plusieurs zones : deux_juges, un_administrateur
     genres: frozenset[str]        # genres d'administrateur dont la preuve compte
     administrateurs: Mapping[str, Administrateur]       # par nom exact, numéro compris
     decisions: frozenset[str]     # SHA-256 des textes de preuve que le secours accepte lui-même
@@ -233,6 +237,11 @@ class Identifiants:
     def juges(self, organisation: str, zone: str) -> frozenset[str]:
         """Clés de tous les administrateurs en règle pour toute la zone."""
         return frozenset(c for c, portee in self._cles.get((organisation, zone), {}).items() if portee is None)
+
+    def nommes_juges(self, organisation: str, zone: str) -> dict[str, str]:
+        """Empreinte de sa nomination -> clé, pour chaque administrateur de toute la zone ajouté sans le secours et en règle."""
+        juges = self.juges(organisation, zone)
+        return {e: c for c, e in self._nommes_en_vigueur.get((organisation, zone), {}).items() if c in juges}
 
     def _nomme(self, r: Reglages, x: Nomination) -> bool:
         return x.cle in self._nominateurs[r.organisation, r.zone]

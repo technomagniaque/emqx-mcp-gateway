@@ -1195,7 +1195,8 @@ def documents_reglages(at: Atelier) -> list[tuple]:
         texte = l.ecrire_json({
             "v": 1, "organisation": organisation, "zone": zone, "version": version, "emis": quand(-3600), "levee": True,
             "ouverture": "sensible", "nomination": "secours", "seuil": 1,
-            "successeur": "principal_et_administrateur", "vol": 1, "genres": ["telephone", "cle_materielle"],
+            "successeur": "principal_et_administrateur", "vol": 1,
+            "secours_partage": "deux_juges", "genres": ["telephone", "cle_materielle"],
             "administrateurs": {**mobile, **yubikey} if administrateurs is None else administrateurs,
             "decisions": list(decisions), **plus})
         signe = d.signer_document(texte, rg.octets_reglages(texte), [
@@ -1688,10 +1689,12 @@ def vols(at: Atelier, publies: dict) -> dict:
     def accords(corps, octets, qui):
         return [(lire_certificat(at.s(qui).cert_pem).public_key(), at.s(qui).signer(octets(corps, accord=True)))] if qui else []
 
-    def reglages(mode=1, successeur="principal_et_administrateur"):
+    def reglages(mode=1, successeur="principal_et_administrateur", partage="deux_juges", nomination="secours", zone="zone-a",
+                 qui="telephone_a_ordres"):
         return "reglages", rg.signer_reglages(corps_de(
-            levee=True, ouverture="sensible", nomination="secours", seuil=1, successeur=successeur, vol=mode,
-            genres=["telephone", "cle_materielle"], administrateurs={"mobile-a": administrateur(at, "telephone_a_ordres")},
+            zone=zone, levee=True, ouverture="sensible", nomination=nomination, seuil=1, successeur=successeur, vol=mode,
+            secours_partage=partage,
+            genres=["telephone", "cle_materielle"], administrateurs={"mobile-a": administrateur(at, qui)},
             decisions=[]), [at.s("admin_a_1")])
 
     def succession(qui="controleur_a", admin="telephone_a_ordres", primaire="serveur-g", secondaire="serveur-h"):
@@ -1709,6 +1712,14 @@ def vols(at: Atelier, publies: dict) -> dict:
         c = corps_de(certificat=marque(certificat), documents_gardes=[rl.empreinte_du_corps(g[1]) for g in gardes])
         return "retour", rl.signer_retour(c, [s(q) for q in qui], accords(c, rl.octets_retour, admin))
 
+    nomination = prouver(at, l.ecrire_json({"v": 1, "organisation": A, "zone": "zone-a", "nom": "mobile-g",
+                                            **administrateur(at, "telephone_g_ordres"), "emis": quand(-7200)}), "telephone_a_ordres", nm.octets_nomination)
+
+    def nommes(*liste, qui="controleur_a", preuve_de=None):
+        c = corps_de(mandat=1, nominations=list(liste))
+        accord = [(lire_certificat(at.s(q).cert_pem).public_key(), at.s(q).signer(nm.octets_retrait(c))) for q in [preuve_de] if q]
+        return "nominations", nm.signer_nominations(c, at.s(qui), accord)
+
     def blocage(qui):
         c = corps_de(groupe=None, mandat=1, brules={"mobile-a": 1}, suspendus=[], preuves=[])
         return "identifiants", idf.signer_identifiants(c, at.s(qui))
@@ -1716,10 +1727,18 @@ def vols(at: Atelier, publies: dict) -> dict:
     def lire_cn_de(x):
         return lire_certificat(x.cert_pem).subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
     r1, r2, r3, suc, admin = reglages(1), reglages(2), reglages(3), succession(), "telephone_a_ordres"
-    prouve = vol(suc, admin=admin, secours=["admin_a_1"], gardes=[r1])
-    seul3 = vol(suc, "souscontroleur_g", secours=["admin_a_1"], gardes=[r3])
+    un_seul, un_ab = reglages(partage="un_administrateur"), reglages(partage="un_administrateur", zone="zone-ab", qui="telephone_g_ordres")
+
+    def vol_a_deux(suc, *admins, gardes):
+        c = corps_de(succession=rl.empreinte_du_corps(suc[1]), accuse={"cn": lire_cn_de(s("controleur_a")), "certificat": marque("controleur_a")},
+                     secours=[marque("admin_a_1")], documents_gardes=[rl.empreinte_du_corps(g[1]) for g in gardes])
+        return "vol", rl.signer_vol(c, suc[1], [], [a for q in admins for a in accords(c, rl.octets_vol, q)])
+    prouve = vol(suc, "admin_a_2", admin=admin, secours=["admin_a_1"], gardes=[r1])
+    seul3 = vol(suc, "souscontroleur_g", "admin_a_2", secours=["admin_a_1"], gardes=[r3])
     rendu = retour("souscontroleur_g")
     ecarte = "certificat_revoque"
+    a_deux, nomme = reglages(nomination="principal_et_administrateur"), "telephone_g_ordres"
+    ab = reglages(zone="zone-ab", qui=nomme)
     # nom, [texte ou (texte, code du refus)], {identité: rôle ou code du refus de son certificat}
     cas = [
         ("tout_va_bien", [r1, suc], {"controleur_a": "complet", "souscontroleur_g": None}),
@@ -1739,7 +1758,21 @@ def vols(at: Atelier, publies: dict) -> dict:
         ("un_seul_secours", [r1, suc, (vol(suc, "admin_a_2"), "vol_non_prouve")], {}),
         ("deux_secours", [r1, suc, vol(suc, "admin_a_2", "admin_a_3")], {"souscontroleur_g": "complet"}),
         ("deux_souscontroleurs", [r1, suc, (vol(suc, "souscontroleur_g", "souscontroleur_h"), "vol_non_prouve")], {}),
-        ("reglages_oublies", [r1, suc, (vol(suc, admin=admin, secours=["admin_a_1"]), "reglages_a_garder")], {"controleur_a": "complet"}),
+        ("reglages_oublies", [r1, suc, (vol(suc, "admin_a_2", admin=admin, secours=["admin_a_1"]), "reglages_a_garder")], {"controleur_a": "complet"}),
+        # Le secours de l'organisation sert aussi à zone-ab, dont les réglages sont inconnus ici.
+        ("secours_partage_un_seul_juge", [r1, suc, (vol(suc, admin=admin, secours=["admin_a_1"], gardes=[r1]), "second_juge_manquant"),
+                                          vol(suc, admin=admin)], {"souscontroleur_g": "complet", "admin_a_1": None}),
+        ("secours_partage_primaire_seul", [r3, suc, (vol(suc, "souscontroleur_g", secours=["admin_a_1"], gardes=[r3]), "second_juge_manquant")], {}),
+        ("secours_partage_administrateur_de_l_autre_zone",
+         [r1, ab, suc, vol_a_deux(suc, admin, nomme, gardes=[r1, ab])], {"souscontroleur_g": "complet", "admin_a_1": ecarte}),
+        ("secours_partage_permis_partout", [un_seul, un_ab, suc, vol(suc, admin=admin, secours=["admin_a_1"], gardes=[un_seul, un_ab])],
+         {"souscontroleur_g": "complet", "admin_a_1": ecarte}),
+        ("secours_partage_permis_ici_seulement",
+         [un_seul, ab, suc, (vol(suc, admin=admin, secours=["admin_a_1"], gardes=[un_seul, ab]), "second_juge_manquant")], {}),
+        ("administrateur_retire_par_l_accuse", [a_deux, suc, nommes(nomination), nommes(), vol(suc, admin=nomme)], {"souscontroleur_g": "complet"}),
+        ("administrateur_retire_par_un_secours", [a_deux, suc, nommes(nomination), nommes(qui="admin_a_2"), (vol(suc, admin=nomme), "vol_non_prouve")], {}),
+        ("administrateur_retire_avec_un_autre", [a_deux, suc, nommes(nomination), nommes(preuve_de=admin), (vol(suc, admin=nomme), "vol_non_prouve")], {}),
+        ("nomination_jamais_vue", [a_deux, suc, nommes(), (vol(suc, admin=nomme), "vol_non_prouve")], {}),
         ("administrateur_bloque_par_l_accuse", [r1, suc, blocage("controleur_a"), vol(suc, admin=admin)], {"souscontroleur_g": "complet"}),
         ("administrateur_bloque_par_un_secours", [r1, suc, blocage("admin_a_2"), (vol(suc, admin=admin), "vol_non_prouve")], {}),
         ("succession_depassee", [r3, suc, succession(primaire="serveur-h", secondaire=None), (vol(suc, "souscontroleur_g"), "succession_depassee")], {}),

@@ -13,14 +13,16 @@ from test_federation import MAINTENANT, code_de
 
 from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import reglages as rg
 from mqtt_agent_bus.federation import releve as rl
 from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.adresses import lire_adresse
 from mqtt_agent_bus.federation.certificats import empreinte, lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
-from mqtt_agent_bus.federation.preuves import empreinte_cle
+from mqtt_agent_bus.federation.preuves import empreinte_cle, preuve
 
 O, Z = "organisation-a", "zone-a"
 MAITRE, PRIMAIRE, SECONDAIRE = f"controleur-{Z}", "souscontroleur-machine-b", "souscontroleur-machine-c"
@@ -60,6 +62,7 @@ class Monde:
     def regler(self, qui=(S1,), accords=(), **champs):
         c = {"v": 1, "organisation": O, "zone": Z, "version": self.suite(), "emis": DATE, "levee": True, "ouverture": "sensible",
              "nomination": "secours", "seuil": 1, "successeur": "principal_et_administrateur", "vol": 1,
+             "secours_partage": "deux_juges",
              "genres": ["telephone", "cle_materielle"], "decisions": [], "administrateurs": {
                  "mobile-a1": {"genre": "telephone", "groupe": None, "cle": empreinte_cle(ADMIN.public_key())},
                  "mobile-a2": {"genre": "telephone", "groupe": "machine-b", "cle": empreinte_cle(ADMIN_2.public_key())}}, **champs}
@@ -590,6 +593,190 @@ def test_autre_zone_de_la_meme_organisation_intacte():
     assert (m.conf.role(primaire, Z), m.conf.role(primaire, "zone-b")) == ("complet", None)
 
 
+ADMIN_3 = ec.generate_private_key(ec.SECP256R1())
+
+
+def nommer(m, *noms, qui=MAITRE, preuve_de=None):
+    """Document de nominations : les administrateurs ajoutés sans le secours, chacun accepté par ``ADMIN``."""
+    c = l.ecrire_json({"v": 1, "organisation": O, "zone": Z, "mandat": 1, "version": m.suite(), "emis": DATE, "nominations": list(noms)})
+    accords = [signe(preuve_de, nm.octets_retrait(c))] if preuve_de else []
+    m.etat.recevoir_nominations(nm.signer_nominations(c, CERTS[qui], accords), m.conf, MAINTENANT)
+    return c
+
+
+def nomination(par=ADMIN, cle=ADMIN_3, nom="mobile-a3"):
+    texte = l.ecrire_json({"v": 1, "organisation": O, "zone": Z, "nom": nom, "genre": "telephone", "cle": empreinte_cle(cle.public_key()),
+                           "groupe": None, "emis": DATE})
+    return preuve(texte, *signe(par, nm.octets_nomination(texte)))
+
+
+def monde_a_nomme(tmp=":memory:", **kw):
+    m = Monde(chemin=tmp, **kw)
+    m.reglages = m.regler(nomination="principal_et_administrateur", vol=kw.get("vol", 1))
+    nommer(m, nomination())
+    return m
+
+
+def test_administrateur_retire_par_le_principal_seul_garde_sa_voix(tmp_path):
+    m = monde_a_nomme(tmp_path / "e.db")
+    nommer(m)                                         # le voleur le retire avant la déclaration
+    assert empreinte_cle(ADMIN_3.public_key()) not in m.etat.identifiants(m.conf, MAINTENANT).juges(O, Z)     # retrait immédiat
+    m.bloquer(MAITRE, {"mobile-a3": 1, "mobile-a1": 1})
+    m.etat.fermer()
+    m.etat = Etat(tmp_path / "e.db")
+    m.voler(admin=ADMIN_3)
+    assert m.role(PRIMAIRE) == "complet"
+
+
+def test_bloque_puis_retire_par_le_principal_seul_garde_sa_voix():
+    m = monde_a_nomme()
+    m.bloquer(MAITRE, {"mobile-a3": 1})               # l'ordre inverse : bloqué d'abord, il n'a déjà plus aucun droit
+    nommer(m)
+    m.voler(admin=ADMIN_3)
+    assert m.role(PRIMAIRE) == "complet"
+
+
+def test_voix_notee_avant_le_retrait(monkeypatch):
+    """Arrêt brutal juste après l'enregistrement du retrait : la voix est déjà notée."""
+    m = monde_a_nomme()
+    vrai = m.etat._accepter
+
+    def coupe(*a, **k):
+        vrai(*a, **k)
+        raise RuntimeError("arrêt")
+    monkeypatch.setattr(m.etat, "_accepter", coupe)
+    with pytest.raises(RuntimeError):
+        nommer(m)
+    monkeypatch.undo()
+    m.voler(admin=ADMIN_3)
+    assert m.role(PRIMAIRE) == "complet"
+
+
+def test_ancien_document_du_secours_rejoue_n_enleve_pas_la_voix():
+    m = Monde()
+    m.reglages = m.regler(nomination="principal_et_administrateur")
+    vieux = nommer(m, qui=S2)                         # avant la nomination, donc sans elle
+    nommer(m, nomination())
+    nommer(m)
+    assert code_de(lambda: m.etat.recevoir_nominations(nm.signer_nominations(vieux, CERTS[S2]), m.conf, MAINTENANT)) is not None
+    m.voler(admin=ADMIN_3)
+    assert m.role(PRIMAIRE) == "complet"
+
+
+def test_sa_voix_ne_vaut_que_contre_celui_qui_l_a_retire():
+    m = monde_a_nomme()
+    nommer(m)
+    assert code_de(lambda: m.voler(admin=ADMIN_3, accuse=(MAITRE, COMPLICE))) == "vol_non_prouve"
+    assert code_de(lambda: m.voler(admin=ADMIN_3, qui=[S2], accuse=(PRIMAIRE, CERTS[PRIMAIRE]))) == "vol_non_prouve"
+    assert code_de(lambda: m.succeder(cle=ADMIN_3)) == "accord_manquant"
+
+
+@pytest.mark.parametrize("retrait", [{"qui": S2}, {"preuve_de": ADMIN}])
+def test_retrait_prouve_par_un_autre_enleve_la_voix(retrait):
+    m = monde_a_nomme()
+    nommer(m, **retrait)
+    assert code_de(lambda: m.voler(admin=ADMIN_3)) == "vol_non_prouve"
+
+
+@pytest.mark.parametrize("cle", [ADMIN_3, ADMIN_2, ec.generate_private_key(ec.SECP256R1())])
+def test_retrait_mal_prouve_laisse_la_voix(cle):
+    """L'intéressé lui-même, le responsable d'un groupe ou un inconnu ne prouvent pas un retrait."""
+    m = monde_a_nomme()
+    nommer(m, preuve_de=cle)
+    m.voler(admin=ADMIN_3)
+    assert m.role(PRIMAIRE) == "complet"
+
+
+def test_retrait_confirme_apres_coup_par_un_secours():
+    m = monde_a_nomme()
+    corps = nommer(m)
+    m.etat.recevoir_nominations(nm.signer_nominations(corps, CERTS[S2]), m.conf, MAINTENANT)        # le même texte, signé par un secours
+    assert code_de(lambda: m.voler(admin=ADMIN_3)) == "vol_non_prouve"
+
+
+def test_nomme_bloque_par_un_secours_n_a_plus_de_voix():
+    m = monde_a_nomme()
+    m.bloquer(S2, {"mobile-a3": 1})
+    nommer(m)
+    assert code_de(lambda: m.voler(admin=ADMIN_3)) == "vol_non_prouve"
+
+
+def test_nomination_jamais_en_vigueur_n_a_pas_de_voix():
+    m = monde_a_nomme()
+    intrus = ec.generate_private_key(ec.SECP256R1())
+    nommer(m, nomination(), nomination(par=intrus, cle=intrus, nom="mobile-z"))
+    nommer(m)
+    assert code_de(lambda: m.voler(admin=intrus)) == "vol_non_prouve"
+
+
+# --- secours partagé entre plusieurs zones ----------------------------------------------------------------------------------
+
+ADMIN_B = ec.generate_private_key(ec.SECP256R1())
+UN = "un_administrateur"
+
+
+def monde_a_deux_zones(ici="deux_juges", la_bas="deux_juges", admin_b=ADMIN_B, vol=1):
+    m = Monde(vol=vol)
+    deux_zones(m)
+    m.reglages = m.regler(vol=vol, secours_partage=ici)
+    b = m.regler(zone="zone-b", secours_partage=la_bas, administrateurs={
+        "mobile-b1": {"genre": "telephone", "groupe": None, "cle": empreinte_cle(admin_b.public_key())}}) if la_bas else None
+    return m, [m.reglages, *([b] if b else [])]
+
+
+def voler_avec(m, gardes, qui=(), *cles, secours=(S1,)):
+    corps = json.loads(m.texte_vol(qui, secours=secours, gardes=gardes))["corps"]
+    brut = rl.signer_vol(corps, m.succession, [CERTS[q] for q in qui], [signe(c, rl.octets_vol(corps, accord=True)) for c in cles])
+    m.conf = m.etat.recevoir_vol(brut, m.locale, MAINTENANT)
+
+
+def test_secours_partage_un_second_juge():
+    for qui, cles in (((), (ADMIN, ADMIN_B)), ((S2,), (ADMIN,)), ((S2, S3), ())):
+        m, g = monde_a_deux_zones()
+        voler_avec(m, g, qui, *cles)
+        assert (m.role(PRIMAIRE), m.role(S1)) == ("complet", "certificat_revoque")
+    for qui, cles in (((), (ADMIN,)), ((S1,), (ADMIN,)), ((PRIMAIRE,), (ADMIN,)), ((), (ADMIN, ADMIN_2))):
+        m, g = monde_a_deux_zones()
+        assert code_de(lambda m=m, g=g, q=qui, c=cles: voler_avec(m, g, q, *c)) == "second_juge_manquant"
+        voler_avec(m, g, (), ADMIN, secours=())       # écarter le principal seul reste toujours possible
+        assert (m.role(PRIMAIRE), m.vivant(S1)) == ("complet", True)
+
+
+def test_secours_partage_la_meme_personne_ne_compte_qu_une_fois():
+    m, g = monde_a_deux_zones(admin_b=ADMIN)
+    assert code_de(lambda: voler_avec(m, g, (), ADMIN)) == "second_juge_manquant"
+
+
+@pytest.mark.parametrize("ici,la_bas,permis", [(UN, UN, True), (UN, "deux_juges", False), ("deux_juges", UN, False), (UN, None, False)])
+def test_secours_partage_toutes_les_zones_doivent_le_permettre(ici, la_bas, permis):
+    m, g = monde_a_deux_zones(ici, la_bas)
+    if permis:
+        voler_avec(m, g, (), ADMIN)
+        assert m.role(S1) == "certificat_revoque"
+    else:
+        assert code_de(lambda: voler_avec(m, g, (), ADMIN)) == "second_juge_manquant"
+
+
+def test_secours_partage_primaire_seul_mode_3():
+    m, g = monde_a_deux_zones(vol=3)
+    assert code_de(lambda: voler_avec(m, g, (PRIMAIRE,))) == "second_juge_manquant"
+    voler_avec(m, g, (PRIMAIRE,), ADMIN_B)
+    assert (m.role(PRIMAIRE), m.role(S1)) == ("complet", "certificat_revoque")
+
+
+def test_secours_partage_primaire_seul_mode_3_un_administrateur_des_deux_zones():
+    """Le primaire est déjà le premier juge : l'administrateur, même commun aux deux zones, est bien un second."""
+    m, g = monde_a_deux_zones(vol=3, admin_b=ADMIN)
+    voler_avec(m, g, (PRIMAIRE,), ADMIN)
+    assert m.role(S1) == "certificat_revoque"
+
+
+def test_aucun_second_juge_connu_le_message_le_dit():
+    m, g = monde_a_deux_zones(la_bas=None)
+    with pytest.raises(Exception, match="aucun administrateur d'une autre zone n'est connu ici"):
+        voler_avec(m, g, (), ADMIN)
+
+
 def deux_zones(m):
     """La même organisation, les mêmes machines, une seconde zone : ses administrateurs sont les siens."""
     m.locale = m.conf = Confiance.lire(l.ecrire_json({
@@ -611,8 +798,8 @@ def test_secours_ecarte_garde_les_reglages_de_toutes_les_zones():
     m = Monde()
     deux_zones(m)
     b = m.regler(zone="zone-b")
-    assert code_de(lambda: m.voler(admin=ADMIN, secours=[S1])) == "reglages_a_garder"
-    m.voler(admin=ADMIN, secours=[S1], gardes=[m.reglages, b])
+    assert code_de(lambda: m.voler([S2], admin=ADMIN, secours=[S1])) == "reglages_a_garder"
+    m.voler([S2], admin=ADMIN, secours=[S1], gardes=[m.reglages, b])
     assert set(m.etat.identifiants(m.conf, MAINTENANT).reglages) == {(O, Z), (O, "zone-b")}
 
 
@@ -712,3 +899,13 @@ def test_certificat_au_nom_mal_code(genre, etiquette):
         der.replace(nom, bytes([etiquette]) + nom[1:])).decode("ascii") + "-----END CERTIFICATE-----\n")
     recevoir = m.etat.recevoir_vol if genre == "vol" else m.etat.recevoir_retour
     assert code_de(lambda: recevoir(l.ecrire_json(objet), m.locale, MAINTENANT)) in ("certificat_invalide", "certificat_non_reconnu")
+
+
+def test_un_signataire_ne_compte_qu_une_fois_et_vient_de_l_organisation():
+    m = Monde()
+    objet = json.loads(m.texte_vol([S2, S3]))
+    double = {**objet, "signatures": [*objet["signatures"], objet["signatures"][0]]}
+    ailleurs = {**objet, "signatures": [*objet["signatures"], {**objet["signatures"][0], "organisation": "organisation-b"}]}
+    for faux in (double, ailleurs):
+        with pytest.raises(ErreurFederation, match="un signataire ne compte|seule l'organisation"):
+            m.etat.recevoir_vol(l.ecrire_json(faux), m.locale, MAINTENANT)

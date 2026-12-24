@@ -248,7 +248,7 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 
 **Réglages de la zone** : `{"corps","signatures","accords"}`, préfixe `agentbus-reglages-v1\n`, signés par des **secours** seulement
 (`reglages_non_signes`), un ou deux selon `seuil`. Les zones partenaires les reçoivent aussi. `corps` =
-`{"v":1,"organisation","zone","version","emis","levee":true,"ouverture":"sensible","nomination":"secours","seuil":1,"successeur":"principal_et_administrateur","vol":1,"genres":["telephone","cle_materielle"],
+`{"v":1,"organisation","zone","version","emis","levee":true,"ouverture":"sensible","nomination":"secours","seuil":1,"successeur":"principal_et_administrateur","vol":1,"secours_partage":"deux_juges","genres":["telephone","cle_materielle"],
 "administrateurs":{"<nom exact>":{"genre","groupe":null,"cle":"<SHA-256 de la clé publique DER>"}},"decisions":["<SHA-256 du texte d'une preuve>"]}`
 
 | Champ | Effet | Départ conseillé |
@@ -262,6 +262,7 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 | `seuil` | clés à réunir pour changer ces réglages : `1`, un secours ; `2`, deux secours, ou un secours et un administrateur | `1` ; `2` dès qu'un primaire est nommé |
 | `successeur` | qui confirme les successeurs du principal : `principal_et_administrateur`, ou `principal` seul (§ 12) | `principal_et_administrateur` |
 | `vol` | qui déclare le principal volé : `1`, `2` ou `3` (§ 12) | `1` |
+| `secours_partage` | qui écarte un secours servant à plusieurs zones : `deux_juges`, ou `un_administrateur` d'une seule zone (§ 12) | `deux_juges` |
 | `groupe` (d'un administrateur) | `null` : toute la zone ; un nom : **responsable** de ce groupe seulement | `null` |
 
 - **Seuil de deux clés** (`seuil_non_atteint`). `accords` : quatre au plus, `{"cle","sig"}`, signature du même `corps` avec le préfixe
@@ -308,6 +309,9 @@ nominations au plus, signé par le contrôleur ou un secours (`nominations_non_s
 - **Ce qu'un nommé a signé tombe avec sa nomination.** Preuves et accords admis grâce à lui ne comptent que tant qu'un document qui le nommait
   tient : signataire non révoqué, ou document gardé. La même nomination reprise par le secours ou par le nouveau contrôleur les fait
   compter de nouveau. Un nommé seulement perdu ou bloqué garde ses anciennes signatures, comme tout administrateur.
+- **Un retrait garde la voix.** Signé par le contrôleur seul, il enlève aussitôt tous les droits du nommé, mais celui-ci peut encore déclarer le vol
+  de ce contrôleur-là (§ 12), et rien d'autre. Un secours, ou un autre administrateur de toute la zone, enlève aussi la voix : champ facultatif
+  `accords`, comme pour les réglages, préfixe `agentbus-nominations-accord-v1\n`. L'intéressé ne confirme pas son propre retrait.
 - Administrateur qui a accepté, puis perdu : le nommé reste, comme pour une preuve. Contrôleur révoqué : son document tombe, et tous les nommés
   avec, jusqu'à ce que son remplaçant ou le secours le reprenne. L'outil montre alors chaque nommé avant de le reprendre.
 - *Limite* : contrôleur **et** administrateur volés ensemble nomment un complice. Révoquer le contrôleur le retire, avec tout
@@ -757,6 +761,10 @@ Une succession plus récente en vigueur la fait refuser (`succession_depassee`).
 - `accuse` est écarté **pour toujours et dans toutes les zones** de l'organisation. `secours` : seulement ceux nommés `admin-<organisation>` ou
   `admin-<organisation>-1`, et seulement si l'accusé est le principal. C'est la seule exception au § 2, qui interdit à un contrôleur d'écarter un
   secours. Le format des listes de révocation ne change pas.
+- **Secours partagé** : si l'organisation a plusieurs zones connues de la passerelle, écarter son secours demande un **second juge**
+  (`second_juge_manquant`) : un administrateur de toute une autre zone, ou un autre secours. Une même clé ne compte qu'une fois. Le réglage
+  `secours_partage` = `un_administrateur` lève cette exigence s'il est choisi dans **toutes** ces zones. L'erreur dit quand aucun administrateur
+  d'une autre zone n'est connu. Écarter le principal seul, sans viser le secours, reste toujours possible aussitôt.
 - `documents_gardes` : ce que les écartés avaient signé et qui reste. Les réglages signés par un secours visé, **de toutes les zones**, y sont
   obligatoires (`reglages_a_garder`) : sinon la zone perdrait ses administrateurs.
 - Après elle, le nom `controleur-<zone>` ne suffit plus : un autre certificat du même nom ne vaut rien sans acte de retour. Le rôle revient au
@@ -778,7 +786,8 @@ Une succession plus récente en vigueur la fait refuser (`succession_depassee`).
 
 - Modes `2` et `3` : un primaire volé, et révoqué par le seul principal, peut revenir par sa propre déclaration. Il faut aussi le faire révoquer par
   un secours, ou publier une succession sans lui.
-- Un administrateur nommé **sans** le secours (§ 3) peut être retiré par le principal seul, et ne peut alors plus juger. Ceux des réglages, non.
+- La voix d'un administrateur retiré (§ 3) est notée par la passerelle qui a vu sa nomination **avant** le retrait. Une passerelle qui n'a jamais reçu
+  cette nomination refuse sa déclaration. Un administrateur nommé par le secours n'a pas cette limite.
 - Un administrateur volé et bloqué par le seul principal peut encore l'accuser. Il ne prend pas la zone, mais il la dérange : l'outil propose de
   faire signer aussi ce blocage par un secours.
 - Déclaration tombée : un certificat `controleur-<zone>` émis entre-temps par l'AC redevient valable par son nom seul ; l'outil le révoque.

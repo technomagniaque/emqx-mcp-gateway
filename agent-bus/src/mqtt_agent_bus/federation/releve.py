@@ -234,19 +234,30 @@ def verifier_succession(brut: str | bytes, confiance: Confiance, maintenant: dat
     return s
 
 
-def juger_vol(brut: str | bytes, confiance: Confiance, maintenant: datetime, r: Reglages | None, administrateurs: Set[str]) -> str:
-    """Niveau de preuve d'une déclaration. ``confiance``, ``r`` et ``administrateurs`` sont relus **sans** ce que l'accusé a signé seul."""
+def juger_vol(brut: str | bytes, confiance: Confiance, maintenant: datetime, r: Reglages | None, administrateurs: Set[str],
+              ailleurs: Set[str] | None = None) -> str:
+    """Niveau de preuve d'une déclaration. ``confiance``, ``r`` et ``administrateurs`` sont relus **sans** ce que l'accusé a signé seul.
+
+    ``ailleurs`` : administrateurs des autres zones que sert le secours, s'il faut un second juge pour l'écarter ; sinon ``None``."""
     v = lire_vol(brut)
     certs, accords = _verifier(_VOL, brut, confiance, maintenant)
     administrateur = bool(accords & administrateurs)
     secours = {c.cn for c in certs if est_secours(c.cn, v.organisation) and c.empreinte not in v.secours}
+    primaire = bool(v.du_principal and r is not None and r.vol > 1 and v.succession.primaire
+                    and any(origine(c) == v.succession.primaire.nom for c in certs) and (r.vol == 3 or not v.secours))
     if len(secours) >= 2 or administrateur and (v.du_principal or secours):
         niveau = JUGES
-    elif (v.du_principal and r is not None and r.vol > 1 and v.succession.primaire
-          and any(origine(c) == v.succession.primaire.nom for c in certs) and (r.vol == 3 or not v.secours)):
+    elif primaire:
         niveau = PRIMAIRE_COMPLET if r.vol == 3 else PRIMAIRE_LIMITE
     else:
         raise ErreurFederation("vol_non_prouve", "ces signatures ne suffisent pas pour déclarer ce vol")
+    if v.du_principal and v.secours and ailleurs is not None:
+        # Premier juge : un administrateur d'ici, ou le primaire. Une même clé ne compte qu'une fois.
+        premier = None if primaire else min(accords & administrateurs - ailleurs or accords & administrateurs, default=None)
+        if not secours and not accords & ailleurs - {premier}:
+            possibles = "un administrateur d'une autre zone" if ailleurs - {premier} else "aucun administrateur d'une autre zone n'est connu ici"
+            raise ErreurFederation("second_juge_manquant", f"ce secours sert à plusieurs zones : {possibles}, ou un autre secours, doit "
+                                   "aussi signer. Sans viser le secours, la déclaration reste possible")
     return niveau
 
 

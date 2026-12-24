@@ -16,6 +16,7 @@ from functools import cache
 from pathlib import Path
 
 from .attributions import Attribution, verifier_attribution
+from .certificats import empreinte, lire_certificat
 from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance
 from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
@@ -24,7 +25,7 @@ from .erreurs import ErreurFederation
 from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
 from .membres import Type, est_secours, lire_cn
 from .nominations import verifier_nominations
-from .numeros import Identifiants
+from .numeros import UN_ADMINISTRATEUR, Identifiants, Nominations
 from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
 from .releve import (
     JUGES,
@@ -285,8 +286,11 @@ class Etat:
 
     def recevoir_nominations(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
         n = verifier_nominations(brut, confiance, maintenant)
+        voix, retraits = self._retraits(n, confiance, maintenant)
+        self._garder(voix)                       # d'abord : un arrêt brutal ne fait jamais perdre une voix
         self._accepter(f"nominations/{n.organisation}/{n.zone}", {f"{n.zone}/{n.organisation}": n.mandat}, n.version, n.empreinte,
                        brut, _si_revoque(lambda b: verifier_nominations(b, confiance, maintenant)), n.garde)
+        self._garder(retraits)                   # ensuite : un document refusé n'enlève rien
         return self.identifiants(confiance, maintenant)
 
     def recevoir_cles_ordres(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
@@ -394,21 +398,67 @@ class Etat:
         if en_place and en_place[0].version > v.succession.version:
             raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
         r = vigueur.reglages.get((v.organisation, v.zone))
-        niveau = juger_vol(brut, conf, maintenant, r, vigueur.juges(v.organisation, v.zone))
+        juges = vigueur.juges(v.organisation, v.zone) | self._voix(v, conf, maintenant)
+        niveau = juger_vol(brut, conf, maintenant, r, juges, self._ailleurs(v, conf, vigueur))
         self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
         document = f"vols/{v.organisation}/{v.zone}/{v.accuse[1]}/{niveau}"
         reglages = self.documents(f"reglages/{v.organisation}")
         if any(signe_par(b, v.secours) and empreinte_document(b) not in v.gardes for b in reglages):
-            raise ErreurFederation("reglages_a_garder", "des réglages tomberaient avec ce secours, écarté dans toutes les zones : la déclaration doit les garder")
+            raise ErreurFederation("reglages_a_garder",
+                                   "des réglages tomberaient avec ce secours, écarté dans toutes les zones : la déclaration doit les garder")
         self._accepter(document, {document: 1}, v.version, v.empreinte, brut)
         return self.confiance(locale, maintenant)
 
-    def _pour_juger(self, confiance: Confiance, accuse: Set[str], maintenant: datetime) -> Identifiants:
+    @staticmethod
+    def _ailleurs(v: Vol, confiance: Confiance, vigueur: Identifiants) -> frozenset[str] | None:
+        """Administrateurs des autres zones de l'organisation, ou ``None`` s'il ne faut pas de second juge : une seule zone, ou toutes
+        le permettent. Une zone dont on ne connaît pas les réglages ne le permet pas."""
+        zones = [n for n, z in confiance.zones.items() if v.organisation in z.organisations]
+        reglages = [vigueur.reglages.get((v.organisation, z)) for z in zones]
+        if len(zones) == 1 or all(r and r.secours_partage == UN_ADMINISTRATEUR for r in reglages):
+            return None
+        return frozenset().union(*(vigueur.juges(v.organisation, z) for z in zones if z != v.zone))
+
+    def _voix(self, v: Vol, confiance: Confiance, maintenant: datetime) -> frozenset[str]:
+        """Administrateurs que l'accusé a retirés seul : ils jugent encore, mais lui seulement. Sans effet sur les droits."""
+        lieu, cles = f"{v.organisation}/{v.zone}", set[str]()
+        with self._verrou:
+            voix = self._base.execute("SELECT document, brut FROM documents WHERE document LIKE ?", (f"voix/{lieu}/{v.accuse[1]}/%",)).fetchall()
+        for document, brut in voix:
+            nommes = self._pour_juger(confiance, {v.accuse[1]}, maintenant, [brut]).nommes_juges(v.organisation, v.zone)
+            nomination = document.rsplit("/", 1)[1]
+            if nomination in nommes and not self.documents(f"retraits/{lieu}/{nomination}"):
+                cles.add(nommes[nomination])
+        return frozenset(cles)
+
+    def _retraits(self, n: Nominations, confiance: Confiance, maintenant: datetime) -> tuple[list[tuple], list[tuple]]:
+        """(voix gardées, voix enlevées). Un retrait prouvé par un secours ou par un autre administrateur enlève aussi la voix ; signé par
+        le principal seul, il la laisse, même s'il avait d'abord bloqué cet administrateur."""
+        lieu, restent = f"{n.organisation}/{n.zone}", {x.empreinte for x in n.nominations}
+        with self._verrou:
+            notes = {d.rsplit("/", 1)[1] for d, in self._base.execute("SELECT document FROM documents WHERE document LIKE ?", (f"voix/{lieu}/%",))}
+        auteur, voix, retraits = empreinte(lire_certificat(n.cert_pem)), [], []
+        avant = self.documents(f"nominations/{lieu}")
+        juges = self.identifiants(confiance, maintenant).juges(n.organisation, n.zone)
+        nommes = self._pour_juger(confiance, {auteur}, maintenant).nommes_juges(n.organisation, n.zone)
+        for e in (nommes.keys() | notes) - restent:
+            if est_secours(n.signataire, n.organisation) or n.accords & juges - {nommes.get(e)}:
+                retraits.append((f"retraits/{lieu}/{e}", n.version, n.empreinte, e))
+            elif e in nommes:
+                voix += [(f"voix/{lieu}/{auteur}/{e}", n.version, n.empreinte, brut) for brut in avant]
+        return voix, retraits
+
+    def _garder(self, lignes: list[tuple]) -> None:
+        with self._verrou:
+            self._ecrire([("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) VALUES (?, '{}', ?, ?, ?)", lignes)])
+
+    def _pour_juger(self, confiance: Confiance, accuse: Set[str], maintenant: datetime, nominations: list[str] | None = None) -> Identifiants:
         """Administrateurs et réglages, sans les blocages que l'accusé a signés seul. Le dernier blocage signé par un secours compte
         toujours, même si l'accusé a publié ensuite."""
         blocages = [b for b in self.documents("identifiants") if not signe_par(b, accuse)]
         blocages += [b for b in self.documents("blocages") if b not in blocages]
-        return en_vigueur(blocages, self.documents("reglages"), confiance, maintenant, (), self.documents("nominations"))[0]
+        return en_vigueur(blocages, self.documents("reglages"), confiance, maintenant, (),
+                          self.documents("nominations") if nominations is None else nominations)[0]
 
     def recevoir_retour(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Le rôle du principal revient à un certificat neuf."""
