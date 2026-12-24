@@ -1,6 +1,7 @@
 """Vol du contrôleur principal : succession, déclaration, retour. Un petit monde à part, avec de vraies signatures."""
 from __future__ import annotations
 
+import base64
 import json
 from datetime import timedelta
 
@@ -695,3 +696,19 @@ def test_date_future_refusee():
 @pytest.mark.parametrize("cn", [S1, f"controleur-{O}", "agent-machine-b", "passerelle-machine-b"])
 def test_accuse_d_un_type_impossible(cn):
     assert code_de(lambda: Monde().voler(admin=ADMIN, accuse=(cn, CERTS[S1]))) in ("champ_invalide", "type_inconnu")
+
+
+@pytest.mark.parametrize("etiquette", [0x0E, 0x02, 0x1F, 0x30])
+@pytest.mark.parametrize("genre", ["vol", "retour"])
+def test_certificat_au_nom_mal_code(genre, etiquette):
+    """Le nom est lu avant la vérification : illisible, il est refusé avec un code, jamais par une erreur inattendue."""
+    m = Monde()
+    corps = {"v": 1, "organisation": O, "zone": Z, "version": 9, "emis": DATE, "certificat": "ab" * 32, "documents_gardes": []}
+    objet = json.loads(m.texte_vol([S2, S3]) if genre == "vol" else rl.signer_retour(l.ecrire_json(corps), [CERTS[S2], CERTS[S3]]))
+    der = base64.b64decode("".join(CERTS[S2].cert_pem.strip().split("\n")[1:-1]))
+    nom = bytes([0x0C, len(S2)]) + S2.encode()
+    assert der.count(nom) == 1
+    objet["signatures"][0]["cert_pem"] = ("-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(
+        der.replace(nom, bytes([etiquette]) + nom[1:])).decode("ascii") + "-----END CERTIFICATE-----\n")
+    recevoir = m.etat.recevoir_vol if genre == "vol" else m.etat.recevoir_retour
+    assert code_de(lambda: recevoir(l.ecrire_json(objet), m.locale, MAINTENANT)) in ("certificat_invalide", "certificat_non_reconnu")

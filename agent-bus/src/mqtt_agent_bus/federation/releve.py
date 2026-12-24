@@ -24,7 +24,7 @@ from cryptography.x509.oid import NameOID
 
 from . import lecture as l
 from .adresses import Adresse, lire_adresse
-from .certificats import CertificatVerifie, Signataire, empreinte, lire_certificat, verifier_signature
+from .certificats import ILLISIBLE, CertificatVerifie, Signataire, empreinte, lire_certificat, verifier_signature
 from .confiance import COMPLET, LIMITE, Confiance, Releve
 from .droits import controler_dates, lire_signature, signer_document
 from .erreurs import ErreurFederation
@@ -162,8 +162,12 @@ def _document(genre: str, brut: str | bytes) -> dict[str, Any]:
 
 
 def _signataires(document: dict[str, Any]) -> tuple[Machine, ...]:
+    """Noms annoncés, pas encore vérifiés."""
     certs = [lire_certificat(s["cert_pem"]) for s in document["signatures"]]
-    return tuple((str(c.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value), empreinte(c)) for c in certs)
+    try:
+        return tuple((str(c.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value), empreinte(c)) for c in certs)
+    except (*ILLISIBLE, LookupError) as exc:             # sans nom, ou nom mal codé
+        raise ErreurFederation("certificat_invalide", "nom de certificat illisible") from exc
 
 
 def empreinte_du_corps(brut: str) -> str:
