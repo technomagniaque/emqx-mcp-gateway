@@ -71,11 +71,11 @@ class Monde:
                                                       [signe(a, rg.octets_accord(corps)) for a in accords]), self.conf, MAINTENANT)
         return rg._lire_corps(corps).empreinte
 
-    def texte_succession(self, qui=None, primaire="machine-b", secondaire="machine-c", accord=True, cle=ADMIN):
+    def texte_succession(self, qui=None, primaire="machine-b", secondaire="machine-c", accord=True, cle=ADMIN, panne=None):
         def place(m):
             return m and {"nom": m, "adresse": f"claude@{m}/principal"}
         corps = l.ecrire_json({"v": 1, "organisation": O, "zone": Z, "version": self.suite(), "emis": DATE,
-                               "primaire": place(primaire), "secondaire": place(secondaire), "panne": None})
+                               "primaire": place(primaire), "secondaire": place(secondaire), "panne": panne})
         return rl.signer_succession(corps, qui or CERTS[MAITRE], [signe(cle, rl.octets_succession(corps, accord=True))] if accord else [])
 
     def succeder(self, **kw):
@@ -176,11 +176,11 @@ def test_successeurs_incoherents(primaire, secondaire):
     assert code_de(lambda: m.succeder(primaire=primaire, secondaire=secondaire)) == "champ_invalide"
 
 
-def test_panne_reservee_refusee_clairement():
+def test_panne_incomplete_refusee():
     m = Monde(succession=False)
     objet = json.loads(json.loads(m.texte_succession())["corps"])
     corps = l.ecrire_json({**objet, "panne": {"delai": 15}})
-    assert code_de(lambda: rl.signer_succession(corps, CERTS[MAITRE], [])) == "pas_encore_code"
+    assert code_de(lambda: rl.signer_succession(corps, CERTS[MAITRE], [])) == "champ_invalide"
 
 
 # --- déclaration de vol -----------------------------------------------------------------------------------------------------

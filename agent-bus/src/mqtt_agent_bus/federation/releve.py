@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Collection, Iterable, Sequence, Set
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -36,6 +36,7 @@ MAX_CORPS = 64 * 1024
 MAX_DOCUMENT = 512 * 1024
 MAX_SIGNATURES = 4
 MAX_GARDES = 1000
+SEMAINE = 7 * 86400
 JUGES, PRIMAIRE_COMPLET, PRIMAIRE_LIMITE = "juges", "complet", "limite"
 NIVEAUX = (JUGES, PRIMAIRE_COMPLET, PRIMAIRE_LIMITE)          # du plus fort au plus faible
 _SUCCESSION, _VOL, _RETOUR = "succession", "vol", "retour"
@@ -50,6 +51,16 @@ class Successeur:
 
 
 @dataclass(frozen=True)
+class Panne:
+    """Relais prévu si le principal ne donne plus signe de vie (``panne.py``)."""
+
+    arbitre: str                  # CN de la passerelle qui constate l'absence
+    delai: timedelta
+    duree: timedelta              # d'un acte de relais, renouvelable
+    complet: bool                 # pouvoirs de l'intérimaire ; sinon, limités
+
+
+@dataclass(frozen=True)
 class Succession:
     organisation: str
     zone: str
@@ -57,6 +68,7 @@ class Succession:
     emis: datetime
     primaire: Successeur | None
     secondaire: Successeur | None
+    panne: Panne | None
     empreinte: str
 
 
@@ -97,9 +109,28 @@ def _successeur(valeur: Any, nom: str) -> Successeur:
     return Successeur(**c)
 
 
-def _panne(valeur: Any, nom: str) -> None:
-    if valeur is not None:
-        raise ErreurFederation("pas_encore_code", f"{nom} : le relais en cas de panne n'existe pas encore")
+def _duree(minimum: int) -> l.Validateur:
+    def valider(valeur: Any, nom: str) -> timedelta:
+        if not minimum <= l.entier_positif(valeur, nom) <= SEMAINE:
+            raise ErreurFederation("champ_invalide", f"{nom} : de {minimum} à {SEMAINE} secondes")
+        return timedelta(seconds=valeur)
+    return valider
+
+
+def _pouvoirs(valeur: Any, nom: str) -> str:
+    if valeur not in (COMPLET, LIMITE):
+        raise ErreurFederation("champ_invalide", f"{nom} : pouvoirs inconnus")
+    return valeur
+
+
+def _arbitre(valeur: Any, nom: str) -> str:
+    lire_cn(l.chaine(200)(valeur, nom), (Type.PASSERELLE,))
+    return valeur
+
+
+def _panne(valeur: Any, nom: str) -> Panne:
+    c = l.lire_champs(valeur, {"arbitre": _arbitre, "delai": _duree(60), "duree": _duree(300), "pouvoirs": _pouvoirs}, nom)
+    return Panne(c["arbitre"], c["delai"], c["duree"], c["pouvoirs"] == COMPLET)
 
 
 def _accuse(valeur: Any, nom: str) -> Machine:
@@ -111,7 +142,7 @@ def _accuse(valeur: Any, nom: str) -> Machine:
 _COMMUNS: dict[str, l.Validateur] = {
     "v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "version": l.entier_positif, "emis": l.date_utc}
 _CHAMPS: dict[str, dict[str, l.Validateur]] = {
-    _SUCCESSION: {"primaire": l.facultatif(_successeur), "secondaire": l.facultatif(_successeur), "panne": _panne},
+    _SUCCESSION: {"primaire": l.facultatif(_successeur), "secondaire": l.facultatif(_successeur), "panne": l.facultatif(_panne)},
     _VOL: {"succession": l.empreinte_sha256, "accuse": _accuse, "secours": l.liste(l.empreinte_sha256, MAX_SIGNATURES),
            "documents_gardes": l.liste(l.empreinte_sha256, MAX_GARDES)},
     _RETOUR: {"certificat": l.empreinte_sha256, "documents_gardes": l.liste(l.empreinte_sha256, MAX_GARDES)}}
@@ -176,12 +207,12 @@ def empreinte_du_corps(brut: str) -> str:
 
 def lire_succession(brut: str | bytes) -> Succession:
     """Forme seule. ``verifier_succession`` pour un texte reçu."""
-    c = _corps(_SUCCESSION, _document(_SUCCESSION, brut)["corps"])
-    del c["panne"]
-    s = Succession(**c)
+    s = Succession(**_corps(_SUCCESSION, _document(_SUCCESSION, brut)["corps"]))
     noms = [x.nom for x in (s.primaire, s.secondaire) if x]
     if s.secondaire and not s.primaire or len(set(noms)) != len(noms):
         raise ErreurFederation("champ_invalide", "un secondaire suppose un primaire, différent de lui")
+    if s.panne and not s.primaire:
+        raise ErreurFederation("champ_invalide", "sans successeur, aucun relais n'est possible en cas de panne")
     return s
 
 
@@ -225,7 +256,8 @@ def verifier_succession(brut: str | bytes, confiance: Confiance, maintenant: dat
     certs, accords = _verifier(_SUCCESSION, brut, confiance, maintenant)
     if len(certs) != 1 or certs[0].cn != f"controleur-{s.zone}" or confiance.role(certs[0], s.zone) != COMPLET:
         raise ErreurFederation("succession_non_signee", "seul le contrôleur principal nomme ses successeurs")
-    if (r is None or r.successeur != PRINCIPAL_SEUL) and not accords & administrateurs:
+    # Arbitre et successeur volés ensemble prendraient la zone : des pouvoirs complets demandent toujours un administrateur.
+    if (r is None or r.successeur != PRINCIPAL_SEUL or s.panne and s.panne.complet) and not accords & administrateurs:
         raise ErreurFederation("accord_manquant", "un administrateur de la zone confirme la succession")
     z = confiance.zone(s.zone)
     pris = {a.machine for a in z.controleurs.values()} | {l.separer_numero(m)[0] for m in (r.administrateurs if r else ())}

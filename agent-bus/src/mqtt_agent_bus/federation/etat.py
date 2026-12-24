@@ -12,13 +12,14 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping, Set
 from datetime import datetime
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
 from .attributions import Attribution, verifier_attribution
 from .certificats import empreinte, lire_certificat
 from .cles_ordres import verifier_cles_ordres
-from .confiance import Confiance
+from .confiance import Confiance, Relais
 from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
 from .enveloppe import Message
 from .erreurs import ErreurFederation
@@ -26,6 +27,7 @@ from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_
 from .membres import Type, est_secours, lire_cn
 from .nominations import verifier_nominations
 from .numeros import UN_ADMINISTRATEUR, Identifiants, Nominations
+from .panne import Acte, decider, lire_acte, lire_vie, verifier_acte, verifier_vie
 from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
 from .releve import (
     JUGES,
@@ -40,7 +42,7 @@ from .releve import (
     verifier_retour,
     verifier_succession,
 )
-from .revocations import Revocations, appliquer, juger, verifier_revocations
+from .revocations import Revocations, appliquer, juger, lire_revocations, verifier_revocations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
@@ -340,8 +342,9 @@ class Etat:
     def recevoir_revocations(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Juge et garde une liste reçue, puis rend la confiance à utiliser. ``locale`` : celle du fichier, sans
         aucune liste. La juger avec la confiance déjà réduite ferait dépendre le résultat de l'ordre d'arrivée."""
-        conf = locale.avec_releves(self.confiance(locale, maintenant).releves)
-        j = juger(conf, [*self.documents("revocations"), brut], maintenant)
+        en_vigueur = self.confiance(locale, maintenant)
+        conf = locale.avec_releves(en_vigueur.releves).avec_relais(en_vigueur.relais)
+        j = juger(conf, [*self._listes(), brut], maintenant)
         liste = j.retenues.get(brut)
         if liste is None:
             # La liste d'un secours révoqué est gardée sans agir : elle compte pour juger les autres secours, et la
@@ -359,15 +362,96 @@ class Etat:
         ``sans``, ``sans_vol`` : listes et déclarations à ignorer, pour juger un accusé sans ce qu'il a signé seul."""
         vols = [(n, v) for n, v in self._vols() if not sans_vol(n, v)]
         retours = [lire_retour(b) for b in self.documents("retours")]
-        listes = [b for b in self.documents("revocations") if not sans(b)]
+        listes, actes = [b for b in self._listes() if not sans(b)], self._actes()
+        relais = self._relais(actes)
+        finis = [replace(r, actif=False) for r in relais]          # ce qu'ils ont laissé compte, avant de savoir s'ils agissent encore
         conf, tombes = locale, set[tuple[str, str]]()
         while True:
-            conf = appliquer(locale.avec_releves(releves(vols, retours, lambda o, nom: (o, nom) in tombes)), listes, maintenant)[0]
+            conf = appliquer(locale.avec_releves(releves(vols, retours, lambda o, nom: (o, nom) in tombes)).avec_relais(finis),
+                             listes, maintenant)[0]
             # Un titulaire révoqué laisse la place au suivant ; il y en a deux au plus par zone, donc la boucle finit.
             neufs = {(v.organisation, v.titulaire) for v in conf.releves if v.titulaire and conf.groupe_exclu(v.organisation, v.titulaire)}
             if neufs <= tombes:
-                return conf
+                break
             tombes |= neufs
+        arbitres = _si_revoque(lambda a: conf.verifier(a.cert_pem, a.organisation, maintenant))
+        return conf.avec_relais(replace(r, actif=r.actif and r.fin > maintenant and not arbitres(a)) for r, a in zip(relais, actes, strict=True))
+
+    def _listes(self) -> list[str]:
+        """Listes de révocation gardées. Celle que l'intérimaire d'une panne a publiée vaut jusqu'à la suivante du principal."""
+        gardees = []
+        for document, brut in self._sous("revocations"):
+            _, organisation, signataire, zone = document.split("/")
+            if zone and lire_cn(signataire).type is Type.SOUSCONTROLEUR:
+                mandat = lire_revocations(brut).mandat
+                du_principal = self.documents(f"revocations/{organisation}/controleur-{zone}/{zone}")
+                if self.documents(f"relais/{organisation}/{zone}/{mandat}") and any(lire_revocations(b).mandat > mandat for b in du_principal):
+                    continue
+            gardees.append(brut)
+        return gardees
+
+    # --- panne du principal -----------------------------------------------------------------------------
+    def _actes(self, lieu: str = "") -> list[Acte]:
+        return [lire_acte(b) for b in self.documents(f"relais{lieu}")]
+
+    def _relais(self, actes: Iterable[Acte]) -> list[Relais]:
+        """Un acte vaut tant que son mandat est le dernier vu pour la zone : tout document plus récent du principal y met fin."""
+        actes = list(actes)
+        if not actes:
+            return []
+        with self._verrou:
+            gardes = frozenset(e for e, in self._base.execute("SELECT empreinte FROM documents"))
+            mandats = dict(self._base.execute("SELECT titulaire, mandat FROM mandats"))
+        return [Relais(a.organisation, a.zone, a.successeur.nom, a.successeur.adresse, a.mandat, a.fin, a.succession.panne.complet,
+                       mandats.get(f"{a.zone}/{a.organisation}") == a.mandat
+                       and a.texte in self.documents(f"successions/{a.organisation}/{a.zone}"), gardes) for a in actes]
+
+    def recevoir_vie(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
+        """Signe de vie du principal ou d'un successeur, puis confiance à utiliser. ``locale`` : comme ``recevoir_revocations``."""
+        conf, lue = self.confiance(locale, maintenant), lire_vie(brut)
+        lieu = f"{lue.organisation}/{lue.zone}"
+        en_place = [lire_succession(b) for b in self.documents(f"successions/{lieu}")]
+        v = verifier_vie(brut, conf, maintenant, en_place[0] if en_place else None)
+        document = f"vies/{lieu}/{v.successeur or ''}"
+        if v.successeur is None and self.documents(f"relais/{lieu}/{v.mandat}"):
+            raise ErreurFederation("mandat_depasse", "ce mandat est celui d'un relais : le principal revient sous un plus grand")
+        self._accepter(document, {document if v.successeur else f"{v.zone}/{v.organisation}": v.mandat}, v.version, v.empreinte, brut)
+        return self.confiance(locale, maintenant)
+
+    def recevoir_relais(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
+        """Juge et garde un acte de relais, puis rend la confiance à utiliser. ``locale`` : comme ``recevoir_revocations``."""
+        conf = self.confiance(locale, maintenant)
+        a = verifier_acte(brut, conf, maintenant)
+        lieu, titulaire = f"{a.organisation}/{a.zone}", f"{a.zone}/{a.organisation}"
+        if conf.principal_vole(a.organisation, a.zone):
+            raise ErreurFederation("principal_vole", "le vol déclaré dit déjà qui tient le rôle")
+        if any(lire_succession(b).version > a.succession.version for b in self.documents(f"successions/{lieu}")):
+            raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
+        meme = [lire_acte(b) for b in self.documents(f"relais/{lieu}/{a.mandat}")]
+        if any((x.rang, x.debut, x.succession.empreinte) != (a.rang, a.debut, a.succession.empreinte) for x in meme):
+            raise ErreurFederation("relais_contradictoire", "ce mandat a déjà été donné par un autre acte")
+        with self._verrou:
+            if not meme and a.mandat <= self._mandat(titulaire):
+                raise ErreurFederation("mandat_depasse", "un relais prend un mandat plus grand que tous ceux déjà vus")
+        self._succession(a.texte, conf, self.identifiants(conf, maintenant), maintenant)
+        self._accepter(f"relais/{lieu}/{a.mandat}", {titulaire: a.mandat}, a.version, a.empreinte, brut)
+        return self.confiance(locale, maintenant)
+
+    def decider_relais(self, organisation: str, zone: str, moi: str, locale: Confiance, maintenant: datetime) -> tuple[str, str] | None:
+        """Chez l'arbitre, à chaque minute : (corps, succession) de l'acte à signer (``panne.signer_acte``), ou ``None``. ``moi`` : CN de
+        cette passerelle. Il applique ensuite son propre acte par ``recevoir_relais``."""
+        lieu, conf = f"{organisation}/{zone}", self.confiance(locale, maintenant)
+        for texte in self.documents(f"successions/{lieu}"):
+            s = lire_succession(texte)
+            if s.panne is None or s.panne.arbitre != moi or conf.principal_vole(organisation, zone):
+                return None
+            vies = [replace(lire_vie(b), successeur=document.rsplit("/", 1)[1] or None) for document, b in self._sous(f"vies/{lieu}")]
+            exclus = [x.nom for x in (s.primaire, s.secondaire) if x and conf.groupe_exclu(organisation, x.nom)]
+            with self._verrou:
+                mandat = self._mandat(f"{zone}/{organisation}")
+            corps = decider(s, vies, exclus, self._actes(f"/{lieu}"), mandat, maintenant)
+            return (corps, texte) if corps else None
+        return None
 
     def _vols(self) -> list[tuple[str, Vol]]:
         """(niveau de preuve, déclaration), déjà jugées."""
