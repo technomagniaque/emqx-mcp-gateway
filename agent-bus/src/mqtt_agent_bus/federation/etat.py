@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
-from .attributions import Attribution, verifier_attribution
+from .attributions import Attribution, Attributions, verifier_attribution
 from .certificats import empreinte, lire_certificat
 from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance, Relais
@@ -277,6 +277,16 @@ class Etat:
         a = verifier_attribution(brut, confiance, maintenant)
         self.accepter_attribution(a, brut, _si_revoque(lambda b: verifier_attribution(b, confiance, maintenant)))
         return a
+
+    def attributions(self, confiance: Confiance, maintenant: datetime) -> Attributions:
+        """En vigueur. Un document qui se contredit avec un autre ne compte pas : ses appareils sont alors refusés."""
+        registre = Attributions()
+        for brut in self.documents("attributions"):
+            try:
+                registre = registre.avec(verifier_attribution(brut, confiance, maintenant))
+            except ErreurFederation:
+                continue
+        return registre
 
     def accepter_droits(self, droits: Droits, brut: str, revoque: Callable[[str], bool] | None = None,
                         revoques: Callable[[str, str], bool] = lambda certificats, document: False) -> None:

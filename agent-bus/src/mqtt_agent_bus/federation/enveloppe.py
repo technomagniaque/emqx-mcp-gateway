@@ -122,6 +122,11 @@ def lire_corps(corps: str) -> Message:
     return Message(**champs)
 
 
+def lire_message(brut: str | bytes) -> Message:
+    """Message annoncé, **sans aucune vérification** : pour choisir les documents à regarder ou nommer le message refusé."""
+    return lire_corps(_lire(brut).corps)
+
+
 def octets_message(corps: str) -> bytes:
     return PREFIXE_MESSAGE + corps.encode("utf-8")
 

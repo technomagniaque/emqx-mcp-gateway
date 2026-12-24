@@ -429,8 +429,18 @@ certificat, organisation qui ne gère pas la zone d'origine **ou celle du premie
 dernier saut, `suivant` qui n'est pas celui qui reçoit, et rejeu. Clé d'anti-rejeu : organisation, zone d'origine et
 `id`, un seul passage par récepteur ; elle est gardée jusqu'à `expire` + 120 s, redémarrage compris.
 
-**Avis de refus** : la passerelle répond sur `descente` au connecteur d'origine
-`{"v":1,"avis":{"id","code","raison"}}` ; le connecteur le transmet à l'auteur, qui sait donc pourquoi rien n'est arrivé.
+**Avis de refus** : la passerelle répond sur `descente` au **déposant** `{"v":1,"avis":{"id","code","raison"}}` (`id` : `null` si le texte est
+illisible) ; le connecteur le transmet à l'auteur, qui sait donc pourquoi rien n'est arrivé. *Prévu, non codé* : une passerelle voisine ne le fait pas
+encore remonter jusqu'à l'origine.
+
+- Ce que refusent les documents de la zone d'**arrivée** donne toujours `destinataire_refuse`, sans dire si le destinataire existe ; la vraie raison
+  reste dans le journal de la passerelle. Seule exception : le nouveau numéro d'une machine remplacée, dit à qui a le droit de lui écrire.
+- Une zone inconnue et une zone sans accord avec la sienne donnent toutes deux `droits_absents`.
+- `rejeu` n'est pas un échec : le message était déjà pris en charge. `file_pleine` : à représenter plus tard, avant `expire`.
+
+**Plusieurs passerelles** (`relais.py`) : celle à qui l'origine dépose applique `sortie`, celle qui remet au connecteur ou au téléphone applique
+`entree`, et une passerelle de passage n'applique aucun droit, car elle n'a pas les attributions de ces zones. Le premier saut prouve que `sortie` a été
+jugée. Toutes vérifient signatures, chemin, dates et rejeu, et que le déposant représente la zone d'origine (`zone_non_representee`).
 
 ## 5. Sujets MQTT sur la passerelle
 
