@@ -144,6 +144,26 @@ def test_une_passerelle_qui_change_sans_cesse_de_reponse_n_inonde_personne(tenue
     assert len(file(tenue.c)) == 1 and len(tenue.c._a_garder) <= 1 and len(tenue.c._a_relire) == 1 and len(tenue.c._reponses) == 1
 
 
+def test_une_reponse_sur_une_autre_configuration_ne_dit_rien(tenue):
+    for code in ("a_relire", "droits_refuses", None):
+        tenue.c.recevoir(P, reponse("b" * 64, code), MAINTENANT)
+    assert tenue.c.prendre_alertes() == []
+    tenue.c.recevoir(P, reponse("a" * 64, None), MAINTENANT)
+    [acceptee] = tenue.c.prendre_alertes()
+    assert (acceptee.code, acceptee.motif) == ("configuration_acceptee", None)
+
+
+def test_un_objet_ne_parle_qu_une_fois_par_pause_meme_lu(z):
+    donner(z.c, CONFIG)
+    lire(z)
+    autre = replace(CONFIG, code="configuration_acceptee")
+    donner(z.c, autre, t=MAINTENANT + timedelta(minutes=9))
+    assert file(z.c) == []
+    z.c.garder_alertes(MAINTENANT + timedelta(minutes=10))
+    [(_, m, _)] = file(z.c)
+    assert m["federation"]["alerte"]["emis"] == l.ecrire_date(MAINTENANT + timedelta(minutes=9))      # l'heure du fait, pas celle de l'envoi
+
+
 def test_une_passerelle_sans_configuration_n_a_rien_a_dire(z):
     z.c.recevoir(P, reponse("a" * 64, "droits_refuses"), MAINTENANT)
     assert z.c.prendre_alertes() == []
