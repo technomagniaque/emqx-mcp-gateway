@@ -127,8 +127,10 @@ def lire_registre(texte: str | None) -> Registre:
 
 
 def ecrire_registre(registre: Registre) -> str:
-    return l.ecrire_json({"v": 1, "liens": {m: [{"passerelle": e.passerelle, "serie": f"{e.serie:x}", "fin": l.ecrire_date(e.fin),
+    texte = l.ecrire_json({"v": 1, "liens": {m: [{"passerelle": e.passerelle, "serie": f"{e.serie:x}", "fin": l.ecrire_date(e.fin),
                                                  "revoque": e.revoque and l.ecrire_date(e.revoque)} for e in x] for m, x in sorted(registre.items())}})
+    lire_registre(texte)                           # trop grand ou incohérent, il ne se relirait plus : le dire avant de remplacer le bon
+    return texte
 
 
 def inscrire(registre: Registre, pems: Iterable[str]) -> Registre:

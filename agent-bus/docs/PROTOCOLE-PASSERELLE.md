@@ -570,7 +570,8 @@ Forme du fichier : en tête de `lancement.py`. Tout y est obligatoire, donc aucu
 - `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` (essayés avec systemd 257 dans un conteneur Debian 13, montage `tests/essai_systemd.py`) et `deploy/launchd/`. *Non essayé* : macOS et launchd.
 
 `mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
-certificat. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.
+certificat, tout comme son identifiant MQTT (`use_username_as_clientid`, essais `test_identifiant_mqtt.py`) : un membre ne peut ni couper un autre membre, ni vider sa file. Il
+n'a donc qu'une connexion par serveur. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.
 
 Une passerelle voisine est un membre comme un autre. La table des membres dit quelles zones chaque membre peut
 **représenter** : une enveloppe dont la zone d'origine n'est pas représentée par ce membre est refusée. Un appareil y est

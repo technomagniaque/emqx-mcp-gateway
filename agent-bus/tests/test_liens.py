@@ -140,3 +140,11 @@ def test_registre_abime_refuse(liens):
     for texte in ('{"v":1,"liens":{' + liens + "}}", "", "{}", '{"v":2,"liens":{}}'):
         with pytest.raises(ErreurFederation):
             li.lire_registre(texte)
+
+
+def test_un_registre_trop_grand_n_est_pas_ecrit(monkeypatch, ac):
+    """Écrit, il ne se relirait plus, et les deux copies seraient perdues ensemble."""
+    r = li.inscrire({}, [emettre(ac)])
+    monkeypatch.setattr(li, "MAX_REGISTRE", len(li.ecrire_registre(r)) - 1)
+    with pytest.raises(ErreurFederation):
+        li.ecrire_registre(r)

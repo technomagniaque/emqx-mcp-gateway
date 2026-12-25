@@ -9,7 +9,10 @@ from .remise import MAX_REMISE
 
 def configuration(port: int, dossier: str) -> str:
     """``dossier`` : ``ac.pem`` (autorité des membres), ``serveur.pem``, ``serveur.key``, ``acl``, et la base du serveur. Sans adresse, l'écoute vaut
-    pour IPv4 et IPv6."""
+    pour IPv4 et IPv6.
+
+    ``use_username_as_clientid`` : l'identifiant MQTT est celui du certificat, lui aussi. Choisi par le client, il permettrait à un membre de prendre celui d'un autre, de le
+    couper et de vider sa file. Un membre n'a donc qu'une connexion par serveur : la seconde remplace la première."""
     return f"""per_listener_settings false
 listener {port}
 cafile {dossier}/ac.pem
@@ -18,6 +21,7 @@ keyfile {dossier}/serveur.key
 tls_version tlsv1.3
 require_certificate true
 use_identity_as_username true
+use_username_as_clientid true
 allow_anonymous false
 acl_file {dossier}/acl
 max_packet_size {MAX_REMISE + 4096}

@@ -71,10 +71,16 @@ def _make_client_cert(directory: Path, machine: str) -> None:
              "-CAcreateserial", "-days", "2", "-extfile", f"{name}.ext", "-out", f"{name}.crt", cwd=directory)
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def _free_ports(n: int) -> list[int]:
+    """Tous différents : tirés un par un, le système peut rendre deux fois le même."""
+    socks = [socket.socket() for _ in range(n)]
+    try:
+        for sock in socks:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in socks]
+    finally:
+        for sock in socks:
+            sock.close()
 
 
 def _wait_tls(port: int, ca: Path, timeout: float = 90) -> None:
@@ -99,7 +105,7 @@ def broker(tmp_path_factory):
     _make_certs(certs)
     for machine in MACHINES:
         _make_client_cert(certs, machine)
-    port, api_port, lan_port = _free_port(), _free_port(), _free_port()
+    port, api_port, lan_port = _free_ports(3)
     name = f"emqx-test-{uuid.uuid4().hex[:8]}"
     subprocess.run(
         ["docker", "run", "-d", "--rm", "--name", name,
