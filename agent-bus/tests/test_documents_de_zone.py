@@ -26,7 +26,7 @@ def lot(*documents):
 
 
 def remettre(c, texte, cn=QUI, quand=MAINTENANT):
-    objet = json.loads(c.recevoir_de_la_zone(cn, texte, quand))
+    objet = json.loads(c.recevoir_de_la_zone(cn, texte, quand)[0][1])
     assert set(objet) == {"v", "documents"} and set(objet["documents"]) == {"code", "resultats"}
     return objet["documents"]["code"], [(x["genre"], x["code"]) for x in objet["documents"]["resultats"]], objet["documents"]["resultats"]
 
@@ -123,7 +123,7 @@ def test_attente_de_chacun_a_part():
 def test_la_reponse_ne_gene_pas_le_hub():
     c = Zones().connecteur("zone-a", A)
     depots = Depots.__new__(Depots)
-    assert depots.reponse(c.recevoir_de_la_zone(QUI, lot(revocation()), MAINTENANT)) is None
+    assert depots.reponse(c.recevoir_de_la_zone(QUI, lot(revocation()), MAINTENANT)[0][1]) is None
 
 
 # ------------------------------------------------------------ vrais serveurs

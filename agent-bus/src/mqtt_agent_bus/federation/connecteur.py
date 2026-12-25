@@ -20,11 +20,13 @@ from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
 from .relais import Debit, Vigueur
 from .presence_zones import ZonesPresentes
+from .releve import lire_succession
 from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents,
                      lire_inventaire, manquants, visibles)
 
 MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
 MAX_CONFIES = 20_000
+REFUS, REMISE = "federation/v1/refus/", "federation/v1/remise/"
 VIE_AVIS = timedelta(hours=1)
 VIE_ALERTE = timedelta(days=7)               # non lue après ce délai, elle s'efface
 MAX_ALERTES = 200                            # en mémoire, quand la file du destinataire est pleine
@@ -65,6 +67,7 @@ class Connecteur:
         self._zones = ZonesPresentes()
         self.debit = Debit(200, 1)                 # documents remis par un membre de la zone : ils se signent à la main
         self._a_relire = set[tuple[str, str]]()
+        self._entendues = set[str]()               # passerelles qui ont montré leur liste depuis la connexion
         self._reponses: dict[str, tuple[str, str | None]] = {}      # passerelle -> dernière réponse à une configuration
         self.vigueur = Vigueur.lire(etat, locale, maintenant)
 
@@ -173,20 +176,37 @@ class Connecteur:
                 raise ErreurFederation(code, "document refusé")
         return _code_du_refus(action)
 
-    def recevoir_de_la_zone(self, cn: str, texte: str, maintenant: datetime) -> str:
-        """Lot de documents (§ 4) lu dans ``documents/<cn>``, et la réponse à lui rendre. ``cn`` ne donne aucun droit : seules comptent les
-        signatures. Un document refusé faute d'une autre pièce est rejugé quand elle arrive, sans nouvelle réponse."""
+    def recevoir_de_la_zone(self, cn: str, texte: str, maintenant: datetime) -> list[tuple[str, str]]:
+        """Lot de documents (§ 4) lu dans ``documents/<cn>``, et (sujet, texte) à lui rendre. ``cn`` ne donne aucun droit : seules comptent les
+        signatures. Un document refusé faute d'une autre pièce est rejugé quand elle arrive, sans nouvelle réponse.
+
+        Une **liste** (``inventaire``) au lieu d'un lot : la machine du principal ou d'un successeur demande les documents qui lui manquent."""
         code, resultats = None, list[dict[str, Any]]()
         try:
             if not self.debit.prendre(cn, 1 + len(texte) / 16384, maintenant):
                 raise ErreurFederation("debit_depasse", "trop de documents à la fois")
-            documents = lire_documents(l.lire_objet(texte, MAX_REMISE))
+            objet = l.lire_objet(texte, MAX_REMISE)
+            if "inventaire" in objet:
+                return self._remettre(cn, lire_inventaire(objet), maintenant)
+            documents = lire_documents(objet)
             self.debit.prendre(cn, len(documents), maintenant)
             codes = self._garder(f"zone/{cn}", documents, maintenant).codes
             resultats = [{"genre": g, "empreinte": hashlib.sha256(t.encode()).hexdigest(), "code": codes.get((g, t))} for g, t in documents]
         except ErreurFederation as refus:
             code = refus.code
-        return l.ecrire_json({"v": 1, "documents": {"code": code, "resultats": resultats}})
+        return [(REFUS + cn, l.ecrire_json({"v": 1, "documents": {"code": code, "resultats": resultats}}))]
+
+    def _remettre(self, cn: str, leur: dict[str, tuple[str, str]], maintenant: datetime) -> list[tuple[str, str]]:
+        """``a_jour`` : une passerelle a montré ses documents depuis la dernière connexion. Il ne vaut que sur le dernier lot."""
+        z = self.vigueur.confiance.zone(self.zone)
+        successions = [lire_succession(b) for o in z.organisations for b in self._etat.documents(f"successions/{o}/{self.zone}")]
+        admis = {a.machine for a in [*{**z.controleurs, **z.interims}.values(), *(x.adresse for s in successions for x in (s.primaire, s.secondaire) if x)] if a}
+        if lire_cn(cn, (Type.AGENT,)).nom not in admis:
+            raise ErreurFederation("type_refuse", "réservé aux machines du principal et de ses successeurs")
+        pieces = visibles(inventaire(self._etat, maintenant), {self.zone}, z.organisations, self.vigueur.confiance, False)
+        lots = ecrire_documents(manquants(pieces, leur)) or [l.ecrire_json({"v": 1, "documents": []})]
+        return [(REMISE + cn, l.ecrire_json({"v": 1, "a_jour": bool(self._entendues) and lot is lots[-1], "documents": json.loads(lot)["documents"]}))
+                for lot in lots]
 
     @property
     def zones_presentes(self) -> dict[str, bool | None]:
@@ -196,6 +216,7 @@ class Connecteur:
     def perdre(self, passerelle: str) -> None:
         """Lien coupé : ce qu'elle disait des autres zones ne vaut plus."""
         self._zones.oublier(passerelle)
+        self._entendues.discard(passerelle)
 
     @property
     def ecarts(self) -> dict[str, tuple[str, ...]]:
@@ -207,6 +228,7 @@ class Connecteur:
                         self.vigueur.confiance, partenaires, configuration=passerelle)
 
     def _comparer(self, passerelle: str, leur: dict[str, tuple[str, str]], maintenant: datetime) -> None:
+        self._entendues.add(passerelle)
         self._comparaison.noter(passerelle, self._visibles(passerelle, maintenant), leur)
         # Les documents d'une zone partenaire ne se montrent pas à une passerelle : c'est à elle de choisir les siennes.
         self._envois += [(passerelle, lot) for lot in ecrire_documents(manquants(self._visibles(passerelle, maintenant, False), leur))]
