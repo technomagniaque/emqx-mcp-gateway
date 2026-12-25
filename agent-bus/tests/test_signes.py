@@ -133,7 +133,7 @@ def test_un_principal_revenu_se_tait_tant_que_le_connecteur_n_est_pas_a_jour():
     assert [t for q, t in z.vies if q == MAITRE] == avant
 
 
-def test_une_liste_par_minute_et_a_jour_ne_se_perd_pas_entre_deux_lots():
+def test_une_liste_par_minute_et_le_dernier_lot_fait_foi():
     z = Machines()
     s = z.signes[MAITRE]
     def listes(secondes):
@@ -142,8 +142,9 @@ def test_une_liste_par_minute_et_a_jour_ne_se_perd_pas_entre_deux_lots():
     s.connecte()
     assert listes(71) == 1                                             # connexion neuve : sans attendre
     s.recevoir(json.dumps({"v": 1, "a_jour": True, "documents": []}), z.t)
-    s.recevoir(json.dumps({"v": 1, "a_jour": False, "documents": []}), z.t)
     assert s._a_jour
+    s.recevoir(json.dumps({"v": 1, "a_jour": False, "documents": []}), z.t)
+    assert not s._a_jour                                               # le connecteur a perdu ses passerelles : le dernier lot fait foi
 
 
 def test_a_jour_seulement_sur_le_dernier_lot(z, monkeypatch):
@@ -164,6 +165,16 @@ def test_remise_hostile_ignoree_et_erreur_dite_une_seule_fois(caplog):
     for _ in range(5):
         s.a_publier(z.t)
     assert [r.getMessage() for r in caplog.records if "certificat_revoque" in r.getMessage()] == ["signes de vie arrêtés : certificat_revoque : machine déclarée volée"]
+
+
+def test_passerelles_perdues_sans_que_le_hub_se_reconnecte():
+    """Le lien entre hub et connecteur reste ouvert : le principal se tait dès la remise suivante."""
+    z = Machines()
+    z.avancer(timedelta(minutes=5))
+    assert z.signes[MAITRE]._a_jour
+    z.c.perdre(P)
+    z.avancer(2 * MIN)
+    assert not z.signes[MAITRE]._a_jour
 
 
 @pytest.mark.integration

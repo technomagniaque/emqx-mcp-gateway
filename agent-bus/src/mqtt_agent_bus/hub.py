@@ -1295,6 +1295,7 @@ class MachineHub:
             hote_local=self.host,
         )
         # Ordres du propriétaire vérifiés (coordinateur seulement), gardés pour le relais : id -> (message signé, expiration)
+        self._en_panne = set[str]()                # tâches d'entretien
         self._depots = self._ouvrir_depots(config)
         self._signes = self._ouvrir_signes(config)
         # Messages d'autres zones : id -> connecteur, clé, déjà lu par un agent. En mémoire : après un arrêt, le connecteur les renvoie.
@@ -1523,16 +1524,29 @@ class MachineHub:
     def _maintenance_loop(self) -> None:
         last_refresh = time.monotonic()
         while not self._stopping.wait(10):
-            self.server_mux.sweep_idle()
-            self._suivre_depots()
-            self._suivre_signes()
+            self._entretenir("sessions MCP", self.server_mux.sweep_idle)
+            self._entretenir("dépôts", self._suivre_depots)
+            self._entretenir("signes de vie", self._suivre_signes)
             if self._connected.is_set() and time.monotonic() - last_refresh >= PRESENCE_REFRESH_SEC:
                 last_refresh = time.monotonic()
-                self.server_mux.refresh_exported_presences()
+                self._entretenir("présence des serveurs MCP", self.server_mux.refresh_exported_presences)
                 with self._lock:
-                    agents = list(self._local_agents.values())
-                for st in agents:
-                    self.publish_local_agent_presence(st)
+                    agents = list(self._local_agents.items())
+                for nom, st in agents:
+                    self._entretenir(f"présence de {nom}", lambda st=st: self.publish_local_agent_presence(st))
+
+    def _entretenir(self, nom: str, tache: Callable[[], Any]) -> None:
+        """Une tâche en panne (disque plein, base abîmée) n'emporte ni les autres, ni le fil qui les lance. Dit une fois à la panne, une fois au retour."""
+        try:
+            tache()
+        except Exception:  # noqa: BLE001
+            if nom not in self._en_panne:
+                self._en_panne.add(nom)
+                log.exception("hub %s : entretien, %s en panne", self.hub_id, nom)
+        else:
+            if nom in self._en_panne:
+                self._en_panne.discard(nom)
+                log.info("hub %s : entretien, %s rétabli", self.hub_id, nom)
 
     # ------------------------------------------------------------ publish/subscribe
     def _raw_publish(
@@ -1655,16 +1669,14 @@ class MachineHub:
         self._connected.set()
         with self._lock:
             all_subs = [(t, self._sub_nolocal.get(t, False)) for t in self._sub_refs]
-            locals_copy = list(self._local_agents.values())
+            locals_copy = list(self._local_agents.items())
         if all_subs:
             self._do_subscribe(all_subs)
-        self.server_mux.publish_all_presences(subscribe_controls=True)
-        for st in locals_copy:
-            self.publish_local_agent_presence(st)
-        self._suivre_depots(tous=True)
-        if self._signes is not None:
-            self._signes.connecte()
-            self._suivre_signes()
+        self._entretenir("présence des serveurs MCP", lambda: self.server_mux.publish_all_presences(subscribe_controls=True))
+        for nom, st in locals_copy:
+            self._entretenir(f"présence de {nom}", lambda st=st: self.publish_local_agent_presence(st))
+        self._entretenir("dépôts", lambda: self._suivre_depots(tous=True))
+        self._entretenir("signes de vie", self._reprendre_signes)
         log.info(
             "hub %s connecté à %s:%s (MQTT %s, 1 seule connexion pour %d agent(s) local(aux))",
             self.hub_id,
@@ -1903,6 +1915,11 @@ class MachineHub:
             return preparer_signes(Path(config.signes).expanduser())
         except ErreurFederation as exc:
             raise ConfigError(f"MQTT_AGENT_BUS_SIGNES : {exc}") from exc
+
+    def _reprendre_signes(self) -> None:
+        if self._signes is not None:
+            self._signes.connecte()
+            self._suivre_signes()
 
     def _suivre_signes(self) -> None:
         if self._signes is not None and self._connected.is_set():

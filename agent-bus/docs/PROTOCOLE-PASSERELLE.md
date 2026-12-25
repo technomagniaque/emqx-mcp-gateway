@@ -1012,7 +1012,8 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
   fichier (forme en tête de `lancement.py`). À la connexion puis chaque minute, il dépose sa liste (`inventaire`, § 4) dans `documents/<cn>` ; le connecteur lui
   rend sur `remise/<cn>` les documents qui manquent, `{"v":1,"a_jour":…,"documents":[…]}`. Le hub **juge lui-même** chaque signature et garde sa propre base : un
   connecteur volé peut retenir un document, pas faire signer un mandat de son choix. Le connecteur ne répond qu'aux machines du principal et de ses successeurs,
-  et dit `a_jour` seulement si une passerelle a montré sa liste depuis la connexion. Le signe part ensuite dans `documents/<cn>`.
+  et dit `a_jour` seulement si une passerelle a montré sa liste depuis la connexion. Le dernier lot reçu fait
+  foi. Une base illisible fait taire le principal, sans toucher au reste du hub : un successeur prend la place. Le signe part ensuite dans `documents/<cn>`.
 - **Avis** `relais_debut` et `relais_fin`, aux administrateurs et aux contrôleurs de la zone au départ (réglable, vide : personne). Une zone partenaire apprend qui
   remplace, **jamais le motif**. Un renouvellement n'en donne pas. *Limite* : un relais fini pendant que le connecteur était éteint ne donne aucun avis de fin.
 
