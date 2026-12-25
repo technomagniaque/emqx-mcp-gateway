@@ -1223,6 +1223,11 @@ il lui faut une invitation. *Pas encore prévu* : les certificats de lien (§ 2)
 tout ce qu'on ne change pas, et montre la différence avant de signer. Une version qui attend une seconde clé (`seuil`) n'est pas en vigueur ; dépassée par une autre, elle ne
 s'accorde plus. L'outil refuse de nommer un administrateur dont le genre de clé n'est pas admis : son accord ne compterait pas. *Pas encore* : zone gérée par plusieurs organisations.
 
+**Droits** : `droits <zone> --avec <zone> --regles <fichier> --voir` écrit le texte exact dans `a-confirmer/`, dit chaque règle en une phrase et montre celles qui attendent un accord.
+`--confirmer <empreinte>` signe ce texte et rien d'autre, sans terminal : refus si la version en vigueur a changé ou si la vue a plus d'un jour. `accorder`, au terminal, rend un fichier que
+le contrôleur reprend par `--accord`. L'accord d'une règle gardée est recopié ; celui d'une règle retirée est mort, comme à la passerelle (`accord_retire`). L'outil le sait par les versions
+signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'une d'elles lui échapperait. *Pas encore* : zone gérée par plusieurs organisations, changement de mandat.
+
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
 **Règles**

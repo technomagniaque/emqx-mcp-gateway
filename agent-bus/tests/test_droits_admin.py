@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import timedelta
 
 import pytest
@@ -11,6 +12,7 @@ from test_documents_admin import PREMIER, regler, zone  # noqa: F401
 from mqtt_agent_bus.federation import droits_admin as da
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.droits import confirmer, verifier_droits
+from mqtt_agent_bus.federation.lecture import ecrire_date
 from mqtt_agent_bus.federation.numeros import Identifiants
 from mqtt_agent_bus.federation.reglages import verifier_reglages
 from mqtt_agent_bus.federation.reseau import maintenant_utc
@@ -162,3 +164,47 @@ def test_une_regle_en_clair(sens, plus, dit):
     corps = {"v": 1, "zone": "zone-a", "avec": "zone-b", "emis": "2026-01-01T00:00:00Z"}
     r = da.lire_accord(da._texte(corps, "organisation-a", sens, regle(**plus)))[2].regle
     assert dit in da.en_clair(corps, sens, r)
+
+
+def test_un_accord_retire_puis_redonne_est_refuse(z, capsys):
+    """La passerelle tient un accord retiré pour mort : l'outil ne doit pas l'annoncer bon. Un nouvel accord, lui, rouvre."""
+    deux = [regle(), regle("alertes")]
+    assert droits(z, "--voir", sortie=deux) == 0 and accorder(z) == 0
+    vieux = accords(z)
+    signer(z, capsys, sortie=deux, accords=vieux)
+    signer(z, capsys, sortie=[regle()])
+    capsys.readouterr()
+    assert droits(z, "--voir", "--accord", vieux[0], sortie=deux) == 78 and "accord_retire" in capsys.readouterr().err
+    assert droits(z, "--voir", sortie=deux) == 0 and "attend l'accord" in capsys.readouterr().out
+    donne = max(json.loads(o["texte"])["emis"] for o in json.loads(vieux[0].read_text())["accords"])
+    while ecrire_date(maintenant_utc()) <= donne:  # deux accords de la même seconde auraient le même texte ; un humain est plus lent
+        time.sleep(0.05)
+    assert accorder(z) == 0
+    (neuf,) = set(accords(z)) - set(vieux)
+    dit, fait = signer(z, capsys, sortie=deux, accords=[neuf])
+    assert "attend l'accord" not in dit + fait and "manque" not in dit and len(lu(z, 3).sortie) == 2
+    signer(z, capsys, sortie=[regle()])                                      # mort dans une version, il le reste dans toutes les suivantes
+    capsys.readouterr()
+    assert droits(z, "--voir", "--accord", vieux[0], sortie=deux) == 78 and "accord_retire" in capsys.readouterr().err
+
+
+def test_une_version_absente_du_dossier_est_dite(z, capsys):
+    signer(z, capsys, sortie=[regle()])
+    signer(z, capsys, sortie=[regle("alertes")])
+    (z.z / "documents" / "droits-zone-b-1.json").rename(z.racine / "ailleurs.json")
+    capsys.readouterr()
+    assert droits(z, "--voir", sortie=[regle()]) == 0
+    dit = capsys.readouterr().out
+    assert "manque 1 version" in dit and "accord retiré" in dit
+
+
+@pytest.mark.parametrize("types,signataires,dit", [
+    (["telephone"], [], "DONNER DES ORDRES (signés par les téléphones permis par cette règle, à leur propre contrôleur)"),
+    (["controleur", "telephone"], ["organisation-a/controleur-zone-a"],
+     "DONNER DES ORDRES (signés par controleur-zone-a de organisation-a, et les téléphones permis par cette règle, à leur propre contrôleur)"),
+    (["agent"], [], "sans que personne puisse donner d'ordre")])
+def test_qui_ordonne_est_dit(types, signataires, dit):
+    corps = {"v": 1, "zone": "zone-a", "avec": "zone-a", "emis": "2026-01-01T00:00:00Z"}
+    brute = regle("ordres", types=types, auteurs=["*"], ordres=True, signataires_ordres=signataires)
+    clair = da.en_clair(corps, "sortie", da.lire_accord(da._texte(corps, "organisation-a", "sortie", brute))[2].regle)
+    assert dit in clair and "personne, sauf" not in clair
