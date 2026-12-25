@@ -191,7 +191,7 @@ def test_un_interimaire_ne_multiplie_pas_ses_alertes_en_changeant_de_mandat(z):
     assert len(file(z.c)) == 1
 
 
-OUTIL = ("administration", "phrase")                                   # sans réseau : leurs codes ne quittent jamais le terminal
+OUTIL = ("administration", "demandes", "phrase")                                   # sans réseau : leurs codes ne quittent jamais le terminal
 
 
 def test_la_liste_des_codes_connus_est_complete():

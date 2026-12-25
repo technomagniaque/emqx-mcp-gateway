@@ -221,7 +221,7 @@ def _verifier_copie(args: argparse.Namespace) -> None:
         print(f"   {cert.subject.rfc4514_string()[3:]} : {' '.join(h[i:i + 4] for i in range(0, 16, 4))}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
 
 
-def ajouter_commandes(p: argparse.ArgumentParser) -> None:
+def ajouter_commandes(p: argparse.ArgumentParser) -> argparse._SubParsersAction:
     commandes = p.add_subparsers(dest="commande", required=True)
     c = commandes.add_parser("creer-organisation", help="crée les autorités d'une organisation, en deux copies gardées hors ligne")
     c.add_argument("--nom", required=True, help="nom neutre : minuscules, chiffres et tirets")
@@ -231,3 +231,4 @@ def ajouter_commandes(p: argparse.ArgumentParser) -> None:
     c = commandes.add_parser("verifier-copie", help="rouvre une copie avec la phrase du papier, après avoir débranché et rebranché le support")
     c.add_argument("dossier", type=Path)
     c.set_defaults(faire=_verifier_copie)
+    return commandes

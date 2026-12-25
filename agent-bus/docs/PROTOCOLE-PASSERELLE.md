@@ -1175,7 +1175,7 @@ Relevé dans le code, rien n'est essayé sur un Mac.
 
 Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un autre shell, arrêt immédiat avec un message clair.
 
-## 15. Outil d'administration — CONCEPTION, pas encore codé
+## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer` sont codées ; le reste est la conception
 
 `mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il ne se connecte à rien : il lit et écrit des fichiers. Seule `deposer` parle au hub de la
 machine. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
@@ -1199,9 +1199,9 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 |---|---|---|
 | `creer-organisation` | hors ligne | personne : crée les trois autorités, en **deux copies** relues avant de finir |
 | `verifier-copie <dossier>` | hors ligne, après avoir débranché et rebranché le support | personne : rouvre les trois autorités avec le papier, montre leurs empreintes |
-| `demander <rôle>` | la machine concernée | la clé neuve prouve qu'elle est là |
+| `demander <rôle> <nom>` | la machine concernée | la clé neuve prouve qu'elle est là |
 | `certifier <demande ou dossier>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
-| `installer <certificat>` | la machine concernée | personne : contrôle, puis range |
+| `installer <dossier rendu>` | la machine concernée | personne : contrôle, puis range |
 | `creer-cle --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
 | `reglages`, `revoquer` | poste du secours | secours ; second accord si `seuil` vaut `2` |
 | `droits`, `bloquer`, `remplacer`, `configuration` | machine du contrôleur | contrôleur |
@@ -1211,6 +1211,12 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `montrer`, `verifier` | partout | personne : documents en vigueur, certificats qui expirent bientôt, ce qui manque ; `verifier` redit que la clé du contrôleur se vole avec sa machine |
 | `preparer` | la machine concernée | personne : fichiers de la passerelle, du connecteur, du hub et de Mosquitto (0600) |
 | `deposer <document>` | une machine de la zone | personne : le document est déjà signé |
+
+**Demandes et certificats** : `demander` écrit la clé (0600) dans le dossier d'identité de la machine, et la demande dans `a-certifier/`, seul dossier qui voyage. Une passerelle
+en reçoit deux, `passerelle-<id>` et `passerelle-<id>+serveur` (§ 2) ; `serveur-de-zone` fait celui du Mosquitto de la zone, au nom `serveur-<zone>`, qui n'est pas un membre.
+`certifier` refuse tout le dossier si une seule demande contient autre chose qu'un nom, un groupe ou des adresses, ou si une clé s'y trouve ; il montre l'empreinte de chaque
+clé (96 bits), la même que sur la machine. Durée : 2 ans. `installer` ne range un certificat qu'à côté de sa clé, et ne change jamais l'autorité déjà en place. Un téléphone ne passe pas par là :
+il lui faut une invitation. *Pas encore prévu* : les certificats de lien (§ 2), et le renouvellement.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 

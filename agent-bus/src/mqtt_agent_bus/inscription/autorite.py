@@ -44,7 +44,7 @@ def cle_de_csr(pem: Any) -> ec.EllipticCurvePublicKey:
     return cle
 
 
-def _nom_de_serveur(nom: str) -> x509.GeneralName:
+def nom_de_serveur(nom: str) -> x509.GeneralName:
     try:
         return x509.IPAddress(ipaddress.ip_address(nom))
     except ValueError:
@@ -77,21 +77,27 @@ class AutoriteAppareils:
         cle = ec.generate_private_key(ec.SECP256R1())
         cert = self._signer(cle.public_key(), x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "inscription")]),
                             ExtendedKeyUsageOID.SERVER_AUTH, maintenant,
-                            x509.SubjectAlternativeName([_nom_de_serveur(n) for n in noms]))
+                            x509.SubjectAlternativeName([nom_de_serveur(n) for n in noms]))
         return cert, cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()).decode("ascii")
 
     def _signer(self, cle: ec.EllipticCurvePublicKey, nom: x509.Name, usage: x509.ObjectIdentifier, maintenant: datetime,
                 noms_serveur: x509.SubjectAlternativeName | None = None) -> str:
-        fin = min(maintenant + DUREE, self.cert.not_valid_after_utc)
-        cert = (x509.CertificateBuilder().subject_name(nom)
-                .issuer_name(self.cert.subject).public_key(exiger_p256(cle)).serial_number(x509.random_serial_number())
-                .not_valid_before(max(maintenant - MARGE_HORLOGE, self.cert.not_valid_before_utc)).not_valid_after(fin)
-                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
-                .add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
-                .add_extension(x509.SubjectKeyIdentifier.from_public_key(cle), critical=False)
-                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self._cle.public_key()), critical=False))
-        if noms_serveur is not None:
-            cert = cert.add_extension(noms_serveur, critical=False)
-        return cert.sign(self._cle, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
+        return signer_feuille(self.cert, self._cle, cle, nom, usage, maintenant, DUREE, noms_serveur)
+
+
+def signer_feuille(ac: x509.Certificate, cle_ac: ec.EllipticCurvePrivateKey, cle: ec.EllipticCurvePublicKey, nom: x509.Name, usage: x509.ObjectIdentifier,
+                   maintenant: datetime, duree: timedelta, noms_serveur: x509.SubjectAlternativeName | None = None) -> str:
+    """Certificat d'une feuille : un seul usage, et jamais plus long que son autorité."""
+    fin = min(maintenant + duree, ac.not_valid_after_utc)
+    cert = (x509.CertificateBuilder().subject_name(nom)
+            .issuer_name(ac.subject).public_key(exiger_p256(cle)).serial_number(x509.random_serial_number())
+            .not_valid_before(max(maintenant - MARGE_HORLOGE, ac.not_valid_before_utc)).not_valid_after(fin)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(cle), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(cle_ac.public_key()), critical=False))
+    if noms_serveur is not None:
+        cert = cert.add_extension(noms_serveur, critical=False)
+    return cert.sign(cle_ac, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
