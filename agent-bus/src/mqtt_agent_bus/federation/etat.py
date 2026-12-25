@@ -132,7 +132,7 @@ class Sortie:
 
 class Etat:
     def __init__(self, chemin: str | Path):
-        self._verrou = threading.Lock()
+        self._verrou, self.verrou = threading.Lock(), None         # ``verrou`` : fichier tenu par ``lancement.py``
         if str(chemin) != ":memory:":
             os.close(os.open(chemin, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600))
         self._base = sqlite3.connect(str(chemin), check_same_thread=False, timeout=5, isolation_level=None)
