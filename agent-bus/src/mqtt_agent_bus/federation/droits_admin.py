@@ -28,7 +28,7 @@ from .demandes import ecrire_tous
 from .droits import (ENTREE, MAX_DROITS, MON_GROUPE, SORTIE, Droits, Regle, confirmer, lire_accord, lire_corps_droits, lire_document, octets_ouverture, signer_droits,
                      verifier_droits)
 from .erreurs import ErreurFederation
-from .membres import DE_GROUPE, Type, lire_cn
+from .membres import Type, lire_cn
 from .numeros import Identifiants
 from .preuves import empreinte_cle, empreinte_texte, lire_signee, preuve
 from .reseau import maintenant_utc
@@ -61,9 +61,9 @@ def en_clair(corps: dict[str, Any], sens: str, r: Regle, plus: bool = True) -> s
     tous = "*" in r.auteurs
     noms = [a for a in r.auteurs if a != "*" and lire_cn(a.partition("/")[2]).type in r.types]
     raison = next((dit for vide, dit in (
-        (not r.types or not (tous or noms), "personne n'y est autorisé à écrire"), (not r.donnees and not (r.ordres and (r.signataires_ordres or Type.TELEPHONE in r.types)), "ni messages, ni personne pour ordonner"),
-        (not r.sujets, "aucun sujet"), (not r.destinataires, "aucun destinataire"),
-        (not r.groupes and set(r.types) <= set(DE_GROUPE), "aucun groupe n'est nommé")) if vide), None)
+        (not r.types or not (tous or noms), "personne n'y est autorisé à écrire"),
+        (not r.donnees and not (r.ordres and (r.signataires_ordres or Type.TELEPHONE in r.types)), "ni messages, ni personne pour ordonner"),
+        (not r.sujets, "aucun sujet"), (not r.destinataires, "aucun destinataire")) if vide), None)
     if raison:
         return f"règle de {de} vers {vers} sans effet : {raison}"
     qui = f"tous les {' et '.join(TYPES[t] for t in r.types)} de {de}" if tous else f"{', '.join(map(_de, noms))}, dans {de},"
@@ -75,7 +75,12 @@ def en_clair(corps: dict[str, Any], sens: str, r: Regle, plus: bool = True) -> s
     quoi = " et ".join(m for m in ("écrire" if r.donnees else "", ordres) if m)
     a = "tout le monde" if any(str(d) == "*@*" for d in r.destinataires) else ", ".join("leur groupe" if d == MON_GROUPE else str(d) for d in r.destinataires)
     sujets = "tous les sujets" if "*" in r.sujets else "les sujets " + ", ".join(x[:-1] + "…" if x.endswith("/*") else x for x in r.sujets)
-    groupes = "" if "*" in r.groupes else f", seulement pour les groupes : {', '.join(map(_de, r.groupes)) or 'aucun (ni agent ni téléphone)'}"
+    groupes = ""
+    if "*" not in r.groupes:
+        # Une zone ne juge que ses propres groupes, et un membre sans groupe passe toujours : ne jamais dire la règle plus fermée qu'elle ne l'est.
+        juges = "le destinataire est" if sens == ENTREE else "l'auteur et le destinataire sont chacun" if de == vers else "l'auteur est"
+        nommes = f"du groupe {' ou '.join(map(_de, r.groupes))}, ou " if r.groupes else ""
+        groupes = f", seulement si {juges} {nommes}sans groupe, comme un contrôleur"
     sans = "" if ordres else ", sans que personne puisse donner d'ordre" if r.ordres else ", sans pouvoir donner d'ordre"
     return f"{qui} {verbe} {quoi} à {a} dans {vers}, sur {sujets}{sans}{groupes}"
 

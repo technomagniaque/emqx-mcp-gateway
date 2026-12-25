@@ -1,17 +1,22 @@
 """Droits par l'outil : un agent peut tenir le contrôleur, mais il ne signe que le texte vu, et n'ouvre rien sans un administrateur."""
 from __future__ import annotations
 
+import itertools
 import json
+import random
 import time
 from datetime import timedelta
+from types import SimpleNamespace as NS
 
 import pytest
 from test_demandes import admin, lieu, modele, porter  # noqa: F401
 from test_documents_admin import PREMIER, regler, zone  # noqa: F401
 
 from mqtt_agent_bus.federation import droits_admin as da
+from mqtt_agent_bus.federation.adresses import Adresse
 from mqtt_agent_bus.federation.confiance import Confiance
-from mqtt_agent_bus.federation.droits import confirmer, verifier_droits
+from mqtt_agent_bus.federation.droits import _obstacle, confirmer, verifier_droits
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.lecture import ecrire_date
 from mqtt_agent_bus.federation.numeros import Identifiants
 from mqtt_agent_bus.federation.reglages import verifier_reglages
@@ -76,7 +81,7 @@ def accords(z):
 def test_un_agent_propose_un_administrateur_ouvre(z, capsys):
     dit, fait = signer(z, capsys, sortie=[regle()])
     assert ("nouveau : agent-serveur-a de organisation-a, dans zone-a, pourra écrire à claude@* dans zone-b, sur les sujets questions/…, sans pouvoir donner d'ordre, "
-            "seulement pour les groupes : principal de organisation-a") in dit and "attend l'accord" in dit and "attend l'accord" in fait
+            "seulement si l'auteur est du groupe principal de organisation-a, ou sans groupe, comme un contrôleur") in dit and "attend l'accord" in dit and "attend l'accord" in fait
     assert not lu(z, 1).sortie and len(lu(z, 1).en_attente) == 1                                       # signé, sans effet
     assert droits(z, "--voir", sortie=[regle()]) == 78                                                 # rien de neuf
     assert droits(z, "--voir", sortie=[regle(), regle("alertes")]) == 0
@@ -155,11 +160,10 @@ def test_cle_du_controleur_exposee_ou_absente(z, capsys):
     ("entree", dict(auteurs=["*"], groupes=["*"], destinataires=["claude@serveur-a"]), "tous les agents de zone-b pourront écrire à claude@serveur-a dans zone-a, sur les sujets questions/…, sans pouvoir donner d'ordre"),
     ("entree", dict(types=["controleur"], auteurs=["*"], groupes=[], ordres=True, signataires_ordres=["organisation-b/controleur-zone-b"]),
      "tous les contrôleurs de zone-b pourront écrire et DONNER DES ORDRES (signés par controleur-zone-b de organisation-b)"),
-    ("sortie", dict(auteurs=["*"], groupes=[]), "sans effet : aucun groupe n'est nommé"),
     ("sortie", dict(auteurs=[]), "sans effet"), ("sortie", dict(types=["controleur"]), "sans effet"), ("sortie", dict(sujets=[]), "sans effet"),
     ("sortie", dict(destinataires=[]), "sans effet"), ("sortie", dict(donnees=False), "sans effet"),
     ("sortie", dict(types=["agent", "telephone"], auteurs=["*"], groupes=["organisation-a/equipe-1"]), "tous les agents et téléphones de zone-a pourront écrire à claude@* dans zone-b, sur les sujets questions/…, sans pouvoir donner d'ordre, "
-     "seulement pour les groupes : equipe-1 de organisation-a")])
+     "seulement si l'auteur est du groupe equipe-1 de organisation-a, ou sans groupe, comme un contrôleur")])
 def test_une_regle_en_clair(sens, plus, dit):
     corps = {"v": 1, "zone": "zone-a", "avec": "zone-b", "emis": "2026-01-01T00:00:00Z"}
     r = da.lire_accord(da._texte(corps, "organisation-a", sens, regle(**plus)))[2].regle
@@ -208,3 +212,65 @@ def test_qui_ordonne_est_dit(types, signataires, dit):
     brute = regle("ordres", types=types, auteurs=["*"], ordres=True, signataires_ordres=signataires)
     clair = da.en_clair(corps, "sortie", da.lire_accord(da._texte(corps, "organisation-a", "sortie", brute))[2].regle)
     assert dit in clair and "personne, sauf" not in clair
+
+
+NOMS = {"agent": "agent-serveur", "controleur": "controleur-zone", "souscontroleur": "souscontroleur-serveur", "telephone": "telephone-tel"}
+
+
+def au_hasard(tire, sens):
+    """(règle brute, corps) ; ``interne`` : la zone avec elle-même."""
+    o = "b" if sens == "entree" else "a"
+
+    def quelques(choix, vide=0.2):
+        return [] if tire.random() < vide else tire.sample(choix, tire.randint(1, min(2, len(choix))))
+    types = tire.sample(sorted(NOMS), tire.randint(1, 3))
+    brute = regle(types=types, auteurs=tire.choice([["*"], [f"organisation-{o}/{NOMS[t]}-{o}" for t in quelques(types, 0.1)]]),
+                  groupes=tire.choice([["*"], [], ["organisation-a/bureau"], ["organisation-a/principal"], ["organisation-a/bureau", "organisation-a/principal"]]),
+                  donnees=tire.random() < 0.6, ordres=tire.random() < 0.6, sujets=quelques(["*", "questions/*", "alertes"], 0.1),
+                  signataires_ordres=[f"organisation-{o}/controleur-zone-{o}"] if "controleur" in types and tire.random() < 0.5 else [],
+                  destinataires=quelques(["*", "claude@*", "claude@serveur-a"], 0.1))
+    if not brute["ordres"]:
+        brute["signataires_ordres"] = []
+    return brute, {"v": 1, "zone": "zone-a", "avec": "zone-a" if sens == "interne" else "zone-b", "emis": "2026-01-01T00:00:00Z"}
+
+
+@pytest.mark.parametrize("sens", ["entree", "sortie", "interne"])
+def test_la_phrase_ne_dit_jamais_plus_ferme_que_la_passerelle(sens):
+    """Chaque règle tirée au hasard est jugée par le vrai juge ; ce qu'il laisse passer, la phrase ne doit pas le nier."""
+    tire, passes, vides, o = random.Random(20261224), 0, 0, "b" if sens == "entree" else "a"
+    ecrit = "sortie" if sens == "interne" else sens
+    for _ in range(3000):
+        brute, corps = au_hasard(tire, sens)
+        try:
+            r = da.lire_accord(da._texte(corps, "organisation-a", ecrit, brute))[2].regle
+        except ErreurFederation:
+            continue                                # règle que le contrat refuse d'écrire
+        dit = da.en_clair(corps, ecrit, r)
+        vides += "sans effet" in dit
+        for type_, nature, auteur, dest, sujet in itertools.product(r.types, ("message", "ordre"), (None, "principal", "bureau"), (None, "principal", "bureau"), ("questions/x", "alertes")):
+            nom = f"organisation-{o}/{NOMS[type_.value]}-{o}"
+            e = NS(message=NS(nature=nature, sujet=sujet, zone_origine=f"zone-{o}"), origine=f"serveur-{o}",
+                   auteur=NS(groupe=auteur and f"organisation-{o}/{auteur}", organisation=f"organisation-{o}"))
+            chez = None if sens == "sortie" else dest and f"organisation-a/{dest}"
+            if _obstacle((r,), e, "zone-a", corps["avec"], type_, nom, Adresse("claude", "serveur-a", None), chez):
+                continue
+            passes += 1
+            vu = f"{brute}\n{nature} de {nom} ({auteur}) à {chez}\n{dit}"
+            assert "sans effet" not in dit, vu
+            assert nature != "ordre" or "DONNER DES ORDRES" in dit, vu
+            assert nature != "ordre" or type_.value != "telephone" or "les téléphones permis" in dit, vu
+            assert nature != "message" or "écrire" in dit, vu
+            if "*" not in r.groupes and None in ((auteur, chez) if sens == "interne" else (chez,) if sens == "entree" else (auteur,)):
+                assert "sans groupe" in dit, vu
+    assert passes > 1000 and vides > 100           # l'essai a vraiment vu les deux cas
+
+
+@pytest.mark.parametrize("sens,avec,groupes,dit", [
+    ("entree", "zone-b", [], "seulement si le destinataire est sans groupe, comme un contrôleur"),
+    ("entree", "zone-b", ["organisation-a/bureau"], "seulement si le destinataire est du groupe bureau de organisation-a, ou sans groupe, comme un contrôleur"),
+    ("sortie", "zone-b", ["organisation-a/bureau"], "seulement si l'auteur est du groupe bureau de organisation-a, ou sans groupe, comme un contrôleur"),
+    ("sortie", "zone-a", ["organisation-a/bureau"], "seulement si l'auteur et le destinataire sont chacun du groupe bureau de organisation-a, ou sans groupe, comme un contrôleur")])
+def test_a_qui_s_appliquent_les_groupes(sens, avec, groupes, dit):
+    corps = {"v": 1, "zone": "zone-a", "avec": avec, "emis": "2026-01-01T00:00:00Z"}
+    brute = regle(auteurs=["*"], groupes=groupes)
+    assert da.en_clair(corps, sens, da.lire_accord(da._texte(corps, "organisation-a", sens, brute))[2].regle).endswith(dit)
