@@ -55,7 +55,7 @@ class Programmes(Reseau):
             "zone": self.liaison(f"lien-{x}", self.serveurs[x].port, ac, ac, cn),
             "passerelles": [{"nom": P, **self.liaison(f"lien-{x}-p", self.serveur_p.port, self.ac[A], self.lien, cn)}],
             "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"],
-            "presence": "accords", "retour_du_principal": "automatique", **change}))
+            "presence": "accords", **change}))
 
     def lancer(self, role, fichier, *options):
         self.processus[fichier] = subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(self.tmp / fichier), *options],
@@ -188,8 +188,7 @@ def test_erreur_de_configuration_dite_sans_pile_ni_secret(r):
     assert "identite-p.key" in texte and "Traceback" not in texte and "PRIVATE" not in texte
 
 
-@pytest.mark.parametrize("change, dit", [({"presence": "personne"}, "accords"), ({"retour_du_principal": "manuel"}, "automatique"),
-                                         ({"avis_de_relais": ["administrateurs"]}, "controleurs")])
+@pytest.mark.parametrize("change, dit", [({"presence": "personne"}, "accords"), ({"avis_de_relais": ["administrateurs"]}, "controleurs")])
 def test_reglage_prevu_mais_pas_code_refuse_clairement(r, change, dit):
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **change), essai=True)

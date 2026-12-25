@@ -56,6 +56,8 @@ class BusConfig:
     connecteurs: tuple[str, ...] = ()
     # ``<organisation>/<zone>`` de cette machine. Vide : ses agents ne peuvent rien envoyer à une autre zone.
     zone: str = ""
+    # Fichier JSON des signes de vie (``federation/lancement.py``), sur la machine du principal ou d'un successeur. Vide : aucun.
+    signes: str = ""
 
     def __post_init__(self) -> None:
         if set(self.connecteurs) & {*self.coordinateurs, *self.signataires_proprietaire}:
@@ -201,6 +203,7 @@ def load_config(env: Mapping[str, str] | None = None) -> BusConfig:
         mqtt_protocol=_protocol(settings.get("MQTT_PROTOCOL", "auto")),
         coordinateurs=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_COORDINATEURS") or "").split(",") if c.strip()),
         zone=(settings.get("MQTT_AGENT_BUS_ZONE") or "").strip(),
+        signes=(settings.get("MQTT_AGENT_BUS_SIGNES") or "").strip(),
         connecteurs=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_CONNECTEURS") or "").split(",") if c.strip()),
         signataires_proprietaire=tuple(c.strip() for c in (settings.get("MQTT_AGENT_BUS_SIGNATAIRES_ETIENNE") or "").split(",") if c.strip()),
     )
