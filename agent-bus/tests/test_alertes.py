@@ -191,8 +191,11 @@ def test_un_interimaire_ne_multiplie_pas_ses_alertes_en_changeant_de_mandat(z):
     assert len(file(z.c)) == 1
 
 
+OUTIL = ("administration", "demandes", "documents", "droits_admin", "phrase", "zones")                                   # sans réseau : leurs codes ne quittent jamais le terminal
+
+
 def test_la_liste_des_codes_connus_est_complete():
-    ici = {m for f in Path(co.__file__).parent.glob("*.py") for m in re.findall(r'ErreurFederation\(\s*"([a-z][a-z0-9_]*)"', f.read_text())}
+    ici = {m for f in Path(co.__file__).parent.glob("*.py") if f.stem not in OUTIL for m in re.findall(r'ErreurFederation\(\s*"([a-z][a-z0-9_]*)"', f.read_text())}
     assert ici <= CODES
 
 
