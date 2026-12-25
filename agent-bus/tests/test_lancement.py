@@ -197,6 +197,22 @@ def test_reglage_prevu_mais_pas_code_refuse_clairement(r, change, dit):
     assert code(lambda: la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **faute), essai=True)) == "champ_invalide"
 
 
+def test_fichier_des_signes_de_vie(r):
+    def fichier(cn="controleur-zone-a", **change):
+        return r.tmp / r.ecrire("signes.json", json.dumps({
+            "v": 1, "organisation": A, "zone": "zone-a", "confiance": "confiance.json", "base": "signes.db",
+            "identite": r.paire("controleur", r.ac[A].signataire(cn)), "retour_du_principal": "automatique", **change}))
+    assert code(lambda: la.preparer_signes(fichier(retour_du_principal="manuel"))) == "reglage_pas_encore_code"
+    assert code(lambda: la.preparer_signes(fichier("agent-serveur-a"))) == "type_refuse"
+    assert code(lambda: la.preparer_signes(fichier(zone="zone-inconnue"))) == "zone_inconnue"
+    assert code(lambda: la.preparer_signes(fichier(base=":memory:"))) == "champ_invalide"
+    assert not (r.tmp / "signes.db").exists()
+    s = la.preparer_signes(fichier())
+    assert code(lambda: la.preparer_signes(fichier())) == "deja_lance" and s.a_publier(la.maintenant_utc())
+    (r.tmp / "controleur.key").chmod(0o640)
+    assert code(lambda: la.preparer_signes(r.tmp / "signes.json")) == "fichier_expose"
+
+
 def test_faute_de_frappe_nommee(r):
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisine=[]), essai=True)

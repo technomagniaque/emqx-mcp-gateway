@@ -515,6 +515,7 @@ rien. La liste est toujours complète : une zone partenaire qui n'y est pas n'es
 | `federation/v1/depot/<cn>` | le client `<cn>` seulement, une enveloppe signée | le connecteur |
 | `federation/v1/documents/<cn>` | le client `<cn>` seulement, un lot de documents signés (§ 4) | le connecteur |
 | `federation/v1/refus/<cn>` | le connecteur : `{"v":1,"code":"…","id":"<id refusé>"}`, `pris` (§ 9), ou la réponse à un lot de documents | le client `<cn>` seulement |
+| `federation/v1/remise/<cn>` | le connecteur, des documents signés demandés par une liste (§ 12) | le client `<cn>` seulement |
 | `<préfixe>/msg/<machine>/…/<cn du connecteur>` | le connecteur, un message ou un avis pour un agent, sous la forme ordinaire du bus (§ 6) | le hub de cette machine |
 
 **Alertes** (essais `test_alertes.py`) : relais, blocage tardif, configuration refusée ou à relire. Le connecteur en fait un message ordinaire pour l'agent
@@ -553,7 +554,7 @@ Forme du fichier : en tête de `lancement.py`. Tout y est obligatoire, donc aucu
   systemd ne relance pas sur 78 ; launchd ne sait pas l'excepter, d'où l'option `--launchd` : l'erreur est écrite, puis le programme sort en 0.
 - Refus de démarrer : clé lisible par un autre compte, fichier que d'autres peuvent écrire ou qui n'est ni à ce compte ni à root, champ ou valeur inconnus, certificat au mauvais nom, base sur un
   partage réseau ou un montage FUSE, base déjà utilisée par un autre programme.
-- Réglages prévus mais pas codés, refusés (`reglage_pas_encore_code`) : `presence` = `personne`, `retour_du_principal` = `manuel`.
+- Réglages prévus mais pas codés, refusés (`reglage_pas_encore_code`) : `presence` = `personne` ; et dans le fichier des signes de vie, `retour_du_principal` = `manuel`.
 - SIGTERM ou SIGINT : arrêt propre, code 0. Tué net, le programme reprend où il en était.
 - `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` (essayés avec systemd 257 dans un conteneur Debian 13, montage `tests/essai_systemd.py`) et `deploy/launchd/`. *Non essayé* : macOS et launchd.
 
@@ -1007,6 +1008,11 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 - Un principal qui revient se tait tant qu'il n'a pas reçu les documents d'une passerelle : il lit l'acte, puis reprend sous le mandat suivant. **Reprise** :
   automatique au départ, ou à la main (il reste muet, et l'intérim continue, jusqu'à la décision d'une personne). Ce choix se règle sur sa machine : une règle signée n'obligerait
   pas un principal volé à la suivre.
+- **Dans le hub** (`signes.py`, essais `test_signes.py`), sur la machine du principal et de chaque successeur, sans service de plus : `MQTT_AGENT_BUS_SIGNES` nomme son
+  fichier (forme en tête de `lancement.py`). À la connexion puis chaque minute, il dépose sa liste (`inventaire`, § 4) dans `documents/<cn>` ; le connecteur lui
+  rend sur `remise/<cn>` les documents qui manquent, `{"v":1,"a_jour":…,"documents":[…]}`. Le hub **juge lui-même** chaque signature et garde sa propre base : un
+  connecteur volé peut retenir un document, pas faire signer un mandat de son choix. Le connecteur ne répond qu'aux machines du principal et de ses successeurs,
+  et dit `a_jour` seulement si une passerelle a montré sa liste depuis la connexion. Le signe part ensuite dans `documents/<cn>`.
 - **Avis** `relais_debut` et `relais_fin`, aux administrateurs et aux contrôleurs de la zone au départ (réglable, vide : personne). Une zone partenaire apprend qui
   remplace, **jamais le motif**. Un renouvellement n'en donne pas. *Limite* : un relais fini pendant que le connecteur était éteint ne donne aucun avis de fin.
 
