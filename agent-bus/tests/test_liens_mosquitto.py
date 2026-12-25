@@ -20,6 +20,8 @@ from mqtt_agent_bus.federation import administration as ad
 from mqtt_agent_bus.federation import liens as li
 from mqtt_agent_bus.federation import mosquitto
 from mqtt_agent_bus.federation.certificats import lire_certificat
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
+from mqtt_agent_bus.federation.membres import lire_cn
 from mqtt_agent_bus.federation.phrase import ouvrir
 from mqtt_agent_bus.federation.reseau import maintenant_utc
 
@@ -135,3 +137,28 @@ def test_une_liste_expiree_ferme_la_porte_a_tous(banc):
     assert refuse(banc, s, bon, C)
     recharger(s, banc.liste())
     assert entre(banc.client(s, bon, C))
+
+
+@pytest.mark.parametrize("chez,pour", [("passerelle-p1", "passerelle-p1"), ("passerelle-p2", "passerelle-p1")])
+def test_une_voisine_de_meme_nom_reste_une_voisine(banc, chez, pour):
+    """Deux organisations peuvent appeler leur passerelle pareil : le nom qui voit tout n'est donc celui d'aucun lien."""
+    s = banc.serveur(chez)
+    (_, voisine), (_, membre) = banc.lien(chez, pour), banc.lien(B, "passerelle-p1")
+    v, m = banc.client(s, voisine, chez), banc.client(s, membre, B)
+    assert entre(v) and entre(m)
+    v.c.subscribe([("federation/v1/montee/+", 1), ("federation/v1/presence/+", 1)])
+    time.sleep(0.5)
+    m.publier(f"federation/v1/montee/{B}", "secret")
+    v.publier(f"federation/v1/descente/{B}", "faux")
+    time.sleep(1)
+    assert not v.recus and not m.recus
+
+
+def test_le_nom_qui_voit_tout_ne_peut_etre_celui_d_un_lien():
+    for nom in ("passerelle-p1", "passerelle-x.y_z-9"):
+        noms = [x.removeprefix("user ") for x in mosquitto.acl_passerelle(nom).splitlines() if x.startswith("user ")]
+        assert noms == [mosquitto.nom_de_service(nom)] != [nom]
+        with pytest.raises(ErreurFederation):
+            li.Lien(f"organisation-b/{noms[0]}", "organisation-a/passerelle-p1")
+        with pytest.raises(ErreurFederation):
+            lire_cn(noms[0])

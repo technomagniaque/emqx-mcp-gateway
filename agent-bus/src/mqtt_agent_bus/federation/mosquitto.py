@@ -30,9 +30,14 @@ autosave_interval 30
 """
 
 
+def nom_de_service(cn: str) -> str:
+    """Nom du service d'une passerelle sur **son** serveur. ``lire_cn`` n'admet pas de ``+`` : aucun membre, d'aucune organisation, ne peut le porter."""
+    return f"{cn}+service"
+
+
 def acl_passerelle(cn: str) -> str:
-    """Chaque membre n'écrit et ne lit que sous son propre nom ; seule la passerelle voit tout."""
-    return f"""user {cn}
+    """Chaque membre n'écrit et ne lit que sous son propre nom ; seul le service de la passerelle voit tout. Une voisine de même CN n'est qu'un membre."""
+    return f"""user {nom_de_service(cn)}
 topic read federation/v1/montee/+
 topic read federation/v1/presence/+
 topic write federation/v1/descente/+

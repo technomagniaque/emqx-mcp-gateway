@@ -66,6 +66,8 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - **Le révoquer** : le retirer de la table des membres, ce qui arrête aussitôt ce qui lui est remis ; puis donner à Mosquitto une liste signée par l'autorité `liens` (`crlfile`). Un
     rechargement (`SIGHUP`) ferme la porte sans déranger les autres, mais **ne coupe pas une connexion déjà ouverte** : redémarrer Mosquitto la coupe.
   - **Une liste expirée ferme la porte à tous.** Il lui faut une longue durée et un avertissement bien avant. Si c'est arrivé : la refaire hors ligne, puis recharger.
+  - **Le service de la passerelle** entre sur son propre serveur sous un nom réservé, `passerelle-<id>+service`, seul à tout voir. Aucun membre ne peut le porter : une voisine de même CN, venue
+    d'une autre organisation, n'a que les droits d'un membre.
   - **Pas terminé, ne pas déployer** : manquent les commandes de l'outil et le certificat du service de la passerelle lui-même.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.

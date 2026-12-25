@@ -45,7 +45,7 @@ class Programmes(Reseau):
         membres = [{"nom": f"{o}/connecteur-zone-{x}", "zones": [f"zone-{x}"], "groupe": None, "par": None} for x, o in (("a", A), ("b", B))]
         return self.ecrire("passerelle.json", json.dumps({
             "v": 1, "organisation": A, "confiance": "confiance.json", "base": "passerelle.db", "identite": self.paire("identite-p", self.identite_p),
-            "serveur": self.liaison("lien-p", self.serveur_p.port, self.ac[A], self.lien, "passerelle-1"), "membres": membres, "gestion": ["zone-a"],
+            "serveur": self.liaison("lien-p", self.serveur_p.port, self.ac[A], self.lien, "passerelle-1+service"), "membres": membres, "gestion": ["zone-a"],
             "voisines": [], **change}))
 
     def fichier_connecteur(self, x, **change):
@@ -217,7 +217,7 @@ def test_faute_de_frappe_nommee(r):
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisine=[]), essai=True)
     assert "'voisine'" in exc.value.message and "voisines" in exc.value.message
-    lien = {**r.liaison("lien-y", 1, r.ac[A], r.lien, "passerelle-1"), "prot": 1}
+    lien = {**r.liaison("lien-y", 1, r.ac[A], r.lien, "passerelle-1+service"), "prot": 1}
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("passerelle", r.tmp / r.fichier_passerelle(serveur=lien), essai=True)
     assert "serveur" in exc.value.message and "'prot'" in exc.value.message

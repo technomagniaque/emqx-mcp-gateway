@@ -37,6 +37,7 @@ from .connecteur import CONTROLEURS, Connecteur
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type
+from .mosquitto import nom_de_service
 from .relais import Passerelle
 from .signes import Signes
 from .reseau import Adresse, ServiceConnecteur, ServicePasserelle, contexte_client, maintenant_utc
@@ -190,8 +191,8 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
     if locale.verifier(identite.cert_pem, organisation, maintenant).membre.type is not attendu:
         raise ErreurFederation("type_refuse", f"identite : il faut le certificat d'un membre de type {role}")
 
-    def lien(x: dict[str, Any]) -> tuple[Adresse, ssl.SSLContext]:
-        return d.liaison(x, identite.cn)
+    def lien(x: dict[str, Any], cn: str = identite.cn) -> tuple[Adresse, ssl.SSLContext]:
+        return d.liaison(x, cn)
 
     def base() -> Etat:
         return Etat(":memory:") if essai else _ouvrir(d.chemin(c["base"]))
@@ -201,7 +202,7 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
             raise ErreurFederation("identifiant_en_double", f"{nom} : un nom y est deux fois")
         return {x["nom"]: lien(x) for x in c[nom]}
     if role == "passerelle":
-        table, serveur, voisines = Table(c["membres"]), lien(c["serveur"]), nommees("voisines")
+        table, serveur, voisines = Table(c["membres"]), lien(c["serveur"], nom_de_service(identite.cn)), nommees("voisines")
         etat = base()
         return ServicePasserelle(Passerelle(identite, organisation, etat, locale, table, maintenant, c["gestion"]), etat, *serveur, locale=locale, voisines=voisines)
     if not set(c["avis_de_relais"]) <= set(CONTROLEURS):
