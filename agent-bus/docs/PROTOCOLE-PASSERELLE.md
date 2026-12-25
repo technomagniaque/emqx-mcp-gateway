@@ -1197,8 +1197,8 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 
 | Commande | Où | Qui signe |
 |---|---|---|
-| `creer-organisation` | hors ligne | personne : crée les trois autorités, en **deux copies** relues avant de finir |
-| `verifier-copie <dossier>` | hors ligne, après avoir débranché et rebranché le support | personne : rouvre les trois autorités avec le papier, montre leurs empreintes |
+| `creer-organisation` | hors ligne | personne : crée les quatre autorités (membres, appareils 1 et 2, liens), en **deux copies** relues avant de finir |
+| `verifier-copie <dossier>` | hors ligne, après avoir débranché et rebranché le support | personne : rouvre les quatre autorités avec le papier, montre leurs empreintes |
 | `demander <rôle> <nom>` | la machine concernée | la clé neuve prouve qu'elle est là |
 | `certifier <demande ou dossier>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
 | `installer <dossier rendu>` | la machine concernée | personne : contrôle, puis range |

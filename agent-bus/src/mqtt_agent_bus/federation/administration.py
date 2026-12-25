@@ -5,6 +5,7 @@
     ac/organisation.crt, .cle    émet les membres de confiance : passerelles, connecteurs, contrôleurs, secours
     ac/appareils-1.crt, .cle     émet agents et téléphones ; elle seule ira sur le service d'inscription
     ac/appareils-2.crt, .cle     prend la suite de la première, sans nouvelle invitation
+    ac/liens.crt, .cle           émet les certificats de lien (§ 2) : ils ouvrent la porte d'un serveur MQTT et ne signent rien ; jamais dans ``confiance.json``
 
 Les clés (``phrase.fermer``) ne s'ouvrent qu'avec une phrase tirée au hasard, montrée une fois au terminal."""
 from __future__ import annotations
@@ -32,7 +33,7 @@ from .erreurs import ErreurFederation
 from .reseau import maintenant_utc
 
 VIE_AUTORITE = timedelta(days=3650)
-AUTORITES = {"organisation": "", "appareils-1": " appareils 1", "appareils-2": " appareils 2"}
+AUTORITES = {"organisation": "", "appareils-1": " appareils 1", "appareils-2": " appareils 2", "liens": " liens"}
 ESSAIS = 3
 GARDENT_L_ECRAN = {"TMUX": "tmux", "STY": "screen", "ZELLIJ": "zellij"}
 EFFACER = "\033[3J\033[2J\033[H"                   # l'écran et ce qui a défilé, là où le terminal le permet

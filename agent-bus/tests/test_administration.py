@@ -38,7 +38,7 @@ def contenu(d):
     return {p.name: p.read_bytes() for p in (d / "ac").iterdir()}
 
 
-def test_trois_autorites_distinctes_en_deux_copies(deux):
+def test_quatre_autorites_distinctes_en_deux_copies(deux):
     ad.creer_organisation(deux, "organisation-a", PHRASE)
     assert contenu(deux[0]) == contenu(deux[1]) and sorted(contenu(deux[0])) == FICHIERS
     for d in deux:
@@ -46,7 +46,7 @@ def test_trois_autorites_distinctes_en_deux_copies(deux):
         assert {p.stat().st_mode & 0o777 for p in (d / "ac").iterdir()} == {0o600}
         assert [p.name for p in d.parent.iterdir()] == ["org"]                                        # aucun dossier d'attente
     lues = [ad.ouvrir_autorite(deux[1], a, PHRASE) for a in ad.AUTORITES]
-    assert len({c.public_key().public_numbers() for c, _ in lues}) == len({c.subject for c, _ in lues}) == 3
+    assert len({c.public_key().public_numbers() for c, _ in lues}) == len({c.subject for c, _ in lues}) == 4
     assert code(lambda: ad.ouvrir_autorite(deux[0], "organisation", PHRASE.replace("baki", "baka"))) == "phrase_fausse"
 
 

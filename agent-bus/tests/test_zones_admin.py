@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization as se
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -76,3 +77,15 @@ def test_cle_d_administrateur_refus(lieu, capsys):  # noqa: F811
     assert admin("creer-cle", "admin-a", "--genre", "phrase", "--dossier", d) == 78
     dit = capsys.readouterr()
     assert "deja_present" in dit.err and "baki" not in dit.out and noms(d) == ["administrateur-admin-a.json", "x"]
+
+
+def test_l_autorite_des_liens_reste_hors_de_la_confiance(lieu, tmp_path):  # noqa: F811
+    """Elle n'ouvre que la porte du serveur MQTT : une zone qui l'admettrait laisserait un lien passer pour un membre."""
+    certs = {n: ad.lire_autorite(lieu.org, n)[0] for n in ad.AUTORITES}
+    assert set(certs) == {"organisation", "appareils-1", "appareils-2", "liens"}
+    assert len({c.public_key().public_numbers() for c in certs.values()}) == len({c.subject.rfc4514_string() for c in certs.values()}) == 4
+    assert admin("creer-zone", "zone-a", "--autorites", lieu.org, *ZONE, "--dossier", tmp_path / "z") == 0
+    confiance = json.loads((tmp_path / "z" / "confiance.json").read_text())
+    dedans = [c.public_key().public_numbers() for o in confiance["organisations"].values() for v in o.values() if isinstance(v, str) and "BEGIN CERT" in v
+              for c in x509.load_pem_x509_certificates(v.encode())]
+    assert len(dedans) == 3 and certs["liens"].public_key().public_numbers() not in dedans
