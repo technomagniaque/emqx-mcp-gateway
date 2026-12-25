@@ -33,10 +33,10 @@ REGLABLES = tuple(c for c in DEPART if c not in ("administrateurs", "decisions")
 _FICHIER = re.compile(r"reglages-([1-9]\d{0,9})\.json")
 
 
-def _lire(chemin: Path) -> str:
+def lire_fichier(chemin: Path, maximum: int = MAX_REGLAGES) -> str:
     try:
         with chemin.open("rb") as f:
-            return f.read(MAX_REGLAGES + 1).decode("utf-8")
+            return f.read(maximum + 1).decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise ErreurFederation("fichier_illisible", f"{chemin} : illisible") from exc
 
@@ -49,7 +49,7 @@ def versions(dossier: Path) -> dict[int, Path]:
     return {int(m[1]): p for p in sorted((dossier / "documents").glob("reglages-*.json")) if (m := _FICHIER.fullmatch(p.name))}
 
 
-def _comptent(r: Reglages) -> frozenset[str]:
+def comptent(r: Reglages) -> frozenset[str]:
     """Clés des administrateurs de toute la zone, d'un genre admis."""
     return frozenset(a.cle for a in r.administrateurs.values() if a.groupe is None and a.genre in r.genres)
 
@@ -60,7 +60,7 @@ def en_vigueur(dossier: Path, zone: str, confiance: Confiance, maintenant: datet
     for version, chemin in sorted(versions(dossier).items()):
         if avant is not None and version >= avant:
             break
-        brut = _lire(chemin)
+        brut = lire_fichier(chemin)
         # Jugé à sa date : son signataire a pu expirer depuis, et la suite doit pouvoir en repartir.
         r = verifier_reglages(brut, confiance, min(maintenant, lire_reglages(brut).emis))
         if (r.zone, r.version) != (zone, version):
@@ -72,7 +72,7 @@ def en_vigueur(dossier: Path, zone: str, confiance: Confiance, maintenant: datet
 
 def _complet(nouveau: Reglages, place: Reglages) -> bool:
     try:
-        exiger_seuil(nouveau, place, _comptent(place))
+        exiger_seuil(nouveau, place, comptent(place))
     except ErreurFederation:
         return False
     return True
@@ -132,8 +132,8 @@ def differences(avant: str | None, apres: str) -> list[str]:
     return lignes
 
 
-def _ouvrir_cle(chemin: Path, invite: str) -> ec.EllipticCurvePrivateKey:
-    texte, ouverte = _lire(chemin), list[ec.EllipticCurvePrivateKey]()
+def ouvrir_cle(chemin: Path, invite: str) -> ec.EllipticCurvePrivateKey:
+    texte, ouverte = lire_fichier(chemin), list[ec.EllipticCurvePrivateKey]()
     ad.phrase_tapee(invite, lambda p: ouverte.append(ph.ouvrir(texte, p)))
     return ouverte[0]
 
@@ -143,16 +143,16 @@ def _secours(dossier: Path) -> tuple[Path, str]:
     cles = [p for p in sorted(dossier.glob("admin-*.cle")) if p.with_name(p.name.removesuffix(".cle") + ".crt").exists()]
     if len(cles) != 1:
         raise ErreurFederation("secours_introuvable", f"{dossier} : il faut un secours et un seul, avec son certificat (« installer »)")
-    return cles[0], _lire(cles[0].with_name(cles[0].name.removesuffix(".cle") + ".crt"))
+    return cles[0], lire_fichier(cles[0].with_name(cles[0].name.removesuffix(".cle") + ".crt"))
 
 
 def _signataire(dossier: Path) -> Signataire:
     chemin, cert = _secours(dossier)
-    cle = _ouvrir_cle(chemin, f"Phrase de {chemin.name} (rien ne s'affiche) : ")
+    cle = ouvrir_cle(chemin, f"Phrase de {chemin.name} (rien ne s'affiche) : ")
     return Signataire(cert, cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 
 
-def _oui(question: str) -> None:
+def demander_oui(question: str) -> None:
     if input(f"\n{question} Tapez « oui » : ").strip().lower() != "oui":
         raise ErreurFederation("refuse", "rien n'est signé")
 
@@ -167,16 +167,16 @@ def _reglages(args: argparse.Namespace) -> None:
     place = en_vigueur(dossier, args.zone, confiance, maintenant)
     avant = corps_de(place[1]) if place else None
     corps = nouveaux_reglages(avant, organisations[0], args.zone, max(versions(dossier), default=0) + 1, maintenant, args.regler,
-                              [_lire(f.expanduser()) for f in args.administrateur], args.retirer_administrateur)
+                              [lire_fichier(f.expanduser()) for f in args.administrateur], args.retirer_administrateur)
     if not (lignes := differences(avant, corps)):
         raise ErreurFederation("rien_a_changer", "ces réglages sont déjà en vigueur")
     secours = args.secours.expanduser().absolute()
     _secours(secours)
     nouveau = lire_reglages(l.ecrire_json({"corps": corps, "signatures": [], "accords": []}))
     print(f"Réglages de {args.zone}, version {nouveau.version}. Ce qui change :\n   " + "\n   ".join(lignes))
-    if not _comptent(nouveau):
+    if not comptent(nouveau):
         print("ATTENTION : aucun administrateur de toute la zone. Aucun droit sensible ne pourra s'ouvrir, aucune machine volée se remplacer.")
-    _oui("Signer ces réglages ?")
+    demander_oui("Signer ces réglages ?")
     signe = signer_reglages(corps, [_signataire(secours)])
     r = verifier_reglages(signe, confiance, maintenant_utc())
     chemin = dossier / "documents" / f"reglages-{r.version}.json"
@@ -196,7 +196,11 @@ def _dire_etat(chemin: Path, complet: bool) -> None:
 def _accorder(args: argparse.Namespace) -> None:
     ad.exiger_terminal()
     dossier, chemin, maintenant = args.dossier.expanduser().absolute(), args.document.expanduser().absolute(), maintenant_utc()
-    confiance, brut = Confiance.charger(dossier / "confiance.json"), _lire(chemin)
+    if chemin.name.startswith("droits-"):
+        from .droits_admin import accorder_regles  # lui se sert déjà de ce module
+
+        return accorder_regles(chemin, dossier, args.cle)
+    confiance, brut = Confiance.charger(dossier / "confiance.json"), lire_fichier(chemin)
     r, corps = verifier_reglages(brut, confiance, maintenant), corps_de(brut)
     if (derniers := en_vigueur(dossier, r.zone, confiance, maintenant)) and derniers[0].version > r.version:
         raise ErreurFederation("document_depasse", f"{chemin} : la version {derniers[0].version} est déjà en vigueur")
@@ -204,7 +208,7 @@ def _accorder(args: argparse.Namespace) -> None:
     if place is None or _complet(r, place[0]):
         raise ErreurFederation("deja_accorde", f"{chemin} : aucune autre signature n'est attendue")
     print(f"Réglages de {r.zone}, version {r.version}. Ce que vous acceptez :\n   " + "\n   ".join(differences(corps_de(place[1]), corps)))
-    _oui("Donner votre accord ?")
+    demander_oui("Donner votre accord ?")
     objet = l.lire_objet(brut, MAX_REGLAGES)
     if args.secours:
         s = _signataire(args.secours.expanduser().absolute())
@@ -212,8 +216,8 @@ def _accorder(args: argparse.Namespace) -> None:
             raise ErreurFederation("deja_accorde", f"{s.cn} a déjà signé : il faut une autre clé")
         objet["signatures"] += l.lire_objet(signer_reglages(corps, [s]), MAX_REGLAGES)["signatures"]
     else:
-        cle = _ouvrir_cle(args.cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")
-        if empreinte_cle(cle.public_key()) not in _comptent(place[0]):
+        cle = ouvrir_cle(args.cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")
+        if empreinte_cle(cle.public_key()) not in comptent(place[0]):
             raise ErreurFederation("administrateur_inconnu", "cette clé n'est pas celle d'un administrateur de toute la zone, nommé dans les réglages en vigueur")
         objet["accords"] += ecrire_accords(corps, [(cle.public_key(), cle.sign(octets_accord(corps), ec.ECDSA(hashes.SHA256())))])
     neuf = l.ecrire_json(objet)

@@ -1,0 +1,227 @@
+"""Droits d'une zone, par l'outil d'administration (contrat § 15). Le contrôleur est souvent tenu par un agent, sans terminal :
+
+``droits --voir``        écrit le texte exact dans ``a-confirmer/`` et montre ce qui change, ce qui attend un accord, et l'empreinte de ce texte ;
+``droits --confirmer``   signe le texte de cette empreinte et rien d'autre, si la version en vigueur n'a pas bougé ;
+``accorder``             un administrateur, au terminal, signe les règles en attente ; le contrôleur reprend son fichier par ``--accord``.
+
+Un accord voyage avec sa règle. Retirée, elle le perd : remise plus tard, elle en redemande un."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from . import documents as do
+from . import lecture as l
+from .certificats import Signataire
+from .confiance import Confiance
+from .demandes import ecrire_tous
+from .droits import (ENTREE, MAX_DROITS, SORTIE, Droits, Regle, confirmer, lire_accord, lire_corps_droits, lire_document, octets_ouverture, signer_droits,
+                     verifier_droits)
+from .erreurs import ErreurFederation
+from .numeros import Identifiants
+from .preuves import empreinte_cle, empreinte_texte, lire_signee, preuve
+from .reseau import maintenant_utc
+
+VUE_VALABLE = timedelta(hours=24)
+MAX_VUE = 2 * MAX_DROITS + 4096                    # le corps y est un texte, ses guillemets sont doublés
+Ligne = tuple[str, dict[str, Any], Regle]          # (sens, règle telle qu'écrite, règle lue)
+
+
+def _lignes(corps: dict[str, Any], organisation: str) -> list[Ligne]:
+    return [(s, r, lire_accord(_texte(corps, organisation, s, r))[2].regle) for s in (SORTIE, ENTREE) for r in corps[s]]
+
+
+def _texte(corps: dict[str, Any], organisation: str, sens: str, regle: dict[str, Any]) -> str:
+    """Texte qu'un administrateur signe pour une règle."""
+    return l.ecrire_json({"v": 1, "organisation": organisation, "zone": corps["zone"], "avec": corps["avec"], "emis": corps["emis"], "sens": sens, "regle": regle})
+
+
+def en_clair(corps: dict[str, Any], sens: str, r: Regle) -> str:
+    de, vers = (corps["zone"], corps["avec"]) if sens == SORTIE else (corps["avec"], corps["zone"])
+
+    def liste(x: Any) -> str:
+        return ", ".join("tous" if v == "*" else getattr(v, "value", None) or str(v) for v in x) or "personne"
+    quoi = " et ".join(m for m, oui in (("messages", r.donnees), ("ORDRES", r.ordres)) if oui) or "rien"
+    ordres = f" ; ordres donnés par : {liste(r.signataires_ordres)}" if r.ordres else ""
+    return (f"de {de} vers {vers} : {quoi}, sujets {liste(r.sujets)}, écrits par {liste(r.auteurs)} (types : {liste(r.types)} ; groupes : {liste(r.groupes)}), "
+            f"pour {liste(r.destinataires)}{ordres}")
+
+
+def en_vigueur(dossier: Path, zone: str, avec: str, confiance: Confiance, maintenant: datetime) -> tuple[Droits, str] | None:
+    """(droits, corps) de la dernière version signée."""
+    motif = re.compile(rf"droits-{re.escape(avec)}-([1-9]\d{{0,9}})\.json")
+    trouves = {int(m[1]): p for p in (dossier / "documents").glob("droits-*.json") if (m := motif.fullmatch(p.name))}
+    if not trouves:
+        return None
+    version = max(trouves)
+    brut = do.lire_fichier(trouves[version], MAX_VUE)
+    corps = lire_document(brut, MAX_VUE, "document de droits")[0]
+    d = verifier_droits(brut, confiance, min(maintenant, lire_corps_droits(corps).emis))
+    if (d.zone, d.avec, d.version) != (zone, avec, version):
+        raise ErreurFederation("document_deplace", f"{trouves[version]} : c'est la version {d.version} des droits de {d.zone} avec {d.avec}")
+    return d, corps
+
+
+def _attente(corps: str, dossier: Path, confiance: Confiance, organisation: str, maintenant: datetime) -> list[Ligne]:
+    """Règles sans accord valable, jugées comme par la passerelle avec les réglages en vigueur."""
+    d = lire_corps_droits(corps)
+    reglages = do.en_vigueur(dossier, d.zone, confiance, maintenant)
+    muettes = confirmer(d, Identifiants(reglages=[reglages[0]] if reglages else []), confiance).en_attente
+    return [x for x in _lignes(l.lire_objet(corps, MAX_DROITS), organisation) if (x[0], x[2]) in muettes]
+
+
+def _sha(corps: str) -> str:
+    return hashlib.sha256(corps.encode("utf-8")).hexdigest()
+
+
+def nouveaux_droits(place: tuple[Droits, str] | None, organisation: str, zone: str, avec: str, regles: str, accords: list[str], maintenant: datetime) -> tuple[str, list[str]]:
+    """(corps suivant, ce qui change)."""
+    voulu = l.lire_champs(l.lire_objet(regles, MAX_DROITS), {SORTIE: l.quelconque, ENTREE: l.quelconque}, "règles")
+    ancien = l.lire_objet(place[1], MAX_DROITS) if place else {SORTIE: [], ENTREE: [], "ouvertures": [], "mandats": {organisation: 1}}
+    corps = {"v": 1, "zone": zone, "avec": avec, "mandats": ancien["mandats"], "version": place[0].version + 1 if place else 1, "emis": l.ecrire_date(maintenant), **voulu,
+             "ouvertures": []}
+    lire_corps_droits(l.ecrire_json(corps))        # refuse une règle mal écrite avant de s'en servir
+    avant = _lignes({**corps, SORTIE: ancien[SORTIE], ENTREE: ancien[ENTREE]}, organisation)
+    apres = _lignes(corps, organisation)
+    restent = {(s, r) for s, _, r in apres}
+    for o in ancien["ouvertures"]:
+        if _regle_de(o["texte"]) in restent:
+            corps["ouvertures"].append(o)
+    connus = {o["texte"] for o in corps["ouvertures"]}
+    lignes = [f"{mot} : {en_clair(corps, s, r)}" for mot, a, b in (("retrait", avant, restent), ("ajout", apres, {(s, r) for s, _, r in avant})) for s, _, r in a if (s, r) not in b]
+    for fichier in accords:
+        for o in l.lire_champs(l.lire_objet(fichier, MAX_DROITS), {"accords": l.liste(l.quelconque, 1000)}, "fichier d'accords")["accords"]:
+            texte, _ = lire_signee(o, "accord", MAX_DROITS, octets_ouverture)
+            if _regle_de(texte) not in restent:
+                raise ErreurFederation("accord_sans_regle", "un accord porte sur une règle qui n'est pas dans ce document")
+            if texte not in connus:
+                corps["ouvertures"].append(o)
+                connus.add(texte)
+                lignes.append(f"accord reçu : {en_clair(corps, *_regle_de(texte))}")
+    texte = l.ecrire_json(corps)
+    lire_corps_droits(texte)
+    return texte, lignes
+
+
+def _regle_de(texte: str) -> tuple[str, Regle]:
+    o = lire_accord(texte)[2]
+    return o.sens, o.regle
+
+
+def _organisation(confiance: Confiance, zone: str) -> str:
+    organisations = confiance.zone(zone).organisations
+    if len(organisations) != 1:
+        raise ErreurFederation("pas_encore_code", "zone gérée à plusieurs : l'outil ne sait pas encore réunir leurs signatures")
+    return organisations[0]
+
+
+def _dire_attente(attente: list[Ligne], corps: str) -> None:
+    objet = l.lire_objet(corps, MAX_DROITS)
+    for s, _, r in attente:
+        print(f"   attend l'accord d'un administrateur, sans effet d'ici là : {en_clair(objet, s, r)}")
+
+
+def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, maintenant: datetime) -> None:
+    if args.regles is None:
+        raise ErreurFederation("champ_invalide", "--voir demande --regles")
+    organisation, place = _organisation(confiance, args.zone), en_vigueur(dossier, args.zone, args.avec, confiance, maintenant)
+    corps, lignes = nouveaux_droits(place, organisation, args.zone, l.identifiant(args.avec, "avec"), do.lire_fichier(args.regles.expanduser(), MAX_DROITS),
+                                    [do.lire_fichier(a.expanduser(), MAX_DROITS) for a in args.accord], maintenant)
+    if not lignes:
+        raise ErreurFederation("rien_a_changer", "ces droits sont déjà en vigueur")
+    attente, vue = _attente(corps, dossier, confiance, organisation, maintenant), dossier / "a-confirmer" / f"droits-{args.avec}.json"
+    vue.parent.mkdir(mode=0o700, exist_ok=True)
+    neuf = vue.with_name(f".{vue.name}.{os.getpid()}")
+    ecrire_tous({neuf: l.ecrire_json({"base": _sha(place[1]) if place else None, "corps": corps})})
+    os.replace(neuf, vue)                          # une vue n'est pas signée : la suivante la remplace
+    print(f"Droits de {args.zone} avec {args.avec}. Ce qui change :\n   " + "\n   ".join(lignes))
+    _dire_attente(attente, corps)
+    if attente:
+        print(f"Pour l'accord, au terminal d'un administrateur :\n   mqtt-agent-bus admin accorder {vue} …")
+    print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {_sha(corps)}")
+
+
+def _lire_vue(chemin: Path) -> tuple[str | None, str]:
+    c = l.lire_champs(l.lire_objet(do.lire_fichier(chemin, MAX_VUE), MAX_VUE), {"base": l.facultatif(l.empreinte_sha256), "corps": l.chaine(MAX_DROITS)}, "vue")
+    return c["base"], c["corps"]
+
+
+def _confirmer(args: argparse.Namespace, dossier: Path, confiance: Confiance, maintenant: datetime) -> None:
+    if args.identite is None or args.regles is not None or args.accord:
+        raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans --regles ni --accord : il signe ce que --voir a montré")
+    base, corps = _lire_vue(dossier / "a-confirmer" / f"droits-{l.identifiant(args.avec, 'avec')}.json")
+    if _sha(corps) != args.confirmer:
+        raise ErreurFederation("empreinte_differente", "ce n'est pas le texte qui a été montré : refaire --voir")
+    place, d = en_vigueur(dossier, args.zone, args.avec, confiance, maintenant), lire_corps_droits(corps)
+    if (_sha(place[1]) if place else None) != base or maintenant - d.emis > VUE_VALABLE:
+        raise ErreurFederation("vue_depassee", "la version en vigueur a changé depuis, ou la vue a plus d'un jour : refaire --voir")
+    if (d.zone, d.avec) != (args.zone, args.avec):
+        raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone")
+    organisation, identite = _organisation(confiance, args.zone), args.identite.expanduser().absolute()
+    cle, cert = (identite / f"controleur-{args.zone}.{x}" for x in ("cle", "crt"))
+    texte = do.lire_fichier(cle, 4096)
+    if cle.stat().st_mode & 0o077:
+        raise ErreurFederation("fichier_expose", f"{cle} : une clé ne doit être lisible que par son propriétaire (chmod 600)")
+    signe = signer_droits(corps, [(organisation, Signataire(do.lire_fichier(cert, 8192), texte))])
+    verifier_droits(signe, confiance, maintenant)
+    chemin = dossier / "documents" / f"droits-{d.avec}-{d.version}.json"
+    chemin.parent.mkdir(mode=0o700, exist_ok=True)
+    ecrire_tous({chemin: signe})
+    print(f"{chemin} : signé, à déposer dans la zone.")
+    _dire_attente(_attente(corps, dossier, confiance, organisation, maintenant), corps)
+
+
+def _droits(args: argparse.Namespace) -> None:
+    dossier = args.dossier.expanduser().absolute()
+    try:
+        (_voir if args.voir else _confirmer)(args, dossier, Confiance.charger(dossier / "confiance.json"), maintenant_utc())
+    except OSError as exc:
+        raise ErreurFederation("ecriture_impossible", f"{exc.filename} : {exc.strerror}") from exc
+
+
+def accorder_regles(chemin: Path, dossier: Path, cle: Path | None) -> None:
+    """``accorder`` sur une vue de droits. Le terminal est déjà exigé."""
+    if cle is None:
+        raise ErreurFederation("champ_invalide", "une règle de droits demande la clé d'un administrateur (--cle)")
+    confiance, maintenant = Confiance.charger(dossier / "confiance.json"), maintenant_utc()
+    corps = _lire_vue(chemin)[1]
+    objet = l.lire_objet(corps, MAX_DROITS)
+    zone = lire_corps_droits(corps).zone
+    organisation = _organisation(confiance, zone)
+    attente, reglages = _attente(corps, dossier, confiance, organisation, maintenant), do.en_vigueur(dossier, zone, confiance, maintenant)
+    if not attente or reglages is None:
+        raise ErreurFederation("deja_accorde", f"{chemin} : aucune règle n'attend d'accord, ou la zone n'a pas de réglages")
+    print("Ce que vous ouvrez :\n   " + "\n   ".join(en_clair(objet, s, r) for s, _, r in attente))
+    do.demander_oui("Donner votre accord ?")
+    ouverte = do.ouvrir_cle(cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")
+    if empreinte_cle(ouverte.public_key()) not in do.comptent(reglages[0]):
+        raise ErreurFederation("administrateur_inconnu", "cette clé n'est pas celle d'un administrateur de toute la zone, nommé dans les réglages en vigueur")
+    date = l.ecrire_date(maintenant)
+    textes = [_texte({**objet, "emis": date}, organisation, s, brute) for s, brute, _ in attente]
+    signes = [preuve(t, ouverte.public_key(), ouverte.sign(octets_ouverture(t), ec.ECDSA(hashes.SHA256()))) for t in textes]
+    sortie = chemin.with_name(f"accord-{empreinte_texte(json.dumps(textes))[:16]}.json")
+    ecrire_tous({sortie: l.ecrire_json({"accords": signes})})
+    print(f"{sortie} : à rendre au contrôleur, qui refait « droits --voir » avec --accord {sortie}")
+
+
+def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
+    c = commandes.add_parser("droits", help="ce que la zone permet avec une autre : --voir, puis --confirmer")
+    c.add_argument("zone")
+    c.add_argument("--avec", required=True, help="l'autre zone ; la même pour les droits internes")
+    c.add_argument("--dossier", type=Path, required=True, help="dossier de la zone, avec confiance.json")
+    c.add_argument("--regles", type=Path, help='{"sortie": […], "entree": […]} : l\'état voulu, en entier')
+    c.add_argument("--accord", type=Path, action="append", default=[], help="fichier rendu par « accorder »")
+    c.add_argument("--identite", type=Path, help="dossier d'identité du contrôleur")
+    quoi = c.add_mutually_exclusive_group(required=True)
+    quoi.add_argument("--voir", action="store_true")
+    quoi.add_argument("--confirmer", metavar="EMPREINTE")
+    c.set_defaults(faire=_droits)
