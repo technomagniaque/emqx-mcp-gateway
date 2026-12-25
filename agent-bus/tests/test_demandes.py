@@ -93,6 +93,9 @@ def test_un_seul_voyage_pour_toute_la_zone(lieu, capsys):
     assert not [n for n in noms(lieu.usb) if n.endswith(".cle")] and len(vues) == 7
     assert admin("certifier", lieu.usb, "--autorites", lieu.org) == 0
     dit = capsys.readouterr().out
+    for ce_qu_il_pourra in ("pourra changer les droits de la zone", "pourra seulement transporter", "pourra diriger son groupe", "pourra écrire des messages"):
+        assert ce_qu_il_pourra in dit
+    assert maintenant_utc().strftime("%Y-%m-%d") in dit
     assert all(v in dit for v in vues) and "bus.exemple, fd00::1" in dit and "groupe serveur-b" in dit and not lieu.phrases
     for machine in roles:
         assert admin("installer", lieu.usb, "--dossier", lieu.racine / machine) == 0
@@ -227,6 +230,20 @@ def test_dossier_de_demandes(lieu, capsys):
     capsys.readouterr()
     assert admin("certifier", lieu.usb, "--autorites", lieu.org) == 0                                  # le reste a déjà son certificat
     assert "déjà" in capsys.readouterr().out and (lieu.usb / "connecteur-zone-a.crt").read_bytes() == avant and (lieu.usb / "controleur-zone-a.crt").exists()
+
+
+def test_horloge_fausse(lieu, capsys, monkeypatch):
+    """Hors ligne, une horloge revenue à son départ : refusé avant de demander la phrase, au lieu de rendre des certificats morts."""
+    (lieu.usb / "a.demande").write_text(csr("connecteur-zone-a"))
+    monkeypatch.setattr(dm, "maintenant_utc", lambda: maintenant_utc() - timedelta(days=400))
+    assert admin("certifier", lieu.usb, "--autorites", lieu.org) == 78 and "horloge_fausse" in capsys.readouterr().err
+    assert lieu.phrases == [PHRASE] and noms(lieu.usb) == ["a.demande"]
+
+
+def test_tout_role_dit_ce_qu_il_pourra():
+    for role in dm.ROLES:
+        for i in dm.identites(role, "x-1", adresses=["::1"] if role in ("passerelle", "serveur-de-zone") else ()):
+            assert i.pourra.startswith("pourra ") and len(i.pourra) < 130
 
 
 def test_installer_refuse_ce_qui_n_est_pas_a_elle(lieu, capsys, tmp_path):

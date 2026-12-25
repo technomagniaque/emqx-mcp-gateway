@@ -24,7 +24,7 @@ from ..inscription.autorite import MAX_CSR, cle_de_csr, nom_de_serveur, signer_f
 from . import administration as ad
 from . import lecture as l
 from . import phrase as ph
-from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, empreinte, lire_certificat, verifier_feuille
+from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, empreinte, lire_certificat, valide_a, verifier_feuille
 from .erreurs import ErreurFederation
 from .membres import DE_GROUPE, PRINCIPAL, Type, est_secours, lire_cn
 from .reseau import maintenant_utc
@@ -34,6 +34,13 @@ SERVEUR = "serveur-"                               # serveur MQTT d'une zone : c
 MAX_ADRESSES = 10
 ROLES = {"controleur": "controleur-", "souscontroleur": "souscontroleur-", "connecteur": "connecteur-", "passerelle": "passerelle-", "agent": "agent-",
          "secours": "admin-", "serveur-de-zone": SERVEUR}
+# Pour qui signe sans être du métier : ce qui doit le faire réagir devant une demande anormale.
+POURRA = {Type.CONTROLEUR: "pourra changer les droits de la zone, donner des ordres et bloquer des appareils : un seul par zone",
+          Type.SOUSCONTROLEUR: "pourra diriger son groupe et y donner des ordres, jamais changer les droits de la zone",
+          Type.CONNECTEUR: "pourra seulement transporter les messages entre la zone et ses passerelles",
+          Type.PASSERELLE: "pourra seulement transporter les messages entre zones, et en attester le passage",
+          Type.AGENT: "pourra écrire des messages dans la zone, et ailleurs seulement là où les droits le permettent",
+          Type.ADMIN: "pourra remplacer le contrôleur et changer les réglages de la zone : à garder hors ligne, jamais sur une machine en service"}
 A_CERTIFIER, AC = "a-certifier", "organisation.crt"
 
 
@@ -82,6 +89,12 @@ class Identite:
     @property
     def nom(self) -> str:
         return self.cn + ("+serveur" if self.adresses and not self.cn.startswith(SERVEUR) else "")
+
+    @property
+    def pourra(self) -> str:
+        if self.adresses:
+            return "pourra seulement prouver l'adresse de ce serveur, jamais signer un message"
+        return POURRA[lire_cn(self.cn).type]
 
     @property
     def usage(self) -> x509.ObjectIdentifier:
@@ -307,18 +320,23 @@ def _certifier(args: argparse.Namespace) -> None:
     ad.exiger_terminal()
     autorites = _chemin(args.autorites)
     ac, _ = ad.lire_autorite(autorites, "organisation")
-    organisation = _organisation(ac)
+    organisation, maintenant = _organisation(ac), maintenant_utc()
+    if not valide_a(ac, maintenant):
+        raise ErreurFederation("horloge_fausse", f"cette machine se croit le {maintenant:%Y-%m-%d}, hors de la vie de l'autorité "
+                                                 f"({ac.not_valid_before_utc:%Y-%m-%d} à {ac.not_valid_after_utc:%Y-%m-%d}) : réglez sa date")
     dossier, demandes, deja = lire_demandes(_chemin(args.demandes), organisation)
     for nom in deja:
         print(f"{nom} a déjà son certificat : laissé tel quel.")
     print(f"À certifier pour {organisation}. Chaque empreinte doit être celle que la machine a montrée :\n")
     for i, cle in demandes:
-        print(f"   {i}\n      empreinte : {courte(_empreinte_cle(cle))}")
+        print(f"   {i}\n      {i.pourra}\n      empreinte : {courte(_empreinte_cle(cle))}")
+    print(f"\nDate de cette machine : {maintenant:%Y-%m-%d %H:%M} (temps universel). Hors ligne, une horloge est souvent fausse, et les certificats avec elle :\n"
+          "comparez avec une montre avant de continuer.")
     if input(f"\nTapez « oui » pour certifier {'ces ' + str(len(demandes)) + ' demandes' if len(demandes) > 1 else 'cette demande'} : ").strip().lower() != "oui":
         raise ErreurFederation("refuse", "rien n'est certifié")
     ouverte: list[ec.EllipticCurvePrivateKey] = []
     ad.phrase_tapee("Phrase de l'organisation (rien ne s'affiche) : ", lambda p: ouverte.append(ad.ouvrir_autorite(autorites, "organisation", p)[1]))
-    rendus = certifier(ac, ouverte[0], demandes, maintenant_utc())
+    rendus = certifier(ac, ouverte[0], demandes, maintenant)
     textes = {dossier / f"{nom}.crt": pem for nom, pem in rendus.items()}
     pem_ac = ac.public_bytes(serialization.Encoding.PEM).decode("ascii")
     if not (dossier / AC).exists():
@@ -326,7 +344,7 @@ def _certifier(args: argparse.Namespace) -> None:
     elif lire_certificat(_lire(dossier / AC, MAX_CERT_PEM)) != ac:
         raise ErreurFederation("autorite_changee", f"{dossier / AC} : ce dossier contient déjà l'autorité d'une autre organisation")
     ecrire_tous(textes)
-    print(f"Certificats écrits dans {dossier}, valables jusqu'au {min(maintenant_utc() + VIE, ac.not_valid_after_utc):%Y-%m-%d}.\n"
+    print(f"Certificats écrits dans {dossier}, valables jusqu'au {min(maintenant + VIE, ac.not_valid_after_utc):%Y-%m-%d}.\n"
           f"Empreinte de l'autorité, que « installer » montrera : {courte(bytes.fromhex(empreinte(ac)))}")
 
 
