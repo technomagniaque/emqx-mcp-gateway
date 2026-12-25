@@ -61,7 +61,7 @@ def test_une_version_garde_tout_ce_qu_on_ne_change_pas(zone, capsys):
     capsys.readouterr()
     assert regler(zone, "--administrateur", zone.fiche[1]) == 0
     dit = capsys.readouterr().out
-    assert "admin-2" in dit and "ajout" in dit and "vol" not in dit                                    # seulement ce qui change
+    assert "admin-2 devient administrateur de toute la zone" in dit and "vol :" not in dit                                    # seulement ce qui change
     r = lu(zone, 2)
     assert set(r.administrateurs) == {"admin-1", "admin-2"} and r.vol == 2 and r.genres == {"phrase"}
     assert (zone.z / "documents" / "reglages-1.json").read_bytes() == avant
@@ -98,7 +98,7 @@ def test_seuil_a_deux_un_administrateur_complete(zone, capsys):
     assert admin("accorder", doc, "--cle", zone.cle[1], "--dossier", zone.z) == 78 and "administrateur_inconnu" in capsys.readouterr().err
     assert admin("accorder", doc, "--cle", zone.cle[0], "--dossier", zone.z) == 0
     dit = capsys.readouterr().out
-    assert "seuil" in dit and "en vigueur" in dit
+    assert "(seuil : 2)" in dit and "en vigueur" in dit
     assert do.en_vigueur(zone.z, "zone-a", Confiance.charger(zone.z / "confiance.json"), maintenant_utc())[0].version == 2
     assert admin("accorder", doc, "--cle", zone.cle[0], "--dossier", zone.z) == 78 and "deja_accorde" in capsys.readouterr().err
     assert regler(zone, "--regler", "vol=3") == 0                                                      # seuil 2 : ce qui suit attend aussi
@@ -155,13 +155,37 @@ def test_un_administrateur_de_groupe_ne_vaut_pas_pour_la_zone(zone, capsys):
     zone.fiche[1].write_text(json.dumps(fiche))
     assert regler(zone, "--administrateur", zone.fiche[1], *PREMIER) == 0
     dit = capsys.readouterr().out
-    assert "groupe serveur-b" in dit and "aucun administrateur de toute la zone" in dit and "genres : phrase" in dit
+    assert "groupe serveur-b" in dit and "aucun administrateur de toute la zone" in dit and "genres : phrase)" in dit
     assert regler(zone, "--administrateur", zone.fiche[0], "--regler", "seuil=2", "--regler", "levee=non") == 0
     dit = capsys.readouterr().out
-    assert "levee : non (avant : oui)" in dit and "seuil : 2 (avant : 1)" in dit and "pas encore en vigueur" in dit
+    assert "levee : non)" in dit and "seuil : 2)" in dit and "ATTENTION" not in dit and "pas encore en vigueur" in dit
     doc = zone.z / "documents" / "reglages-2.json"
     for cle in zone.cle:                           # le second est d'un groupe ; le premier n'est nommé que dans la version à accorder
         assert admin("accorder", doc, "--cle", cle, "--dossier", zone.z) == 78 and "administrateur_inconnu" in capsys.readouterr().err
     assert admin("accorder", doc, "--secours", zone.racine / "s2", "--dossier", zone.z) == 0 and lu(zone, 2).levee is False
     assert regler(zone, "--regler", "seuil=1", "--regler", "levee=oui", secours="s2") == 0 and lu(zone, 3).levee is True
     assert admin("accorder", zone.z / "documents" / "reglages-1.json", "--secours", zone.racine / "s2", "--dossier", zone.z) == 78
+
+
+AFFAIBLIT = ("vol=2", "vol=3", "ouverture=jamais", "nomination=principal_et_administrateur", "successeur=principal", "secours_partage=un_administrateur",
+             "genres=telephone,cle_materielle,phrase")
+
+
+@pytest.mark.parametrize("regle", AFFAIBLIT)
+def test_un_affaiblissement_se_voit(regle):
+    """Dans un sens il est marqué, dans l'autre non ; et le code reste entre parenthèses."""
+    depart = do.nouveaux_reglages(None, "organisation-a", "zone-a", 1, maintenant_utc())
+    apres = do.nouveaux_reglages(depart, "organisation-a", "zone-a", 2, maintenant_utc(), [regle])
+    (ligne,), (retour,) = do.differences(depart, apres), do.differences(apres, depart)
+    nom, _, valeur = regle.partition("=")
+    assert ligne.startswith("ATTENTION, moins sûr qu'avant : ") and f"({nom} : {valeur.replace(',', ', ')})" in ligne
+    assert "ATTENTION" not in retour and f"({nom} : " in retour
+    assert "ATTENTION" in "".join(do.differences(None, apres))                                         # premiers réglages : comparés au départ le plus sûr
+
+
+def test_chaque_valeur_permise_a_sa_phrase():
+    from mqtt_agent_bus.federation import reglages as rg
+    permises = {"levee": (True, False), "ouverture": rg.OUVERTURES, "nomination": rg.NOMINATIONS, "seuil": rg.SEUILS, "successeur": rg.SUCCESSEURS, "vol": rg.VOLS,
+                "secours_partage": rg.SECOURS_PARTAGE}
+    assert {c: set(v) for c, v in permises.items()} == {c: set(do.CLAIR[c][1]) for c in permises} and set(do.GENRES_CLAIRS) == set(rg.GENRES)
+    assert set(do.CLAIR) == set(do.REGLABLES) - {"genres"}

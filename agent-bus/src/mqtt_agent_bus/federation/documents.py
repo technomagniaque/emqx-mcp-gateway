@@ -22,7 +22,8 @@ from .certificats import Signataire
 from .confiance import Confiance
 from .demandes import courte, ecrire_tous
 from .erreurs import ErreurFederation
-from .numeros import A_DEUX, CLE_MATERIELLE, DEUX_JUGES, PAR_LE_SECOURS, SENSIBLE, TELEPHONE, Reglages
+from .numeros import (A_DEUX, CLE_MATERIELLE, DEUX_JUGES, PAR_LE_SECOURS, PHRASE, PRINCIPAL_SEUL, SENSIBLE, TELEPHONE, UN_ADMINISTRATEUR,
+                      Reglages)
 from .preuves import empreinte_cle
 from .reglages import MAX_REGLAGES, ecrire_accords, exiger_seuil, lire_reglages, octets_accord, signer_reglages, verifier_reglages
 from .reseau import maintenant_utc
@@ -30,6 +31,25 @@ from .reseau import maintenant_utc
 DEPART: dict[str, Any] = {"levee": True, "ouverture": SENSIBLE, "nomination": PAR_LE_SECOURS, "seuil": 1, "successeur": A_DEUX, "vol": 1, "secours_partage": DEUX_JUGES,
                           "genres": [TELEPHONE, CLE_MATERIELLE], "administrateurs": {}, "decisions": []}
 REGLABLES = tuple(c for c in DEPART if c not in ("administrateurs", "decisions"))
+# Pour chaque réglage : la question, puis pour chaque valeur sa réponse et son rang, 0 étant le plus sûr. Mots de la liste des réglages du propriétaire.
+CLAIR: dict[str, tuple[str, dict[Any, tuple[str, int]]]] = {
+    "levee": ("Après une fausse déclaration de vol", {
+        False: ("jamais d'annulation, l'appareil reste bloqué et reçoit un nouvel identifiant", 0), True: ("la preuve d'un administrateur peut l'annuler", 1)}),
+    "ouverture": ("Accord d'un administrateur pour ouvrir un droit", {
+        "toujours": ("toujours demandé", 0), "sensible": ("demandé si c'est sensible : ordres, autre zone, zone critique", 1),
+        "jamais": ("jamais demandé, le contrôleur ouvre tout seul", 2)}),
+    "nomination": ("Qui peut nommer un administrateur", {
+        PAR_LE_SECOURS: ("une clé de secours seulement", 0), A_DEUX: ("aussi le maître, avec un administrateur déjà en place", 1)}),
+    "seuil": ("Clés à réunir pour changer ces réglages", {
+        2: ("deux : deux secours, ou un secours et un administrateur", 0), 1: ("une seule clé de secours suffit", 1)}),
+    "successeur": ("Qui confirme le successeur du maître", {
+        A_DEUX: ("le maître le nomme, un administrateur confirme", 0), PRINCIPAL_SEUL: ("le maître seul", 1)}),
+    "vol": ("Qui peut déclarer le maître volé", {
+        1: ("un administrateur seulement, avec sa preuve", 0), 2: ("aussi le primaire tout seul, avec des pouvoirs limités jusqu'à la preuve d'un administrateur", 1),
+        3: ("aussi le primaire tout seul, avec tous les pouvoirs", 2)}),
+    "secours_partage": ("Écarter, pour vol, une clé de secours qui sert à plusieurs zones", {
+        DEUX_JUGES: ("il faut un second juge", 0), UN_ADMINISTRATEUR: ("l'administrateur d'une seule zone suffit", 1)})}
+GENRES_CLAIRS = {TELEPHONE: "empreinte sur un téléphone", CLE_MATERIELLE: "clé matérielle, comme une YubiKey", PHRASE: "phrase secrète, sans aucun matériel"}
 _FICHIER = re.compile(r"reglages-([1-9]\d{0,9})\.json")
 
 
@@ -113,20 +133,29 @@ def nouveaux_reglages(place: str | None, organisation: str, zone: str, version: 
     return corps
 
 
-def differences(avant: str | None, apres: str) -> list[str]:
-    """Ce qui change, en clair. Sans version en place : tout."""
-    a, b = (l.lire_objet(x, MAX_REGLAGES) if x else {"administrateurs": {}, "decisions": []} for x in (avant, apres))
+def _reglage_clair(nom: str, valeur: Any, avant: Any) -> str:
+    if nom == "genres":
+        texte, code = f"Preuve acceptée d'un administrateur : {' ; '.join(GENRES_CLAIRS[g] for g in valeur)}", ", ".join(valeur)
+        moins_sur = not set(valeur) <= set(avant)
+    else:
+        question, reponses = CLAIR[nom]
+        texte, code = f"{question} : {reponses[valeur][0]}", {True: "oui", False: "non"}[valeur] if isinstance(valeur, bool) else str(valeur)
+        moins_sur = reponses[valeur][1] > reponses[avant][1]
+    return ("ATTENTION, moins sûr qu'avant : " if moins_sur else "") + f"{texte} ({nom} : {code})"
 
-    def dire(v: Any) -> str:
-        return {True: "oui", False: "non"}[v] if isinstance(v, bool) else ", ".join(v) if isinstance(v, list) else str(v)
-    lignes = [f"{c} : {dire(b[c])}" + (f" (avant : {dire(a[c])})" if c in a else "") for c in REGLABLES if a.get(c) != b[c]]
+
+def differences(avant: str | None, apres: str) -> list[str]:
+    """Ce qui change, dit à quelqu'un qui n'est pas du métier. Sans version en place : tout, comparé aux valeurs de départ."""
+    a, b = (l.lire_objet(x, MAX_REGLAGES) if x else DEPART for x in (avant, apres))
+    lignes = [_reglage_clair(c, b[c], a[c]) for c in REGLABLES if avant is None or a[c] != b[c]]
     for nom in sorted(a["administrateurs"].keys() | b["administrateurs"].keys()):
         x, y = a["administrateurs"].get(nom), b["administrateurs"].get(nom)
         if x == y:
             continue
-        for mot, z in (("retrait", x), ("ajout", y)):
+        for mot, z in (("n'est plus", x), ("devient", y)):
             if z:
-                lignes.append(f"administrateur {nom}, {mot} : {z['genre']}, {'groupe ' + z['groupe'] if z['groupe'] else 'toute la zone'}, clé {courte(bytes.fromhex(z['cle']))}")
+                portee = f"du groupe {z['groupe']} seulement" if z["groupe"] else "de toute la zone"
+                lignes.append(f"{nom} {mot} administrateur {portee} ({GENRES_CLAIRS[z['genre']]}), clé {courte(bytes.fromhex(z['cle']))}")
     if a["decisions"] != b["decisions"]:
         lignes.append(f"décisions du secours : {len(b['decisions'])} (avant : {len(a['decisions'])})")
     return lignes

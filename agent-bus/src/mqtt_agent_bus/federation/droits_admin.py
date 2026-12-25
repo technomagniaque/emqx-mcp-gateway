@@ -24,9 +24,10 @@ from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
 from .demandes import ecrire_tous
-from .droits import (ENTREE, MAX_DROITS, SORTIE, Droits, Regle, confirmer, lire_accord, lire_corps_droits, lire_document, octets_ouverture, signer_droits,
+from .droits import (ENTREE, MAX_DROITS, MON_GROUPE, SORTIE, Droits, Regle, confirmer, lire_accord, lire_corps_droits, lire_document, octets_ouverture, signer_droits,
                      verifier_droits)
 from .erreurs import ErreurFederation
+from .membres import DE_GROUPE, Type, lire_cn
 from .numeros import Identifiants
 from .preuves import empreinte_cle, empreinte_texte, lire_signee, preuve
 from .reseau import maintenant_utc
@@ -45,15 +46,34 @@ def _texte(corps: dict[str, Any], organisation: str, sens: str, regle: dict[str,
     return l.ecrire_json({"v": 1, "organisation": organisation, "zone": corps["zone"], "avec": corps["avec"], "emis": corps["emis"], "sens": sens, "regle": regle})
 
 
-def en_clair(corps: dict[str, Any], sens: str, r: Regle) -> str:
-    de, vers = (corps["zone"], corps["avec"]) if sens == SORTIE else (corps["avec"], corps["zone"])
+TYPES = {Type.AGENT: "agents", Type.CONTROLEUR: "contrôleurs", Type.SOUSCONTROLEUR: "sous-contrôleurs", Type.TELEPHONE: "téléphones"}
 
-    def liste(x: Any) -> str:
-        return ", ".join("tous" if v == "*" else getattr(v, "value", None) or str(v) for v in x) or "personne"
-    quoi = " et ".join(m for m, oui in (("messages", r.donnees), ("ORDRES", r.ordres)) if oui) or "rien"
-    ordres = f" ; ordres donnés par : {liste(r.signataires_ordres)}" if r.ordres else ""
-    return (f"de {de} vers {vers} : {quoi}, sujets {liste(r.sujets)}, écrits par {liste(r.auteurs)} (types : {liste(r.types)} ; groupes : {liste(r.groupes)}), "
-            f"pour {liste(r.destinataires)}{ordres}")
+
+def _de(qualifie: str) -> str:
+    organisation, _, nom = qualifie.partition("/")
+    return f"{nom} de {organisation}"
+
+
+def en_clair(corps: dict[str, Any], sens: str, r: Regle, plus: bool = True) -> str:
+    """Une règle, dite à quelqu'un qui n'est pas du métier. ``plus`` : faux pour un retrait."""
+    de, vers = (corps["zone"], corps["avec"]) if sens == SORTIE else (corps["avec"], corps["zone"])
+    tous = "*" in r.auteurs
+    noms = [a for a in r.auteurs if a != "*" and lire_cn(a.partition("/")[2]).type in r.types]
+    raison = next((dit for vide, dit in (
+        (not r.types or not (tous or noms), "personne n'y est autorisé à écrire"), (not r.donnees and not r.ordres, "ni messages ni ordres"),
+        (not r.sujets, "aucun sujet"), (not r.destinataires, "aucun destinataire"),
+        (not r.groupes and set(r.types) <= set(DE_GROUPE), "aucun groupe n'est nommé")) if vide), None)
+    if raison:
+        return f"règle de {de} vers {vers} sans effet : {raison}"
+    qui = f"tous les {' et '.join(TYPES[t] for t in r.types)} de {de}" if tous else f"{', '.join(map(_de, noms))}, dans {de},"
+    verbe = ("pourront" if plus else "ne pourront plus") if tous or len(noms) > 1 else ("pourra" if plus else "ne pourra plus")
+    ordres = f"DONNER DES ORDRES (signés par {', '.join(map(_de, r.signataires_ordres)) or 'personne, sauf un téléphone à son contrôleur'})"
+    quoi = "écrire et " + ordres if r.donnees and r.ordres else ordres if r.ordres else "écrire"
+    a = "tout le monde" if any(str(d) == "*@*" for d in r.destinataires) else ", ".join("leur groupe" if d == MON_GROUPE else str(d) for d in r.destinataires)
+    sujets = "tous les sujets" if "*" in r.sujets else "les sujets " + ", ".join(x[:-1] + "…" if x.endswith("/*") else x for x in r.sujets)
+    groupes = "" if "*" in r.groupes else f", seulement pour les groupes : {', '.join(map(_de, r.groupes)) or 'aucun (ni agent ni téléphone)'}"
+    sans = "" if r.ordres else ", sans pouvoir donner d'ordre"
+    return f"{qui} {verbe} {quoi} à {a} dans {vers}, sur {sujets}{sans}{groupes}"
 
 
 def en_vigueur(dossier: Path, zone: str, avec: str, confiance: Confiance, maintenant: datetime) -> tuple[Droits, str] | None:
@@ -97,7 +117,7 @@ def nouveaux_droits(place: tuple[Droits, str] | None, organisation: str, zone: s
         if _regle_de(o["texte"]) in restent:
             corps["ouvertures"].append(o)
     connus = {o["texte"] for o in corps["ouvertures"]}
-    lignes = [f"{mot} : {en_clair(corps, s, r)}" for mot, a, b in (("retrait", avant, restent), ("ajout", apres, {(s, r) for s, _, r in avant})) for s, _, r in a if (s, r) not in b]
+    lignes = [f"{mot} : {en_clair(corps, s, r, mot != 'retiré')}" for mot, a, b in (("retiré", avant, restent), ("nouveau", apres, {(s, r) for s, _, r in avant})) for s, _, r in a if (s, r) not in b]
     for fichier in accords:
         for o in l.lire_champs(l.lire_objet(fichier, MAX_DROITS), {"accords": l.liste(l.quelconque, 1000)}, "fichier d'accords")["accords"]:
             texte, _ = lire_signee(o, "accord", MAX_DROITS, octets_ouverture)

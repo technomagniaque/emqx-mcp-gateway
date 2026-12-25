@@ -73,14 +73,15 @@ def accords(z):
 
 def test_un_agent_propose_un_administrateur_ouvre(z, capsys):
     dit, fait = signer(z, capsys, sortie=[regle()])
-    assert "ajout" in dit and "questions/*" in dit and "attend l'accord" in dit and "attend l'accord" in fait
+    assert ("nouveau : agent-serveur-a de organisation-a, dans zone-a, pourra écrire à claude@* dans zone-b, sur les sujets questions/…, sans pouvoir donner d'ordre, "
+            "seulement pour les groupes : principal de organisation-a") in dit and "attend l'accord" in dit and "attend l'accord" in fait
     assert not lu(z, 1).sortie and len(lu(z, 1).en_attente) == 1                                       # signé, sans effet
     assert droits(z, "--voir", sortie=[regle()]) == 78                                                 # rien de neuf
     assert droits(z, "--voir", sortie=[regle(), regle("alertes")]) == 0
     capsys.readouterr()
     assert accorder(z) == 0
     dit = capsys.readouterr().out
-    assert "zone-a vers zone-b" in dit and "questions/*" in dit and "alertes" in dit and len(accords(z)) == 1
+    assert "dans zone-a, pourra" in dit and "questions/…" in dit and "alertes" in dit and len(accords(z)) == 1
     dit, fait = signer(z, capsys, sortie=[regle(), regle("alertes")], accords=accords(z))
     assert "attend l'accord" not in dit + fait and len(lu(z, 2).sortie) == 2 and not lu(z, 2).en_attente
 
@@ -90,7 +91,7 @@ def test_les_accords_suivent_leur_regle(z, capsys):
     assert droits(z, "--voir", sortie=[regle(), regle("alertes")]) == 0 and accorder(z) == 0
     signer(z, capsys, sortie=[regle(), regle("alertes")], accords=accords(z))
     dit, _ = signer(z, capsys, sortie=[regle()])
-    assert "retrait" in dit and "alertes" in dit and "questions" not in dit.split("empreinte")[0] and [r.sujets for r in lu(z, 2).sortie] == [("questions/*",)]
+    assert "ne pourra plus écrire" in dit and "alertes" in dit and "questions" not in dit.split("empreinte")[0] and [r.sujets for r in lu(z, 2).sortie] == [("questions/*",)]
     dit, _ = signer(z, capsys, sortie=[regle(), regle("alertes")])
     assert "attend l'accord" in dit and len(lu(z, 3).sortie) == 1
 
@@ -145,3 +146,19 @@ def test_cle_du_controleur_exposee_ou_absente(z, capsys):
     (z.racine / "c" / "controleur-zone-a.cle").chmod(0o644)
     capsys.readouterr()
     assert droits(z, "--confirmer", e, "--identite", z.racine / "c") == 78 and "fichier_expose" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("sens,plus,dit", [
+    ("sortie", dict(auteurs=["*"], groupes=["*"], destinataires=["*"], sujets=["*"]), "tous les agents de zone-a pourront écrire à tout le monde dans zone-b, sur tous les sujets, sans pouvoir donner d'ordre"),
+    ("entree", dict(auteurs=["*"], groupes=["*"], destinataires=["claude@serveur-a"]), "tous les agents de zone-b pourront écrire à claude@serveur-a dans zone-a, sur les sujets questions/…, sans pouvoir donner d'ordre"),
+    ("entree", dict(types=["controleur"], auteurs=["*"], groupes=[], ordres=True, signataires_ordres=["organisation-b/controleur-zone-b"]),
+     "tous les contrôleurs de zone-b pourront écrire et DONNER DES ORDRES (signés par controleur-zone-b de organisation-b)"),
+    ("sortie", dict(auteurs=["*"], groupes=[]), "sans effet : aucun groupe n'est nommé"),
+    ("sortie", dict(auteurs=[]), "sans effet"), ("sortie", dict(types=["controleur"]), "sans effet"), ("sortie", dict(sujets=[]), "sans effet"),
+    ("sortie", dict(destinataires=[]), "sans effet"), ("sortie", dict(donnees=False), "sans effet"),
+    ("sortie", dict(types=["agent", "telephone"], auteurs=["*"], groupes=["organisation-a/equipe-1"]), "tous les agents et téléphones de zone-a pourront écrire à claude@* dans zone-b, sur les sujets questions/…, sans pouvoir donner d'ordre, "
+     "seulement pour les groupes : equipe-1 de organisation-a")])
+def test_une_regle_en_clair(sens, plus, dit):
+    corps = {"v": 1, "zone": "zone-a", "avec": "zone-b", "emis": "2026-01-01T00:00:00Z"}
+    r = da.lire_accord(da._texte(corps, "organisation-a", sens, regle(**plus)))[2].regle
+    assert dit in da.en_clair(corps, sens, r)
