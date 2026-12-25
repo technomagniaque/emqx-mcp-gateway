@@ -133,6 +133,25 @@ def test_un_principal_revenu_se_tait_tant_que_le_connecteur_n_est_pas_a_jour():
     assert [t for q, t in z.vies if q == MAITRE] == avant
 
 
+def test_une_liste_par_minute_et_a_jour_ne_se_perd_pas_entre_deux_lots():
+    z = Machines()
+    s = z.signes[MAITRE]
+    def listes(secondes):
+        return sum("inventaire" in x for x in s.a_publier(z.t + timedelta(seconds=secondes)))
+    assert [listes(n) for n in (0, 10, 59, 60, 70)] == [1, 0, 0, 1, 0]
+    s.connecte()
+    assert listes(71) == 1                                             # connexion neuve : sans attendre
+    s.recevoir(json.dumps({"v": 1, "a_jour": True, "documents": []}), z.t)
+    s.recevoir(json.dumps({"v": 1, "a_jour": False, "documents": []}), z.t)
+    assert s._a_jour
+
+
+def test_a_jour_seulement_sur_le_dernier_lot(z, monkeypatch):
+    monkeypatch.setattr("mqtt_agent_bus.federation.remise.MAX_DOCUMENTS", 1)
+    dits = [r["a_jour"] for _, r in demander(z, principal(z))]
+    assert len(dits) > 1 and dits == [False] * (len(dits) - 1) + [True]
+
+
 def test_remise_hostile_ignoree_et_erreur_dite_une_seule_fois(caplog):
     z = Machines()
     s = z.signes[MAITRE]
