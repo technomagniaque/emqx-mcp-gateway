@@ -176,8 +176,9 @@ def test_le_connecteur_ne_dit_pas_pris_sur_un_refus_passager(b, code, attendu):
     b.outils["agent_send"](to="claude@serveur-b", text="t", zone="zone-b", sujet="questions/x")
     texte, dits = b.envois[-1][1], []
     s = object.__new__(reseau.ServiceConnecteur)
+    s._horloge = reseau.maintenant_utc
     s._local = SimpleNamespace(publier=lambda sujet, t: dits.append((sujet, json.loads(t))))
-    s._c = SimpleNamespace(confirmer=lambda *a: False, deposer=lambda *a: code, prendre_envois=lambda: [], prendre_alertes=lambda: [])
+    s._c = SimpleNamespace(confirmer=lambda *a: False, deposer=lambda *a: code, prendre_envois=lambda: [], garder_alertes=lambda t: None)
     s._lire(s._local, "federation/v1/depot/agent-serveur-a", texte, datetime.now(timezone.utc))
     assert [next(k for k in ("code", "pris") if k in t) for _, t in dits] == attendu and {x for x, _ in dits} == {"federation/v1/refus/agent-serveur-a"}
     m = e.lire_message(texte)

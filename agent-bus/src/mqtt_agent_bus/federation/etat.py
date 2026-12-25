@@ -87,6 +87,7 @@ def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
 MAX_TARDIVES = 16                 # listes d'un même acte reçues après lui
 _TARDIVE = "tardive"
 _AVANT, _RELAYE = "avant-relais/", "relais/"          # dans ``mandats`` : dernier mandat du principal, et celui de l'acte qui a suivi
+MAX_ALERTES = 100                            # par contrôleur, à part de ses messages
 MAX_FILE, MAX_FILE_OCTETS = 1000, 16 * 1024 * 1024      # par destinataire : un membre absent ne remplit pas le disque
 MAX_ACCORDS = 20000              # accords retenus par document de droits, hors signataires révoqués
 _ECARTE = {"certificat_revoque", "groupe_revoque"}
@@ -188,6 +189,24 @@ class Etat:
         if nombre >= MAX_FILE or total + octets > MAX_FILE_OCTETS:
             raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
         self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin, cle) VALUES (?, ?, ?, ?, ?)", (sujet, texte, octets, fin, cle))
+
+    def garder_alerte(self, sujet: str, cle: str, texte: str, fin: datetime) -> None:
+        """``cle`` : ``…/alerte-<objet>-<contenu>-<heure>``. Une seule attend par objet : la nouvelle remplace l'ancienne, sauf si elle dit la même
+        chose. ``sujet`` ne sert qu'aux alertes : leur limite ne prend rien aux messages, et aucun membre n'y écrit."""
+        objet, contenu, _ = cle.rsplit("-", 2)
+        with self._verrou:
+            if self._base.execute("SELECT 1 FROM sortie WHERE sujet = ? AND cle GLOB ?", (sujet, f"{objet}-{contenu}-*")).fetchone():
+                return
+            if self._base.execute("SELECT count(*) FROM sortie WHERE sujet = ? AND cle NOT GLOB ?", (sujet, f"{objet}-*")).fetchone()[0] >= MAX_ALERTES:
+                raise ErreurFederation("file_pleine", "trop d'alertes attendent ce contrôleur")
+            self._ecrire([("DELETE FROM sortie WHERE sujet = ? AND cle GLOB ?", [(sujet, f"{objet}-*")]),
+                          ("INSERT INTO sortie (sujet, texte, octets, fin, cle) VALUES (?, ?, ?, ?, ?)",
+                           [(sujet, texte, len(texte.encode()), int(fin.timestamp()), cle)])])
+
+    def piece(self, document: str) -> tuple[str, str] | None:
+        """(empreinte, texte) du document gardé à cet emplacement."""
+        with self._verrou:
+            return self._base.execute("SELECT empreinte, brut FROM documents WHERE document = ?", (document,)).fetchone()
 
     def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]],
                      genre: str = "") -> None:

@@ -516,7 +516,20 @@ rien. La liste est toujours complète : une zone partenaire qui n'y est pas n'es
 | `federation/v1/documents/<cn>` | le client `<cn>` seulement, un lot de documents signés (§ 4) | le connecteur |
 | `federation/v1/refus/<cn>` | le connecteur : `{"v":1,"code":"…","id":"<id refusé>"}`, `pris` (§ 9), ou la réponse à un lot de documents | le client `<cn>` seulement |
 | `<préfixe>/msg/<machine>/…/<cn du connecteur>` | le connecteur, un message ou un avis pour un agent, sous la forme ordinaire du bus (§ 6) | le hub de cette machine |
-| `federation/v1/alertes/<cn du connecteur>` | le connecteur : relais, blocage tardif (§ 12) | le hub |
+
+**Alertes** (essais `test_alertes.py`) : relais, blocage tardif, configuration refusée ou à relire. Le connecteur en fait un message ordinaire pour l'agent
+contrôleur de la zone, signé comme les autres (§ 6) et sans sujet à part ; le hub montre `zone.alerte` avec `verifiee`.
+
+- Écrite en base avant l'envoi, représentée au plus toutes les six minutes, elle survit à l'arrêt du connecteur, du serveur et du hub. Elle ne s'oublie que
+  **lue par l'agent**, ou après sept jours (le journal du connecteur le dit alors).
+- Un relais se dit à tous ceux qui gèrent la zone, le remplaçant compris ; le reste, à l'organisation concernée. Un principal volé et remplacé ne reçoit rien.
+- **Une seule attend par objet** (cette passerelle, cette zone relayée, cette liste) : la nouvelle remplace l'ancienne, au plus une par dix minutes. Leur file est
+  à part, cent par contrôleur : elles ne prennent jamais la place d'un message.
+- Une passerelle n'est crue que sur la configuration que la zone garde pour elle. Seule exception, une fois par passerelle : `a_relire` chez un connecteur neuf,
+  qui ne peut pas garder une configuration au signataire déjà révoqué. Un code qui n'est pas dans `erreurs.CODES` se montre `code_inconnu`, dans
+  une alerte comme dans un avis : aucun texte choisi ailleurs n'arrive devant un agent.
+- *Limites* : les administrateurs, sur leur téléphone, ne reçoivent encore rien ; un hub sans `MQTT_AGENT_BUS_CONNECTEURS` la montre sans provenance et ne dit
+  jamais `pris` ; une alerte retenue en mémoire se perd si le connecteur s'arrête.
 
 **Remettre un document signé** (essais `test_documents_de_zone.py`) : droits, attributions, réglages, révocations, configuration… Le lot a la forme de la
 remise (§ 4) : `{"v":1,"documents":[{"genre":"droits","texte":"…"}]}`. Le connecteur juge chaque document comme s'il venait d'une passerelle, le garde,

@@ -27,7 +27,7 @@ from ..config import DEFAULT_PREFIX
 from ..signature_ordres import SignataireMessages
 from . import lecture as l
 from .confiance import Confiance
-from .connecteur import LOCAL, MONTANT, Alerte, Connecteur
+from .connecteur import LOCAL, MONTANT, Connecteur
 from .enveloppe import PASSAGERS, cle_annoncee, ecrire_pris
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
@@ -37,7 +37,7 @@ from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
 # Dans la zone.
-DEPOT, REFUS, ALERTES, DOCUMENTS = (f"federation/v1/{x}/" for x in ("depot", "refus", "alertes", "documents"))
+DEPOT, REFUS, DOCUMENTS = (f"federation/v1/{x}/" for x in ("depot", "refus", "documents"))
 TOUR, LISTES = 60, 600                 # secondes : état relu et arbitrage ; échange des listes de documents
 SESSION = 3600                         # le serveur garde les messages d'un membre brièvement absent
 PAS, RENVOI, RENVOI_MAX = 5, 60, 240      # secondes : battement ; premier renvoi sans ``pris``, puis le double à chaque fois
@@ -444,8 +444,7 @@ class ServiceConnecteur(_Service):
         for passerelle, texte in self._c.prendre_envois():
             if self._vers[passerelle].connecte:    # sinon, l'échange de listes à la connexion la rattrape
                 self._vers[passerelle].publier(MONTEE + self._cn, texte)
-        for a in self._c.prendre_alertes():
-            self._local.publier(ALERTES + self._cn, _alerte(a))
+        self._c.garder_alertes(self._horloge())
 
     def _chemin(self, s: Sortie, maintenant: datetime) -> tuple[_Lien, str, str] | None:
         if s.sujet.startswith(LOCAL):
@@ -465,7 +464,3 @@ def message_de_bus(s: Sortie, cn: str, zone: str, signataire: SignataireMessages
              "reply_to": m.get("reponse_a"), "data": {"federation": ailleurs, "donnees": m.get("donnees")}, "sent_at": maintenant.isoformat(timespec="seconds")}
     corps["signature"] = signataire.signer(corps, maintenant=maintenant)
     return message_topic(prefixe, parse_address(m["vers"]), cn), l.ecrire_json(corps)
-
-
-def _alerte(a: Alerte) -> str:
-    return l.ecrire_json({"v": 1, **{k: list(v) if isinstance(v, tuple) else v for k, v in vars(a).items()}})

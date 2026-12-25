@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -13,8 +14,8 @@ from .adresses import lire_adresse
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import NON_LU, PASSAGERS, TOLERANCE_HORLOGE, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
-from .erreurs import ErreurFederation
+from .enveloppe import NON_LU, PASSAGERS, TOLERANCE_HORLOGE, EnveloppeVerifiee, ajouter_saut, cle_annoncee, code_de_refus, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
+from .erreurs import ErreurFederation, code_connu
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
 from .relais import Debit, Vigueur
@@ -25,9 +26,13 @@ from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire
 MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
 MAX_CONFIES = 20_000
 VIE_AVIS = timedelta(hours=1)
+VIE_ALERTE = timedelta(days=7)               # non lue après ce délai, elle s'efface
+PAUSE_ALERTE = timedelta(minutes=10)         # entre deux alertes sur le même objet ; la dernière l'emporte
+MAX_OBJETS = 200                             # objets en attente ou récents, en mémoire
 GRACE = timedelta(seconds=30)               # après ``expire`` : un ``pris`` peut encore être en route
 
 
+journal = logging.getLogger("mqtt_agent_bus.federation")
 ADMINISTRATEURS, CONTROLEURS = ("principal", "administrateurs"), ("administrateurs", "controleurs")
 
 
@@ -55,11 +60,13 @@ class Connecteur:
         self._registre, self._comparaison = Registre(etat, locale), Comparaison()
         self._envois: list[tuple[str, str]] = []
         self._alertes: list[Alerte] = []
+        self._a_garder: dict[tuple[str, str], tuple[Alerte, datetime]] = {}       # (objet, contrôleur) -> la dernière alerte, pas encore en base
+        self._dites: dict[tuple[str, str], datetime] = {}
         self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
         self._avis_de_relais, self._avis_non_lu = tuple(avis_de_relais), avis_non_lu
         self._zones = ZonesPresentes()
         self.debit = Debit(200, 1)                 # documents remis par un membre de la zone : ils se signent à la main
-        self._a_relire = set[tuple[str, str]]()
+        self._a_relire = dict[str, str]()
         self._reponses: dict[str, tuple[str, str | None]] = {}      # passerelle -> dernière réponse à une configuration
         self.vigueur = Vigueur.lire(etat, locale, maintenant)
 
@@ -98,7 +105,11 @@ class Connecteur:
             return False
         if "pris" not in objet:
             return False
-        _code_du_refus(lambda: self._etat.pris(f"{LOCAL}/{lire_cn(cn, (Type.AGENT,)).nom}", lire_pris(objet)))
+        def oublier() -> None:
+            cles, sujet = lire_pris(objet), f"{LOCAL}/{lire_cn(cn, (Type.AGENT,)).nom}"
+            self._etat.pris(sujet, cles)
+            self._etat.pris(f"{sujet}/alertes", cles)
+        _code_du_refus(oublier)
         return True
 
     def echoir(self, jointes: Iterable[str], maintenant: datetime) -> None:
@@ -107,6 +118,10 @@ class Connecteur:
         perdus = {s.numero for s in self._etat.expires(maintenant - TOLERANCE_HORLOGE)}       # leur auteur est déjà oublié sur le chemin
         for s in self._etat.expires(maintenant - GRACE):
             f = json.loads(s.texte)["federation"]
+            if "alerte" in f:
+                journal.warning("alerte jamais lue par un contrôleur : %s", json.loads(s.texte)["texte"])
+                self._etat.envoye(s.numero)
+                continue
             ailleurs, passerelle = f["zone_origine"], f["chemin"][-1]
             if ailleurs != self.zone and not (self._avis_non_lu and {(self.zone, ailleurs), (ailleurs, self.zone)} <= self.vigueur.droits.keys()):
                 pass                               # effacé sans rien dire
@@ -131,6 +146,35 @@ class Connecteur:
         la confirme en recopiant ses blocages, ou la lève (``listes_levees``)."""
         alertes, self._alertes = self._alertes, []
         return alertes
+
+    def garder_alertes(self, maintenant: datetime) -> None:
+        """Chaque alerte devient un message pour les contrôleurs de la zone. Écrite en base, elle est représentée jusqu'à ce qu'un agent l'ait lue.
+
+        Un partenaire ou une passerelle peut en provoquer autant qu'il veut : une seule attend par objet, et un objet ne parle qu'une fois par
+        ``PAUSE_ALERTE``. Leur file est à part : elles ne prennent jamais la place d'un message."""
+        for a in self.prendre_alertes():
+            for adresse in self._controleurs(a):
+                self._a_garder.pop((_objet(a), adresse), None)
+                self._a_garder[_objet(a), adresse] = a, maintenant
+        self._dites = {k: quand for k, quand in self._dites.items() if maintenant - quand < PAUSE_ALERTE}
+        for (objet, adresse), (a, emis) in list(self._a_garder.items()):
+            contenu = {k: v for k, v in vars(a).items() if k != "destinataires"}
+            ici, dit = (hashlib.sha256(l.ecrire_json({"v": x}).encode()).hexdigest()[:12] for x in ([objet, adresse], contenu))
+            texte = l.ecrire_json({"v": 1, "vers": adresse, "texte": _dire(a), "federation": {"alerte": {**contenu, "emis": l.ecrire_date(emis)}}})
+            sujet = f"{LOCAL}/{adresse.partition('@')[2].partition('/')[0]}/alertes"
+            cle = f"{self._organisation}/{self.zone}/alerte-{ici}-{dit}-{int(emis.timestamp()):x}"
+            if (objet, adresse) not in self._dites and not _code_du_refus(
+                    lambda sujet=sujet, cle=cle, texte=texte: self._etat.garder_alerte(sujet, cle, texte, maintenant + VIE_ALERTE)):
+                self._dites[objet, adresse] = maintenant
+                del self._a_garder[objet, adresse]
+        while len(self._a_garder) > MAX_OBJETS:
+            del self._a_garder[next(iter(self._a_garder))]
+
+    def _controleurs(self, a: Alerte) -> list[str]:
+        """Un relais regarde tous ceux qui gèrent la zone ; le reste, l'organisation concernée. Un principal volé est déjà remplacé, donc exclu."""
+        z = self.vigueur.confiance.zone(self.zone)
+        tous = [*{**z.controleurs, **z.interims}.items(), *((r.organisation, r.adresse) for r in z.relais)]
+        return sorted({str(c) for o, c in tous if c is not None and (a.code.startswith("relais_") or o == a.organisation)})
 
     def saluer(self, passerelle: str, maintenant: datetime) -> str:
         """Liste à publier à chaque connexion à cette passerelle, puis toutes les dix minutes."""
@@ -252,21 +296,28 @@ class Connecteur:
 
     def _recevoir_reponse(self, passerelle: str, objet: dict[str, Any]) -> None:
         c = l.lire_champs(l.lire_champs(objet, {"v": l.version_1, "configuration": l.quelconque}, "réponse")["configuration"],
-                          {"empreinte": l.empreinte_sha256, "code": l.facultatif(l.chaine(64))}, "réponse")
+                          {"empreinte": l.empreinte_sha256, "code": l.facultatif(code_de_refus)}, "réponse")
+        tenue = self._etat.piece(f"configurations/{passerelle}")
+        if tenue is None and c["code"] == "a_relire":
+            # Signataire révoqué avant notre arrivée : nous ne pourrons jamais la garder, mais il faut le savoir. Une fois par passerelle.
+            if passerelle in self._a_relire:
+                return
+        elif tenue is None or tenue[0] != c["empreinte"]:
+            return                                 # rien à dire d'une configuration qui n'est pas la nôtre, ou plus
         if c["code"] == "a_relire":                # redit toutes les dix minutes ; une alerte par configuration, et une de plus après un redémarrage
-            if (passerelle, c["empreinte"]) not in self._a_relire:
-                self._a_relire.add((passerelle, c["empreinte"]))
+            if self._a_relire.get(passerelle) != c["empreinte"]:
+                self._a_relire[passerelle] = c["empreinte"]
                 self._alertes.append(Alerte("configuration_a_relire", self.zone, self._organisation, CONTROLEURS, document=f"configurations/{passerelle}"))
             return
         if self._reponses.get(passerelle) != (c["empreinte"], c["code"]):         # un refus revient toutes les dix minutes, avec le document
             self._reponses[passerelle] = c["empreinte"], c["code"]
             self._alertes.append(Alerte("configuration_refusee" if c["code"] else "configuration_acceptee", self.zone, self._organisation, CONTROLEURS,
-                                        motif=c["code"], document=f"configurations/{passerelle}"))
+                                        motif=c["code"] and code_connu(c["code"]), document=f"configurations/{passerelle}"))
 
     def _recevoir_avis(self, passerelle: str, objet: dict[str, Any], maintenant: datetime) -> None:
         if not (lu := lire_avis(objet)):
             return
-        ident, code = lu
+        ident, code = lu[0], code_connu(lu[1])
         definitif = code not in PASSAGERS
         suite = "non remis" if definitif else "pas encore remis, il sera représenté jusqu'à son expiration"
         if code == NON_LU:
@@ -282,6 +333,23 @@ def _code_du_refus(action: Callable[[], None]) -> str | None:
     except ErreurFederation as refus:
         return refus.code
     return None
+
+
+def _objet(a: Alerte) -> str:
+    """De quoi parle l'alerte. Le mandat d'une liste n'en fait pas partie : un intérimaire hostile en changerait à chaque fois."""
+    return "/".join(a.document.split("/")[:4]) if a.document else f"relais/{a.organisation}/{a.zone}"
+
+
+def _dire(a: Alerte) -> str:
+    ou = f"zone {a.zone}, organisation {a.organisation}"
+    return {
+        "relais_debut": f"{a.remplacant} tient le rôle du contrôleur principal ({ou}).",
+        "relais_fin": f"{a.remplacant} ne tient plus le rôle du contrôleur principal ({ou}).",
+        "revocation_tardive": f"Appareils bloqués pendant un relais, mais la liste est arrivée après sa fin ({a.document}) : la confirmer ou la lever.",
+        "configuration_acceptee": f"Configuration acceptée par la passerelle ({a.document}).",
+        "configuration_refusee": f"Configuration refusée par la passerelle ({a.document}) : {a.motif}.",
+        "configuration_a_relire": f"La configuration en vigueur a été signée par un certificat révoqué depuis ({a.document}) : la relire, puis la signer de nouveau.",
+    }.get(a.code, a.code)
 
 
 def _message_local(e: EnveloppeVerifiee) -> str:
