@@ -97,7 +97,10 @@ class _Dossier:
     def lire(self, nom: str, secret: bool = False) -> str:
         chemin = self.chemin(nom)
         try:
-            if chemin.stat().st_mode & (0o077 if secret else 0o022):
+            infos = chemin.stat()
+            if infos.st_uid not in (0, os.geteuid()):
+                raise ErreurFederation("fichier_expose", f"{chemin} : appartient à un autre compte, qui peut le réécrire (chown vers le compte du service ou root)")
+            if infos.st_mode & (0o077 if secret else 0o022):
                 raise ErreurFederation("fichier_expose", f"{chemin} : " + ("une clé ne doit être lisible que par son propriétaire (chmod 600)" if secret
                                                                            else "un autre compte peut l'écrire (chmod go-w)"))
             return chemin.read_text(encoding="utf-8")

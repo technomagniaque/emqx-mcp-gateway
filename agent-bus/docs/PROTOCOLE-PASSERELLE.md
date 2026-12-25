@@ -537,7 +537,8 @@ hors ligne. Réponse sur `refus/<cn>`, dans l'ordre du lot :
 Forme du fichier : en tête de `lancement.py`. Tout y est obligatoire, donc aucun réglage n'est supposé en silence.
 
 - `--verifier` juge tout (champs, clés, certificats, noms des liens) sans ouvrir la base ni le réseau. Code de sortie : 0 juste, 78 à corriger.
-- Refus de démarrer : clé lisible par un autre compte, fichier que d'autres peuvent écrire, champ ou valeur inconnus, certificat au mauvais nom, base sur un
+  systemd ne relance pas sur 78 ; launchd ne sait pas l'excepter, d'où l'option `--launchd` : l'erreur est écrite, puis le programme sort en 0.
+- Refus de démarrer : clé lisible par un autre compte, fichier que d'autres peuvent écrire ou qui n'est ni à ce compte ni à root, champ ou valeur inconnus, certificat au mauvais nom, base sur un
   partage réseau ou un montage FUSE, base déjà utilisée par un autre programme.
 - Réglages prévus mais pas codés, refusés (`reglage_pas_encore_code`) : `presence` = `personne`, `retour_du_principal` = `manuel`.
 - SIGTERM ou SIGINT : arrêt propre, code 0. Tué net, le programme reprend où il en était.

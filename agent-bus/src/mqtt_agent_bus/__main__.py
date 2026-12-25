@@ -144,7 +144,7 @@ def cmd_federation(args) -> int:
         service = preparer(args.command, Path(args.fichier).expanduser(), essai=args.verifier)
     except ErreurFederation as exc:
         log.error("configuration : %s : %s", exc.code, exc.message)
-        return 78
+        return 0 if args.launchd else 78
     if args.verifier:
         log.info("%s : fichier, certificats et droits d'accès justes ; rien n'a été ouvert", args.command)
         return 0
@@ -186,6 +186,9 @@ def main(argv: list[str] | None = None) -> int:
         p_fed = sub.add_parser(role, help=aide)
         p_fed.add_argument("--fichier", required=True, help="configuration locale (JSON)")
         p_fed.add_argument("--verifier", action="store_true", help="juge le fichier, les clés et les certificats, puis s'arrête sans rien ouvrir")
+
+        p_fed.add_argument("--launchd", action="store_true",
+                           help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
     args = parser.parse_args(argv)
 

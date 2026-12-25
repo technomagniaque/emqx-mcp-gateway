@@ -11,6 +11,7 @@
     <string>passerelle</string>
     <string>--fichier</string>
     <string>/usr/local/etc/mqtt-agent-bus/passerelle.json</string>
+    <string>--launchd</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>

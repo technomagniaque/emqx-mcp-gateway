@@ -1,6 +1,7 @@
 """Programmes ``mqtt-agent-bus passerelle`` et ``connecteur`` : fichier local jugé en entier, puis service tenu jusqu'à SIGTERM."""
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -137,6 +138,35 @@ def test_droits_des_fichiers(r, mode, nom, attendu):
     def faire():
         return la.preparer("passerelle", r.tmp / "passerelle.json", essai=True)
     assert code(faire) == attendu if attendu else faire()
+
+
+def test_fichier_d_un_autre_compte(r, monkeypatch):
+    """Son propriétaire peut toujours le réécrire, quels que soient les droits du groupe et des autres. Root est admis."""
+    f = r.tmp / r.fichier_passerelle()
+    moi = os.geteuid()
+    monkeypatch.setattr(la.os, "geteuid", lambda: moi + 1)
+    if moi:
+        assert code(lambda: la.preparer("passerelle", f, essai=True)) == "fichier_expose"
+    vrai = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda p, **kw: os.stat_result((*vrai(p, **kw)[:4], 0, *vrai(p, **kw)[5:])))
+    assert la.preparer("passerelle", f, essai=True)
+
+
+def test_launchd_ne_relance_pas_un_fichier_a_corriger(r):
+    """launchd relance sur tout code autre que 0 et ne sait pas en excepter un."""
+    f = r.fichier_passerelle(v=2)
+    assert r.lancer("passerelle", f).wait(20) == 78
+    assert r.lancer("passerelle", f, "--launchd").wait(20) == 0
+    assert (r.tmp / f"{f}.journal").read_text().count("configuration :") == 2
+
+
+@pytest.mark.parametrize("role", ["passerelle", "connecteur"])
+def test_modeles_de_service(role):
+    deploy = Path(__file__).parent.parent / "deploy"
+    unite = (deploy / "systemd" / f"mqtt-agent-bus-{role}.service").read_text()
+    assert "RestartPreventExitStatus=78" in unite and "\nExecStartPre=" not in unite      # le 78 d'une étape préalable relancerait sans fin
+    plist = plistlib.loads((deploy / "launchd" / f"mqtt-agent-bus.{role}.plist").read_bytes())
+    assert plist["ProgramArguments"][1:3] == [role, "--fichier"] and "--launchd" in plist["ProgramArguments"]
 
 
 def test_certificats_qui_ne_vont_pas(r):
