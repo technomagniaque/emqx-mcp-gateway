@@ -6,6 +6,7 @@ import shutil
 import signal
 import time
 from datetime import timedelta
+from types import SimpleNamespace as NS
 
 import pytest
 from federation_outils import Autorite
@@ -110,7 +111,8 @@ def r(tmp_path, request):
     x.droits("b", "a", entree=[{**REGLE, "sujets": ["questions/materiel"]}])
     x.recepteur, x.hub_a = Hub(x, "b"), Hub(x, "a")
     x.fils += [x.recepteur, x.hub_a]
-    x.emetteur = x.agent("a", "agent-serveur-a")
+    # Une machine n'a qu'une connexion : un second client au même certificat couperait son hub. Tout part donc par lui.
+    x.emetteur = NS(publier=lambda sujet, texte: x.hub_a.hub._client.publish(sujet, texte, qos=1).wait_for_publish(10))
     x.passerelle2()
     x.passerelle()
     x.connecteur("a")
