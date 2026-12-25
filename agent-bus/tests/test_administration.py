@@ -101,6 +101,25 @@ def test_seconde_mise_en_place_ratee_la_premiere_est_reprise(deux, monkeypatch):
     assert not any(list(d.parent.iterdir()) for d in deux)
 
 
+def test_la_relecture_vient_du_support(deux, monkeypatch):
+    """Chaque fichier part sur le disque, puis sort de la mémoire de la machine, avant d'être relu."""
+    if not hasattr(os, "posix_fadvise"):
+        pytest.skip("Linux seulement")
+    fil, sync, oublie = [], os.fsync, os.posix_fadvise
+    monkeypatch.setattr(ad.os, "fsync", lambda fd: (fil.append(("sync", os.fstat(fd).st_ino)), sync(fd))[1])
+
+    def fadvise(fd, debut, longueur, quoi):
+        assert (debut, longueur, quoi) == (0, 0, os.POSIX_FADV_DONTNEED)
+        fil.append(("oublie", os.fstat(fd).st_ino))
+        oublie(fd, debut, longueur, quoi)
+    monkeypatch.setattr(ad.os, "posix_fadvise", fadvise)
+    ad.creer_organisation(deux, "organisation-a", PHRASE)
+    for d in deux:
+        for p in (d / "ac").iterdir():
+            i = p.stat().st_ino
+            assert fil.index(("sync", i)) < fil.index(("oublie", i))
+
+
 @pytest.fixture
 def terminal(monkeypatch):
     class Terminal:
@@ -130,6 +149,52 @@ def test_ligne_de_commande(deux, terminal, capsys):
     assert all(f"{n}.  {m}" in avant for n, m in enumerate(MOTS, 1)) and not any(m in apres for m in MOTS)
     assert "même support" in apres
     assert main(ligne) == 78 and "baki" not in capsys.readouterr().out                                # déjà là : aucune phrase montrée
+
+
+def test_verifier_copie(deux, terminal, capsys, tmp_path):
+    ad.creer_organisation(deux, "organisation-a", PHRASE)
+    avant = contenu(deux[1])
+    terminal.reponses = [PHRASE.replace("jela", "jexa"), PHRASE.replace("baki", "bako"), PHRASE]
+    assert main(["admin", "verifier-copie", str(deux[1])]) == 0
+    dit = capsys.readouterr().out
+    empreinte = ad.ouvrir_autorite(deux[0], "organisation", PHRASE)[0].fingerprint(ad.hashes.SHA256()).hex()
+    assert "mot n° 3" in dit and "organisation-a" in dit and empreinte[:16] in dit.replace(" ", "")
+    assert not any(m in dit for m in [*MOTS, "bako", "jexa"]) and contenu(deux[1]) == avant
+    terminal.reponses = [PHRASE.replace("baki", "bako")] * 4
+    assert main(["admin", "verifier-copie", str(deux[1])]) == 78
+    assert "phrase_fausse" in capsys.readouterr().err and len(terminal.reponses) == 1                 # trois essais, pas plus
+    terminal.reponses = []                                                                            # illisible : dit avant de demander la phrase
+    assert main(["admin", "verifier-copie", str(tmp_path / "absent")]) == 78 and "copie_illisible" in capsys.readouterr().err
+    (deux[1] / "ac" / "appareils-2.cle").write_text((deux[1] / "ac" / "appareils-1.cle").read_text())
+    terminal.reponses = [PHRASE]
+    assert main(["admin", "verifier-copie", str(deux[1])]) == 78 and "copie_illisible" in capsys.readouterr().err
+    terminal.entree = False
+    assert main(["admin", "verifier-copie", str(deux[0])]) == 78 and "terminal_requis" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("variable", ["TMUX", "STY", "ZELLIJ"])
+def test_un_terminal_qui_garde_l_ecran_est_signale_avant_la_phrase(deux, terminal, capsys, monkeypatch, variable):
+    ligne = ["admin", "creer-organisation", "--nom", "organisation-a", "--dossier", str(deux[0]), "--copie", str(deux[1])]
+    monkeypatch.setenv(variable, "x")
+
+    def renonce(invite):
+        raise KeyboardInterrupt
+    monkeypatch.setattr("builtins.input", renonce)
+    assert main(ligne) == 130 and not deux[0].exists()
+    dit = capsys.readouterr().out
+    assert "garde ce qui s'affiche" in dit and "baki" not in dit
+
+
+def test_support_sans_droits_annonce(deux, terminal, capsys, monkeypatch):
+    """FAT32, exFAT : le système montre les mêmes droits pour tout, quoi qu'on demande."""
+    ligne = ["admin", "creer-organisation", "--nom", "organisation-a", "--dossier", str(deux[0]), "--copie", str(deux[1])]
+    vrai = ad._ecrire
+    monkeypatch.setattr(ad, "_ecrire", lambda c, t: (vrai(c, t), os.chmod(c, 0o755 if "deux" in str(c) else 0o600)))
+    terminal.reponses = [PHRASE]
+    assert main(ligne) == 0
+    dit = capsys.readouterr().out
+    assert f"{deux[1]} : ce support ne protège pas" in dit and f"{deux[0]} : ce support" not in dit
+    assert f"verifier-copie {deux[1]}" in dit
 
 
 def test_dans_un_vrai_terminal(deux):

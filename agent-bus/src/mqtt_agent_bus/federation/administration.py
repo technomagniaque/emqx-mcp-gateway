@@ -10,10 +10,13 @@ Les clés (``phrase.fermer``) ne s'ouvrent qu'avec une phrase tirée au hasard, 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import getpass
 import os
+import shlex
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
@@ -31,6 +34,7 @@ from .reseau import maintenant_utc
 VIE_AUTORITE = timedelta(days=3650)
 AUTORITES = {"organisation": "", "appareils-1": " appareils 1", "appareils-2": " appareils 2"}
 ESSAIS = 3
+GARDENT_L_ECRAN = {"TMUX": "tmux", "STY": "screen", "ZELLIJ": "zellij"}
 EFFACER = "\033[3J\033[2J\033[H"                   # l'écran et ce qui a défilé, là où le terminal le permet
 
 
@@ -52,17 +56,45 @@ def _ecrire(chemin: Path, texte: str) -> None:
     with os.fdopen(os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
         f.write(texte)
         f.flush()
-        os.fsync(f.fileno())
+        _sur_le_support(f.fileno())
+
+
+def _sur_le_support(fd: int) -> None:
+    """Sur Mac, ``fsync`` s'arrête au disque sans l'obliger à écrire ; ``F_FULLFSYNC`` l'y oblige, là où le support le connaît."""
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError:
+            pass                                   # support qui ne le connaît pas : fsync, ci-dessous
+    os.fsync(fd)
+
+
+def _relire(chemin: Path) -> bytes:
+    """Lit le support, pas la mémoire de la machine. Le support peut encore répondre de sa propre mémoire : seul ``verifier-copie``,
+    après l'avoir débranché, prouve la copie."""
+    with chemin.open("rb", buffering=0) as f:
+        if hasattr(os, "posix_fadvise"):
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        elif hasattr(fcntl, "F_NOCACHE"):
+            fcntl.fcntl(f.fileno(), fcntl.F_NOCACHE, 1)
+        return f.readall()
+
+
+def lire_autorite(dossier: Path, nom: str) -> tuple[x509.Certificate, str]:
+    """(certificat jugé, coffre encore fermé)."""
+    try:
+        cert = x509.load_pem_x509_certificate(_relire(dossier / "ac" / f"{nom}.crt"))
+        coffre = _relire(dossier / "ac" / f"{nom}.cle").decode("utf-8")
+    except (OSError, ValueError) as exc:
+        raise ErreurFederation("copie_illisible", f"{dossier} : l'autorité {nom} ne se relit pas") from exc
+    controler_ac(cert)
+    return cert, coffre
 
 
 def ouvrir_autorite(dossier: Path, nom: str, phrase: str) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
     """Relit une autorité comme elle servira : le certificat est jugé, et la clé doit être la sienne."""
-    try:
-        cert = x509.load_pem_x509_certificate((dossier / "ac" / f"{nom}.crt").read_bytes())
-        coffre = (dossier / "ac" / f"{nom}.cle").read_text(encoding="utf-8")
-    except (OSError, ValueError) as exc:
-        raise ErreurFederation("copie_illisible", f"{dossier} : l'autorité {nom} ne se relit pas") from exc
-    controler_ac(cert)
+    cert, coffre = lire_autorite(dossier, nom)
     cle = ph.ouvrir(coffre, phrase)
     if cle.public_key() != cert.public_key():
         raise ErreurFederation("copie_illisible", f"{dossier} : la clé {nom} n'est pas celle de son certificat")
@@ -122,23 +154,42 @@ def exiger_terminal() -> None:
         raise ErreurFederation("terminal_requis", "cette commande se fait par une personne, au terminal")
 
 
+def phrase_tapee(invite: str, juger: Callable[[str], object]) -> str:
+    """Phrase tapée sans écho, ``juger`` la refuse par ``phrase_fausse`` ; trois essais."""
+    exiger_terminal()
+    for _ in range(ESSAIS):
+        try:
+            phrase = ph.lire_phrase(getpass.getpass(invite))
+            juger(phrase)
+            return phrase
+        except ErreurFederation as refus:
+            if refus.code not in ("phrase_fausse", "phrase_incomplete", "mot_impossible"):
+                raise
+            print(refus.message)
+    raise ErreurFederation("phrase_fausse", f"{ESSAIS} essais ratés ; rien n'est changé, recommencez")
+
+
 def phrase_neuve() -> str:
     """Montre une phrase tirée au hasard, l'efface de l'écran, puis la redemande : ce qui compte est ce qui est sur le papier."""
     exiger_terminal()
+    if gardiens := [nom for variable, nom in GARDENT_L_ECRAN.items() if os.environ.get(variable)]:
+        print(f"ATTENTION : {' et '.join(gardiens)} garde ce qui s'affiche, et la phrase va s'afficher. Mieux vaut un terminal simple.")
+        input("Ctrl-C pour arrêter là, Entrée pour continuer quand même. ")
     mots = ph.tirer()
-    print("Recopiez ces mots sur papier, avec leur numéro. Ils ne seront plus jamais montrés.\n")
+    print("Recopiez ces mots sur papier, avec leur numéro. Ils ne seront plus jamais montrés. Aucun enregistrement du terminal ne doit tourner.\n")
     for n, mot in enumerate(mots, 1):
         print(f"   {n}.  {mot}")
     input("\nQuand c'est écrit, appuyez sur Entrée : l'écran s'efface. ")
     print(EFFACER, end="", flush=True)
-    for _ in range(ESSAIS):
-        try:
-            if ph.lire_phrase(getpass.getpass("Tapez les mots de votre papier (rien ne s'affiche) : ")) == "-".join(mots):
-                return "-".join(mots)
-            print("Ces mots ne sont pas ceux qui ont été montrés.")
-        except ErreurFederation as refus:
-            print(refus.message)
-    raise ErreurFederation("phrase_fausse", "la phrase n'a pas pu être relue ; rien n'est écrit, recommencez")
+
+    def juger(phrase: str) -> None:
+        if phrase != "-".join(mots):
+            raise ErreurFederation("phrase_fausse", "Ces mots ne sont pas ceux qui ont été montrés.")
+    return phrase_tapee("Tapez les mots de votre papier (rien ne s'affiche) : ", juger)
+
+
+def _lisible_par_d_autres(dossier: Path) -> bool:
+    return any(p.stat().st_mode & 0o077 for p in (dossier, *(dossier / "ac").iterdir()))
 
 
 def _creer_organisation(args: argparse.Namespace) -> None:
@@ -150,6 +201,24 @@ def _creer_organisation(args: argparse.Namespace) -> None:
           "Gardez les deux copies hors ligne, à deux endroits, et le papier à part. Sans copie ou sans papier, il faudra tout refaire.")
     if len({d.stat().st_dev for d in dossiers}) == 1:
         print("ATTENTION : les deux copies sont sur le même support. S'il meurt, tout est perdu : placez-en une ailleurs.")
+    for d in filter(_lisible_par_d_autres, dossiers):
+        print(f"{d} : ce support ne protège pas ses fichiers (cas de FAT32 et d'exFAT). La phrase est alors leur seule protection.")
+    print("Pour finir : éjectez chaque support, débranchez-le, rebranchez-le, puis vérifiez-le avec votre papier :")
+    for d in dossiers:
+        print(f"   mqtt-agent-bus admin verifier-copie {shlex.quote(str(d))}")
+
+
+def _verifier_copie(args: argparse.Namespace) -> None:
+    exiger_terminal()
+    dossier = args.dossier.expanduser().absolute()
+    certs = {nom: lire_autorite(dossier, nom)[0] for nom in AUTORITES}                      # illisible : dit avant de demander la phrase
+    phrase = phrase_tapee("Phrase de l'organisation (rien ne s'affiche) : ", lambda p: ouvrir_autorite(dossier, "organisation", p))
+    for nom in AUTORITES:
+        ouvrir_autorite(dossier, nom, phrase)
+    print(f"{dossier} : les {len(certs)} autorités s'ouvrent avec votre papier. Les empreintes doivent être les mêmes sur l'autre copie.")
+    for cert in certs.values():
+        h = cert.fingerprint(hashes.SHA256()).hex()[:16]
+        print(f"   {cert.subject.rfc4514_string()[3:]} : {' '.join(h[i:i + 4] for i in range(0, 16, 4))}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
 
 
 def ajouter_commandes(p: argparse.ArgumentParser) -> None:
@@ -159,3 +228,6 @@ def ajouter_commandes(p: argparse.ArgumentParser) -> None:
     c.add_argument("--dossier", type=Path, required=True, help="dossier à créer, par exemple sur une clé USB")
     c.add_argument("--copie", type=Path, required=True, help="second dossier à créer, sur un autre support")
     c.set_defaults(faire=_creer_organisation)
+    c = commandes.add_parser("verifier-copie", help="rouvre une copie avec la phrase du papier, après avoir débranché et rebranché le support")
+    c.add_argument("dossier", type=Path)
+    c.set_defaults(faire=_verifier_copie)

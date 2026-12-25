@@ -1198,6 +1198,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | Commande | Où | Qui signe |
 |---|---|---|
 | `creer-organisation` | hors ligne | personne : crée les trois autorités, en **deux copies** relues avant de finir |
+| `verifier-copie <dossier>` | hors ligne, après avoir débranché et rebranché le support | personne : rouvre les trois autorités avec le papier, montre leurs empreintes |
 | `demander <rôle>` | la machine concernée | la clé neuve prouve qu'elle est là |
 | `certifier <demande ou dossier>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
 | `installer <certificat>` | la machine concernée | personne : contrôle, puis range |
@@ -1223,6 +1224,9 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 - Il recopie accords, blocages et révocations de la version précédente, et refuse d'en perdre un sans qu'on le nomme.
 - Avant une révocation, il annonce ce qui tombe avec elle : documents, administrateurs, seuil devenu impossible, second certificat de la passerelle.
 - Il juge tout ce qu'il écrit avec les contrôles des services, n'écrase rien, et n'écrit jamais un document à moitié.
+- Une copie se relit depuis le support, pas depuis la mémoire de la machine ; seul `verifier-copie`, support débranché puis rebranché, la prouve. FAT32 et exFAT conviennent,
+  mais ils n'ont pas de droits par fichier : la phrase y est la seule protection, et l'outil le dit.
+- `tmux`, `screen` et `zellij` gardent ce qui s'affiche : l'outil prévient avant de montrer une phrase. Un enregistrement du terminal ne se détecte pas.
 - Une phrase se tape au terminal ; jamais en argument, en variable, dans un tube ou au journal.
 - Noms neutres à suffixe aléatoire proposés ; aucun nom d'hôte ni d'utilisateur repris de la machine.
 
