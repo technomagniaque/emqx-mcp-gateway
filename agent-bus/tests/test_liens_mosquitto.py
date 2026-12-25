@@ -119,6 +119,15 @@ def test_revoquer_un_lien(banc):
     assert refuse(banc, s, vole, B)
 
 
+def test_la_liste_de_l_outil_est_acceptee_par_mosquitto(banc):
+    (pem, vole), (autre, bon) = banc.lien(B, "passerelle-p1"), banc.lien(C, "passerelle-p1")
+    registre = li.inscrire({}, [pem, autre])
+    s = banc.serveur("passerelle-p1", li.liste(banc.ac, banc.cle, registre, maintenant_utc()))
+    assert entre(banc.client(s, vole, B)) and entre(banc.client(s, bon, C))
+    recharger(s, li.liste(banc.ac, banc.cle, li.revoquer(registre, "organisation-b/" + B, maintenant_utc()), maintenant_utc()))
+    assert refuse(banc, s, vole, B) and entre(banc.client(s, bon, C))
+
+
 def test_une_liste_expiree_ferme_la_porte_a_tous(banc):
     """D'où une longue durée, un avertissement bien avant, et une liste neuve qui rouvre sans rien changer d'autre."""
     _, bon = banc.lien(C, "passerelle-p1")

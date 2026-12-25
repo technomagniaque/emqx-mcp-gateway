@@ -8,15 +8,17 @@ Deux organisations peuvent avoir un membre de même CN ; sur une même passerell
 donné, et le refuse à tout autre."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from ..inscription.autorite import signer_feuille
+from ..inscription.autorite import MARGE_HORLOGE, signer_feuille
 from . import lecture as l
 from .certificats import ILLISIBLE, controler_ac, emis_par, lire_certificat, valide_a
 from .erreurs import ErreurFederation
@@ -87,26 +89,75 @@ def juger(pem: str, ac: x509.Certificate, membre: str, passerelle: str, maintena
         raise ErreurFederation("certificat_expire", "certificat de lien expiré ou pas encore valide")
 
 
-def lire_registre(texte: str | None) -> dict[str, str]:
-    """nom qualifié -> CN. ``None`` : aucun lien n'a encore été émis."""
+@dataclass(frozen=True)
+class Emis:
+    """Un lien émis. Son numéro suffit à le révoquer, même quand personne n'a gardé le certificat."""
+
+    passerelle: str
+    serie: int
+    fin: datetime
+    revoque: datetime | None = None
+
+
+Registre = dict[str, tuple[Emis, ...]]             # nom qualifié du membre -> tous ses liens
+
+
+def _serie(valeur: object, nom: str) -> int:
+    if not isinstance(valeur, str) or not re.fullmatch(r"[1-9a-f][0-9a-f]{0,39}", valeur):
+        raise ErreurFederation("champ_invalide", f"{nom} : numéro de certificat attendu")
+    return int(valeur, 16)
+
+
+_EMIS = {"passerelle": l.nom_qualifie, "serie": _serie, "fin": l.date_utc, "revoque": l.facultatif(l.date_utc)}
+
+
+def lire_registre(texte: str | None) -> Registre:
+    """``None`` : aucun lien n'a encore été émis."""
     if texte is None:
         return {}
     c = l.lire_champs(l.lire_objet(texte, MAX_REGISTRE), {"v": l.version_1, "liens": l.quelconque}, "registre des liens")["liens"]
-    if not isinstance(c, dict) or any(l.nom_qualifie(m, "registre des liens").partition("/")[2] != cn for m, cn in c.items()) or len(set(c.values())) != len(c):
+    if not isinstance(c, dict):
+        raise ErreurFederation("champ_invalide", "registre des liens : objet attendu")
+    registre = {m: tuple(Emis(**l.lire_champs(e, _EMIS, "registre des liens")) for e in l.liste(l.quelconque, 1000)(x, "registre des liens")) for m, x in c.items()}
+    series = [e.serie for x in registre.values() for e in x]
+    noms = {Lien(m, e.passerelle).cn for m, x in registre.items() for e in x}
+    if len(set(series)) != len(series) or len(noms) != len(registre) or not all(registre.values()):
         raise ErreurFederation("registre_abime", "registre des liens incohérent : reprendre l'autre copie")
-    return dict(c)
+    return registre
 
 
-def ecrire_registre(registre: Mapping[str, str]) -> str:
-    return l.ecrire_json({"v": 1, "liens": dict(sorted(registre.items()))})
+def ecrire_registre(registre: Registre) -> str:
+    return l.ecrire_json({"v": 1, "liens": {m: [{"passerelle": e.passerelle, "serie": f"{e.serie:x}", "fin": l.ecrire_date(e.fin),
+                                                 "revoque": e.revoque and l.ecrire_date(e.revoque)} for e in x] for m, x in sorted(registre.items())}})
 
 
-def inscrire(registre: Mapping[str, str], liens: Iterable[Lien]) -> dict[str, str]:
-    """Registre complété. Un nom donné ne se reprend jamais, même après la fin du certificat."""
-    neuf, qui = dict(registre), {cn: m for m, cn in registre.items()}
-    for x in liens:
+def inscrire(registre: Registre, pems: Iterable[str]) -> Registre:
+    """Registre complété. Un nom donné ne se reprend jamais, même après la fin ou la révocation du lien : à appeler **avant** de rendre un certificat."""
+    neuf, qui = dict(registre), {m.partition("/")[2]: m for m in registre}
+    for pem in pems:
+        x, cert = lire_lien(pem), lire_certificat(pem)
         if qui.setdefault(x.cn, x.membre) != x.membre:
             raise ErreurFederation("nom_deja_donne", f"{x.cn} est déjà le nom de {qui[x.cn]} sur vos passerelles : {x.membre} y prendrait ses messages. "
                                                      "Cette organisation doit donner un autre nom à ce membre")
-        neuf[x.membre] = x.cn
+        neuf[x.membre] = (*neuf.get(x.membre, ()), Emis(x.passerelle, cert.serial_number, cert.not_valid_after_utc))
     return neuf
+
+
+def revoquer(registre: Registre, membre: str, maintenant: datetime, passerelle: str | None = None) -> Registre:
+    """Révoque les liens de ce membre, vers une passerelle ou vers toutes. La date d'un lien déjà révoqué ne change pas."""
+    def vise(e: Emis) -> bool:
+        return e.revoque is None and passerelle in (None, e.passerelle)
+    liens = registre.get(membre, ())
+    if not any(map(vise, liens)):
+        raise ErreurFederation("lien_inconnu", f"{membre} n'a aucun lien à révoquer" + (f" vers {passerelle}" if passerelle else ""))
+    return {**registre, membre: tuple(replace(e, revoque=maintenant.replace(microsecond=0)) if vise(e) else e for e in liens)}
+
+
+def liste(ac: x509.Certificate, cle_ac: ec.EllipticCurvePrivateKey, registre: Registre, maintenant: datetime) -> str:
+    """Liste de révocation pour Mosquitto (``crlfile``). Expirée, elle fermerait la porte à **tous** : elle dure donc autant que l'autorité, et chaque
+    révocation en donne une neuve."""
+    c = x509.CertificateRevocationListBuilder().issuer_name(ac.subject).last_update(max(maintenant - MARGE_HORLOGE, ac.not_valid_before_utc)).next_update(ac.not_valid_after_utc)
+    for e in (e for x in registre.values() for e in x if e.revoque):
+        c = c.add_revoked_certificate(x509.RevokedCertificateBuilder().serial_number(e.serie).revocation_date(e.revoque).build())
+    c = c.add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(cle_ac.public_key()), critical=False)
+    return c.sign(cle_ac, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")

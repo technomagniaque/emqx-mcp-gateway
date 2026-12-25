@@ -92,22 +92,51 @@ def test_champ_absent_double_ou_contraire_au_nom(ac, champs):
         li.lire_lien(pem)
 
 
-def test_registre_un_nom_n_est_donne_qu_a_un_seul_membre():
-    r = li.lire_registre(None)
-    r = li.inscrire(r, [li.Lien(MEMBRE, PASSERELLE)])
-    assert li.inscrire(r, [li.Lien(MEMBRE, PASSERELLE)]) == r                                          # renouveler ne change rien
-    r2 = li.inscrire(r, [li.Lien(MEMBRE, "organisation-a/passerelle-p2"), li.Lien("organisation-c/connecteur-zone-c", PASSERELLE)])
-    assert li.lire_registre(li.ecrire_registre(r2)) == r2 and set(r) < set(r2)
-    for essai in ([li.Lien("organisation-c/connecteur-zone-b", PASSERELLE)],                           # le même CN, d'une autre organisation
-                  [li.Lien("organisation-c/connecteur-zone-b", "organisation-a/passerelle-p2")]):
+def test_registre_un_nom_n_est_donne_qu_a_un_seul_membre(ac):
+    r = li.inscrire(li.lire_registre(None), [emettre(ac)])
+    r2 = li.inscrire(r, [emettre(ac), emettre(ac, passerelle="organisation-a/passerelle-p2"), emettre(ac, "organisation-c/connecteur-zone-c")])
+    assert li.lire_registre(li.ecrire_registre(r2)) == r2 and [len(r2[m]) for m in sorted(r2)] == [3, 1] and len(r[MEMBRE]) == 1
+    intrus = emettre(ac, "organisation-c/connecteur-zone-b", "organisation-a/passerelle-p2")                    # le même CN, d'une autre organisation
+    for registre, pems in ((r, [intrus]), ({}, [emettre(ac), intrus]), (li.revoquer(r, MEMBRE, maintenant_utc()), [intrus])):
         with pytest.raises(ErreurFederation, match="nom_deja_donne"):
-            li.inscrire(r, essai)
-    with pytest.raises(ErreurFederation, match="nom_deja_donne"):                                      # deux demandes du même voyage
-        li.inscrire({}, [li.Lien(MEMBRE, PASSERELLE), li.Lien("organisation-c/connecteur-zone-b", PASSERELLE)])
+            li.inscrire(registre, pems)
 
 
-@pytest.mark.parametrize("texte", ["", "{", "{}", '{"v":2,"liens":{}}', '{"v":1,"liens":{"organisation-b/connecteur-zone-b":"connecteur-autre"}}',
-                                   '{"v":1,"liens":{"organisation-b/connecteur-x":"connecteur-x","organisation-c/connecteur-x":"connecteur-x"}}'])
-def test_registre_abime_refuse(texte):
-    with pytest.raises(ErreurFederation):
-        li.lire_registre(texte)
+def test_la_liste_nomme_tous_les_liens_revoques_et_eux_seuls(ac):
+    p2 = "organisation-a/passerelle-p2"
+    pems = [emettre(ac), emettre(ac, passerelle=p2), emettre(ac), emettre(ac, "organisation-c/connecteur-zone-c")]
+    r, t = li.inscrire({}, pems), maintenant_utc()
+    vide = x509.load_pem_x509_crl(li.liste(*ac, r, t).encode())
+    assert not list(vide) and vide.is_signature_valid(ac[0].public_key())
+    assert vide.next_update_utc == ac[0].not_valid_after_utc                                           # une liste expirée fermerait la porte à tous
+
+    def dans(registre):
+        crl = x509.load_pem_x509_crl(li.liste(*ac, registre, t).encode())
+        return [crl.get_revoked_certificate_by_serial_number(lire_certificat(p).serial_number) is not None for p in pems]
+    un = li.revoquer(r, MEMBRE, t, p2)
+    assert dans(un) == [False, True, False, False]
+    tous = li.revoquer(li.lire_registre(li.ecrire_registre(un)), MEMBRE, t + timedelta(hours=1))
+    assert dans(tous) == [True, True, True, False] and [e.revoque for e in tous[MEMBRE] if e.passerelle == p2] == [t.replace(microsecond=0)]
+    assert dans(li.inscrire(tous, [emettre(ac)])) == [True, True, True, False]                         # un lien neuf ne pardonne pas les anciens
+
+
+def test_revoquer_ce_qui_n_existe_pas_se_dit(ac):
+    r, t = li.inscrire({}, [emettre(ac)]), maintenant_utc()
+    for membre, passerelle in (("organisation-c/connecteur-zone-c", None), (MEMBRE, "organisation-a/passerelle-p2")):
+        with pytest.raises(ErreurFederation, match="lien_inconnu"):
+            li.revoquer(r, membre, t, passerelle)
+    with pytest.raises(ErreurFederation, match="lien_inconnu"):
+        li.revoquer(li.revoquer(r, MEMBRE, t), MEMBRE, t)
+
+
+BON = '{"passerelle":"organisation-a/passerelle-p1","serie":"1f","fin":"2027-01-01T00:00:00Z","revoque":null}'
+
+
+@pytest.mark.parametrize("liens", [
+    '"organisation-b/connecteur-x":[' + BON + '],"organisation-c/connecteur-x":[' + BON.replace("1f", "2f") + "]", '"organisation-b/connecteur-x":[]', '"organisation-b/agent-x":[' + BON + "]",
+    '"organisation-b/connecteur-x":[' + BON + "," + BON + "]", '"organisation-b/connecteur-x":[' + BON.replace("1f", "xx") + "]", '"organisation-b/connecteur-x":[' + BON.replace(',"revoque":null', "") + "]"])
+def test_registre_abime_refuse(liens):
+    li.lire_registre('{"v":1,"liens":{"organisation-b/connecteur-x":[' + BON + "]}}")
+    for texte in ('{"v":1,"liens":{' + liens + "}}", "", "{}", '{"v":2,"liens":{}}'):
+        with pytest.raises(ErreurFederation):
+            li.lire_registre(texte)
