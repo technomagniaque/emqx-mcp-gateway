@@ -204,10 +204,11 @@ def main(argv: list[str] | None = None) -> int:
         p_fed.add_argument("--launchd", action="store_true",
                            help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
-    from .federation import administration, demandes
+    from .federation import administration, demandes, zones
 
-    demandes.ajouter_commandes(administration.ajouter_commandes(
-        sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau")))
+    commandes = administration.ajouter_commandes(sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau"))
+    demandes.ajouter_commandes(commandes)
+    zones.ajouter_commandes(commandes)
 
     args = parser.parse_args(argv)
 

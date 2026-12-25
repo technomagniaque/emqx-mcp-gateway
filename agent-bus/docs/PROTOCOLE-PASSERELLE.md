@@ -1175,7 +1175,7 @@ Relevé dans le code, rien n'est essayé sur un Mac.
 
 Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un autre shell, arrêt immédiat avec un message clair.
 
-## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer` sont codées ; le reste est la conception
+## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, `creer-zone`, `creer-cle --genre phrase` sont codées ; le reste est la conception
 
 `mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il ne se connecte à rien : il lit et écrit des fichiers. Seule `deposer` parle au hub de la
 machine. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
@@ -1202,7 +1202,8 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `demander <rôle> <nom>` | la machine concernée | la clé neuve prouve qu'elle est là |
 | `certifier <demande ou dossier>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
 | `installer <dossier rendu>` | la machine concernée | personne : contrôle, puis range |
-| `creer-cle --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
+| `creer-zone <zone>` | hors ligne | personne : écrit `confiance.json` (certificats publics), sans quoi aucun document ne se juge |
+| `creer-cle <nom> --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
 | `reglages`, `revoquer` | poste du secours | secours ; second accord si `seuil` vaut `2` |
 | `droits`, `bloquer`, `remplacer`, `configuration` | machine du contrôleur | contrôleur |
 | `nommer-successeur` | machine du principal | principal, puis accord d'un administrateur selon `successeur` ; fait passer `seuil` à `2` |

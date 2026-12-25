@@ -144,7 +144,7 @@ def lire_demande(texte: str) -> tuple[Identite, ec.EllipticCurvePublicKey]:
     return i, cle
 
 
-def _ecrire_tous(textes: dict[Path, str]) -> None:
+def ecrire_tous(textes: dict[Path, str]) -> None:
     """Tout ou rien, sans jamais écraser."""
     faits: list[Path] = []
     try:
@@ -181,7 +181,7 @@ def demander(dossier: Path, role: str, nom: str, *, groupe: str | None = None, a
             d.mkdir(mode=0o700, exist_ok=True)
     except OSError as exc:
         raise ErreurFederation("ecriture_impossible", f"{exc.filename} : {exc.strerror}") from exc
-    _ecrire_tous(textes)
+    ecrire_tous(textes)
     return vues
 
 
@@ -284,7 +284,7 @@ def installer(source: Path, dossier: Path, maintenant: datetime) -> tuple[x509.C
         if v.cn != nom.partition("+")[0] or _der(v.cle) != _der(_cle_locale(dossier, nom)):
             raise ErreurFederation("cle_refusee", f"{nom}.crt n'est pas le certificat de la clé de cette machine")
         textes[dossier / f"{nom}.crt"] = pem
-    _ecrire_tous(textes)
+    ecrire_tous(textes)
     return ac, noms
 
 
@@ -325,7 +325,7 @@ def _certifier(args: argparse.Namespace) -> None:
         textes[dossier / AC] = pem_ac
     elif lire_certificat(_lire(dossier / AC, MAX_CERT_PEM)) != ac:
         raise ErreurFederation("autorite_changee", f"{dossier / AC} : ce dossier contient déjà l'autorité d'une autre organisation")
-    _ecrire_tous(textes)
+    ecrire_tous(textes)
     print(f"Certificats écrits dans {dossier}, valables jusqu'au {min(maintenant_utc() + VIE, ac.not_valid_after_utc):%Y-%m-%d}.\n"
           f"Empreinte de l'autorité, que « installer » montrera : {courte(bytes.fromhex(empreinte(ac)))}")
 
