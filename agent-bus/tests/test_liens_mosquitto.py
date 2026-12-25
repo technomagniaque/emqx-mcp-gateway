@@ -81,8 +81,12 @@ B, C = "connecteur-zone-b", "connecteur-zone-c"
 
 
 def recharger(serveur, crl):
+    """Attend que le serveur l'ait fait : avant, un client de même nom entrerait encore et prendrait la place de celui qui est ouvert."""
+    journal = serveur.dossier / "journal"
+    avant = journal.read_text().count("Reloading config")
     (serveur.dossier / "crl.pem").write_text(crl)
     serveur.processus.send_signal(signal.SIGHUP)
+    assert attendre(lambda: journal.read_text().count("Reloading config") > avant), journal.read_text()
 
 
 def refuse(banc, serveur, chemin, cn):
@@ -107,7 +111,7 @@ def test_revoquer_un_lien(banc):
     ouvert, honnete = banc.client(s, vole, B), banc.client(s, bon, C)
     assert entre(ouvert) and entre(honnete)
     recharger(s, banc.liste(pem))
-    assert attendre(lambda: refuse(banc, s, vole, B)) and entre(banc.client(s, bon, C))
+    assert refuse(banc, s, vole, B) and entre(banc.client(s, bon, C))
     assert ouvert.c.is_connected()                 # il lit encore : la table des membres, elle, a déjà cessé de lui remettre quoi que ce soit
     s.eteindre()
     s.allumer()
@@ -121,4 +125,4 @@ def test_une_liste_expiree_ferme_la_porte_a_tous(banc):
     s = banc.serveur("passerelle-p1", banc.liste(vie=timedelta(minutes=5)))
     assert refuse(banc, s, bon, C)
     recharger(s, banc.liste())
-    assert attendre(lambda: entre(banc.client(s, bon, C), 1))
+    assert entre(banc.client(s, bon, C))

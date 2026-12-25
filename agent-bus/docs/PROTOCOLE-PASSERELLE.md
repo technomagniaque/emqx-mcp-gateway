@@ -58,6 +58,15 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 - **Certificat de lien** : pour ses membres qui ne sont pas des appareils (connecteurs, passerelles voisines), le serveur MQTT de la
   passerelle ne fait confiance qu'à l'AC de **cette** passerelle, qui leur donne un certificat de lien. Deux organisations ne peuvent
   donc jamais présenter le même nom à la passerelle.
+  - Il est émis hors ligne par l'autorité `liens` de l'organisation, valable un an. Il nomme le membre en entier et la passerelle, dans un champ `subjectAltName`
+    (`agentbus-lien:v1:<organisation>/<CN>:<organisation>/passerelle-<id>`). Un registre retient à qui chaque CN a été donné et le refuse à tout autre.
+  - **Mosquitto n'en lit que le CN.** Notre code lit le champ là où il tient le certificat : à l'émission, à l'installation et au démarrage du membre. La passerelle, elle, ne reçoit
+    qu'un nom : un lien fait pour une passerelle ouvre aussi les autres de la **même** organisation, et seule la table des membres de chacune décide de ce qu'elle remet.
+  - **Volé**, il permet au pire de lire et de bloquer le courrier de ce membre sur son propre sujet, jamais de signer à sa place ni de lire celui d'un autre.
+  - **Le révoquer** : le retirer de la table des membres, ce qui arrête aussitôt ce qui lui est remis ; puis donner à Mosquitto une liste signée par l'autorité `liens` (`crlfile`). Un
+    rechargement (`SIGHUP`) ferme la porte sans déranger les autres, mais **ne coupe pas une connexion déjà ouverte** : redémarrer Mosquitto la coupe.
+  - **Une liste expirée ferme la porte à tous.** Il lui faut une longue durée et un avertissement bien avant. Si c'est arrivé : la refaire hors ligne, puis recharger.
+  - *Pas encore* : les commandes de l'outil pour émettre, installer et révoquer.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
 - **Certificat du serveur MQTT d'une passerelle** : CN `passerelle-<id>`, usage `serverAuth` **seul**, émis **hors ligne** par `ac_pem`, avec
