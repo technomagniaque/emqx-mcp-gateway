@@ -61,7 +61,7 @@ class Signes:
         with self._verrou:
             for genre, code in self._registre.recevoir("connecteur", documents, maintenant).refus:
                 journal.info("document %s pas encore admis : %s", genre, code)
-            self._a_jour = self._a_jour or c["a_jour"]
+            self._a_jour = c["a_jour"]              # le dernier lot fait foi : le connecteur a pu perdre ses passerelles depuis
 
     def fermer(self) -> None:
         with self._verrou:
