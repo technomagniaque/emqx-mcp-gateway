@@ -523,7 +523,11 @@ contrôleur de la zone, signé comme les autres (§ 6) et sans sujet à part ; l
 - Écrite en base avant l'envoi, représentée au plus toutes les six minutes, elle survit à l'arrêt du connecteur, du serveur et du hub. Elle ne s'oublie que
   **lue par l'agent**, ou après sept jours (le journal du connecteur le dit alors).
 - Un relais se dit à tous ceux qui gèrent la zone, le remplaçant compris ; le reste, à l'organisation concernée. Un principal volé et remplacé ne reçoit rien.
-- La même alerte, encore en attente, n'est pas répétée. File pleine : elle attend en mémoire.
+- **Une seule attend par objet** (cette passerelle, cette zone relayée, cette liste) : la nouvelle remplace l'ancienne, au plus une par dix minutes. Leur file est
+  à part, cent par contrôleur : elles ne prennent jamais la place d'un message.
+- Une passerelle n'est crue que sur la configuration que la zone garde pour elle. Seule exception, une fois par passerelle : `a_relire` chez un connecteur neuf,
+  qui ne peut pas garder une configuration au signataire déjà révoqué. Un code qui n'est pas dans `erreurs.CODES` se montre `code_inconnu`, dans
+  une alerte comme dans un avis : aucun texte choisi ailleurs n'arrive devant un agent.
 - *Limites* : les administrateurs, sur leur téléphone, ne reçoivent encore rien ; un hub sans `MQTT_AGENT_BUS_CONNECTEURS` la montre sans provenance et ne dit
   jamais `pris` ; une alerte retenue en mémoire se perd si le connecteur s'arrête.
 

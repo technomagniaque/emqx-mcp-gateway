@@ -14,8 +14,8 @@ from .adresses import lire_adresse
 from .certificats import Signataire
 from .confiance import Confiance
 from .droits import autoriser_entree, autoriser_interne, autoriser_sortie
-from .enveloppe import NON_LU, PASSAGERS, TOLERANCE_HORLOGE, EnveloppeVerifiee, ajouter_saut, cle_annoncee, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
-from .erreurs import ErreurFederation
+from .enveloppe import NON_LU, PASSAGERS, TOLERANCE_HORLOGE, EnveloppeVerifiee, ajouter_saut, cle_annoncee, code_de_refus, ecrire_pris, lire_avis, lire_pris, verifier, verifier_depot
+from .erreurs import ErreurFederation, code_connu
 from .etat import Etat, Sortie
 from .membres import RELAIS, Type, lire_cn
 from .relais import Debit, Vigueur
@@ -29,7 +29,8 @@ MAX_CONFIES = 20_000
 REFUS, REMISE = "federation/v1/refus/", "federation/v1/remise/"
 VIE_AVIS = timedelta(hours=1)
 VIE_ALERTE = timedelta(days=7)               # non lue après ce délai, elle s'efface
-MAX_ALERTES = 200                            # en mémoire, quand la file du destinataire est pleine
+PAUSE_ALERTE = timedelta(minutes=10)         # entre deux alertes sur le même objet ; la dernière l'emporte
+MAX_OBJETS = 200                             # objets en attente ou récents, en mémoire
 GRACE = timedelta(seconds=30)               # après ``expire`` : un ``pris`` peut encore être en route
 
 
@@ -61,13 +62,14 @@ class Connecteur:
         self._registre, self._comparaison = Registre(etat, locale), Comparaison()
         self._envois: list[tuple[str, str]] = []
         self._alertes: list[Alerte] = []
-        self._a_garder: list[tuple[str, str, str, datetime]] = []
+        self._a_garder: dict[tuple[str, str], tuple[Alerte, datetime]] = {}       # (objet, contrôleur) -> la dernière alerte, pas encore en base
+        self._dites: dict[tuple[str, str], datetime] = {}
         self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
         self._avis_de_relais, self._avis_non_lu = tuple(avis_de_relais), avis_non_lu
         self._zones = ZonesPresentes()
         self.debit = Debit(200, 1)                 # documents remis par un membre de la zone : ils se signent à la main
-        self._a_relire = set[tuple[str, str]]()
         self._entendues = set[str]()               # passerelles qui ont montré leur liste depuis la connexion
+        self._a_relire = dict[str, str]()
         self._reponses: dict[str, tuple[str, str | None]] = {}      # passerelle -> dernière réponse à une configuration
         self.vigueur = Vigueur.lire(etat, locale, maintenant)
 
@@ -106,7 +108,11 @@ class Connecteur:
             return False
         if "pris" not in objet:
             return False
-        _code_du_refus(lambda: self._etat.pris(f"{LOCAL}/{lire_cn(cn, (Type.AGENT,)).nom}", lire_pris(objet)))
+        def oublier() -> None:
+            cles, sujet = lire_pris(objet), f"{LOCAL}/{lire_cn(cn, (Type.AGENT,)).nom}"
+            self._etat.pris(sujet, cles)
+            self._etat.pris(f"{sujet}/alertes", cles)
+        _code_du_refus(oublier)
         return True
 
     def echoir(self, jointes: Iterable[str], maintenant: datetime) -> None:
@@ -145,19 +151,27 @@ class Connecteur:
         return alertes
 
     def garder_alertes(self, maintenant: datetime) -> None:
-        """Chaque alerte devient un message pour les contrôleurs de la zone. Écrite en base, elle est représentée jusqu'à ce qu'un agent l'ait lue."""
+        """Chaque alerte devient un message pour les contrôleurs de la zone. Écrite en base, elle est représentée jusqu'à ce qu'un agent l'ait lue.
+
+        Un partenaire ou une passerelle peut en provoquer autant qu'il veut : une seule attend par objet, et un objet ne parle qu'une fois par
+        ``PAUSE_ALERTE``. Leur file est à part : elles ne prennent jamais la place d'un message."""
         for a in self.prendre_alertes():
-            contenu = {k: v for k, v in vars(a).items() if k != "destinataires"}
             for adresse in self._controleurs(a):
-                empreintes = [hashlib.sha256(l.ecrire_json({"v": x}).encode()).hexdigest()[:12] for x in ([a.document or [a.zone, a.organisation], adresse], contenu)]
-                cle = f"{self._organisation}/{self.zone}/alerte-{'-'.join(empreintes)}-{int(maintenant.timestamp()):x}"
-                self._a_garder.append((f"{LOCAL}/{adresse.partition('@')[2].partition('/')[0]}", cle, l.ecrire_json({
-                    "v": 1, "vers": adresse, "texte": _dire(a), "federation": {"alerte": {**contenu, "emis": l.ecrire_date(maintenant)}}}),
-                    maintenant + VIE_ALERTE))
-        attendent, self._a_garder = self._a_garder[-MAX_ALERTES:], []
-        for x in attendent:
-            if _code_du_refus(lambda x=x: self._etat.garder_alerte(*x)):               # file pleine : au prochain battement
-                self._a_garder.append(x)
+                self._a_garder.pop((_objet(a), adresse), None)
+                self._a_garder[_objet(a), adresse] = a, maintenant
+        self._dites = {k: quand for k, quand in self._dites.items() if maintenant - quand < PAUSE_ALERTE}
+        for (objet, adresse), (a, emis) in list(self._a_garder.items()):
+            contenu = {k: v for k, v in vars(a).items() if k != "destinataires"}
+            ici, dit = (hashlib.sha256(l.ecrire_json({"v": x}).encode()).hexdigest()[:12] for x in ([objet, adresse], contenu))
+            texte = l.ecrire_json({"v": 1, "vers": adresse, "texte": _dire(a), "federation": {"alerte": {**contenu, "emis": l.ecrire_date(emis)}}})
+            sujet = f"{LOCAL}/{adresse.partition('@')[2].partition('/')[0]}/alertes"
+            cle = f"{self._organisation}/{self.zone}/alerte-{ici}-{dit}-{int(emis.timestamp()):x}"
+            if (objet, adresse) not in self._dites and not _code_du_refus(
+                    lambda sujet=sujet, cle=cle, texte=texte: self._etat.garder_alerte(sujet, cle, texte, maintenant + VIE_ALERTE)):
+                self._dites[objet, adresse] = maintenant
+                del self._a_garder[objet, adresse]
+        while len(self._a_garder) > MAX_OBJETS:
+            del self._a_garder[next(iter(self._a_garder))]
 
     def _controleurs(self, a: Alerte) -> list[str]:
         """Un relais regarde tous ceux qui gèrent la zone ; le reste, l'organisation concernée. Un principal volé est déjà remplacé, donc exclu."""
@@ -304,21 +318,28 @@ class Connecteur:
 
     def _recevoir_reponse(self, passerelle: str, objet: dict[str, Any]) -> None:
         c = l.lire_champs(l.lire_champs(objet, {"v": l.version_1, "configuration": l.quelconque}, "réponse")["configuration"],
-                          {"empreinte": l.empreinte_sha256, "code": l.facultatif(l.chaine(64))}, "réponse")
+                          {"empreinte": l.empreinte_sha256, "code": l.facultatif(code_de_refus)}, "réponse")
+        tenue = self._etat.piece(f"configurations/{passerelle}")
+        if tenue is None and c["code"] == "a_relire":
+            # Signataire révoqué avant notre arrivée : nous ne pourrons jamais la garder, mais il faut le savoir. Une fois par passerelle.
+            if passerelle in self._a_relire:
+                return
+        elif tenue is None or tenue[0] != c["empreinte"]:
+            return                                 # rien à dire d'une configuration qui n'est pas la nôtre, ou plus
         if c["code"] == "a_relire":                # redit toutes les dix minutes ; une alerte par configuration, et une de plus après un redémarrage
-            if (passerelle, c["empreinte"]) not in self._a_relire:
-                self._a_relire.add((passerelle, c["empreinte"]))
+            if self._a_relire.get(passerelle) != c["empreinte"]:
+                self._a_relire[passerelle] = c["empreinte"]
                 self._alertes.append(Alerte("configuration_a_relire", self.zone, self._organisation, CONTROLEURS, document=f"configurations/{passerelle}"))
             return
         if self._reponses.get(passerelle) != (c["empreinte"], c["code"]):         # un refus revient toutes les dix minutes, avec le document
             self._reponses[passerelle] = c["empreinte"], c["code"]
             self._alertes.append(Alerte("configuration_refusee" if c["code"] else "configuration_acceptee", self.zone, self._organisation, CONTROLEURS,
-                                        motif=c["code"], document=f"configurations/{passerelle}"))
+                                        motif=c["code"] and code_connu(c["code"]), document=f"configurations/{passerelle}"))
 
     def _recevoir_avis(self, passerelle: str, objet: dict[str, Any], maintenant: datetime) -> None:
         if not (lu := lire_avis(objet)):
             return
-        ident, code = lu
+        ident, code = lu[0], code_connu(lu[1])
         definitif = code not in PASSAGERS
         suite = "non remis" if definitif else "pas encore remis, il sera représenté jusqu'à son expiration"
         if code == NON_LU:
@@ -334,6 +355,11 @@ def _code_du_refus(action: Callable[[], None]) -> str | None:
     except ErreurFederation as refus:
         return refus.code
     return None
+
+
+def _objet(a: Alerte) -> str:
+    """De quoi parle l'alerte. Le mandat d'une liste n'en fait pas partie : un intérimaire hostile en changerait à chaque fois."""
+    return "/".join(a.document.split("/")[:4]) if a.document else f"relais/{a.organisation}/{a.zone}"
 
 
 def _dire(a: Alerte) -> str:

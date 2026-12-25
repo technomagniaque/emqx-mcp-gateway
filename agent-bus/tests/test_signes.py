@@ -16,7 +16,9 @@ VIDE = ecrire_inventaire({})
 
 @pytest.fixture
 def z():
-    return Zone()
+    zone = Zone()
+    zone.poster(zone.p.accueillir(f"connecteur-{Z}", zone.t))          # la passerelle a montré sa liste
+    return zone
 
 
 def principal(z):
