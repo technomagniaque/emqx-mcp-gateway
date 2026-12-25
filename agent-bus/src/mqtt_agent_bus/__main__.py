@@ -160,6 +160,20 @@ def cmd_federation(args) -> int:
     return 0
 
 
+def cmd_admin(args) -> int:
+    from .federation.erreurs import ErreurFederation
+
+    try:
+        args.faire(args)
+    except ErreurFederation as exc:
+        print(f"{exc.code} : {exc.message}", file=sys.stderr)
+        return 78
+    except (KeyboardInterrupt, EOFError):
+        print("\nArrêté.", file=sys.stderr)
+        return 130
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mqtt-agent-bus", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
@@ -190,6 +204,10 @@ def main(argv: list[str] | None = None) -> int:
         p_fed.add_argument("--launchd", action="store_true",
                            help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
+    from .federation.administration import ajouter_commandes
+
+    ajouter_commandes(sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau"))
+
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -204,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
         "check": cmd_check,
         "passerelle": cmd_federation,
         "connecteur": cmd_federation,
+        "admin": cmd_admin,
         None: cmd_serve,
     }
     try:

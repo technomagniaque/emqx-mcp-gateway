@@ -1,12 +1,12 @@
-"""Outil d'administration d'une organisation : ``mqtt-agent-bus admin <action>``. Aucun réseau : il lit et écrit des fichiers.
+"""Outil d'administration d'une organisation : ``mqtt-agent-bus admin <commande>`` (contrat § 15). Aucun réseau : il lit et écrit des fichiers.
 
-``creer-organisation`` écrit, dans un dossier neuf (0700) que le propriétaire choisit :
+``creer-organisation`` écrit deux dossiers neufs et identiques (0700), sur deux supports gardés hors ligne :
 
-    ac/organisation.crt, .key    autorité hors ligne : passerelles, connecteurs, contrôleurs, administrateurs
-    ac/appareils.crt, .key       autorité des agents et des téléphones ; elle seule ira un jour sur le service d'inscription
+    ac/organisation.crt, .cle    émet les membres de confiance : passerelles, connecteurs, contrôleurs, secours
+    ac/appareils-1.crt, .cle     émet agents et téléphones ; elle seule ira sur le service d'inscription
+    ac/appareils-2.crt, .cle     prend la suite de la première, sans nouvelle invitation
 
-Les clés sont chiffrées par une phrase lue au terminal, jamais en argument ni dans une variable. PKCS#8 ordinaire : ``openssl pkey`` les rouvre sans cet
-outil. Sa dérivation est rapide, donc c'est la longueur de la phrase qui protège une clé copiée."""
+Les clés (``phrase.fermer``) ne s'ouvrent qu'avec une phrase tirée au hasard, montrée une fois au terminal."""
 from __future__ import annotations
 
 import argparse
@@ -23,16 +23,19 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from . import lecture as l
+from . import phrase as ph
 from .certificats import controler_ac
-from .enveloppe import maintenant_utc
 from .erreurs import ErreurFederation
+from .reseau import maintenant_utc
 
-MIN_PHRASE = 16
 VIE_AUTORITE = timedelta(days=3650)
+AUTORITES = {"organisation": "", "appareils-1": " appareils 1", "appareils-2": " appareils 2"}
+ESSAIS = 3
+EFFACER = "\033[3J\033[2J\033[H"                   # l'écran et ce qui a défilé, là où le terminal le permet
 
 
 def _autorite(nom: str, phrase: str) -> tuple[str, str]:
-    """(certificat, clé chiffrée) d'une autorité neuve, P-384."""
+    """(certificat, coffre de la clé) d'une autorité neuve, P-384."""
     cle, debut = ec.generate_private_key(ec.SECP384R1()), maintenant_utc()
     sujet = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, nom)])
     cert = (x509.CertificateBuilder().subject_name(sujet).issuer_name(sujet).public_key(cle.public_key())
@@ -41,10 +44,7 @@ def _autorite(nom: str, phrase: str) -> tuple[str, str]:
             .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(cle.public_key()), critical=False)
             .sign(cle, hashes.SHA384()))
-    controler_ac(cert)
-    return (cert.public_bytes(serialization.Encoding.PEM).decode(),
-            cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                              serialization.BestAvailableEncryption(phrase.encode())).decode())
+    return cert.public_bytes(serialization.Encoding.PEM).decode(), ph.fermer(cle, phrase)
 
 
 def _ecrire(chemin: Path, texte: str) -> None:
@@ -55,48 +55,107 @@ def _ecrire(chemin: Path, texte: str) -> None:
         os.fsync(f.fileno())
 
 
-def creer_organisation(dossier: Path, nom: str, phrase: str) -> None:
-    """Tout ou rien : les fichiers s'écrivent à côté, puis le dossier prend son nom d'un coup. Un dossier déjà là, même vide, est refusé."""
-    l.identifiant(nom, "nom")
-    if len(phrase) < MIN_PHRASE:
-        raise ErreurFederation("phrase_trop_courte", f"la phrase doit avoir au moins {MIN_PHRASE} caractères")
-    if os.path.lexists(dossier):
-        raise ErreurFederation("deja_present", f"{dossier} existe déjà : rien n'est écrasé")
+def ouvrir_autorite(dossier: Path, nom: str, phrase: str) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+    """Relit une autorité comme elle servira : le certificat est jugé, et la clé doit être la sienne."""
     try:
-        with tempfile.TemporaryDirectory(dir=dossier.parent, prefix=f".{dossier.name}-") as attente:      # 0700
-            neuf = Path(attente) / "neuf"
-            (neuf / "ac").mkdir(parents=True)
-            for d in (neuf, neuf / "ac"):
-                d.chmod(0o700)
-            for fichier, titre in (("organisation", nom), ("appareils", f"{nom} appareils")):
-                cert, cle = _autorite(titre, phrase)
-                _ecrire(neuf / "ac" / f"{fichier}.crt", cert)
-                _ecrire(neuf / "ac" / f"{fichier}.key", cle)
-            os.rename(neuf, dossier)
-    except OSError as exc:
-        raise ErreurFederation("ecriture_impossible", f"{dossier} : {exc.strerror}") from exc
+        cert = x509.load_pem_x509_certificate((dossier / "ac" / f"{nom}.crt").read_bytes())
+        coffre = (dossier / "ac" / f"{nom}.cle").read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise ErreurFederation("copie_illisible", f"{dossier} : l'autorité {nom} ne se relit pas") from exc
+    controler_ac(cert)
+    cle = ph.ouvrir(coffre, phrase)
+    if cle.public_key() != cert.public_key():
+        raise ErreurFederation("copie_illisible", f"{dossier} : la clé {nom} n'est pas celle de son certificat")
+    return cert, cle
 
 
-def _phrase_neuve() -> str:
-    if not sys.stdin.isatty():
-        raise ErreurFederation("terminal_requis", "la phrase se tape au terminal, jamais par un tube ni un fichier")
-    phrase = getpass.getpass(f"Phrase qui protège les clés ({MIN_PHRASE} caractères au moins) : ")
-    if getpass.getpass("La même phrase, encore une fois : ") != phrase:
-        raise ErreurFederation("phrases_differentes", "les deux phrases diffèrent ; rien n'est écrit")
-    return phrase
+def exiger_neufs(dossiers: list[Path]) -> None:
+    for d in dossiers:
+        if os.path.lexists(d):
+            raise ErreurFederation("deja_present", f"{d} existe déjà : rien n'est écrasé")
+    if len({d.resolve() for d in dossiers}) != len(dossiers):
+        raise ErreurFederation("meme_dossier", "la copie doit être ailleurs que l'original")
 
 
-def ajouter_actions(p: argparse.ArgumentParser) -> None:
-    actions = p.add_subparsers(dest="action", required=True)
-    a = actions.add_parser("creer-organisation", help="crée les deux autorités d'une organisation, dans un dossier neuf")
-    a.add_argument("--dossier", type=Path, required=True, help="dossier à créer, sur une machine ou une clé gardée hors ligne")
-    a.add_argument("--nom", required=True, help="nom neutre de l'organisation : minuscules, chiffres et tirets")
+def creer_organisation(dossiers: list[Path], nom: str, phrase: str) -> None:
+    """Tout ou rien : chaque copie s'écrit à côté, se relit, puis prend son nom. En cas de panne, aucune ne reste."""
+    l.identifiant(nom, "nom")
+    exiger_neufs(dossiers)
+    textes = {f: _autorite(nom + suite, phrase) for f, suite in AUTORITES.items()}
+    attentes, places = list[tempfile.TemporaryDirectory](), list[tuple[Path, Path]]()
+    try:
+        for d in dossiers:
+            attentes.append(tempfile.TemporaryDirectory(dir=d.parent, prefix=f".{d.name}-"))
+            neuf = Path(attentes[-1].name) / "neuf"
+            for x in (neuf, neuf / "ac"):
+                x.mkdir(mode=0o700)
+            for f, (cert, coffre) in textes.items():
+                _ecrire(neuf / "ac" / f"{f}.crt", cert)
+                _ecrire(neuf / "ac" / f"{f}.cle", coffre)
+            for f in textes:
+                ouvrir_autorite(neuf, f, phrase)
+        for d, a in zip(dossiers, attentes, strict=True):
+            os.rename(Path(a.name) / "neuf", d)
+            places.append((d, Path(a.name) / "neuf"))
+            _synchroniser(d.parent)
+    except (OSError, ErreurFederation) as exc:
+        for d, retour in places:                   # la première copie retourne dans son dossier d'attente, effacé ci-dessous
+            os.rename(d, retour)
+        if isinstance(exc, ErreurFederation):
+            raise
+        raise ErreurFederation("ecriture_impossible", f"{exc.filename or 'copie'} : {exc.strerror}") from exc
+    finally:
+        for a in attentes:
+            a.cleanup()
 
 
-def lancer(args: argparse.Namespace) -> None:
-    dossier = args.dossier.expanduser().absolute()
-    if os.path.lexists(dossier):                   # avant de faire taper une phrase pour rien
-        raise ErreurFederation("deja_present", f"{dossier} existe déjà : rien n'est écrasé")
-    creer_organisation(dossier, args.nom, _phrase_neuve())
-    print(f"Organisation {args.nom} créée dans {dossier}.\n"
-          "Gardez ce dossier hors ligne et faites-en une copie : sans lui ou sans la phrase, il faudra tout recréer.")
+def _synchroniser(dossier: Path) -> None:
+    fd = os.open(dossier, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def exiger_terminal() -> None:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ErreurFederation("terminal_requis", "cette commande se fait par une personne, au terminal")
+
+
+def phrase_neuve() -> str:
+    """Montre une phrase tirée au hasard, l'efface de l'écran, puis la redemande : ce qui compte est ce qui est sur le papier."""
+    exiger_terminal()
+    mots = ph.tirer()
+    print("Recopiez ces mots sur papier, avec leur numéro. Ils ne seront plus jamais montrés.\n")
+    for n, mot in enumerate(mots, 1):
+        print(f"   {n}.  {mot}")
+    input("\nQuand c'est écrit, appuyez sur Entrée : l'écran s'efface. ")
+    print(EFFACER, end="", flush=True)
+    for _ in range(ESSAIS):
+        try:
+            if ph.lire_phrase(getpass.getpass("Tapez les mots de votre papier (rien ne s'affiche) : ")) == "-".join(mots):
+                return "-".join(mots)
+            print("Ces mots ne sont pas ceux qui ont été montrés.")
+        except ErreurFederation as refus:
+            print(refus.message)
+    raise ErreurFederation("phrase_fausse", "la phrase n'a pas pu être relue ; rien n'est écrit, recommencez")
+
+
+def _creer_organisation(args: argparse.Namespace) -> None:
+    dossiers = [d.expanduser().absolute() for d in (args.dossier, args.copie)]
+    l.identifiant(args.nom, "nom")
+    exiger_neufs(dossiers)                         # avant de faire recopier une phrase pour rien
+    creer_organisation(dossiers, args.nom, phrase_neuve())
+    print(f"Organisation {args.nom} créée et relue dans {dossiers[0]} et {dossiers[1]}.\n"
+          "Gardez les deux copies hors ligne, à deux endroits, et le papier à part. Sans copie ou sans papier, il faudra tout refaire.")
+    if len({d.stat().st_dev for d in dossiers}) == 1:
+        print("ATTENTION : les deux copies sont sur le même support. S'il meurt, tout est perdu : placez-en une ailleurs.")
+
+
+def ajouter_commandes(p: argparse.ArgumentParser) -> None:
+    commandes = p.add_subparsers(dest="commande", required=True)
+    c = commandes.add_parser("creer-organisation", help="crée les autorités d'une organisation, en deux copies gardées hors ligne")
+    c.add_argument("--nom", required=True, help="nom neutre : minuscules, chiffres et tirets")
+    c.add_argument("--dossier", type=Path, required=True, help="dossier à créer, par exemple sur une clé USB")
+    c.add_argument("--copie", type=Path, required=True, help="second dossier à créer, sur un autre support")
+    c.set_defaults(faire=_creer_organisation)

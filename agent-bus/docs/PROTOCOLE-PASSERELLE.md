@@ -1156,7 +1156,7 @@ Un téléphone n'est jamais obligatoire. Administrateur sans téléphone : même
 - `cle_materielle` : fonction **PIV**, clé créée dedans, code **et** toucher exigés à chaque signature. L'outil le contrôle par l'attestation PIV
   avant que le secours nomme la clé. Une marque sans attestation équivalente est refusée. *D'après une recherche, à vérifier sur une vraie
   clé* : YubiKey 5, 5 FIPS, et 4 depuis 4.3.0 ; pas OpenPGP, ni les clés FIDO seules. Deux clés conseillées.
-- `phrase` : clé dans un fichier chiffré ; sept mots **tirés au hasard** par l'outil (environ 90 bits), jamais choisis. Dérivation lente (Argon2id ou
+- `phrase` : clé dans un fichier chiffré ; huit mots **tirés au hasard** par l'outil (96 bits, § 15), jamais choisis. Dérivation lente (Argon2id ou
   scrypt), paramètres dans le fichier, avec un plancher **et** un plafond à la lecture : un fichier modifié ne doit ni affaiblir la clé, ni
   épuiser la mémoire. Avertissement si le fichier est sur la machine du principal.
 - Secours sur papier : QR et texte imprimés ensemble, avec une somme de contrôle.
@@ -1197,9 +1197,9 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 
 | Commande | Où | Qui signe |
 |---|---|---|
-| `creer-organisation` | hors ligne | personne : crée les trois autorités dans un dossier neuf |
+| `creer-organisation` | hors ligne | personne : crée les trois autorités, en **deux copies** relues avant de finir |
 | `demander <rôle>` | la machine concernée | la clé neuve prouve qu'elle est là |
-| `certifier <demande>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
+| `certifier <demande ou dossier>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
 | `installer <certificat>` | la machine concernée | personne : contrôle, puis range |
 | `creer-cle --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
 | `reglages`, `revoquer` | poste du secours | secours ; second accord si `seuil` vaut `2` |
@@ -1207,22 +1207,28 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `nommer-successeur` | machine du principal | principal, puis accord d'un administrateur selon `successeur` ; fait passer `seuil` à `2` |
 | `accorder <document>` | poste de l'administrateur | administrateur : montre le texte en clair, puis signe |
 | `declarer-vol`, `rendre` | poste d'un administrateur, du primaire ou du secours | selon `vol` (§ 12) |
-| `montrer`, `verifier` | partout | personne : documents en vigueur, ce qui expire, ce qui manque |
+| `montrer`, `verifier` | partout | personne : documents en vigueur, certificats qui expirent bientôt, ce qui manque ; `verifier` redit que la clé du contrôleur se vole avec sa machine |
 | `preparer` | la machine concernée | personne : fichiers de la passerelle, du connecteur, du hub et de Mosquitto (0600) |
 | `deposer <document>` | une machine de la zone | personne : le document est déjà signé |
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
 **Règles**
-- Avant de signer, l'outil montre **ce qui change** par rapport à la version en vigueur, et demande un oui. Sans terminal, il refuse, sauf `montrer` et `verifier`.
+- Avant de signer, l'outil montre **ce qui change** par rapport à la version en vigueur, et demande un oui.
+- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer` et `configuration` seulement : `--voir` montre ce qui change et l'empreinte du
+  texte exact ; `--confirmer <empreinte>` signe ce texte et rien d'autre, et refuse si la version en vigueur a bougé. Un droit sensible attend toujours l'accord d'un
+  administrateur (§ 3).
+- **Terminal obligatoire** pour tout ce qui touche une phrase, un secours ou une autorité, et pour `accorder`, `declarer-vol` et `rendre`. Ce contrôle évite une erreur, il ne
+  prouve pas une présence : un programme peut simuler un terminal. La preuve est la phrase sur papier, ou le toucher de la clé matérielle.
 - Il recopie accords, blocages et révocations de la version précédente, et refuse d'en perdre un sans qu'on le nomme.
 - Avant une révocation, il annonce ce qui tombe avec elle : documents, administrateurs, seuil devenu impossible, second certificat de la passerelle.
 - Il juge tout ce qu'il écrit avec les contrôles des services, n'écrase rien, et n'écrit jamais un document à moitié.
 - Une phrase se tape au terminal ; jamais en argument, en variable, dans un tube ou au journal.
 - Noms neutres à suffixe aléatoire proposés ; aucun nom d'hôte ni d'utilisateur repris de la machine.
 
-**Phrase** : tirée par l'outil, jamais choisie (§ 13). Sept mots de deux syllabes, consonne puis voyelle (17 × 5 × 17 × 5 = 7 225 mots, soit 89,7 bits en tout) : aucune liste à fournir,
-aucun accent, la même en toute langue. Affichée une fois, à recopier sur papier, puis redemandée. Clé chiffrée en AES-256-GCM, dérivée par scrypt ; paramètres dans le
+**Phrase** : tirée par l'outil, jamais choisie (§ 13). Huit mots de deux syllabes, consonne puis voyelle (13 × 5 × 13 × 5 = 4 225 mots, soit 96 bits en tout) : aucune liste à fournir,
+aucun accent. Ni c, q, z, g, h, w, x, y, qui se confondent à l'oreille ou à l'écriture ; tapées, c et q valent k, z vaut s, g vaut j, y vaut i. Majuscules, accents, espaces et
+tirets ne comptent pas ; un refus dit le numéro du mot, jamais le mot. Les mots s'affichent numérotés, une fois, puis se redemandent. Clé chiffrée en AES-256-GCM, dérivée par scrypt ; paramètres dans le
 fichier, avec plancher et plafond.
 
 **Clé matérielle** : l'outil passe par un programme du système qui parle PKCS#11 ; le code se tape dans ce programme, l'outil ne le voit pas. *À vérifier sur une vraie clé* : quel
@@ -1230,6 +1236,7 @@ programme, sous Linux et sous Mac, et la lecture de l'attestation. Jusque-là, `
 créée dedans ne se copie pas, donc la perdre oblige à tout recommencer.
 
 **Première zone, sans téléphone** : `creer-organisation` ; `demander`, `certifier`, `installer` pour le contrôleur, le connecteur, la passerelle et les secours ; `creer-cle` pour
-l'administrateur ; `reglages` ; `droits` ; `preparer` sur chaque machine ; `verifier`. Une commande `nouvelle-zone` enchaîne ces étapes et reprend là où elle s'est arrêtée.
+l'administrateur ; `reglages` ; `droits` ; `preparer` sur chaque machine ; `verifier`. Une commande `nouvelle-zone` enchaîne ces étapes et reprend là où elle s'est arrêtée ; elle regroupe
+les demandes, pour un seul voyage hors ligne.
 
 **Ordre de codage** : autorités et certificats ; phrase ; documents et accords ; `preparer` ; `nouvelle-zone` ; clé matérielle ; invitations par QR.
