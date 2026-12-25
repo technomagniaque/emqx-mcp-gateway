@@ -17,6 +17,7 @@ Tous les champs sont obligatoires. Un chemin relatif part du dossier de ce fichi
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 import ssl
 import subprocess
@@ -37,6 +38,7 @@ from .relais import Passerelle
 from .reseau import Adresse, ServiceConnecteur, ServicePasserelle, contexte_client, maintenant_utc
 from .table import Table
 
+journal = logging.getLogger("mqtt_agent_bus.federation")
 MAX_LIENS = 100
 _CHEMIN = l.chaine(4096)
 _PAIRE = {"certificat": _CHEMIN, "cle": _CHEMIN}
@@ -178,6 +180,11 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
         return ServicePasserelle(Passerelle(identite, organisation, etat, locale, table, maintenant, c["gestion"]), etat, *serveur, locale=locale, voisines=voisines)
     if not set(c["avis_de_relais"]) <= set(CONTROLEURS):
         raise ErreurFederation("champ_invalide", f"avis_de_relais : parmi {', '.join(CONTROLEURS)}")
+    if "administrateurs" in c["avis_de_relais"]:
+        if "controleurs" not in c["avis_de_relais"]:
+            raise ErreurFederation("reglage_pas_encore_code", "avis_de_relais : les administrateurs seuls, sur leur téléphone, ce n'est pas encore codé ; "
+                                                              "ajouter « controleurs », ou laisser vide")
+        journal.warning("avis_de_relais : seuls les contrôleurs sont servis ; la remise aux administrateurs, sur leur téléphone, n'est pas encore codée")
     zone, passerelles = lien(c["zone"]), nommees("passerelles")
     bus = SignataireMessages(str(d.chemin(c["zone"]["certificat"])), str(d.chemin(c["zone"]["cle"])))
     etat = base()

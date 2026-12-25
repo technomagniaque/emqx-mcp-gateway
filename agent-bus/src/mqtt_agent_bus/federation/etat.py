@@ -189,6 +189,17 @@ class Etat:
             raise ErreurFederation("file_pleine", "trop de messages attendent ce destinataire")
         self._base.execute("INSERT INTO sortie (sujet, texte, octets, fin, cle) VALUES (?, ?, ?, ?, ?)", (sujet, texte, octets, fin, cle))
 
+    def garder_alerte(self, sujet: str, cle: str, texte: str, fin: datetime) -> None:
+        """``cle`` : ``…/alerte-<objet>-<contenu>-<heure>``. La même que la dernière en attente sur cet objet n'est pas répétée : un programme qui
+        redémarre sans cesse ne remplit pas la file. Un message d'un membre au même nom ne compte pas : il n'a pas de bloc ``alerte``."""
+        objet, contenu, _ = cle.rsplit("-", 2)
+        with self._verrou:
+            derniere = self._base.execute("SELECT cle, texte FROM sortie WHERE sujet = ? AND cle GLOB ? ORDER BY numero DESC LIMIT 1",
+                                          (sujet, f"{objet}-*")).fetchone()
+            if derniere and derniere[0].startswith(f"{objet}-{contenu}-") and "alerte" in json.loads(derniere[1])["federation"]:
+                return
+            self._mettre_en_file(sujet, texte, int(fin.timestamp()), cle)
+
     def prendre_avis(self, ident: str | None, maintenant: datetime, fin: datetime, rediger: Callable[[str], tuple[str, str]],
                      genre: str = "") -> None:
         """Met en file l'avis rédigé pour l'auteur de ce message, une seule fois : une passerelle ne peut pas l'inonder.

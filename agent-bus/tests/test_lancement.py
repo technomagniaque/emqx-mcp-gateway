@@ -188,12 +188,13 @@ def test_erreur_de_configuration_dite_sans_pile_ni_secret(r):
     assert "identite-p.key" in texte and "Traceback" not in texte and "PRIVATE" not in texte
 
 
-@pytest.mark.parametrize("change, dit", [({"presence": "personne"}, "accords"), ({"retour_du_principal": "manuel"}, "automatique")])
+@pytest.mark.parametrize("change, dit", [({"presence": "personne"}, "accords"), ({"retour_du_principal": "manuel"}, "automatique"),
+                                         ({"avis_de_relais": ["administrateurs"]}, "controleurs")])
 def test_reglage_prevu_mais_pas_code_refuse_clairement(r, change, dit):
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **change), essai=True)
     assert exc.value.code == "reglage_pas_encore_code" and dit in exc.value.message
-    faute = {nom: "acords" for nom in change}
+    faute = {nom: ["acords"] if isinstance(valeur, list) else "acords" for nom, valeur in change.items()}
     assert code(lambda: la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **faute), essai=True)) == "champ_invalide"
 
 

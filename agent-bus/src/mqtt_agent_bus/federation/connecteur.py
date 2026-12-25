@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -25,9 +26,12 @@ from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire
 MONTANT, LOCAL = "passerelles", "zone"         # destinataires dans la file : une passerelle au choix, ou un membre de la zone
 MAX_CONFIES = 20_000
 VIE_AVIS = timedelta(hours=1)
+VIE_ALERTE = timedelta(days=7)               # non lue après ce délai, elle s'efface
+MAX_ALERTES = 200                            # en mémoire, quand la file du destinataire est pleine
 GRACE = timedelta(seconds=30)               # après ``expire`` : un ``pris`` peut encore être en route
 
 
+journal = logging.getLogger("mqtt_agent_bus.federation")
 ADMINISTRATEURS, CONTROLEURS = ("principal", "administrateurs"), ("administrateurs", "controleurs")
 
 
@@ -55,6 +59,7 @@ class Connecteur:
         self._registre, self._comparaison = Registre(etat, locale), Comparaison()
         self._envois: list[tuple[str, str]] = []
         self._alertes: list[Alerte] = []
+        self._a_garder: list[tuple[str, str, str, datetime]] = []
         self._confies: dict[str, set[str]] = {}    # message -> passerelles à qui il a été envoyé ; oublié au redémarrage, il est renvoyé
         self._avis_de_relais, self._avis_non_lu = tuple(avis_de_relais), avis_non_lu
         self._zones = ZonesPresentes()
@@ -107,6 +112,10 @@ class Connecteur:
         perdus = {s.numero for s in self._etat.expires(maintenant - TOLERANCE_HORLOGE)}       # leur auteur est déjà oublié sur le chemin
         for s in self._etat.expires(maintenant - GRACE):
             f = json.loads(s.texte)["federation"]
+            if "alerte" in f:
+                journal.warning("alerte jamais lue par un contrôleur : %s", json.loads(s.texte)["texte"])
+                self._etat.envoye(s.numero)
+                continue
             ailleurs, passerelle = f["zone_origine"], f["chemin"][-1]
             if ailleurs != self.zone and not (self._avis_non_lu and {(self.zone, ailleurs), (ailleurs, self.zone)} <= self.vigueur.droits.keys()):
                 pass                               # effacé sans rien dire
@@ -131,6 +140,27 @@ class Connecteur:
         la confirme en recopiant ses blocages, ou la lève (``listes_levees``)."""
         alertes, self._alertes = self._alertes, []
         return alertes
+
+    def garder_alertes(self, maintenant: datetime) -> None:
+        """Chaque alerte devient un message pour les contrôleurs de la zone. Écrite en base, elle est représentée jusqu'à ce qu'un agent l'ait lue."""
+        for a in self.prendre_alertes():
+            contenu = {k: v for k, v in vars(a).items() if k != "destinataires"}
+            for adresse in self._controleurs(a):
+                empreintes = [hashlib.sha256(l.ecrire_json({"v": x}).encode()).hexdigest()[:12] for x in ([a.document or [a.zone, a.organisation], adresse], contenu)]
+                cle = f"{self._organisation}/{self.zone}/alerte-{'-'.join(empreintes)}-{int(maintenant.timestamp()):x}"
+                self._a_garder.append((f"{LOCAL}/{adresse.partition('@')[2].partition('/')[0]}", cle, l.ecrire_json({
+                    "v": 1, "vers": adresse, "texte": _dire(a), "federation": {"alerte": {**contenu, "emis": l.ecrire_date(maintenant)}}}),
+                    maintenant + VIE_ALERTE))
+        attendent, self._a_garder = self._a_garder[-MAX_ALERTES:], []
+        for x in attendent:
+            if _code_du_refus(lambda x=x: self._etat.garder_alerte(*x)):               # file pleine : au prochain battement
+                self._a_garder.append(x)
+
+    def _controleurs(self, a: Alerte) -> list[str]:
+        """Un relais regarde tous ceux qui gèrent la zone ; le reste, l'organisation concernée. Un principal volé est déjà remplacé, donc exclu."""
+        z = self.vigueur.confiance.zone(self.zone)
+        tous = [*{**z.controleurs, **z.interims}.items(), *((r.organisation, r.adresse) for r in z.relais)]
+        return sorted({str(c) for o, c in tous if c is not None and (a.code.startswith("relais_") or o == a.organisation)})
 
     def saluer(self, passerelle: str, maintenant: datetime) -> str:
         """Liste à publier à chaque connexion à cette passerelle, puis toutes les dix minutes."""
@@ -282,6 +312,18 @@ def _code_du_refus(action: Callable[[], None]) -> str | None:
     except ErreurFederation as refus:
         return refus.code
     return None
+
+
+def _dire(a: Alerte) -> str:
+    ou = f"zone {a.zone}, organisation {a.organisation}"
+    return {
+        "relais_debut": f"{a.remplacant} tient le rôle du contrôleur principal ({ou}).",
+        "relais_fin": f"{a.remplacant} ne tient plus le rôle du contrôleur principal ({ou}).",
+        "revocation_tardive": f"Appareils bloqués pendant un relais, mais la liste est arrivée après sa fin ({a.document}) : la confirmer ou la lever.",
+        "configuration_acceptee": f"Configuration acceptée par la passerelle ({a.document}).",
+        "configuration_refusee": f"Configuration refusée par la passerelle ({a.document}) : {a.motif}.",
+        "configuration_a_relire": f"La configuration en vigueur a été signée par un certificat révoqué depuis ({a.document}) : la relire, puis la signer de nouveau.",
+    }.get(a.code, a.code)
 
 
 def _message_local(e: EnveloppeVerifiee) -> str:
