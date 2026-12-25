@@ -1175,7 +1175,7 @@ Relevé dans le code, rien n'est essayé sur un Mac.
 
 Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un autre shell, arrêt immédiat avec un message clair.
 
-## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, `creer-zone`, `creer-cle --genre phrase` sont codées ; le reste est la conception
+## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
 
 `mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il ne se connecte à rien : il lit et écrit des fichiers. Seule `deposer` parle au hub de la
 machine. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
@@ -1218,6 +1218,10 @@ en reçoit deux, `passerelle-<id>` et `passerelle-<id>+serveur` (§ 2) ; `serveu
 `certifier` refuse tout le dossier si une seule demande contient autre chose qu'un nom, un groupe ou des adresses, ou si une clé s'y trouve ; il montre l'empreinte de chaque
 clé (96 bits), la même que sur la machine. Durée : 2 ans. `installer` ne range un certificat qu'à côté de sa clé, et ne change jamais l'autorité déjà en place. Un téléphone ne passe pas par là :
 il lui faut une invitation. *Pas encore prévu* : les certificats de lien (§ 2), et le renouvellement.
+
+**Réglages** : le dossier d'une zone contient `confiance.json` et `documents/reglages-<version>.json`, une version par fichier. L'outil part de la dernière version **en vigueur**, en garde
+tout ce qu'on ne change pas, et montre la différence avant de signer. Une version qui attend une seconde clé (`seuil`) n'est pas en vigueur ; dépassée par une autre, elle ne
+s'accorde plus. L'outil refuse de nommer un administrateur dont le genre de clé n'est pas admis : son accord ne compterait pas. *Pas encore* : zone gérée par plusieurs organisations.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
