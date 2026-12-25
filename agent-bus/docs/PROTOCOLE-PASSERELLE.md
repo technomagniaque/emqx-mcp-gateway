@@ -542,7 +542,7 @@ Forme du fichier : en tête de `lancement.py`. Tout y est obligatoire, donc aucu
   partage réseau ou un montage FUSE, base déjà utilisée par un autre programme.
 - Réglages prévus mais pas codés, refusés (`reglage_pas_encore_code`) : `presence` = `personne`, `retour_du_principal` = `manuel`.
 - SIGTERM ou SIGINT : arrêt propre, code 0. Tué net, le programme reprend où il en était.
-- `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` et `deploy/launchd/`. *Non essayé* : macOS, et ces modèles.
+- `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` (essayés avec systemd 257 dans un conteneur Debian 13, montage `tests/essai_systemd.py`) et `deploy/launchd/`. *Non essayé* : macOS et launchd.
 
 `mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
 certificat. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.
