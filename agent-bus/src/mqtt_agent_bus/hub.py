@@ -62,6 +62,8 @@ from .auth import AuthError, AuthProvider, E8eClientAuth, E8eClientLease
 from .federation.certificats import Signataire
 from .federation.depots import Depots, Nouvelle
 from .federation.erreurs import ErreurFederation
+from .federation.lancement import preparer_signes
+from .federation.signes import Signes
 from .signature_ordres import SignataireMessages, VerificateurMessages, cn_du_certificat
 from .config import BusConfig, ConfigError
 from .directory import Directory
@@ -1293,7 +1295,9 @@ class MachineHub:
             hote_local=self.host,
         )
         # Ordres du propriétaire vérifiés (coordinateur seulement), gardés pour le relais : id -> (message signé, expiration)
+        self._en_panne = set[str]()                # tâches d'entretien
         self._depots = self._ouvrir_depots(config)
+        self._signes = self._ouvrir_signes(config)
         # Messages d'autres zones : id -> connecteur, clé, déjà lu par un agent. En mémoire : après un arrêt, le connecteur les renvoie.
         self._d_ailleurs: dict[str, dict[str, Any]] = {}
         self._ordres_proprietaire: dict[str, tuple[dict[str, Any], float]] = {}
@@ -1463,6 +1467,8 @@ class MachineHub:
         self._subscribe_many([(presence_filter(self.config.prefix), False)])
         if self._depots is not None:
             self._subscribe_many([(f"federation/v1/refus/{self._depots.cn}", False)])
+        if self._signes is not None:
+            self._subscribe_many([(f"federation/v1/remise/{self._compte_federation}", False)])
         if self.is_mqtt5():
             meta = {"hub": self.host, "implementation": "mqtt-agent-bus/hub", "version": __version__}
             props = connect_properties(
@@ -1512,19 +1518,35 @@ class MachineHub:
             self.server_mux.close_all(clear_presences=False)
         self._client.disconnect()
         self._client.loop_stop()
+        if self._signes is not None:
+            self._signes.fermer()
 
     def _maintenance_loop(self) -> None:
         last_refresh = time.monotonic()
         while not self._stopping.wait(10):
-            self.server_mux.sweep_idle()
-            self._suivre_depots()
+            self._entretenir("sessions MCP", self.server_mux.sweep_idle)
+            self._entretenir("dépôts", self._suivre_depots)
+            self._entretenir("signes de vie", self._suivre_signes)
             if self._connected.is_set() and time.monotonic() - last_refresh >= PRESENCE_REFRESH_SEC:
                 last_refresh = time.monotonic()
-                self.server_mux.refresh_exported_presences()
+                self._entretenir("présence des serveurs MCP", self.server_mux.refresh_exported_presences)
                 with self._lock:
-                    agents = list(self._local_agents.values())
-                for st in agents:
-                    self.publish_local_agent_presence(st)
+                    agents = list(self._local_agents.items())
+                for nom, st in agents:
+                    self._entretenir(f"présence de {nom}", lambda st=st: self.publish_local_agent_presence(st))
+
+    def _entretenir(self, nom: str, tache: Callable[[], Any]) -> None:
+        """Une tâche en panne (disque plein, base abîmée) n'emporte ni les autres, ni le fil qui les lance. Dit une fois à la panne, une fois au retour."""
+        try:
+            tache()
+        except Exception:  # noqa: BLE001
+            if nom not in self._en_panne:
+                self._en_panne.add(nom)
+                log.exception("hub %s : entretien, %s en panne", self.hub_id, nom)
+        else:
+            if nom in self._en_panne:
+                self._en_panne.discard(nom)
+                log.info("hub %s : entretien, %s rétabli", self.hub_id, nom)
 
     # ------------------------------------------------------------ publish/subscribe
     def _raw_publish(
@@ -1647,13 +1669,14 @@ class MachineHub:
         self._connected.set()
         with self._lock:
             all_subs = [(t, self._sub_nolocal.get(t, False)) for t in self._sub_refs]
-            locals_copy = list(self._local_agents.values())
+            locals_copy = list(self._local_agents.items())
         if all_subs:
             self._do_subscribe(all_subs)
-        self.server_mux.publish_all_presences(subscribe_controls=True)
-        for st in locals_copy:
-            self.publish_local_agent_presence(st)
-        self._suivre_depots(tous=True)
+        self._entretenir("présence des serveurs MCP", lambda: self.server_mux.publish_all_presences(subscribe_controls=True))
+        for nom, st in locals_copy:
+            self._entretenir(f"présence de {nom}", lambda st=st: self.publish_local_agent_presence(st))
+        self._entretenir("dépôts", lambda: self._suivre_depots(tous=True))
+        self._entretenir("signes de vie", self._reprendre_signes)
         log.info(
             "hub %s connecté à %s:%s (MQTT %s, 1 seule connexion pour %d agent(s) local(aux))",
             self.hub_id,
@@ -1698,6 +1721,10 @@ class MachineHub:
             nouvelle = self._depots.reponse(msg.payload.decode("utf-8", "replace"))
             if nouvelle:
                 self._prevenir(nouvelle)
+            return
+        if self._signes is not None and topic == f"federation/v1/remise/{self._compte_federation}":
+            self._signes.recevoir(msg.payload.decode("utf-8", "replace"), datetime.now(timezone.utc))
+            self._suivre_signes()
             return
         # 5. Watches permanents (Directory, etc.) & collecteurs temporaires
         with self._lock:
@@ -1878,6 +1905,26 @@ class MachineHub:
             return Depots(config.zone, signataire, lambda: datetime.now(timezone.utc))
         except ErreurFederation as exc:
             raise ConfigError(f"MQTT_AGENT_BUS_ZONE : {exc}") from exc
+
+    @staticmethod
+    def _ouvrir_signes(config: BusConfig) -> Signes | None:
+        """Machine du principal d'une zone ou d'un successeur : ce hub signe ses signes de vie. Un fichier à corriger empêche de démarrer."""
+        if not config.signes:
+            return None
+        try:
+            return preparer_signes(Path(config.signes).expanduser())
+        except ErreurFederation as exc:
+            raise ConfigError(f"MQTT_AGENT_BUS_SIGNES : {exc}") from exc
+
+    def _reprendre_signes(self) -> None:
+        if self._signes is not None:
+            self._signes.connecte()
+            self._suivre_signes()
+
+    def _suivre_signes(self) -> None:
+        if self._signes is not None and self._connected.is_set():
+            for texte in self._signes.a_publier(datetime.now(timezone.utc)):
+                self._raw_publish(f"federation/v1/documents/{self._compte_federation}", texte.encode(), 1, False, [])
 
     def send_to_zone(self, st: _LocalAgentState, *, to: str, text: str, zone: str, sujet: str, thread: str | None = None,
                      reply_to: str | None = None, data: Any = None) -> dict[str, Any]:

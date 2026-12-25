@@ -55,7 +55,7 @@ class Programmes(Reseau):
             "zone": self.liaison(f"lien-{x}", self.serveurs[x].port, ac, ac, cn),
             "passerelles": [{"nom": P, **self.liaison(f"lien-{x}-p", self.serveur_p.port, self.ac[A], self.lien, cn)}],
             "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"],
-            "presence": "accords", "retour_du_principal": "automatique", **change}))
+            "presence": "accords", **change}))
 
     def lancer(self, role, fichier, *options):
         self.processus[fichier] = subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(self.tmp / fichier), *options],
@@ -188,14 +188,29 @@ def test_erreur_de_configuration_dite_sans_pile_ni_secret(r):
     assert "identite-p.key" in texte and "Traceback" not in texte and "PRIVATE" not in texte
 
 
-@pytest.mark.parametrize("change, dit", [({"presence": "personne"}, "accords"), ({"retour_du_principal": "manuel"}, "automatique"),
-                                         ({"avis_de_relais": ["administrateurs"]}, "controleurs")])
+@pytest.mark.parametrize("change, dit", [({"presence": "personne"}, "accords"), ({"avis_de_relais": ["administrateurs"]}, "controleurs")])
 def test_reglage_prevu_mais_pas_code_refuse_clairement(r, change, dit):
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **change), essai=True)
     assert exc.value.code == "reglage_pas_encore_code" and dit in exc.value.message
     faute = {nom: ["acords"] if isinstance(valeur, list) else "acords" for nom, valeur in change.items()}
     assert code(lambda: la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", **faute), essai=True)) == "champ_invalide"
+
+
+def test_fichier_des_signes_de_vie(r):
+    def fichier(cn="controleur-zone-a", **change):
+        return r.tmp / r.ecrire("signes.json", json.dumps({
+            "v": 1, "organisation": A, "zone": "zone-a", "confiance": "confiance.json", "base": "signes.db",
+            "identite": r.paire("controleur", r.ac[A].signataire(cn)), "retour_du_principal": "automatique", **change}))
+    assert code(lambda: la.preparer_signes(fichier(retour_du_principal="manuel"))) == "reglage_pas_encore_code"
+    assert code(lambda: la.preparer_signes(fichier("agent-serveur-a"))) == "type_refuse"
+    assert code(lambda: la.preparer_signes(fichier(zone="zone-inconnue"))) == "zone_inconnue"
+    assert code(lambda: la.preparer_signes(fichier(base=":memory:"))) == "champ_invalide"
+    assert not (r.tmp / "signes.db").exists()
+    s = la.preparer_signes(fichier())
+    assert code(lambda: la.preparer_signes(fichier())) == "deja_lance" and s.a_publier(la.maintenant_utc())
+    (r.tmp / "controleur.key").chmod(0o640)
+    assert code(lambda: la.preparer_signes(r.tmp / "signes.json")) == "fichier_expose"
 
 
 def test_faute_de_frappe_nommee(r):

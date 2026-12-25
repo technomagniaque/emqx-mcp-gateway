@@ -11,7 +11,10 @@ Passerelle :
 Connecteur : ``zone`` (serveur MQTT de la zone, même forme que ``serveur``) et ``passerelles`` (même forme que ``voisines``, par ordre de préférence)
 remplacent ``serveur``, ``membres``, ``gestion`` et ``voisines`` ; s'y ajoutent ``prefixe`` et les réglages de la zone, avec leur départ le plus sûr :
 ``avis_non_lu`` (``true`` : aux zones qui ont un accord dans les deux sens), ``avis_de_relais`` (``["administrateurs", "controleurs"]``), ``presence``
-(``"accords"``) et ``retour_du_principal`` (``"automatique"``).
+(``"accords"``).
+
+Signes de vie, dans le hub du principal ou d'un successeur (``MQTT_AGENT_BUS_SIGNES``) : ``organisation``, ``zone``, ``confiance``, ``base``, ``identite``
+(certificat ``controleur-…`` ou ``souscontroleur-…``) et ``retour_du_principal`` (``"automatique"``).
 
 Tous les champs sont obligatoires. Un chemin relatif part du dossier de ce fichier. ``hote`` : un nom, une adresse IPv4 ou IPv6."""
 from __future__ import annotations
@@ -35,6 +38,7 @@ from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type
 from .relais import Passerelle
+from .signes import Signes
 from .reseau import Adresse, ServiceConnecteur, ServicePasserelle, contexte_client, maintenant_utc
 from .table import Table
 
@@ -84,7 +88,9 @@ _SCHEMAS = {
                    "voisines": _NOMMEES},
     "connecteur": {**_COMMUN, "zone": _objet(_LIAISON), "passerelles": _NOMMEES, "prefixe": l.chaine(200), "avis_non_lu": l.booleen,
                    "avis_de_relais": l.liste(l.identifiant, len(CONTROLEURS)),
-                   "presence": _choix("accords", "personne"), "retour_du_principal": _choix("automatique", "manuel")}}
+                   "presence": _choix("accords", "personne")}}
+_SIGNES = {"v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN, "identite": _objet(_PAIRE),
+           "retour_du_principal": _choix("automatique", "manuel")}
 
 
 class _Dossier:
@@ -147,13 +153,37 @@ def _reserver(base: Path) -> int:
     return fd
 
 
+def _ouvrir(base: Path) -> Etat:
+    verrou = _reserver(base)
+    etat = Etat(base)
+    etat.verrou = verrou                           # gardé ouvert aussi longtemps que la base
+    return etat
+
+
+def preparer_signes(fichier: Path) -> Signes:
+    """Pour le hub du principal ou d'un successeur, jugé comme le reste."""
+    d = _Dossier(fichier.absolute().parent)
+    c = _champs(l.lire_objet(d.lire(fichier.name), MAX_CONFIGURATION), _SIGNES, str(fichier))
+    _exiger_base(d, c)
+    d.lire(c["confiance"])
+    locale, identite = Confiance.charger(d.chemin(c["confiance"])), d.signataire(c["identite"])
+    if locale.verifier(identite.cert_pem, c["organisation"], maintenant_utc()).membre.type not in (Type.CONTROLEUR, Type.SOUSCONTROLEUR):
+        raise ErreurFederation("type_refuse", "identite : il faut le certificat d'un contrôleur ou d'un sous-contrôleur")
+    locale.zone(c["zone"])
+    return Signes(identite, c["organisation"], c["zone"], _ouvrir(d.chemin(c["base"])), locale)
+
+
+def _exiger_base(d: _Dossier, c: dict[str, Any]) -> None:
+    if c["base"].startswith(":"):
+        raise ErreurFederation("champ_invalide", "base : il faut un fichier, sinon l'anti-rejeu s'oublie à chaque arrêt")
+    _exiger_disque_local(d.chemin(c["base"]))
+
+
 def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle | ServiceConnecteur:
     """Service prêt à démarrer. ``essai`` : tout est jugé, mais la vraie base n'est ni créée ni ouverte."""
     d = _Dossier(fichier.absolute().parent)
     c = _champs(l.lire_objet(d.lire(fichier.name), MAX_CONFIGURATION), _SCHEMAS[role], str(fichier))
-    if c["base"].startswith(":"):
-        raise ErreurFederation("champ_invalide", "base : il faut un fichier, sinon l'anti-rejeu s'oublie à chaque arrêt")
-    _exiger_disque_local(d.chemin(c["base"]))
+    _exiger_base(d, c)
     d.lire(c["confiance"])
     locale, identite, maintenant, organisation = Confiance.charger(d.chemin(c["confiance"])), d.signataire(c["identite"]), maintenant_utc(), c["organisation"]
     attendu = Type.PASSERELLE if role == "passerelle" else Type.CONNECTEUR
@@ -164,11 +194,7 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
         return d.liaison(x, identite.cn)
 
     def base() -> Etat:
-        if essai:
-            return Etat(":memory:")
-        verrou, etat = _reserver(d.chemin(c["base"])), Etat(d.chemin(c["base"]))
-        etat.verrou = verrou                       # gardé ouvert aussi longtemps que la base
-        return etat
+        return Etat(":memory:") if essai else _ouvrir(d.chemin(c["base"]))
 
     def nommees(nom: str) -> dict[str, tuple[Adresse, ssl.SSLContext]]:
         if len({x["nom"] for x in c[nom]}) != len(c[nom]):

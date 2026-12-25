@@ -27,7 +27,7 @@ from ..config import DEFAULT_PREFIX
 from ..signature_ordres import SignataireMessages
 from . import lecture as l
 from .confiance import Confiance
-from .connecteur import LOCAL, MONTANT, Connecteur
+from .connecteur import LOCAL, MONTANT, REFUS, Connecteur
 from .enveloppe import PASSAGERS, cle_annoncee, ecrire_pris
 from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
@@ -37,7 +37,7 @@ from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
 # Dans la zone.
-DEPOT, REFUS, DOCUMENTS = (f"federation/v1/{x}/" for x in ("depot", "refus", "documents"))
+DEPOT, DOCUMENTS = (f"federation/v1/{x}/" for x in ("depot", "documents"))
 TOUR, LISTES = 60, 600                 # secondes : état relu et arbitrage ; échange des listes de documents
 SESSION = 3600                         # le serveur garde les messages d'un membre brièvement absent
 PAS, RENVOI, RENVOI_MAX = 5, 60, 240      # secondes : battement ; premier renvoi sans ``pris``, puis le double à chaque fois
@@ -417,7 +417,8 @@ class ServiceConnecteur(_Service):
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
         if lien is self._local and sujet.startswith(DOCUMENTS):
             cn, code = sujet.removeprefix(DOCUMENTS), None
-            lien.publier(REFUS + cn, self._c.recevoir_de_la_zone(cn, texte, maintenant))
+            for reponse in self._c.recevoir_de_la_zone(cn, texte, maintenant):
+                lien.publier(*reponse)
         elif lien is self._local:
             if self._c.confirmer(sujet.removeprefix(DEPOT), texte):
                 return
