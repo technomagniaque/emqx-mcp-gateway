@@ -1,0 +1,135 @@
+"""``preparer`` : les vrais programmes démarrent sur les seuls dossiers que l'outil écrit ; un dossier que son service refuserait n'est jamais rendu."""
+from __future__ import annotations
+
+import json
+import shutil
+import signal
+import subprocess
+import sys
+
+import pytest
+from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
+from test_liens_admin import CONNECTEUR, P1, certifier, demander, l2, paire, revoquer  # noqa: F401
+from test_reseau import attendre, port_libre
+
+from mqtt_agent_bus.federation import preparer as pr
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
+
+
+@pytest.fixture
+def pret(l2):  # noqa: F811
+    """Zone, serveur de zone, connecteur et passerelle p1 installés, liens compris."""
+    usb, d = l2.racine / "usb-zone", l2.racine
+    assert admin("demander", "serveur-de-zone", "zone-a", "--adresse", "127.0.0.1", "--dossier", d / "zone") == 0
+    shutil.copytree(d / "zone" / "a-certifier", usb)
+    assert admin("certifier", usb, "--autorites", l2.org) == 0 and admin("installer", usb, "--dossier", d / "zone") == 0
+    assert admin("creer-zone", "zone-a", "--autorites", l2.org, "--criticite", "standard", "--controleur", "claude@serveur-a", "--dossier", d / "z") == 0
+    demander(l2, "connecteur")
+    demander(l2, "p1")
+    l2.phrases = [PHRASE]
+    assert certifier(l2) == 0
+    for machine in ("connecteur", "p1"):
+        assert admin("installer-lien", l2.liens, "--dossier", d / machine) == 0
+    return l2
+
+
+def preparer(x, role, nom, machine, sortie, *mots):
+    return admin("preparer", role, nom, "--dossier", x.racine / machine, "--confiance", x.racine / "z" / "confiance.json", "--sortie", x.racine / sortie, *mots)
+
+
+def passerelle(x, sortie="s-p1", *mots, port=8883):
+    return preparer(x, "passerelle", "p1", "p1", sortie, "--port", port, "--base", x.racine / "p.db", "--gestion", "zone-a", *mots)
+
+
+def connecteur(x, sortie="s-c", *mots, zone=8884, port=8883):
+    return preparer(x, "connecteur", "zone-a", "connecteur", sortie, "--serveur", f"127.0.0.1:{zone}", "--base", x.racine / "c.db", "--passerelle", f"{P1}=127.0.0.1:{port}", *mots)
+
+
+def restes(x):
+    return [p.name for p in x.racine.iterdir() if p.name.startswith(".s-")]
+
+
+@pytest.mark.skipif(not shutil.which("mosquitto"), reason="mosquitto absent")
+def test_les_vrais_programmes_sur_les_seuls_dossiers_de_l_outil(pret, capsys):
+    """La passerelle répond au connecteur. Service révoqué et liste donnée à ``--liste`` : elle n'entre plus, le connecteur si."""
+    d, (a, b) = pret.racine, (port_libre(), port_libre())
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", b, "--machine", "serveur-a") == 0
+    assert passerelle(pret, port=a) == 0 and connecteur(pret, zone=b, port=a) == 0
+    dit = capsys.readouterr().out
+    assert "rien n'est démarré" in dit and "Aucune liste de révocation" in dit and "serveur-a" in dit
+    assert all(p.stat().st_mode & 0o077 == 0 for s in ("s-p1", "s-c", "s-z") for p in [d / s, *(d / s).rglob("*")])
+
+    def lancer(commande, nom):
+        ici.append(subprocess.Popen(commande, stdout=open(d / f"{nom}.journal", "a"), stderr=subprocess.STDOUT))
+        return ici[-1]
+
+    def mosquitto(sortie):
+        conf = d / sortie / "mosquitto" / "mosquitto.conf"
+        with conf.open("a") as f:
+            f.write("log_type all\n")
+        return lancer(["mosquitto", "-c", str(conf)], sortie)
+    ici, lu = [], lambda nom: (d / f"{nom}.journal").read_text()
+    try:
+        serveur, _ = mosquitto("s-p1"), mosquitto("s-z")
+        assert attendre(lambda: "running" in lu("s-p1") and "running" in lu("s-z"))
+        for role, sortie in (("passerelle", "s-p1"), ("connecteur", "s-c")):
+            lancer([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(d / sortie / role / f"{role}.json")], role)
+        assert attendre(lambda: "Sending PUBLISH to connecteur-zone-a" in lu("s-p1") and "Received PUBLISH from passerelle-p1+service" in lu("s-p1"), 25), lu("s-p1")[-3000:] + lu("passerelle") + lu("connecteur")
+        assert revoquer(pret, "service.crl", P1 + "+service") == 0 and passerelle(pret, "s-p1b", "--liste", d / "service.crl", port=a) == 0
+        serveur.send_signal(signal.SIGTERM)
+        serveur.wait(10)
+        mosquitto("s-p1b")
+        assert attendre(lambda: "certificate verify failed" in lu("s-p1b") and "as connecteur-zone-a" in lu("s-p1b"), 25), lu("s-p1b")[-3000:]
+        assert "as passerelle-p1+service" not in lu("s-p1b")
+    finally:
+        for p in ici:
+            p.send_signal(signal.SIGTERM)
+        for p in ici:
+            p.wait(20)
+
+
+def test_ce_que_la_passerelle_recoit(pret, capsys):
+    assert passerelle(pret, "s-p1", "--final", "/srv/agentbus") == 0
+    c = json.loads((pret.racine / "s-p1" / "passerelle" / "passerelle.json").read_text())
+    assert c["membres"] == [{"nom": CONNECTEUR, "zones": ["zone-a"], "groupe": None, "par": None}] and c["gestion"] == ["zone-a"] and c["serveur"]["hote"] == "127.0.0.1"
+    conf = (pret.racine / "s-p1" / "mosquitto" / "mosquitto.conf").read_text()
+    assert "/srv/agentbus/mosquitto/serveur.key" in conf and str(pret.racine) not in conf and "\ncrlfile" not in conf
+    assert passerelle(pret) == 78 and "deja_present" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("faire, code", [
+    (lambda x: preparer(x, "passerelle", "p1", "p1", "s-x", "--port", 1, "--base", "/x.db"), "champ_invalide"),                       # sans gestion
+    (lambda x: preparer(x, "passerelle", "p2", "p1", "s-x", "--port", 1, "--base", "/x.db", "--gestion", "zone-a"), "membre_inconnu"),
+    (lambda x: passerelle(x, "s-x", "--base", "p.db"), "champ_invalide"),
+    (lambda x: passerelle(x, "s-x", "--final", "ailleurs"), "champ_invalide"),
+    (lambda x: passerelle(x, "s-x", "--voisine", "organisation-b/passerelle-p1=q.exemple:8883"), "lien_absent"),
+    (lambda x: passerelle(x, "s-x", "--voisine", "passerelle-p1=q.exemple:8883"), "champ_invalide"),
+    (lambda x: connecteur(x, "s-x", "--passerelle", f"{P1}=127.0.0.1:1"), "identifiant_en_double"),                                   # jugé par le service lui-même
+    (lambda x: preparer(x, "connecteur", "zone-a", "connecteur", "s-x", "--base", "/x.db", "--serveur", "h.exemple:1"), "champ_invalide"),
+    (lambda x: preparer(x, "connecteur", "zone-b", "connecteur", "s-x", "--base", "/x.db", "--serveur", "h.exemple:1", "--passerelle", f"{P1}=h.exemple:1"), "membre_inconnu"),
+    (lambda x: preparer(x, "serveur-de-zone", "zone-a", "zone", "s-x"), "champ_invalide")])
+def test_refus_sans_rien_laisser(pret, capsys, faire, code):
+    assert faire(pret) == 78
+    assert code in capsys.readouterr().err and not (pret.racine / "s-x").exists() and not restes(pret)
+
+
+def test_liste_fausse_ou_d_ailleurs(pret, capsys):
+    """Une mauvaise liste fermerait la porte à tous : elle ne va pas jusqu'au serveur."""
+    assert revoquer(pret, "bonne.crl") == 0
+    bonne = (pret.racine / "bonne.crl").read_text()
+    (pret.racine / "fausse.crl").write_text("rien")
+    (pret.racine / "abimee.crl").write_text(bonne[:200] + ("A" if bonne[200] != "A" else "B") + bonne[201:])
+    for nom in ("fausse", "abimee"):
+        assert passerelle(pret, "s-x", "--liste", pret.racine / f"{nom}.crl") == 78 and "liste_refusee" in capsys.readouterr().err
+    assert passerelle(pret, "s-ok", "--liste", pret.racine / "bonne.crl") == 0 and (pret.racine / "s-ok" / "mosquitto" / "revoques.crl").exists()
+
+
+@pytest.mark.parametrize("texte, attendu", [("a.exemple:8883", ("a.exemple", 8883)), ("192.0.2.1:1", ("192.0.2.1", 1)), ("[2001:db8::1]:8883", ("2001:db8::1", 8883)),
+                                            ("2001:db8::1:8883", None), ("a.exemple", None), ("a.exemple:0", None), ("a.exemple:65536", None), (":8883", None), ("[a.exemple]:1", None), ("a.exemple:٣", None)])
+def test_adresse(texte, attendu):
+    if attendu:
+        assert pr.adresse(texte) == attendu
+    else:
+        with pytest.raises(ErreurFederation) as e:
+            pr.adresse(texte)
+        assert e.value.code == "champ_invalide"

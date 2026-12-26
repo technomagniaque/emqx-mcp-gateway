@@ -74,7 +74,8 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
   - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
     le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
-  - **Pas terminé, ne pas déployer** : manque la commande qui écrit les fichiers de Mosquitto et des services (`preparer`, § 15) ; d'ici là, rien ne pose la liste sur la passerelle.
+  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : rien ne porte encore une nouvelle liste sur la passerelle tout seul, et rien ne
+    prévient avant qu'elle expire.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
 - **Certificat du serveur MQTT d'une passerelle** : CN `passerelle-<id>`, usage `serverAuth` **seul**, émis **hors ligne** par `ac_pem`, avec
@@ -1305,6 +1306,14 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - **Signataire révoqué** : la version en place vaut encore à la passerelle. L'outil montre alors **toute** la table à relire, et accepte de signer de nouveau la même.
 - *Limite* : l'outil ne connaît ni les zones de gestion ni l'adresse des voisines, écrites dans le fichier local de la passerelle. Le résultat se lit dans l'alerte `configuration_acceptee`
   ou `configuration_refusee`. Une copie en retard du dossier a la même limite que pour `bloquer`.
+
+**Préparer les services** : `preparer passerelle | connecteur | serveur-de-zone <nom> --dossier <identité> --confiance confiance.json --sortie <dossier neuf>`, avec les adresses et les ports.
+
+- Un dossier par service, `passerelle/`, `connecteur/` ou `mosquitto/`, complet et à donner au compte de ce service : aucun n'a à lire la clé d'un autre. Tout y est en 0600.
+- Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
+- **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
+- L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
+- Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
