@@ -139,3 +139,10 @@ def test_une_signature_fausse_n_est_pas_a_relire_mais_refusee(z, capsys):  # noq
     f = z.z / "documents" / "configuration-passerelle-1-1.json"
     f.write_text(f.read_text().replace("1000", "1001"))
     assert configurer(z, "--voir", "--table", table(z, CONNECTEUR, VOISINE)) == 78 and "signature_invalide" in capsys.readouterr().err
+
+
+def test_membre_montre_en_entier():
+    """Ses zones, son groupe et par où il passe : ce qu'on ne voit pas, on le signerait sans le savoir."""
+    i = ca.Inscrit(nom="organisation-b/passerelle-1", zones=frozenset({"zone-c", "zone-b"}), groupe="g", par="organisation-b/passerelle-2")
+    assert ca.membre_en_clair(i) == "organisation-b/passerelle-1, pour zone-b, zone-c, groupe g ; il n'entre pas ici, on le joint par organisation-b/passerelle-2"
+    assert ca.membre_en_clair(ca.Inscrit(nom="organisation-b/passerelle-1", zones=frozenset(), groupe=None, par=None)) == "organisation-b/passerelle-1, pour aucune zone"

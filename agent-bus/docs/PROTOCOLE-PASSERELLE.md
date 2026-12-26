@@ -1234,7 +1234,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `creer-cle <nom> --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
 | `reglages`, `revoquer` | poste du secours | secours ; second accord si `seuil` vaut `2` |
 | `droits`, `bloquer`, `remplacer`, `configuration` | machine du contrôleur | contrôleur |
-| `nommer-successeur` | machine du principal | principal, puis accord d'un administrateur selon `successeur` ; fait passer `seuil` à `2` |
+| `nommer-successeur` | machine du principal | principal, puis accord d'un administrateur selon `successeur` ; rappelle de passer `seuil` à `2`, ce que signe un secours |
 | `accorder <document>` | poste de l'administrateur | administrateur : montre le texte en clair, puis signe |
 | `declarer-vol`, `rendre` | poste d'un administrateur, du primaire ou du secours | selon `vol` (§ 12) |
 | `montrer`, `verifier` | partout | personne : documents en vigueur, certificats qui expirent bientôt, ce qui manque ; `verifier` redit que la clé du contrôleur se vole avec sa machine |
@@ -1269,6 +1269,12 @@ s'accorde plus. L'outil refuse de nommer un administrateur dont le genre de clé
 `--confirmer <empreinte>` signe ce texte et rien d'autre, sans terminal : refus si la version en vigueur a changé ou si la vue a plus d'un jour. `accorder`, au terminal, rend un fichier que
 le contrôleur reprend par `--accord`. L'accord d'une règle gardée est recopié ; celui d'une règle retirée est mort, comme à la passerelle (`accord_retire`). L'outil le sait par les versions
 signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'une d'elles lui échapperait. *Pas encore* : zone gérée par plusieurs organisations, changement de mandat.
+
+**Nommer un successeur** : `nommer-successeur <zone> [--primaire <agent@machine>] [--secondaire <agent@machine>] [--retirer primaire|secondaire] --voir`, puis `--confirmer <empreinte>`
+sur la machine du principal. Ce qui n'est pas cité ne change pas ; le relais en cas de panne est recopié et montré, aucune option ne le règle encore. L'outil ne propose aucun nom.
+Le document `succession-<version>.json` n'est en vigueur qu'après `accorder`, avec la clé d'un administrateur. Si le réglage `successeur` vaut `principal`, plus personne ne passe après :
+le terminal est obligatoire et l'avertissement est dit en entier. Un successeur bloqué, suspendu, écarté par une liste de révocation (`groupes`) ou déclaré volé est refusé, d'après le
+dossier seulement. Tant que `seuil` n'est pas à `2`, l'outil dit que la nomination n'est **pas terminée** : ce réglage reste à changer avec un secours. Il rappelle le secours de chacun.
 
 **Bloquer** : `bloquer <zone> <machine>… --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le contrôleur suffit, sans accord. Le document reprend tout le reste (preuves, suspendus) et,
 pour chaque machine, le plus grand numéro bloqué de **toutes** les versions signées du dossier. On donne le nom exact, `mobile-g.r2` pour un remplaçant. Si un vol levé avait rendu
@@ -1323,7 +1329,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 **Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
 
-- Code de sortie, pour une surveillance : 0 rien, 1 à prévoir, 2 à corriger maintenant, 78 commande impossible. Un dossier absent, ou sans rien de reconnu, est « à corriger ».
+- Code de sortie, pour une surveillance : 0 rien, 1 à prévoir, 3 à corriger maintenant, 78 commande impossible, 2 commande mal tapée. Un dossier absent, ou sans rien de reconnu, est « à corriger ».
 - **Dates** : certificats et liens 60 jours avant la fin ; autorités un an avant, celles de `confiance.json` comprises, car elles se changent partout à la fois ; liste de révocation un dixième
   de sa vie avant, un an au plus. Une clé d'avant un renouvellement, gardée à côté, ne compte plus.
 - **Rangement** : clé lisible par d'autres comptes (à prévoir seulement si une phrase la ferme), fichier ou dossier modifiable par un autre compte, clé qui n'est pas celle de son certificat.

@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from federation_outils import DEBUT, Autorite, pem_cle
 from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
 from test_liens_admin import P1, certifier, demander, l2, paire  # noqa: F401
@@ -17,6 +19,7 @@ from test_preparer import connecteur, passerelle, preparer, pret  # noqa: F401
 
 from mqtt_agent_bus.federation import verifier as v
 from mqtt_agent_bus.federation.reseau import maintenant_utc
+from mqtt_agent_bus.inscription.autorite import signer_feuille
 
 J = timedelta(days=1)
 
@@ -107,6 +110,25 @@ def test_deux_certificats_de_la_meme_seconde(ici, ordre):
     assert dits(v.examiner([dossiers[i] for i in ordre], DEBUT + J)) == [(v.BIENTOT, "vers-p.crt")]
 
 
+def test_ce_qui_ne_se_remplace_pas(ici):
+    """Deux liens du même connecteur portent le même nom : le plus récent ne périme pas l'autre. Un serveur renouvelé avec une autre adresse, si."""
+    vieux, neuf = (ici.ac.lien("organisation-a/connecteur-zone-a", f"organisation-a/passerelle-p{n}", DEBUT + n * J) for n in (1, 2))
+    ecrire(ici.d / "vers-p1.crt", vieux.cert_pem)
+    ecrire(ici.d / "vers-p2.crt", neuf.cert_pem)
+    assert not examiner(ici, 3)
+    encore = ici.ac.lien("organisation-a/connecteur-zone-a", "organisation-a/passerelle-p1", DEBUT + 2 * J)
+    ecrire(ici.d / "z.crt", encore.cert_pem)
+    assert dits(examiner(ici, 3)) == [(v.BIENTOT, "vers-p1.crt")]
+
+
+def test_serveur_renouvele_avec_une_autre_adresse(ici):
+    for n, adresse in enumerate(("a.exemple", "b.exemple")):
+        cle = ec.generate_private_key(ec.SECP256R1())
+        nom = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "serveur-zone-a")])
+        ecrire(ici.d / f"s{n}.crt", signer_feuille(ici.ac.cert, ici.ac.cle, cle.public_key(), nom, ExtendedKeyUsageOID.SERVER_AUTH, DEBUT + n * J, 100 * J, x509.SubjectAlternativeName([x509.DNSName(adresse)])))
+    assert dits(examiner(ici, 3)) == [(v.BIENTOT, "s0.crt")]
+
+
 # --- droits et clés -----------------------------------------------------------------------------------
 @pytest.mark.parametrize("nom, mode, niveau", [("agent-serveur-a.cle", 0o640, v.GRAVE), ("agent-serveur-a.cle", 0o604, v.GRAVE), ("agent-serveur-a.cle", 0o400, None),
                                                ("agent-serveur-a.crt", 0o644, None), ("agent-serveur-a.crt", 0o664, v.GRAVE), ("organisation.crt", 0o646, v.GRAVE), (".", 0o755, None), (".", 0o770, v.GRAVE)])
@@ -122,6 +144,24 @@ def test_cle_reconnue_a_son_contenu(ici):
     fermee = ici.cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"x")).decode()
     ecrire(ici.d / "serveur.key", fermee, 0o644)
     assert dits(examiner(ici)) == [(v.BIENTOT, "serveur.key")]
+
+
+def test_cle_rangee_autrement(ici):
+    """Sous un nom quelconque, ou dans le même fichier que son certificat ; et ce qui se dit clé doit en être une."""
+    ecrire(ici.d / "notes.txt", pem_cle(ici.cle), 0o644)
+    ecrire(ici.d / "ensemble.pem", ici.ac.emettre("agent-b")[0] + pem_cle(ici.cle))
+    ecrire(ici.d / "faux.key", "rien")
+    ecrire(ici.d / "faux.crl", "rien")
+    ecrire(ici.d / "journal.txt", "rien", 0o644)
+    constats = examiner(ici)
+    assert sorted(dits(constats)) == [(v.GRAVE, "faux.crl"), (v.GRAVE, "faux.key"), (v.GRAVE, "notes.txt")]
+    assert "chmod 600" in next(c.texte for c in constats if c.chemin.name == "notes.txt")
+
+
+def test_un_nom_hostile_ne_commande_pas_le_terminal(ici, capsys):
+    ecrire(ici.d / "x\x1b[2J.crt", ici.ac.emettre("agent-\x1b[2J", duree=J)[0])
+    assert admin("verifier", ici.d) == 3
+    assert "\x1b" not in capsys.readouterr().out
 
 
 def test_cle_d_un_autre_certificat(ici):
@@ -152,7 +192,14 @@ def test_versions_manquantes(ici):
     ecrire(ici.d / "documents" / "droits-organisation-b-zone-9-1.json", "{}")
     ecrire(ici.d / "a-confirmer" / "remplacement-1234567812345678.json", "{}")
     (c,) = examiner(ici)
-    assert c.niveau == v.GRAVE and "identifiants" in c.texte and "3 à 4" in c.texte and "6 à 999999998" in c.texte
+    assert c.niveau == v.GRAVE and "identifiants" in c.texte and "3 à 4" in c.texte and "documents" == c.chemin.name and "6 à 999999998" in c.texte
+
+
+def test_une_seule_version_manque(ici):
+    for n in (1, 3):
+        ecrire(ici.d / "documents" / f"reglages-{n}.json", "{}")
+    (c,) = examiner(ici)
+    assert "absente(s) : 2." in c.texte
 
 
 # --- copies -------------------------------------------------------------------------------------------
@@ -166,6 +213,8 @@ def test_copie(ici):
     ecrire(autre / "._organisation.crt", "laissé par un Mac")
     constats = examiner(ici, copie=autre)
     assert sorted(dits(constats)) == [(v.BIENTOT, "de-trop.json"), (v.BIENTOT, "organisation.crt"), (v.BIENTOT, "reglages-1.json")]
+    par = {c.chemin: c.texte for c in constats}
+    assert par[autre / "de-trop.json"] == f"absent de {ici.d}" and par[ici.d / "documents" / "reglages-1.json"] == f"absent de {autre}"
     assert dits(examiner(ici, copie=ici.racine / "absente")) == [(v.GRAVE, "absente")]
     assert dits(examiner(ici, copie=ici.d)) == [(v.GRAVE, "ici")]
 
@@ -203,13 +252,18 @@ def test_sur_les_dossiers_de_l_outil(pret, capsys):  # noqa: F811
 
 
 def test_codes_de_sortie(ici, capsys):
-    """0 rien, 1 à prévoir, 2 à corriger maintenant ; un simple rappel ne réveille personne."""
+    """0 rien, 1 à prévoir, 3 à corriger maintenant, jamais 2, le code d'une commande mal tapée ; un simple rappel ne réveille personne."""
     (ici.d / "agent-serveur-a.cle").chmod(0o644)
-    assert admin("verifier", ici.d) == 2
+    assert admin("verifier", ici.d) == 3
     dit = capsys.readouterr().out
     assert dit.splitlines()[0].startswith("À CORRIGER") and "PRIVATE" not in dit
-    pour = {(): 0, (v.RAPPEL,): 0, (v.BIENTOT, v.RAPPEL): 1, (v.RAPPEL, v.GRAVE, v.BIENTOT): 2}
+    pour = {(): 0, (v.RAPPEL,): 0, (v.BIENTOT, v.RAPPEL): 1, (v.RAPPEL, v.GRAVE, v.BIENTOT): 3}
     assert {k: v.code_de_sortie([v.Constat(n, ici.d, "x") for n in k]) for k in pour} == pour
+
+
+def test_mauvaises_options(ici, capsys):
+    for mots in (("--jours", 0), (ici.d, "--copie", ici.racine)):
+        assert admin("verifier", ici.d, *mots) == 78 and "champ_invalide" in capsys.readouterr().err
 
 
 def test_lien_symbolique_ne_fait_pas_tourner_en_rond(ici):
