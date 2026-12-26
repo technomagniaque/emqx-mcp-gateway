@@ -132,9 +132,9 @@ def test_un_successeur_vole_demande_un_secours_et_un_administrateur(v, capsys):
     assert declarer(v, accuse="serveur-g") == 78 and "certificat_introuvable" in capsys.readouterr().err
     assert declarer(v, "--certificat", crt, "--viser-le-secours", accuse="serveur-g") == 78
     assert declarer(v, "--certificat", v.racine / "h" / "souscontroleur-serveur-h.crt", accuse="serveur-g") == 78
-    assert declarer(v, "--certificat", crt, accuse="serveur-g") == 0 and prouver(v, "--cle", v.cle[0]) == 0
+    assert declarer(v, "--certificat", crt, accuse="serveur-g") == 0 and prouver(v, "--cle", v.cle[0], "--certificat", crt) == 0
     assert "ne suffit pas encore" in capsys.readouterr().out
-    assert prouver(v, "--secours", v.racine / "s2") == 0
+    assert prouver(v, "--secours", v.racine / "s2", "--certificat", crt) == 0
     assert nommer(v, "--primaire", G, "--voir") == 78
     voler(v)                                                              # puis le principal : le secondaire prend la suite
     assert titulaire(neuf(v, "reglages-1", "vol-1", "vol-2")[1]) == ("serveur-h", True)
@@ -282,8 +282,10 @@ def test_le_primaire_devenu_principal_est_vole_a_son_tour(v, capsys):
     capsys.readouterr()
     assert declarer(v, accuse="serveur-g") == 0                           # il a signé ici : son certificat est reconnu
     dit = capsys.readouterr().out
-    assert re.search(r"mobile-m ne sera plus bloqué", dit)                # aucune passerelle ne garderait ce blocage : ne pas le promettre
+    assert "restent bloqués mobile-m" in dit
     assert prouver(v, "--secours", v.racine / "s1") == 0 and prouver(v, "--cle", v.cle[0]) == 0
+    e, c, t = neuf(v, "reglages-1", "vol-1", "vol-2", "identifiants-1")   # avant que serveur-h ait signé quoi que ce soit
+    assert titulaire(c) == ("serveur-h", True) and e.identifiants(c, t).brule("zone-a", GROUPE, "mobile-m") == 1
     v.terminal = False
     capsys.readouterr()
     assert bloquer(v, "mobile-n", "--voir") == 0
@@ -335,6 +337,89 @@ def test_secours_partage(v, capsys):
     assert "second_juge_manquant" in capsys.readouterr().out and not list((v.z / "documents").glob("vol-*"))
     assert admin("accorder", p, "--dossier", v.z, "--autre-zone", autre, "--cle", v.cle[1]) == 0
     assert list((v.z / "documents").glob("vol-*"))
+
+
+# --- principal renouvelé, textes et certificats que l'accordant ne connaît pas, horloge du voleur en avance
+def renouveler(v):
+    identite(v, "controleur", "zone-a", "c2")
+    return v.racine / "c2" / "controleur-zone-a.crt"
+
+
+def test_ce_que_signait_l_ancien_certificat_tombe_aussi_et_se_voit(v, capsys):
+    publier(v, 1, {"mobile-k": 1})
+    neuf_crt = renouveler(v)
+    capsys.readouterr()
+    assert declarer(v, "--certificat", neuf_crt, "--blocages", "laisser") == 0
+    dit = capsys.readouterr().out
+    assert "mobile-k ne sera plus bloqué" in dit.split("Ce qui TOMBE")[1] and rv.empreinte_du_corps(lire(v, "identifiants-1")) in dit
+
+
+def reecrire(v, **change):
+    """Un préparateur malhonnête : texte refait, nom de fichier compris."""
+    p = attente(v)
+    d = json.loads(p.read_text())
+    c = {**json.loads(d["corps"]), **change}
+    d["corps"] = l.ecrire_json(c)
+    neuf_ = p.with_name(f"vol-{vues.sha(d['corps'])[:16]}.json")
+    neuf_.write_text(l.ecrire_json(d))
+    return neuf_
+
+
+@pytest.mark.parametrize(("change", "refus"), [({"documents_gardes": ["a" * 64]}, "garde_inconnue"), ({"secours": ["b" * 64]}, "secours_inconnu"),
+                                               ({"accuse": {"cn": "controleur-zone-a", "certificat": "c" * 64}}, "certificat_introuvable")])
+def test_un_texte_qui_cite_l_inconnu_ne_se_signe_pas(v, capsys, monkeypatch, change, refus):
+    assert declarer(v) == 0
+    p = reecrire(v, **change)
+    monkeypatch.setattr("mqtt_agent_bus.federation.documents.ouvrir_cle", lambda *a: pytest.fail("clé ouverte"))
+    assert prouver(v, "--cle", v.cle[0], fichier=p) == 78 and refus in capsys.readouterr().err
+    assert not list((v.z / "documents").glob("vol-*"))
+
+
+def test_l_accordant_montre_le_certificat_d_un_successeur_muet(v, capsys):
+    crt = v.racine / "g" / "souscontroleur-serveur-g.crt"
+    assert declarer(v, "--certificat", crt, accuse="serveur-g") == 0
+    assert prouver(v, "--cle", v.cle[0]) == 78 and "certificat_introuvable" in capsys.readouterr().err
+    autre = v.racine / "h" / "souscontroleur-serveur-h.crt"
+    assert prouver(v, "--cle", v.cle[0], "--certificat", autre) == 78 and "certificat_inattendu" in capsys.readouterr().err
+    assert prouver(v, "--cle", v.cle[0], "--certificat", crt) == 0
+
+
+def test_dit_d_ou_vient_le_certificat_puis_une_seconde_declaration(v, capsys):
+    publier(v, 1, {"mobile-k": 1})
+    neuf_crt = renouveler(v)                                              # il n'a encore rien signé : l'outil ne peut pas le deviner
+    capsys.readouterr()
+    assert declarer(v) == 0
+    dit = capsys.readouterr().out
+    assert re.search(r"trouvé dans \w+-1\.json, du ", dit) and "valable du" in dit and "renouvelé depuis" in dit
+    assert prouver(v, "--cle", v.cle[0]) == 0
+    assert declarer(v, "--certificat", neuf_crt) == 0 and prouver(v, "--cle", v.cle[0], "--certificat", neuf_crt) == 0
+    e, c, t = neuf(v, "reglages-1", "vol-1", "vol-2", "identifiants-1")
+    assert titulaire_unique(c) == "serveur-g" and e.identifiants(c, t).brule("zone-a", GROUPE, "mobile-k") == 1
+    for crt in (neuf_crt, v.racine / "c" / "controleur-zone-a.crt"):
+        with pytest.raises(ErreurFederation, match="certificat_revoque"):
+            c.verifier(crt.read_text(), "organisation-a", t)
+
+
+def titulaire_unique(c):
+    [nom] = {r.titulaire for r in c.releves if r.du_principal}
+    return nom
+
+
+def test_horloge_du_voleur_en_avance(v, capsys):
+    voler(v)
+    capsys.readouterr()
+    v.terminal = False
+    assert bloquer(v, "mobile-m", "--voir") == 0 and "en avance" in capsys.readouterr().out         # texte du voleur inconnu : le dire
+    t = maintenant_utc() + timedelta(seconds=110)
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": "zone-a", "groupe": None, "mandat": int(t.timestamp()), "version": 1,
+                           "emis": l.ecrire_date(t), "brules": {"mobile-g": 1}, "preuves": [], "suspendus": []})
+    (v.z / "documents" / "identifiants-1.json").write_text(signer_identifiants(texte, vues.controleur(v.racine / "c", "zone-a")))
+    assert bloquer(v, "mobile-m", "--voir") == 78
+    dit = capsys.readouterr().err
+    assert "horloge_en_avance" in dit and re.search(r"attendre \d+ s", dit)
+    c = vues.confiance_du_dossier(v.z, maintenant_utc())
+    apres = t + timedelta(seconds=1)
+    assert vues.mandat(v.z, c, "organisation-a", "zone-a", 1, apres) == int(t.timestamp()) + 1
 
 
 # --- cas hostiles

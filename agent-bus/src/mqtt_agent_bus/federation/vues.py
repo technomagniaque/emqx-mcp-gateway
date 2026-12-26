@@ -14,6 +14,7 @@ from . import lecture as l
 from .certificats import Signataire
 from .confiance import Confiance
 from .demandes import ecrire_tous
+from .enveloppe import TOLERANCE_HORLOGE
 from .erreurs import ErreurFederation
 from .revocations import MAX_REVOCATIONS, appliquer
 
@@ -60,7 +61,7 @@ def du_voleur(brut: str, confiance: Confiance) -> bool:
 
 def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, actuel: int, maintenant: datetime) -> int:
     """Mandat du prochain document. Après un vol du principal, celui du premier texte de son successeur est la seconde présente : un mandat ne dépasse jamais la seconde où il
-    est signé, donc elle dépasse tout ce que le voleur a publié avant, connu d'ici ou non. S'il a publié ensuite, son texte posé dans ``documents/`` suffit à la reprendre."""
+    est signé, à la tolérance des horloges près, donc elle dépasse ce que le voleur a publié avant, connu d'ici ou non."""
     if not any(v.du_principal and (v.organisation, v.zone) == (organisation, zone) for v in confiance.releves):
         return actuel
     from .rejeu import vols_du_principal
@@ -76,7 +77,16 @@ def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, ac
             depasse = max(depasse, vu + 1)
         elif vu:
             honnete = max(honnete, vu)
-    return honnete if honnete >= depasse else int(maintenant.timestamp())
+    if honnete >= depasse:
+        return honnete
+    present, declare = int(maintenant.timestamp()), max(s for s, _ in vols)
+    if present < depasse:
+        raise ErreurFederation("horloge_en_avance", f"un texte de l'accusé est daté en avance : attendre {depasse - present} s, puis refaire --voir. Avant, les passerelles qui "
+                                                    "l'ont reçu refuseraient le nouveau (mandat_depasse)")
+    if reste := max(0, declare + int(TOLERANCE_HORLOGE.total_seconds()) - present):
+        print(f"ATTENTION : si l'horloge du voleur était en avance, une passerelle peut refuser ce texte (mandat_depasse). Dans {reste} s, ce risque n'existe plus pour ce qu'il a "
+              "publié avant la déclaration : attendre et refaire --voir, sauf si l'urgence est plus grande.")
+    return present
 
 
 def base(corps: str | None, revoquees: Sequence[int]) -> str | None:

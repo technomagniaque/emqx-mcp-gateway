@@ -408,11 +408,37 @@ class Etat:
         """Garde le document, puis rend tout ce qui est en vigueur. Contrôleur et secours partagent une même suite de versions
         par zone ; un sous-contrôleur a la sienne, sous le nom de son certificat."""
         d = verifier_identifiants(brut, confiance, maintenant)
-        refuse = _si_revoque(lambda b: verifier_identifiants(b, confiance, maintenant))
+        ecarte = _si_revoque(lambda b: verifier_identifiants(b, confiance, maintenant))
+        cites = frozenset[str]().union(*(v.gardes for v in confiance.releves))
+        laisses = frozenset[str]().union(*(v.gardes_du_retour for v in confiance.releves))
+
+        def refuse(ancien: str) -> bool:
+            """Vrai aussi pour un texte plus ancien, tombé avec le rôle de son signataire, dont le texte cité n'oublie aucun blocage."""
+            if ecarte(ancien):
+                return True
+            place = lire_identifiants(ancien)
+            if not d.garde or d.empreinte not in cites or place.version >= d.version:
+                return False
+            try:
+                verifier_identifiants(ancien, confiance, maintenant)
+                return False
+            except ErreurFederation:
+                pass
+            exiger_suite(d, place)
+            return True
 
         def suite(ancien: str) -> None:
-            if not refuse(ancien):           # d'un signataire volé, rien n'est à respecter
-                exiger_suite(d, lire_identifiants(ancien))
+            if ecarte(ancien):               # d'un signataire volé, rien n'est à respecter
+                return
+            place = lire_identifiants(ancien)
+            exiger_suite(d, place)
+            if d.garde and d.empreinte in cites and place.empreinte not in cites | laisses:
+                try:
+                    vivant = verifier_identifiants(ancien, confiance, maintenant)
+                except ErreurFederation:
+                    return
+                if not est_secours(vivant.signataire, vivant.organisation):
+                    raise ErreurFederation("document_ancien", "un texte gardé par une déclaration de vol ne remplace pas celui du successeur")
 
         document = f"identifiants/{d.organisation}/{d.zone}/{d.signataire if d.groupe else ''}"
         titulaire = document if d.groupe else f"{d.zone}/{d.organisation}"

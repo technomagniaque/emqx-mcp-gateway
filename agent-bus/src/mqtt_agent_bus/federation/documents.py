@@ -245,8 +245,8 @@ def _accorder(args: argparse.Namespace) -> None:
         from .voler import accorder_vol
 
         return accorder_vol(chemin, dossier, args)
-    if args.identite or args.autre_zone:
-        raise ErreurFederation("champ_invalide", "--identite et --autre-zone ne servent qu'à une déclaration de vol")
+    if args.identite or args.autre_zone or args.certificat:
+        raise ErreurFederation("champ_invalide", "--identite, --autre-zone et --certificat ne servent qu'à une déclaration de vol")
     if chemin.name.startswith("droits-"):
         from .droits_admin import accorder_regles  # lui se sert déjà de ce module
 
@@ -302,4 +302,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     qui.add_argument("--secours", type=Path, help="dossier d'un autre secours")
     qui.add_argument("--identite", type=Path, help="déclaration de vol seulement : dossier d'identité du primaire")
     c.add_argument("--autre-zone", type=Path, action="append", default=[], metavar="DOSSIER", help="déclaration de vol qui vise un secours : dossier d'une autre zone de l'organisation")
+    c.add_argument("--certificat", type=Path, help="déclaration de vol seulement : certificat accusé, s'il n'a rien signé dans le dossier")
     c.set_defaults(faire=_accorder)

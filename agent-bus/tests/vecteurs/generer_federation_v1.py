@@ -1721,9 +1721,9 @@ def vols(at: Atelier, publies: dict) -> dict:
         accord = [(lire_certificat(at.s(q).cert_pem).public_key(), at.s(q).signer(nm.octets_retrait(c))) for q in [preuve_de] if q]
         return "nominations", nm.signer_nominations(c, at.s(qui), accord)
 
-    def blocage(qui):
-        c = corps_de(groupe=None, mandat=1, brules={"mobile-a": 1}, suspendus=[], preuves=[])
-        return "identifiants", idf.signer_identifiants(c, at.s(qui))
+    def blocage(qui, machine="mobile-a"):
+        c = corps_de(groupe=None, mandat=1, brules={machine: 1}, suspendus=[], preuves=[])
+        return "identifiants", idf.signer_identifiants(c, s(qui))
 
     def lire_cn_de(x):
         return lire_certificat(x.cert_pem).subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
@@ -1735,6 +1735,9 @@ def vols(at: Atelier, publies: dict) -> dict:
                      secours=[marque("admin_a_1")], documents_gardes=[rl.empreinte_du_corps(g[1]) for g in gardes])
         return "vol", rl.signer_vol(c, suc[1], [], [a for q in admins for a in accords(c, rl.octets_vol, q)])
     prouve = vol(suc, "admin_a_2", admin=admin, secours=["admin_a_1"], gardes=[r1])
+    ancien, du_primaire, du_secondaire = (blocage(q, "mobile-h") for q in ("controleur_a", "souscontroleur_g", "souscontroleur_h"))
+    anciens_noms = nommes()
+    rendu_gardant = retour("souscontroleur_g", gardes=[du_primaire])
     seul3 = vol(suc, "souscontroleur_g", "admin_a_2", secours=["admin_a_1"], gardes=[r3])
     rendu = retour("souscontroleur_g")
     ecarte = "certificat_revoque"
@@ -1793,6 +1796,19 @@ def vols(at: Atelier, publies: dict) -> dict:
          {"neuf": None, "souscontroleur_h": "complet"}),
         ("retour_garde", [r1, suc, prouve, rendu, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g", gardes=[rendu])],
          {"neuf": "complet", "souscontroleur_h": None}),
+        # Un texte cité reste si son signataire est l'accusé et tenait le rôle sans cette déclaration, quel que soit son certificat.
+        ("garde_l_autre_certificat_du_principal", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="neuf", gardes=[ancien]), ancien], {"souscontroleur_g": "complet"}),
+        ("autre_certificat_du_principal_non_garde", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="neuf"), (ancien, "identifiants_non_signes")],
+         {"souscontroleur_g": "complet"}),
+        ("garde_le_successeur_devenu_principal", [r1, suc, prouve, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g", gardes=[du_primaire]), du_primaire],
+         {"souscontroleur_h": "complet"}),
+        ("garde_un_successeur_vole_apres_le_retour", [r1, suc, prouve, rendu_gardant, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g",
+                                                                                          gardes=[du_primaire, rendu_gardant]), du_primaire], {"neuf": "complet"}),
+        ("garde_par_le_primaire_seul_les_blocages", [r2, suc, vol(suc, "souscontroleur_g", accuse="neuf", gardes=[ancien]), ancien], {"souscontroleur_g": "limite"}),
+        ("garde_par_le_primaire_seul_rien_d_autre", [r2, suc, vol(suc, "souscontroleur_g", accuse="neuf", gardes=[anciens_noms]), (anciens_noms, "nominations_non_signees")],
+         {"souscontroleur_g": "limite"}),
+        ("garde_un_successeur_jamais_titulaire", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_h", gardes=[du_secondaire]),
+                                                  (du_secondaire, "identifiants_non_signes")], {"controleur_a": "complet"}),
     ]
     return {"nouveau_principal": {"organisation": A, "cn": "controleur-zone-a", "cert_pem": neuf.cert_pem, "cle_privee_jetable_pem": cle_neuve},
             "cas": [{"nom": nom, "zone": "zone-a", "textes": [
