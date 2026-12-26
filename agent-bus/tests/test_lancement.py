@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from federation_outils import Autorite
 from test_relais import A, B
 from test_reseau import REGLE, Hub, P, Reseau, attendre, envoyer, recus
 
@@ -44,7 +45,7 @@ class Programmes(Reseau):
 
     def lien_vers(self, nom, membre, passerelle=P, **change):
         s = self.lien.lien(membre, passerelle, **change)
-        return {"hote": self.hotes.get(nom, "127.0.0.1"), "port": self.serveur_p.port, "ac": self.ecrire(f"{nom}.ac", self.ac[A].pem), **self.paire(nom, s)}
+        return {"hote": self.hotes.get(nom, "127.0.0.1"), "port": self.serveur_p.port, "ac": self.ecrire(f"{nom}.ac", self.ac[passerelle.partition("/")[0]].pem), **self.paire(nom, s)}
 
     def fichier_passerelle(self, **change):
         membres = [{"nom": f"{o}/connecteur-zone-{x}", "zones": [f"zone-{x}"], "groupe": None, "par": None} for x, o in (("a", A), ("b", B))]
@@ -201,6 +202,18 @@ def test_au_demarrage_un_lien_d_un_autre_est_refuse(r):
     voisine = {"nom": f"{B}/passerelle-2", **r.lien_vers("v", f"{A}/passerelle-1", f"{B}/passerelle-2")}
     assert la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisines=[voisine], membres=[{"nom": voisine["nom"], "zones": ["zone-b"], "groupe": None, "par": None}]), essai=True)
     assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisines=[{**voisine, "nom": f"{B}/passerelle-3"}]), essai=True)) == "lien_d_une_autre_passerelle"
+
+
+def test_au_demarrage_l_autorite_du_serveur_doit_etre_celle_de_la_confiance(r):
+    """Chiffré et authentifié, mais chez un inconnu : l'autorité écrite à côté du lien ne se prouve pas elle-même."""
+    inconnue = r.ecrire("inconnue.ac", Autorite("organisation-a").pem)
+    deux = r.ecrire("deux.ac", r.ac[A].pem + (r.tmp / inconnue).read_text())
+    for ac in (inconnue, deux, r.ecrire("b.ac", r.ac[B].pem)):
+        for role, fichier in (("passerelle", r.fichier_passerelle(serveur={**r.lien_vers("s", P + "+service"), "ac": ac})),
+                              ("connecteur", r.fichier_connecteur("a", passerelles=[{"nom": P, **r.lien_vers("e", f"{A}/connecteur-zone-a"), "ac": ac}]))):
+            with pytest.raises(l.ErreurFederation) as exc:
+                la.preparer(role, r.tmp / fichier, essai=True)
+            assert exc.value.code == "certificat_du_lien" and ac in exc.value.message
 
 
 def test_un_lien_presque_fini_se_dit_au_demarrage(r, caplog):

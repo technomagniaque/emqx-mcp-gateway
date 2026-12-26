@@ -1225,7 +1225,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `installer <dossier rendu>` | la machine concernée | personne : contrôle, puis range |
 | `demander-lien <passerelle>` | la machine d'un connecteur ou d'une passerelle | la clé neuve prouve qu'elle est là ; vers sa propre passerelle, c'est le certificat de service |
 | `certifier-liens <dossier>` | hors ligne, chez l'organisation de la passerelle, avec ses **deux** copies | personne au terminal, puis l'autorité `liens`, après avoir montré chaque membre, ce qu'il pourra et son empreinte |
-| `installer-lien <dossier rendu>` | la machine du membre | personne : juge chaque lien pour ce membre et cette passerelle, puis range |
+| `installer-lien <dossier rendu>` | la machine du membre | juge chaque lien pour ce membre et cette passerelle, et l'autorité du serveur ; vers une autre organisation, `--confiance`, sinon une personne au terminal ; puis met en service |
 | `revoquer-lien <membre>` | hors ligne, avec les **deux** copies | personne au terminal, puis l'autorité `liens` : signe la liste pour Mosquitto, et dit ce qu'il reste à faire pour fermer |
 | `creer-zone <zone>` | hors ligne | personne : écrit `confiance.json` (certificats publics), sans quoi aucun document ne se juge |
 | `creer-cle <nom> --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
@@ -1242,12 +1242,19 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 en reçoit deux, `passerelle-<id>` et `passerelle-<id>+serveur` (§ 2) ; `serveur-de-zone` fait celui du Mosquitto de la zone, au nom `serveur-<zone>`, qui n'est pas un membre.
 `certifier` refuse tout le dossier si une seule demande contient autre chose qu'un nom, un groupe ou des adresses, ou si une clé s'y trouve ; il montre l'empreinte de chaque
 clé (96 bits), la même que sur la machine. Durée : 2 ans. `installer` ne range un certificat qu'à côté de sa clé, et ne change jamais l'autorité déjà en place. Un téléphone ne passe pas par là :
-il lui faut une invitation. *Pas encore prévu* : le renouvellement.
+il lui faut une invitation. *Pas encore prévu* : le renouvellement, sauf celui des liens.
 
 **Liens** (§ 2) : le registre `liens.json` est dans chaque copie de l'organisation, vide dès le départ : absent, il est perdu, et l'outil s'arrête. Il s'écrit dans les deux copies, relu,
 **avant** qu'un certificat soit rendu : une panne laisse au pire un numéro inscrit pour rien, jamais un certificat que personne ne saurait révoquer. Si une copie est en retard, l'outil garde
 tout ce que l'une ou l'autre sait, et refuse si elles se contredisent. La liste d'un membre déjà révoqué peut se refaire. Révoquer ne ferme rien tout seul : il reste à porter la liste sur
 chaque passerelle et à y redémarrer Mosquitto.
+
+- **Renouveler un lien, ou en reprendre un après révocation** : les mêmes commandes. La nouvelle clé se prépare à côté, dans `liens/<lien>/<clé>/` ; l'ancienne sert jusqu'à ce que
+  `installer-lien` bascule `liens/<lien>/actuel` d'un seul renommage, clé, certificat et autorité ensemble. Une coupure laisse l'une ou l'autre paire, jamais un mélange, et relancer
+  finit. L'ancienne paire est gardée, un certificat plus ancien ne revient pas, et chaque numéro émis reste révocable. Les services lisent leurs certificats au démarrage : les redémarrer.
+- **L'autorité du serveur** vient par le même voyage que le certificat, et ne se prouve pas elle-même. Pour la propre organisation du membre, elle doit être celle déjà installée sur la
+  machine. Pour une autre, `--confiance confiance.json` la juge ; sinon l'outil montre son empreinte et attend « oui » d'une personne au terminal. Au démarrage, passerelle et connecteur
+  refusent un lien dont l'autorité n'est pas celle que `confiance.json` donne à l'organisation de la passerelle visée : cette organisation doit donc y figurer.
 
 **Réglages** : le dossier d'une zone contient `confiance.json` et `documents/reglages-<version>.json`, une version par fichier. L'outil part de la dernière version **en vigueur**, en garde
 tout ce qu'on ne change pas, et montre la différence avant de signer. Une version qui attend une seconde clé (`seuil`) n'est pas en vigueur ; dépassée par une autre, elle ne

@@ -27,6 +27,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from cryptography import x509
+
 from ..signature_ordres import SignataireMessages
 from . import disque
 from . import lecture as l
@@ -203,6 +205,13 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
             raise ErreurFederation(refus.code, f"{chemin} : {refus.message}") from refus
         if fin - maintenant < PREVENIR:
             journal.warning("%s : ce certificat de lien finit dans %d jours ; en demander un autre (demander-lien)", chemin, (fin - maintenant).days)
+        connue = locale.organisations.get(vers.partition("/")[0])
+        try:
+            autorites = x509.load_pem_x509_certificates(d.lire(x["ac"]).encode())
+        except ValueError as exc:
+            raise ErreurFederation("certificat_du_lien", f"{d.chemin(x['ac'])} : autorité illisible") from exc
+        if connue is None or not set(autorites) <= set(connue.ancres):
+            raise ErreurFederation("certificat_du_lien", f"{d.chemin(x['ac'])} : ce n'est pas l'autorité que confiance.json donne à l'organisation de {vers}")
         return d.liaison(x, membre.partition("/")[2])
 
     def base() -> Etat:

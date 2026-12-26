@@ -1,11 +1,14 @@
 """Certificats de lien, au terminal : ``demander-lien`` sur la machine du membre, ``certifier-liens`` et ``revoquer-lien`` hors ligne, chez l'organisation de la passerelle,
 ``installer-lien`` de retour sur la machine (contrat § 2 et § 15).
 
-    <identité>/liens/<lien>.cle                       clé, 0600, ne sort pas
-    <identité>/liens-a-certifier/<lien>.demande       seul dossier qui voyage, sans secret
-    <identité>/liens/<lien>.crt, <lien>.serveur-ac.crt    le certificat, et l'autorité qui prouve le serveur de la passerelle
+    <identité>/liens/<lien>/<clé>/lien.cle                      clé, 0600, ne sort pas
+    <identité>/liens/<lien>/<clé>/lien.crt, serveur-ac.crt      le certificat, et l'autorité qui prouve le serveur de la passerelle
+    <identité>/liens/<lien>/actuel -> <clé>                     ce qui sert : les services nomment ``liens/<lien>/actuel/lien.crt``
+    <identité>/liens-a-certifier/<lien>+<clé>.demande           seul dossier qui voyage, sans secret
 
-``<lien>`` : ``<membre>+vers+<passerelle>``, chaque ``/`` remplacé par ``+``.
+``<lien>`` : ``<membre>+vers+<passerelle>``, chaque ``/`` remplacé par ``+``. ``<clé>`` : début de l'empreinte de la clé publique.
+
+Renouveler, c'est redemander : la nouvelle clé se prépare à côté, l'ancienne sert jusqu'à ce que ``installer-lien`` bascule ``actuel`` d'un coup, et elle est gardée.
 
 Le registre ``liens.json`` est dans les **deux** copies de l'organisation, écrit avant qu'un certificat soit rendu : une panne peut laisser un numéro inscrit pour rien, jamais un
 certificat que personne ne pourrait révoquer."""
@@ -14,6 +17,7 @@ from __future__ import annotations
 import argparse
 import os
 import tempfile
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +31,7 @@ from . import administration as ad
 from . import demandes as dm
 from . import liens as li
 from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, lire_certificat, valide_a
+from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .membres import lire_cn
 from .mosquitto import nom_de_service
@@ -34,11 +39,27 @@ from .reseau import maintenant_utc
 
 LIENS, A_CERTIFIER, REGISTRE = "liens", "liens-a-certifier", ad.REGISTRE
 AC_LIENS, AC_SERVEUR, REVOQUES = "liens.crt", "organisation.crt", "revoques.crl"
+ACTUEL, LIEN, SERVEUR_AC = "actuel", "lien", "serveur-ac.crt"
 Demande = tuple[li.Lien | li.Service, ec.EllipticCurvePublicKey]
 
 
 def nom_de_fichier(lien: li.Lien | li.Service) -> str:
     return f"{lien.membre}+vers+{lien.passerelle}".replace("/", "+")
+
+
+def _nom_de_cle(cle: ec.EllipticCurvePublicKey) -> str:
+    return dm._empreinte_cle(cle).hex()[:16]
+
+
+def nom_du_voyage(lien: li.Lien | li.Service, cle: str) -> str:
+    """Avec la clé : l'ancien certificat, resté sur la clé USB, ne se confond pas avec le nouveau."""
+    return f"{nom_de_fichier(lien)}+{cle}"
+
+
+def empreinte_courte(cert: x509.Certificate) -> str:
+    """La même que montre ``verifier-copie``."""
+    h = cert.fingerprint(hashes.SHA256()).hex()[:16]
+    return " ".join(h[i:i + 4] for i in range(0, 16, 4))
 
 
 def pourra(lien: li.Lien | li.Service) -> str:
@@ -90,25 +111,34 @@ def identite_de(dossier: Path) -> str:
     return f"{organisation}/{trouves[0]}"
 
 
-def demander(dossier: Path, passerelle: str) -> tuple[li.Lien | li.Service, str]:
-    """Clé neuve et demande. Une passerelle qui demande un lien vers elle-même reçoit son certificat de service."""
+def demander(dossier: Path, passerelle: str, refaire: bool = False) -> tuple[li.Lien | li.Service, str]:
+    """Clé neuve et demande, à côté de ce qui sert déjà. Une passerelle qui demande un lien vers elle-même reçoit son certificat de service."""
     moi = identite_de(dossier)
     lien = li.porte(nom_de_service(moi) if moi == passerelle else moi, passerelle)
-    cle, nom = ec.generate_private_key(ec.SECP256R1()), nom_de_fichier(lien)
-    textes = {dossier / LIENS / f"{nom}.cle": cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode("ascii"),
-              dossier / A_CERTIFIER / f"{nom}.demande": ecrire_demande(lien, cle)}
-    dm._exiger_absents(textes)
+    cle = ec.generate_private_key(ec.SECP256R1())
+    ici, court = dossier / LIENS / nom_de_fichier(lien), _nom_de_cle(cle.public_key())
+    if not refaire and (attend := [g.name for g in _cles(ici) if not (g / f"{LIEN}.crt").exists()]):
+        raise ErreurFederation("demande_en_attente", f"une demande attend déjà son certificat : {dossier / A_CERTIFIER / nom_du_voyage(lien, attend[0])}.demande ; "
+                                                     "la porter, ou « --refaire » si elle est perdue")
     try:
-        for d in (dossier / LIENS, dossier / A_CERTIFIER):
+        for d in (dossier / LIENS, dossier / A_CERTIFIER, ici, ici / court):
             d.mkdir(mode=0o700, exist_ok=True)
+        dm.ecrire_tous({ici / court / f"{LIEN}.cle": cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode("ascii"),
+                        dossier / A_CERTIFIER / f"{nom_du_voyage(lien, court)}.demande": ecrire_demande(lien, cle)})
+        for d in (ici / court, ici, dossier / LIENS, dossier / A_CERTIFIER):
+            ad._synchroniser(d)
     except OSError as exc:
-        raise ErreurFederation("ecriture_impossible", f"{exc.filename} : {exc.strerror}") from exc
-    dm.ecrire_tous(textes)
+        raise ErreurFederation("ecriture_impossible", f"{exc.filename or dossier} : {exc.strerror}") from exc
     return lien, dm.courte(dm._empreinte_cle(cle.public_key()))
 
 
+def _cles(ici: Path) -> list[Path]:
+    """Dossiers des clés d'un lien, sans ``actuel``."""
+    return sorted(c.parent for c in ici.glob(f"*/{LIEN}.cle") if not c.parent.is_symlink())
+
+
 def lire_demandes(dossier: Path, organisation: str) -> tuple[list[Demande], list[str]]:
-    """(demandes jugées, liens qui ont déjà leur certificat)."""
+    """(demandes jugées, demandes qui ont déjà leur certificat). Deux clés pour un même lien sont permises : une demande perdue se refait."""
     if dm._fichiers(dossier, ".cle"):
         raise ErreurFederation("cle_deplacee", f"{dossier} contient une clé : elle ne doit pas quitter sa machine, apporter seulement {A_CERTIFIER}/")
     neuves, deja = dict[str, Demande](), []
@@ -119,11 +149,11 @@ def lire_demandes(dossier: Path, organisation: str) -> tuple[list[Demande], list
                 raise ErreurFederation("passerelle_etrangere", f"{lien.passerelle} n'est pas une passerelle de {organisation}")
         except ErreurFederation as refus:
             raise ErreurFederation(refus.code, f"{p.name!r} : {refus.message}") from refus
-        nom = nom_de_fichier(lien)
+        nom = nom_du_voyage(lien, _nom_de_cle(cle))
         if (dossier / f"{nom}.crt").exists():
             deja.append(nom)
         elif nom in neuves:
-            raise ErreurFederation("identifiant_en_double", f"{p.name!r} : ce lien est demandé deux fois")
+            raise ErreurFederation("identifiant_en_double", f"{p.name!r} : cette clé est présentée deux fois")
         else:
             neuves[nom] = lien, cle
     if not neuves:
@@ -147,22 +177,27 @@ def lire_registres(dossiers: tuple[Path, Path]) -> tuple[li.Registre, bool]:
     return li.reunir(*lus), lus[0] != lus[1]
 
 
+def _remplacer(chemin: Path, texte: str) -> None:
+    """D'un coup, et sur le disque au retour : on y lit l'ancien texte ou le nouveau, jamais un morceau."""
+    fd, attente = tempfile.mkstemp(dir=chemin.parent, prefix=f".{chemin.name}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(texte)
+            f.flush()
+            ad._sur_le_support(f.fileno())
+        os.replace(attente, chemin)
+    except BaseException:
+        Path(attente).unlink(missing_ok=True)
+        raise
+    ad._synchroniser(chemin.parent)
+
+
 def ecrire_registres(dossiers: tuple[Path, Path], registre: li.Registre) -> None:
     """Chaque copie est remplacée d'un coup, puis relue."""
     texte = li.ecrire_registre(registre)
     for d in dossiers:
         try:
-            fd, attente = tempfile.mkstemp(dir=d, prefix=f".{REGISTRE}-")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(texte)
-                    f.flush()
-                    ad._sur_le_support(f.fileno())
-                os.replace(attente, d / REGISTRE)
-            except BaseException:
-                Path(attente).unlink(missing_ok=True)
-                raise
-            ad._synchroniser(d)
+            _remplacer(d / REGISTRE, texte)
             relu = ad._relire(d / REGISTRE).decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise ErreurFederation("ecriture_impossible", f"{d / REGISTRE} : le registre ne s'écrit pas ; aucun certificat n'est rendu") from exc
@@ -170,30 +205,78 @@ def ecrire_registres(dossiers: tuple[Path, Path], registre: li.Registre) -> None
             raise ErreurFederation("ecriture_impossible", f"{d / REGISTRE} : relu différent de ce qui a été écrit ; ce support est en panne")
 
 
-def installer(source: Path, dossier: Path, maintenant: datetime) -> list[tuple[li.Lien | li.Service, datetime]]:
-    """Range les certificats des clés de ``liens/``, chacun jugé pour ce membre-ci et cette passerelle-là."""
-    moi, ici = identite_de(dossier), dossier / LIENS
+def _age(cert: x509.Certificate) -> tuple[datetime, datetime]:
+    """Par la date d'émission d'abord : la fin de l'autorité plafonne celle des liens, qui peut donc être la même pour l'ancien et le nouveau."""
+    return cert.not_valid_before_utc, cert.not_valid_after_utc
+
+
+def _en_service(ici: Path) -> tuple[datetime, datetime] | None:
+    """``None`` : rien ne sert, ou ce qui sert est abîmé et doit pouvoir être remplacé."""
+    try:
+        return _age(lire_certificat(dm._lire(ici / ACTUEL / f"{LIEN}.crt", MAX_CERT_PEM)))
+    except ErreurFederation:
+        return None
+
+
+def exiger_reconnue(organisation: str, cert: x509.Certificate, confiance: Confiance) -> None:
+    connue = confiance.organisations.get(organisation)
+    if connue is None:
+        raise ErreurFederation("organisation_inconnue", f"confiance.json ne connaît pas {organisation}")
+    if connue.revoquee:
+        raise ErreurFederation("organisation_revoquee", f"organisation révoquée : {organisation}")
+    if cert not in connue.ancres:
+        raise ErreurFederation("autorite_changee", f"l'autorité venue avec le dossier (empreinte {empreinte_courte(cert)}) n'est pas celle que confiance.json donne à {organisation}")
+
+
+def installer(source: Path, dossier: Path, maintenant: datetime,
+              accepter: Callable[[str, x509.Certificate], None]) -> list[tuple[li.Lien | li.Service, datetime]]:
+    """Met en service les certificats des clés de cette machine, chacun jugé pour ce membre-ci et cette passerelle-là. L'autorité du serveur vient par le même voyage et ne se prouve
+    pas elle-même : celle de ma propre organisation doit être celle déjà installée ici ; ``accepter`` juge celle d'une autre. Rien n'est écrit avant que tout soit jugé."""
+    moi = identite_de(dossier)
     ac, pem_serveur = lire_certificat(dm._lire(source / AC_LIENS, MAX_CERT_PEM)), dm._lire(source / AC_SERVEUR, MAX_CERT_PEM)
-    serveur = lire_certificat(pem_serveur)
-    if dm._organisation(serveur) != li.organisation_des_liens(ac):
+    serveur, organisation = lire_certificat(pem_serveur), li.organisation_des_liens(ac)
+    if dm._organisation(serveur) != organisation:
         raise ErreurFederation("autorite_changee", f"{source} : {AC_LIENS} et {AC_SERVEUR} ne sont pas de la même organisation")
-    textes, ranges = dict[Path, str](), []
-    for p in dm._fichiers(ici, ".cle"):
-        nom = p.stem
-        if (ici / f"{nom}.crt").exists() or not (source / f"{nom}.crt").exists():
+    choisis = dict[Path, tuple[tuple[tuple[datetime, datetime], bool], Path, str, li.Lien | li.Service]]()
+    for g in (g for ici in sorted((dossier / LIENS).glob("*+vers+*")) for g in _cles(ici)):
+        ici, venu = g.parent, source / f"{g.parent.name}+{g.name}.crt"
+        if not venu.exists():
             continue
-        pem = dm._lire(source / f"{nom}.crt", MAX_CERT_PEM)
+        pem = dm._lire(venu, MAX_CERT_PEM)
+        cert, en_service = lire_certificat(pem), _en_service(ici)
+        rang = _age(cert), not (g / f"{LIEN}.crt").exists()             # émis à la même seconde : celui qui n'a encore jamais été rangé
+        if en_service and (g.name == (ici / ACTUEL).resolve().name or rang <= (en_service, False)):
+            continue                               # déjà en service, ou plus ancien : il ne revient jamais
         lien = li.lire_lien(pem)
         li.juger(pem, ac, nom_de_service(moi) if lien.passerelle == moi else moi, lien.passerelle, maintenant)
-        cert = lire_certificat(pem)
-        if nom_de_fichier(lien) != nom or dm._der(cert.public_key()) != dm._der(dm._cle_locale(ici, nom)):
-            raise ErreurFederation("cle_refusee", f"{nom}.crt n'est pas le certificat de la clé de cette machine")
-        textes |= {ici / f"{nom}.crt": pem, ici / f"{nom}.serveur-ac.crt": pem_serveur}
-        ranges.append((lien, cert.not_valid_after_utc))
-    if not ranges:
-        raise ErreurFederation("rien_a_installer", f"{source} : aucun certificat pour une clé de {ici} qui en attend un")
-    dm.ecrire_tous(textes)
-    return ranges
+        if nom_de_fichier(lien) != ici.name or dm._der(cert.public_key()) != dm._der(dm._cle_locale(g, LIEN)):
+            raise ErreurFederation("cle_refusee", f"{venu.name} n'est pas le certificat de la clé de cette machine")
+        if ici not in choisis or rang > choisis[ici][0]:
+            choisis[ici] = rang, g, pem, lien
+    if not choisis:
+        raise ErreurFederation("rien_a_installer", f"{source} : aucun certificat plus récent que ceux en service pour une clé de {dossier / LIENS}")
+    if organisation != moi.partition("/")[0]:
+        accepter(organisation, serveur)
+    elif serveur != lire_certificat(dm._lire(dossier / dm.AC, MAX_CERT_PEM)):
+        raise ErreurFederation("autorite_changee", f"{source / AC_SERVEUR} n'est pas l'autorité de {organisation} installée sur cette machine")
+    try:
+        for _, g, pem, _ in choisis.values():
+            _remplacer(g / SERVEUR_AC, pem_serveur)
+            _remplacer(g / f"{LIEN}.crt", pem)
+        for ici, (_, g, _, _) in choisis.items():
+            _basculer(ici, g.name)
+    except OSError as exc:
+        raise ErreurFederation("ecriture_impossible", f"{exc.filename or dossier} : {exc.strerror} ; ce qui servait sert encore") from exc
+    return [(lien, rang[0][1]) for rang, _, _, lien in choisis.values()]
+
+
+def _basculer(ici: Path, cle: str) -> None:
+    """Clé, certificat et autorité changent ensemble : un seul renommage."""
+    attente = ici / f".{ACTUEL}"
+    attente.unlink(missing_ok=True)                # reste d'une coupure
+    os.symlink(cle, attente)
+    os.replace(attente, ici / ACTUEL)
+    ad._synchroniser(ici)
 
 
 def _oui(question: str, rien: str) -> None:
@@ -226,9 +309,10 @@ def _date(maintenant: datetime) -> None:
 
 def _demander(args: argparse.Namespace) -> None:
     dossier = dm._chemin(args.dossier)
-    lien, vue = demander(dossier, args.passerelle)
+    lien, vue = demander(dossier, args.passerelle, args.refaire)
     print(f"{lien.membre} vers {lien.passerelle} — empreinte : {vue}\n"
-          f"Apportez {dossier / A_CERTIFIER} à l'organisation de cette passerelle, pour « certifier-liens » (aucun secret dedans). La clé reste ici.")
+          f"Apportez {dossier / A_CERTIFIER} à l'organisation de cette passerelle, pour « certifier-liens » (aucun secret dedans). La clé reste ici.\n"
+          "Un lien déjà en service continue de servir jusqu'à « installer-lien ».")
 
 
 def _certifier(args: argparse.Namespace) -> None:
@@ -252,17 +336,32 @@ def _certifier(args: argparse.Namespace) -> None:
     _date(maintenant)
     _oui(f"Tapez « oui » pour certifier {f'ces {len(demandes)} liens' if len(demandes) > 1 else 'ce lien'}", "rien n'est certifié")
     cle_ac = _ouvrir(dossiers[0])
-    rendus = {nom_de_fichier(lien): li.emettre(ac, cle_ac, lien, cle, maintenant) for lien, cle in demandes}
+    rendus = {nom_du_voyage(lien, _nom_de_cle(cle)): li.emettre(ac, cle_ac, lien, cle, maintenant) for lien, cle in demandes}
     ecrire_registres(dossiers, li.inscrire(registre, rendus.values()))
     dm.ecrire_tous({**{source / f"{nom}.crt": pem for nom, pem in rendus.items()}, **communs})
     print(f"\n{len(rendus)} certificat(s) de lien dans {source}, valables {li.VIE.days} jours, inscrits au registre des deux copies.\n"
+          f"Empreinte de l'autorité de {organisation} : {empreinte_courte(lire_certificat(pem_serveur))}. « installer-lien » la montrera à une autre organisation : dites-la-lui de vive voix.\n"
           "Rapportez ce dossier à la machine de chaque membre, pour « installer-lien ».")
+
+
+def _accepter(organisation: str, cert: x509.Certificate, confiance: Confiance | None) -> None:
+    """Autorité d'une autre organisation : jugée par ``confiance.json``, sinon par une personne."""
+    vue = empreinte_courte(cert)
+    if confiance:
+        exiger_reconnue(organisation, cert, confiance)
+        return
+    ad.exiger_terminal()
+    print(f"Le serveur de {organisation} sera reconnu par cette autorité, venue avec le dossier :\n   empreinte : {vue}\n"
+          f"Faites-la dire de vive voix par {organisation} (« certifier-liens » et « verifier-copie » la montrent). Une autre empreinte : c'est le serveur d'un inconnu.")
+    _oui("Tapez « oui » si c'est la même", "rien n'est installé")
 
 
 def _installer(args: argparse.Namespace) -> None:
     dossier = dm._chemin(args.dossier)
-    for lien, fin in installer(dm._chemin(args.source), dossier, maintenant_utc()):
-        print(f"{lien.membre} vers {lien.passerelle} : installé dans {dossier / LIENS}, jusqu'au {fin:%Y-%m-%d}")
+    confiance = Confiance.charger(dm._chemin(args.confiance)) if args.confiance else None
+    for lien, fin in installer(dm._chemin(args.source), dossier, maintenant_utc(), lambda o, cert: _accepter(o, cert, confiance)):
+        print(f"{lien.membre} vers {lien.passerelle} : en service dans {dossier / LIENS / nom_de_fichier(lien) / ACTUEL}, jusqu'au {fin:%Y-%m-%d}")
+    print("Redémarrez le service de cette machine : il lit ses certificats au démarrage. Les anciennes clés sont gardées.")
 
 
 def _revoquer(args: argparse.Namespace) -> None:
@@ -299,6 +398,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c = commandes.add_parser("demander-lien", help="sur la machine d'un connecteur ou d'une passerelle : demande d'entrer sur le serveur d'une passerelle")
     c.add_argument("passerelle", help="<organisation>/passerelle-<id> ; la sienne, pour une passerelle : c'est son certificat de service")
     c.add_argument("--dossier", type=Path, required=True, help="dossier d'identité de cette machine")
+    c.add_argument("--refaire", action="store_true", help="une autre demande, quand la précédente est perdue")
     c.set_defaults(faire=_demander)
     c = commandes.add_parser("certifier-liens", help="hors ligne : signe les demandes de lien vers vos passerelles")
     c.add_argument("demandes", type=Path, help="dossier des demandes")
@@ -307,6 +407,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c = commandes.add_parser("installer-lien", help="range les certificats de lien rendus, chacun à côté de sa clé")
     c.add_argument("source", type=Path)
     c.add_argument("--dossier", type=Path, required=True, help="dossier d'identité de cette machine")
+    c.add_argument("--confiance", type=Path, help="confiance.json de cette machine : juge l'autorité d'une autre organisation ; sinon une personne compare son empreinte")
     c.set_defaults(faire=_installer)
     c = commandes.add_parser("revoquer-lien", help="hors ligne : révoque les liens d'un membre et signe la liste pour Mosquitto")
     c.add_argument("membre", help="<organisation>/<connecteur-… ou passerelle-…>, ou <organisation>/passerelle-<id>+service")

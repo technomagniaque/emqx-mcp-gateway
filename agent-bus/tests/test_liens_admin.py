@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -64,6 +65,18 @@ def demander(x, machine, passerelle=P1):
             shutil.copy(p, x.liens)
 
 
+def rangement(x, machine, membre, passerelle=P1):
+    return x.racine / machine / "liens" / f"{membre}+vers+{passerelle}".replace("/", "+")
+
+
+def cles(x, machine="connecteur"):
+    return sorted(c for c in (x.racine / machine / "liens").glob("*/*/lien.cle") if not c.parent.is_symlink())
+
+
+def installer(x, machine="connecteur", *mots):
+    return admin("installer-lien", x.liens, "--dossier", x.racine / machine, *mots)
+
+
 def certifier(x, *mots):
     return admin("certifier-liens", x.liens, "--autorites", x.org, "--copie", x.copie, *mots)
 
@@ -84,14 +97,12 @@ def test_du_membre_au_membre(l2, capsys):
     un, deux = registres(l2)
     assert un == deux and set(un) == {CONNECTEUR, P1 + "+service", "organisation-b/passerelle-p1"}
     for machine, membre in (("connecteur", CONNECTEUR), ("p1", P1 + "+service"), ("voisine", "organisation-b/passerelle-p1")):
-        d = l2.racine / machine
-        assert admin("installer-lien", l2.liens, "--dossier", d) == 0
-        base = d / "liens" / f"{membre}+vers+{P1}".replace("/", "+")
-        assert {p.stat().st_mode & 0o777 for p in (d / "liens").iterdir()} == {0o600}
-        dossier = la._Dossier(d / "liens")
-        li.juger_sans_autorite(dossier.lire(f"{base.name}.crt"), membre, P1, maintenant_utc())
-        assert dossier.liaison({"hote": "p.exemple", "port": 8883, "ac": f"{base.name}.serveur-ac.crt", "certificat": f"{base.name}.crt", "cle": f"{base.name}.cle"},
-                               membre.partition("/")[2])
+        assert installer(l2, machine) == 0
+        d = rangement(l2, machine, membre)
+        assert {p.stat().st_mode & 0o777 for p in (d / "actuel").iterdir()} == {0o600} and noms(d / "actuel") == ["lien.cle", "lien.crt", "serveur-ac.crt"]
+        dossier = la._Dossier(d / "actuel")
+        li.juger_sans_autorite(dossier.lire("lien.crt"), membre, P1, maintenant_utc())
+        assert dossier.liaison({"hote": "p.exemple", "port": 8883, "ac": "serveur-ac.crt", "certificat": "lien.crt", "cle": "lien.cle"}, membre.partition("/")[2])
     assert not l2.phrases
 
 
@@ -151,7 +162,7 @@ def test_certifier_refuse_sans_rien_ecrire(l2, capsys, cas, dit):
     elif cas == "registre_perdu":
         (l2.copie / "liens.json").rename(l2.racine / "ailleurs.json")
     elif cas == "cle_deplacee":
-        shutil.copy(next((l2.racine / "connecteur" / "liens").glob("*.cle")), l2.liens)
+        shutil.copy(cles(l2)[0], l2.liens)
     elif cas == "etrangere":
         demander(l2, "connecteur", "organisation-b/passerelle-p1")
     elif cas == "nom_pris":
@@ -188,9 +199,9 @@ def test_demande_hostile(args):
 
 def test_une_cle_n_est_jamais_ecrasee_et_un_agent_n_a_pas_de_lien(l2, capsys):
     demander(l2, "connecteur")
-    cle = next((l2.racine / "connecteur" / "liens").glob("*.cle"))
+    cle = cles(l2)[0]
     avant = cle.read_text()
-    assert admin("demander-lien", P1, "--dossier", l2.racine / "connecteur") == 78 and "deja_present" in capsys.readouterr().err and cle.read_text() == avant
+    assert admin("demander-lien", P1, "--dossier", l2.racine / "connecteur") == 78 and "demande_en_attente" in capsys.readouterr().err and cle.read_text() == avant and cles(l2) == [cle]
     assert admin("demander-lien", P1, "--dossier", l2.racine / "personne") == 78
     assert admin("demander-lien", CONNECTEUR, "--dossier", l2.racine / "connecteur") == 78
 
@@ -210,7 +221,7 @@ def test_installer_refuse_ce_qui_n_est_pas_a_elle(l2, capsys):
     juste = (l2.liens / "organisation.crt").read_text()
     (l2.liens / "organisation.crt").write_text((l2.org_b / "ac" / "organisation.crt").read_text())
     assert admin("installer-lien", l2.liens, "--dossier", l2.racine / "connecteur") == 78 and "autorite_changee" in capsys.readouterr().err
-    assert noms(l2.racine / "connecteur" / "liens") == [f"{crt.stem}.cle"]
+    assert [noms(c.parent) for c in cles(l2)] == [["lien.cle"]] and not (cles(l2)[0].parent.parent / "actuel").exists()
     (l2.liens / "organisation.crt").write_text(juste)
     assert admin("installer-lien", l2.liens, "--dossier", l2.racine / "connecteur") == 0
 
@@ -225,7 +236,7 @@ def test_revoquer(l2, capsys):
     demander(l2, "connecteur", P2)
     demander(l2, "voisine")
     assert certifier(l2) == 0
-    series = {p.stem.partition("+vers+")[0] + p.stem[-3:]: lire_certificat(p.read_text()).serial_number for p in l2.liens.glob("*+vers+*.crt")}
+    series = {p.stem.partition("+vers+")[0] + p.stem.rpartition("+")[0][-3:]: lire_certificat(p.read_text()).serial_number for p in l2.liens.glob("*+vers+*.crt")}
 
     def dans(nom):
         crl = x509.load_pem_x509_crl((l2.racine / nom).read_bytes())
@@ -298,8 +309,8 @@ def test_les_vrais_programmes_avec_les_seuls_certificats_de_l_outil(l2):
         return {"hote": "127.0.0.1", "port": port, "ac": str(autorite), "certificat": f"{certificat}.crt", "cle": f"{certificat}.cle"}
 
     def lien(machine, membre):
-        base = f"{d / machine / 'liens'}/{membre.replace('/', '+')}+vers+{P1.replace('/', '+')}"
-        return liaison(s.port, base, f"{base}.serveur-ac.crt")
+        ici = rangement(l2, machine, membre) / "actuel"
+        return liaison(s.port, ici / "lien", ici / "serveur-ac.crt")
     commun = {"v": 1, "organisation": "organisation-a", "confiance": str(d / "z" / "confiance.json")}
     fichiers = {
         "passerelle": {**commun, "base": str(d / "p.db"), "identite": {"certificat": str(d / "p1" / "passerelle-p1.crt"), "cle": str(d / "p1" / "passerelle-p1.cle")},
@@ -334,3 +345,169 @@ def test_les_vrais_programmes_avec_les_seuls_certificats_de_l_outil(l2):
             p.wait(20)
         s.eteindre()
         z.eteindre()
+
+
+# --- renouveler ---------------------------------------------------------------------------------------
+@pytest.fixture
+def en_service(l2):
+    demander(l2, "connecteur")
+    assert certifier(l2) == 0 and installer(l2) == 0
+    l2.ici = rangement(l2, "connecteur", CONNECTEUR)
+    l2.ancien = (l2.ici / "actuel").resolve()
+    return l2
+
+
+def contenu(d):
+    return {p.name: p.read_bytes() for p in d.iterdir()}
+
+
+def paire_juste(d):
+    """La clé est celle du certificat : ce que TLS exigera."""
+    cle = serialization.load_pem_private_key((d / "lien.cle").read_bytes(), None)
+    return cle.public_key() == lire_certificat((d / "lien.crt").read_text()).public_key()
+
+
+@pytest.mark.parametrize("cas", ["avant la fin", "apres la fin", "revoque"])
+def test_renouveler_sans_arreter_ni_effacer_l_ancien(en_service, monkeypatch, cas):
+    """Même clé USB, où l'ancien certificat est resté : le nouveau se prépare à côté, et l'ancien sert jusqu'à la bascule."""
+    x = en_service
+    avant, serie = contenu(x.ancien), lire_certificat((x.ancien / "lien.crt").read_text()).serial_number
+    if cas == "apres la fin":
+        vrai = maintenant_utc()
+        monkeypatch.setattr(la_, "maintenant_utc", lambda: vrai + li.VIE + timedelta(days=5))
+    elif cas == "revoque":
+        assert revoquer(x, "un.crl") == 0
+    demander(x, "connecteur")
+    assert (x.ici / "actuel").resolve() == x.ancien and len(cles(x)) == 2
+    x.phrases = [PHRASE]
+    assert certifier(x) == 0 and (x.ici / "actuel").resolve() == x.ancien
+    assert installer(x) == 0
+    neuf = (x.ici / "actuel").resolve()
+    assert neuf != x.ancien and paire_juste(neuf) and contenu(x.ancien) == avant
+    assert installer(x) == 78 and (x.ici / "actuel").resolve() == neuf          # l'ancien certificat, encore sur la clé USB, ne revient pas
+    un, deux = registres(x)
+    assert un == deux and len(un[CONNECTEUR]) == 2 and f"{serie:x}" in {e["serie"] for e in un[CONNECTEUR]}
+    assert revoquer(x, "tous.crl") == 0
+    crl = x509.load_pem_x509_crl((x.racine / "tous.crl").read_bytes())
+    assert all(crl.get_revoked_certificate_by_serial_number(int(e["serie"], 16)) for e in un[CONNECTEUR])
+
+
+@pytest.mark.parametrize("quand", range(1, 12))
+def test_une_coupure_pendant_l_installation_laisse_une_paire_juste(en_service, monkeypatch, quand):
+    """Coupure à chaque écriture, l'une après l'autre : ce qui est en service va toujours ensemble, et relancer finit le travail."""
+    x = en_service
+    demander(x, "connecteur")
+    x.phrases = [PHRASE]
+    vrai = maintenant_utc()
+    monkeypatch.setattr(la_, "maintenant_utc", lambda: vrai + timedelta(days=300))
+    assert certifier(x) == 0
+    reste = [quand]
+
+    class Coupure(BaseException):
+        pass
+
+    def couper(f):
+        def faux(*a, **k):
+            reste[0] -= 1
+            if reste[0] == 0:
+                raise Coupure
+            return f(*a, **k)
+        return faux
+    with monkeypatch.context() as m:
+        for module, nom in ((la_.os, "replace"), (la_.os, "symlink"), (ad, "_synchroniser"), (ad, "_sur_le_support")):
+            m.setattr(module, nom, couper(getattr(module, nom)))
+        try:
+            installer(x)
+        except Coupure:
+            pass
+    assert paire_juste(x.ici / "actuel") and (x.ancien / "lien.crt").exists()
+    if reste[0] <= 0:
+        assert installer(x) in (0, 78)
+    neuf = (x.ici / "actuel").resolve()
+    assert neuf != x.ancien and paire_juste(neuf) and noms(neuf) == ["lien.cle", "lien.crt", "serveur-ac.crt"]
+
+
+def test_une_demande_en_attente_se_refait_si_on_le_dit(en_service, capsys):
+    """Demande perdue en route : une autre clé, sans toucher à rien de ce qui existe."""
+    x = en_service
+    demander(x, "connecteur")
+    avant = cles(x)
+    assert admin("demander-lien", P1, "--dossier", x.racine / "connecteur") == 78 and "--refaire" in capsys.readouterr().err
+    assert admin("demander-lien", P1, "--dossier", x.racine / "connecteur", "--refaire") == 0 and set(avant) < set(cles(x))
+    demander(x, "connecteur", P2)
+    x.phrases = [PHRASE]
+    assert certifier(x) == 0 and installer(x) == 0 and paire_juste(x.ici / "actuel") and (x.ici / "actuel").resolve() != x.ancien
+
+
+def test_le_nom_le_plus_long_tient_dans_un_fichier():
+    o = "o" * 48
+    lien = li.Service(f"{o}/passerelle-{'p' * 45}")
+    li.exiger_nom_court(lien.cn)
+    assert len(la_.nom_du_voyage(lien, "0" * 16) + ".demande") <= 255
+
+
+# --- à qui la machine fera confiance ------------------------------------------------------------------
+def fausse(x, organisation):
+    """Une organisation du même nom, avec d'autres clés, qui a certifié la demande."""
+    d = x.racine / "fausse"
+    d.mkdir()
+    ad.creer_organisation([d / "org", d / "copie"], organisation, PHRASE)
+    vraies, x.org, x.copie = (x.org, x.copie), d / "org", d / "copie"
+    x.phrases = [PHRASE]
+    assert certifier(x) == 0
+    x.org, x.copie = vraies
+
+
+def test_une_fausse_autorite_de_ma_propre_organisation_est_refusee(l2, capsys):
+    demander(l2, "connecteur")
+    fausse(l2, "organisation-a")
+    capsys.readouterr()
+    assert installer(l2) == 78 and "autorite_changee" in capsys.readouterr().err
+    assert noms(cles(l2)[0].parent) == ["lien.cle"] and not (cles(l2)[0].parent.parent / "actuel").is_symlink()
+
+
+def confiance(x, org):
+    d = x.racine / f"confiance-{org.parent.name}-{org.name}"
+    assert admin("creer-zone", "zone-b", "--autorites", org, "--criticite", "standard", "--controleur", "claude@serveur-b", "--dossier", d) == 0
+    return d / "confiance.json"
+
+
+def test_l_autorite_d_une_autre_organisation_se_verifie(l2, capsys):
+    """Avec ``--confiance``, le fichier juge ; sans lui, une personne compare l'empreinte et dit « oui ». Jamais rien en silence."""
+    demander(l2, "voisine")
+    assert certifier(l2) == 0
+    dit = capsys.readouterr().out
+    vue = la_.empreinte_courte(ad.lire_autorite(l2.org, "organisation")[0])
+    assert vue in dit
+    for change, erreur in (({"terminal": False}, "terminal_requis"), ({"oui": "non"}, "refuse")):
+        for k, v in change.items():
+            setattr(l2, k, v)
+        assert installer(l2, "voisine") == 78 and erreur in capsys.readouterr().err
+        l2.terminal, l2.oui = True, "oui"
+    l2.terminal = False
+    assert installer(l2, "voisine", "--confiance", confiance(l2, l2.org_b)) == 78 and "organisation_inconnue" in capsys.readouterr().err
+    revoquee = confiance(l2, l2.org)
+    texte = json.loads(revoquee.read_text())
+    texte["organisations"]["organisation-a"]["revoquee"] = True
+    (l2.racine / "revoquee.json").write_text(json.dumps(texte))
+    assert installer(l2, "voisine", "--confiance", l2.racine / "revoquee.json") == 78 and "organisation_revoquee" in capsys.readouterr().err
+    assert not list((l2.racine / "voisine" / "liens").glob("*/actuel"))
+    assert installer(l2, "voisine", "--confiance", revoquee) == 0
+    assert (rangement(l2, "voisine", "organisation-b/passerelle-p1") / "actuel" / "lien.crt").exists()
+
+
+def test_une_personne_accepte_l_autorite_apres_avoir_vu_son_empreinte(l2, capsys):
+    demander(l2, "voisine")
+    assert certifier(l2) == 0
+    capsys.readouterr()
+    assert installer(l2, "voisine") == 0
+    dit = capsys.readouterr().out
+    assert la_.empreinte_courte(ad.lire_autorite(l2.org, "organisation")[0]) in dit and "organisation-a" in dit
+
+
+def test_la_confiance_refuse_une_fausse_autorite(l2, capsys):
+    demander(l2, "voisine")
+    vraie = confiance(l2, l2.org)
+    fausse(l2, "organisation-a")
+    capsys.readouterr()
+    assert installer(l2, "voisine", "--confiance", vraie) == 78 and "autorite_changee" in capsys.readouterr().err
