@@ -72,6 +72,8 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
     Son certificat vient de la même autorité `liens`, avec son propre champ (`agentbus-service:v1:<organisation>/passerelle-<id>`), et s'inscrit au même registre : il se révoque donc
     comme un lien. Jamais un lien ne passe pour un service, ni l'inverse. Le nom entier tient dans les 64 caractères d'un CN : 45 au plus après `passerelle-`.
   - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
+  - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
+    le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
   - **Pas terminé, ne pas déployer** : manque la commande qui écrit les fichiers de Mosquitto et des services (`preparer`, § 15) ; d'ici là, rien ne pose la liste sur la passerelle.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
@@ -1252,6 +1254,8 @@ chaque passerelle et à y redémarrer Mosquitto.
 - **Renouveler un lien, ou en reprendre un après révocation** : les mêmes commandes. La nouvelle clé se prépare à côté, dans `liens/<lien>/<clé>/` ; l'ancienne sert jusqu'à ce que
   `installer-lien` bascule `liens/<lien>/actuel` d'un seul renommage, clé, certificat et autorité ensemble. Une coupure laisse l'une ou l'autre paire, jamais un mélange, et relancer
   finit. L'ancienne paire est gardée, un certificat plus ancien ne revient pas, et chaque numéro émis reste révocable. Les services lisent leurs certificats au démarrage : les redémarrer.
+- Un certificat neuf mais émis **avant** celui en service n'est pas pris, et l'outil le dit : l'horloge de la machine hors ligne retardait sans doute.
+- **Une autorité se montre toujours de la même façon**, 96 bits, dans `certifier`, `installer`, `verifier-copie`, `certifier-liens` et `installer-lien` : on la compare de vive voix.
 - **L'autorité du serveur** vient par le même voyage que le certificat, et ne se prouve pas elle-même. Pour la propre organisation du membre, elle doit être celle déjà installée sur la
   machine. Pour une autre, `--confiance confiance.json` la juge ; sinon l'outil montre son empreinte et attend « oui » d'une personne au terminal. Au démarrage, passerelle et connecteur
   refusent un lien dont l'autorité n'est pas celle que `confiance.json` donne à l'organisation de la passerelle visée : cette organisation doit donc y figurer.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -24,7 +25,7 @@ from mqtt_agent_bus.federation import lancement as la
 from mqtt_agent_bus.federation import liens as li
 from mqtt_agent_bus.federation import liens_admin as la_
 from mqtt_agent_bus.federation import mosquitto
-from mqtt_agent_bus.federation.certificats import lire_certificat
+from mqtt_agent_bus.federation.certificats import empreinte_montree, lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.reseau import maintenant_utc
 
@@ -477,7 +478,7 @@ def test_l_autorite_d_une_autre_organisation_se_verifie(l2, capsys):
     demander(l2, "voisine")
     assert certifier(l2) == 0
     dit = capsys.readouterr().out
-    vue = la_.empreinte_courte(ad.lire_autorite(l2.org, "organisation")[0])
+    vue = empreinte_montree(ad.lire_autorite(l2.org, "organisation")[0])
     assert vue in dit
     for change, erreur in (({"terminal": False}, "terminal_requis"), ({"oui": "non"}, "refuse")):
         for k, v in change.items():
@@ -502,7 +503,7 @@ def test_une_personne_accepte_l_autorite_apres_avoir_vu_son_empreinte(l2, capsys
     capsys.readouterr()
     assert installer(l2, "voisine") == 0
     dit = capsys.readouterr().out
-    assert la_.empreinte_courte(ad.lire_autorite(l2.org, "organisation")[0]) in dit and "organisation-a" in dit
+    assert empreinte_montree(ad.lire_autorite(l2.org, "organisation")[0]) in dit and "organisation-a" in dit
 
 
 def test_la_confiance_refuse_une_fausse_autorite(l2, capsys):
@@ -511,3 +512,44 @@ def test_la_confiance_refuse_une_fausse_autorite(l2, capsys):
     fausse(l2, "organisation-a")
     capsys.readouterr()
     assert installer(l2, "voisine", "--confiance", vraie) == 78 and "autorite_changee" in capsys.readouterr().err
+
+
+def test_une_autorite_se_montre_partout_de_la_meme_facon(l2, capsys):
+    """Comparée de vive voix entre deux organisations : deux écritures de la même autorité feraient refuser la bonne, ou accepter une ressemblance."""
+    vue = empreinte_montree(ad.lire_autorite(l2.org, "organisation")[0])
+    assert len(vue.replace(" ", "")) == 24
+
+    def montre(faire):
+        capsys.readouterr()
+        l2.phrases = [PHRASE]
+        assert faire() == 0
+        lignes = [x for x in capsys.readouterr().out.splitlines() if vue[:9] in x]
+        return len(lignes) == 1 and re.search(r"(?:[0-9a-f]{4} ?){2,}", lignes[0])[0].strip() == vue
+    usb = l2.racine / "usb-autre"
+    assert admin("demander", "connecteur", "zone-c", "--dossier", l2.racine / "autre") == 0
+    shutil.copytree(l2.racine / "autre" / "a-certifier", usb)
+    demander(l2, "voisine")
+    assert montre(lambda: admin("certifier", usb, "--autorites", l2.org))
+    assert montre(lambda: admin("installer", usb, "--dossier", l2.racine / "autre"))
+    assert montre(lambda: admin("verifier-copie", l2.copie))
+    assert montre(lambda: certifier(l2))
+    assert montre(lambda: installer(l2, "voisine"))
+
+
+@pytest.mark.parametrize("autre_lien", [False, True])
+def test_une_horloge_hors_ligne_en_retard_se_dit(en_service, monkeypatch, capsys, autre_lien):
+    """Le certificat neuf paraît plus ancien que celui en service : il n'est pas pris, et la raison est dite, même si un autre lien s'installe."""
+    x, vrai = en_service, maintenant_utc()
+    demander(x, "connecteur")
+    if autre_lien:
+        demander(x, "connecteur", P2)
+    x.phrases = [PHRASE]
+    with monkeypatch.context() as m:
+        m.setattr(la_, "maintenant_utc", lambda: vrai - timedelta(minutes=2))
+        assert certifier(x) == 0
+    capsys.readouterr()
+    assert installer(x) == (0 if autre_lien else 78)
+    dit = "".join(capsys.readouterr())
+    assert dit.count("l'horloge de la machine hors ligne retardait") == 1 and (x.ici / "actuel").resolve() == x.ancien
+    if not autre_lien:
+        assert "rien_a_installer" in dit

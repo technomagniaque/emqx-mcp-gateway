@@ -18,9 +18,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from . import administration as ad
 from . import lecture as l
 from . import phrase as ph
-from .certificats import Signataire
+from .certificats import Signataire, courte
 from .confiance import Confiance
-from .demandes import courte, ecrire_tous
+from .demandes import ecrire_tous
 from .erreurs import ErreurFederation
 from .numeros import (A_DEUX, CLE_MATERIELLE, DEUX_JUGES, PAR_LE_SECOURS, PHRASE, PRINCIPAL_SEUL, SENSIBLE, TELEPHONE, UN_ADMINISTRATEUR,
                       Reglages)
