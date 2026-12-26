@@ -89,6 +89,12 @@ class Signes:
     place: tuple[Droits, str] | None = None        # (droits, corps) de la dernière
     morts: frozenset[str] = frozenset()            # accords retirés : la passerelle ne les reprend jamais (``etat.accords_morts``)
     manquent: int = 0                              # versions absentes du dossier
+    revoquees: tuple[int, ...] = ()                # versions d'un signataire révoqué depuis
+    perdue: bool = False                           # la dernière en est une : une passerelle neuve la refuse
+
+    @property
+    def base(self) -> str | None:
+        return vues.base(self.place[1] if self.place else None, self.revoquees)
 
 
 def signes(dossier: Path, zone: str, avec: str, confiance: Confiance, maintenant: datetime) -> Signes:
@@ -96,18 +102,21 @@ def signes(dossier: Path, zone: str, avec: str, confiance: Confiance, maintenant
     il demande alors un accord de trop, jamais un de moins."""
     motif = re.compile(rf"droits-{re.escape(avec)}-([1-9]\d{{0,9}})\.json")
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("droits-*.json") if (m := motif.fullmatch(p.name))}
-    place, vus, morts = None, set[str](), set[str]()
+    place, vus, morts, revoquees = None, set[str](), set[str](), list[int]()
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, MAX_VUE)
         corps = lire_document(brut, MAX_VUE, "document de droits")[0]
-        d = verifier_droits(brut, confiance, min(maintenant, lire_corps_droits(corps).emis))
+        emis = min(maintenant, lire_corps_droits(corps).emis)
+        d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_droits(brut, c, emis), confiance)
+        if revoquee:
+            revoquees.append(version)
         if (d.zone, d.avec, d.version) != (zone, avec, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {d.version} des droits de {d.zone} avec {d.avec}")
         presents = {o.empreinte for o in d.ouvertures}
         morts |= vus - presents
         vus |= presents
         place = d, corps
-    return Signes(place, frozenset(morts), max(trouves, default=0) - len(trouves))
+    return Signes(place, frozenset(morts), max(trouves, default=0) - len(trouves), tuple(revoquees), bool(place and place[0].version in revoquees))
 
 
 def _attente(corps: str, morts: frozenset[str], dossier: Path, confiance: Confiance, organisation: str, maintenant: datetime) -> list[Ligne]:
@@ -166,13 +175,14 @@ def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, mainten
     if args.regles is None:
         raise ErreurFederation("champ_invalide", "--voir demande --regles")
     organisation, deja = vues.organisation_de(confiance, args.zone), signes(dossier, args.zone, args.avec, confiance, maintenant)
-    place = deja.place
     corps, lignes = nouveaux_droits(deja, organisation, args.zone, l.identifiant(args.avec, "avec"), do.lire_fichier(args.regles.expanduser(), MAX_DROITS),
                                     [do.lire_fichier(a.expanduser(), MAX_DROITS) for a in args.accord], maintenant)
-    if not lignes:
+    if not lignes and not deja.perdue:
         raise ErreurFederation("rien_a_changer", "ces droits sont déjà en vigueur")
-    attente, vue = _attente(corps, deja.morts, dossier, confiance, organisation, maintenant), vues.ecrire(dossier, f"droits-{args.avec}.json", place[1] if place else None, corps)
-    print(f"Droits de {args.zone} avec {args.avec}. Ce qui change :\n   " + "\n   ".join(lignes))
+    attente, vue = _attente(corps, deja.morts, dossier, confiance, organisation, maintenant), vues.ecrire(dossier, f"droits-{args.avec}.json", deja.base, corps)
+    print(f"Droits de {args.zone} avec {args.avec}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
+    objet = l.lire_objet(corps, MAX_DROITS)
+    vues.dire_a_relire(deja.revoquees, deja.perdue, [en_clair(objet, s, r) for s, _, r in _lignes(objet, organisation)])
     _dire_attente(attente, corps)
     if deja.manquent:
         print(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans {dossier / 'documents'}. Un accord retiré par l'une d'elles semblerait encore bon ici, "
@@ -187,8 +197,7 @@ def _confirmer(args: argparse.Namespace, dossier: Path, confiance: Confiance, ma
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans --regles ni --accord : il signe ce que --voir a montré")
     base, corps = vues.lire_montree(dossier / "a-confirmer" / f"droits-{l.identifiant(args.avec, 'avec')}.json", MAX_DROITS, args.confirmer)
     deja, d = signes(dossier, args.zone, args.avec, confiance, maintenant), lire_corps_droits(corps)
-    place = deja.place
-    vues.exiger_a_jour(base, place[1] if place else None, d.emis, maintenant)
+    vues.exiger_a_jour(base, deja.base, d.emis, maintenant)
     if (d.zone, d.avec) != (args.zone, args.avec):
         raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone")
     organisation = vues.organisation_de(confiance, args.zone)
@@ -202,7 +211,8 @@ def _confirmer(args: argparse.Namespace, dossier: Path, confiance: Confiance, ma
 def _droits(args: argparse.Namespace) -> None:
     dossier = args.dossier.expanduser().absolute()
     try:
-        (_voir if args.voir else _confirmer)(args, dossier, Confiance.charger(dossier / "confiance.json"), maintenant_utc())
+        maintenant = maintenant_utc()
+        (_voir if args.voir else _confirmer)(args, dossier, vues.confiance_du_dossier(dossier, maintenant), maintenant)
     except OSError as exc:
         raise ErreurFederation("ecriture_impossible", f"{exc.filename} : {exc.strerror}") from exc
 
@@ -211,7 +221,8 @@ def accorder_regles(chemin: Path, dossier: Path, cle: Path | None) -> None:
     """``accorder`` sur une vue de droits. Le terminal est déjà exigé."""
     if cle is None:
         raise ErreurFederation("champ_invalide", "une règle de droits demande la clé d'un administrateur (--cle)")
-    confiance, maintenant = Confiance.charger(dossier / "confiance.json"), maintenant_utc()
+    maintenant = maintenant_utc()
+    confiance = vues.confiance_du_dossier(dossier, maintenant)
     corps = vues.lire(chemin, MAX_DROITS)[1]
     objet = l.lire_objet(corps, MAX_DROITS)
     lus = lire_corps_droits(corps)

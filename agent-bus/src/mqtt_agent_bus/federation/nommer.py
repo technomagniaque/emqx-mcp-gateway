@@ -21,11 +21,11 @@ from . import vues
 from .adresses import lire_adresse
 from .confiance import Confiance
 from .erreurs import ErreurFederation
+from .identifiants import MAX_IDENTIFIANTS
 from .numeros import PRINCIPAL, PRINCIPAL_SEUL, Reglages
 from .preuves import empreinte_cle
 from .reglages import ecrire_accords
 from .reseau import maintenant_utc
-from .revocations import MAX_REVOCATIONS, appliquer
 
 VUE, RANGS = "succession.json", ("primaire", "secondaire")
 _FICHIER = re.compile(r"succession-([1-9]\d{0,9})\.json")
@@ -40,41 +40,56 @@ class _Zone(NamedTuple):
     identifiants: Any
     maintenant: datetime
 
-    def juger(self, brut: str) -> rv.Succession:
+    def juger(self, brut: str, confiance: Confiance | None = None) -> rv.Succession:
         """Comme une passerelle neuve, avec les réglages en vigueur ; à sa date, car le certificat du principal a pu expirer depuis."""
-        s = rv.verifier_succession(brut, self.confiance, min(self.maintenant, rv.lire_succession(brut).emis), self.reglages,
+        s = rv.verifier_succession(brut, confiance or self.confiance, min(self.maintenant, rv.lire_succession(brut).emis), self.reglages,
                                    self.identifiants.juges(self.organisation, self.zone))
         if (s.organisation, s.zone) != (self.organisation, self.zone):
             raise ErreurFederation("document_deplace", f"cette succession est celle de {s.organisation}, zone {s.zone}")
         return s
 
 
+class _Place(NamedTuple):
+    version: int                  # dernière du dossier, en vigueur ou non
+    corps: str | None             # de la dernière qui a tous ses accords : base de la suivante
+    revoquees: tuple[int, ...]    # versions d'un signataire révoqué depuis
+    perdue: bool                  # ``corps`` en vient : une passerelle neuve le refuse
+
+    @property
+    def base(self) -> str | None:
+        return vues.base(self.corps, self.revoquees)
+
+
 def _zone(dossier: Path, zone: str) -> _Zone:
     dossier, maintenant = dossier.expanduser().absolute(), maintenant_utc()
-    confiance = Confiance.charger(dossier / "confiance.json")
+    confiance = vues.confiance_du_dossier(dossier, maintenant)
     organisation = vues.organisation_de(confiance, zone)
-    juge = bl.jugement(bl.signes(dossier, zone, organisation, confiance, maintenant).corps, dossier, zone, confiance, maintenant)
+    deja = bl.signes(dossier, zone, organisation, confiance, maintenant)
+    # Un blocage que la dernière version aurait oublié compte aussi : ici, trop bloquer ne coûte qu'un refus.
+    corps = deja.corps and l.ecrire_json({**l.lire_objet(deja.corps, MAX_IDENTIFIANTS), "brules": deja.brules})
+    juge = bl.jugement(corps, dossier, zone, confiance, maintenant)
     if juge is None:
         raise ErreurFederation("reglages_absents", f"{zone} n'a pas encore de réglages en vigueur : ils disent qui confirme un successeur")
     return _Zone(dossier, confiance, organisation, zone, juge.reglages[organisation, zone], juge, maintenant)
 
 
-def en_vigueur(z: _Zone) -> tuple[int, str | None]:
-    """(dernière version du dossier, corps en vigueur)."""
+def en_place(z: _Zone) -> _Place:
     trouves = {int(m[1]): p for p in (z.dossier / "documents").glob("succession-*.json") if (m := _FICHIER.fullmatch(p.name))}
-    corps = None
+    corps, revoquees, derniere = None, list[int](), 0
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, rv.MAX_DOCUMENT)
         try:
-            s = z.juger(brut)
+            s, revoquee = vues.relire(lambda c, brut=brut: z.juger(brut, c), z.confiance)
         except ErreurFederation as exc:
             if exc.code == "accord_manquant":
                 continue
             raise
         if s.version != version:
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {s.version}")
-        corps = do.corps_de(brut)
-    return max(trouves, default=0), corps
+        if revoquee:
+            revoquees.append(version)
+        corps, derniere = do.corps_de(brut), version
+    return _Place(max(trouves, default=0), corps, tuple(revoquees), derniere in revoquees)
 
 
 def _exiger_sain(z: _Zone, nom: str) -> None:
@@ -83,11 +98,7 @@ def _exiger_sain(z: _Zone, nom: str) -> None:
     if z.identifiants.nom_en_vigueur(z.zone, groupe, nom) is None or z.identifiants.suspendu(z.zone, groupe, nom):
         raise ErreurFederation("identifiant_perime", f"{nom} est bloqué ou suspendu dans {z.zone}")
     documents = z.dossier / "documents"
-    listes = [do.lire_fichier(p, MAX_REVOCATIONS) for p in sorted(documents.glob("revocations-*.json"))]
-    jugee, ecartees = appliquer(z.confiance, listes, z.maintenant)
-    for exc in ecartees.values():
-        print(f"ATTENTION : une liste de révocation de ce dossier n'est pas admise, donc pas comptée ici : {exc}")
-    if jugee.groupe_exclu(z.organisation, nom):
+    if z.confiance.groupe_exclu(z.organisation, nom):
         raise ErreurFederation("certificat_revoque", f"{nom} est écarté par une liste de révocation")
     for p in sorted(documents.glob("vol-*.json")):
         accuse = rv.lire_vol(do.lire_fichier(p, rv.MAX_DOCUMENT)).accuse[0]
@@ -136,6 +147,12 @@ def _avertir(z: _Zone, s: rv.Succession) -> None:
           "   Une liste qui révoque un certificat sans nommer sa machine ne se reconnaît pas ici.")
 
 
+def _dire_a_relire(deja: _Place, s: rv.Succession) -> None:
+    vues.dire_a_relire(deja.revoquees, deja.perdue, en_clair(None, s))
+    if deja.revoquees:
+        print("   Le révoqué a pu nommer un complice, ou un arbitre à lui : ne garder un nom que si le propriétaire de la zone le confirme.")
+
+
 def _dire_reste(z: _Zone, s: rv.Succession) -> None:
     if s.primaire is None:
         return
@@ -151,11 +168,12 @@ def _voir(a: argparse.Namespace) -> None:
     if not voulus and not a.retirer or set(voulus) & set(a.retirer):
         raise ErreurFederation("champ_invalide", "--voir demande --primaire, --secondaire ou --retirer, un seul par rang. C'est à vous de nommer : l'outil ne propose personne")
     z = _zone(a.dossier, a.zone)
-    version, place = en_vigueur(z)
-    corps = _nouveau(z, version + 1, place, {**voulus, **dict.fromkeys(a.retirer)})
+    deja = en_place(z)
+    place = deja.corps
+    corps = _nouveau(z, deja.version + 1, place, {**voulus, **dict.fromkeys(a.retirer)})
     avant, apres = _lire_corps(place) if place else None, _lire_corps(corps)
     rangs = [(getattr(s, r) if s else None) for s in (avant, apres) for r in RANGS]
-    if rangs[:2] == rangs[2:]:
+    if rangs[:2] == rangs[2:] and not deja.perdue:
         raise ErreurFederation("rien_a_changer", "ces successeurs sont déjà en vigueur")
     # Les mêmes refus que la passerelle, dits avant de signer.
     pris = {x.machine for x in z.confiance.zone(z.zone).controleurs.values()} | {l.separer_numero(m)[0] for m in z.reglages.administrateurs}
@@ -163,8 +181,9 @@ def _voir(a: argparse.Namespace) -> None:
         if x.nom in pris:
             raise ErreurFederation("champ_invalide", f"{x.nom} est la machine d'un contrôleur, ou un administrateur : il ne peut pas être successeur")
         _exiger_sain(z, x.nom)
-    vues.ecrire(z.dossier, VUE, place, corps)
+    vues.ecrire(z.dossier, VUE, deja.base, corps)
     print(f"Successeurs du contrôleur principal de {z.zone}, version {apres.version} :\n   " + "\n   ".join(en_clair(avant, apres)))
+    _dire_a_relire(deja, apres)
     _avertir(z, apres)
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
@@ -173,17 +192,18 @@ def _confirmer(a: argparse.Namespace) -> None:
     if a.identite is None or a.primaire or a.secondaire or a.retirer:
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans aucun nom : il signe ce que --voir a montré")
     z = _zone(a.dossier, a.zone)
-    version, place = en_vigueur(z)
+    deja = en_place(z)
     base, corps = vues.lire_montree(z.dossier / "a-confirmer" / VUE, rv.MAX_CORPS, a.confirmer)
     s = _lire_corps(corps)
-    vues.exiger_a_jour(base, place, s.emis, z.maintenant)
-    if (s.organisation, s.zone, s.version) != (z.organisation, z.zone, version + 1):
+    vues.exiger_a_jour(base, deja.base, s.emis, z.maintenant)
+    if (s.organisation, s.zone, s.version) != (z.organisation, z.zone, deja.version + 1):
         raise ErreurFederation("vue_depassee", "cette vue est celle d'une autre zone ou d'une autre version : refaire --voir")
     for x in filter(None, (s.primaire, s.secondaire)):
         _exiger_sain(z, x.nom)
     if _seul(z, s):                                # plus personne ne passe après : c'est le geste d'un humain
         ad.exiger_terminal()
-        print("\n".join(en_clair(_lire_corps(place) if place else None, s)))
+        print("\n".join(en_clair(_lire_corps(deja.corps) if deja.corps else None, s)))
+        _dire_a_relire(deja, s)
         _avertir(z, s)
         do.demander_oui("Nommer ces successeurs, sans l'accord d'un administrateur ?")
     signe = rv.signer_succession(corps, vues.controleur(a.identite, z.zone))
@@ -217,13 +237,14 @@ def accorder_succession(chemin: Path, dossier: Path, cle: Path | None) -> None:
     z = _zone(dossier, s.zone)
     if _complet(z, brut):
         raise ErreurFederation("deja_accorde", f"{chemin} : aucune autre signature n'est attendue")
-    _, place = en_vigueur(z)
-    avant = _lire_corps(place) if place else None
+    deja = en_place(z)
+    avant = _lire_corps(deja.corps) if deja.corps else None
     if avant and avant.version > s.version:
-        raise ErreurFederation("document_depasse", f"{chemin} : la version {avant.version} est déjà en vigueur")
+        raise ErreurFederation("document_depasse", f"{chemin} : la version {avant.version} est plus récente")
     for x in filter(None, (s.primaire, s.secondaire)):
         _exiger_sain(z, x.nom)
     print(f"Successeurs du contrôleur principal de {s.zone}, version {s.version}, du {s.emis:%Y-%m-%d %H:%M}. Ce que vous acceptez :\n   " + "\n   ".join(en_clair(avant, s)))
+    _dire_a_relire(deja, s)
     print("Ne dites oui que si le propriétaire de la zone vous a annoncé ces noms lui-même : un principal volé les demanderait aussi.")
     do.demander_oui("Donner votre accord ?")
     ouverte = do.ouvrir_cle(cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")

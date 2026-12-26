@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TypeVar
 
 from . import documents as do
 from . import lecture as l
@@ -13,8 +15,45 @@ from .certificats import Signataire
 from .confiance import Confiance
 from .demandes import ecrire_tous
 from .erreurs import ErreurFederation
+from .revocations import MAX_REVOCATIONS, appliquer
 
 VALABLE = timedelta(hours=24)
+REVOQUE = ("certificat_revoque", "groupe_revoque")
+T = TypeVar("T")
+
+
+def confiance_du_dossier(dossier: Path, maintenant: datetime) -> Confiance:
+    """``confiance.json`` et les listes ``documents/revocations-*.json``, comme une passerelle. Une liste non admise est dite, jamais comptée."""
+    confiance = Confiance.charger(dossier / "confiance.json")
+    listes = [do.lire_fichier(p, taille(MAX_REVOCATIONS)) for p in sorted((dossier / "documents").glob("revocations-*.json"))]
+    confiance, ecartees = appliquer(confiance, listes, maintenant)
+    for exc in ecartees.values():
+        print(f"ATTENTION : une liste de révocation de ce dossier n'est pas admise, donc pas comptée ici : {exc}")
+    return confiance
+
+
+def relire(verifier: Callable[[Confiance], T], confiance: Confiance) -> tuple[T, bool]:
+    """(document, signataire révoqué depuis). Révoqué ou non, la signature et tout le reste sont vérifiés : seul le motif « révoqué » est mis de côté.
+    Vrai : une passerelle neuve refuse ce document. Il sert de base à recopier et à relire, jamais de preuve."""
+    try:
+        return verifier(confiance), False
+    except ErreurFederation as refus:
+        if refus.code not in REVOQUE:
+            raise
+    return verifier(confiance.sans_revocation()), True
+
+
+def base(corps: str | None, revoquees: Sequence[int]) -> str | None:
+    """Ce dont dépend une vue : une révocation survenue depuis oblige à refaire ``--voir``, qui montrera tout."""
+    return corps and f"{corps}\n{list(revoquees)}" if revoquees else corps
+
+
+def dire_a_relire(revoquees: Sequence[int], perdue: bool, lignes: Sequence[str]) -> None:
+    if not revoquees:
+        return
+    print(f"À RELIRE EN ENTIER : signataire révoqué depuis, version(s) {', '.join(map(str, revoquees))}. Il a pu y mettre n'importe quoi, et la suite l'a recopié."
+          + (" Une passerelle neuve refuse la dernière : rien de ce qu'elle dit n'y vaut tant que ceci n'est pas signé et déposé." if perdue else "")
+          + " Voici tout ce qui sera signé :\n   " + "\n   ".join(lignes or ["rien"]))
 
 
 def sha(corps: str) -> str:
