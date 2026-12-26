@@ -511,3 +511,28 @@ def test_la_confiance_refuse_une_fausse_autorite(l2, capsys):
     fausse(l2, "organisation-a")
     capsys.readouterr()
     assert installer(l2, "voisine", "--confiance", vraie) == 78 and "autorite_changee" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ordre", [False, True])
+def test_de_deux_certificats_rendus_ensemble_le_plus_recent_sert(l2, monkeypatch, ordre):
+    """Demande refaite, puis les deux reviennent : le choix suit la date d'émission, pas le nom des dossiers."""
+    vrai, dates = maintenant_utc(), {}
+    for jours in (0, 10):
+        monkeypatch.setattr(la_, "maintenant_utc", lambda j=jours: vrai + timedelta(days=j))
+        avant = set(cles(l2))
+        assert admin("demander-lien", P1, "--dossier", l2.racine / "connecteur", "--refaire") == 0
+        dates[jours] = (set(cles(l2)) - avant).pop().parent
+        for p in (l2.racine / "connecteur" / la_.A_CERTIFIER).iterdir():
+            shutil.copy(p, l2.liens)
+        l2.phrases = [PHRASE]
+        assert certifier(l2) == 0
+    vraies = la_._cles
+    monkeypatch.setattr(la_, "_cles", lambda ici: sorted(vraies(ici), key=lambda g: (g == dates[10]) is ordre))
+    assert installer(l2) == 0 and (rangement(l2, "connecteur", CONNECTEUR) / "actuel").resolve() == dates[10]
+
+
+def test_une_demande_dont_le_champ_est_d_un_autre_genre_est_refusee():
+    sujet = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "connecteur-zone-a")])
+    c = x509.CertificateSigningRequestBuilder().subject_name(sujet).add_extension(x509.ExtendedKeyUsage([Usage.CLIENT_AUTH]), critical=False)
+    c = c.add_extension(x509.SubjectAlternativeName([x509.DNSName(BON)]), critical=False).sign(ec.generate_private_key(ec.SECP256R1()), hashes.SHA256())
+    assert code(lambda: la_.lire_demande(c.public_bytes(serialization.Encoding.PEM).decode())) == "demande_refusee"
