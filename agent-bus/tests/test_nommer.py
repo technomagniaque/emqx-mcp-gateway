@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from test_bloquer import empreinte, signer  # noqa: F401
+from test_bloquer import empreinte, publier, signer  # noqa: F401
 from test_demandes import admin, lieu, modele  # noqa: F401
 from test_documents_admin import regler, zone  # noqa: F401
 from test_droits_admin import z  # noqa: F401
@@ -192,3 +192,67 @@ def test_vue_depassee_ou_secours_a_la_place_d_un_administrateur(z, capsys):  # n
     z.terminal = True
     assert admin("accorder", z.z / "documents" / "succession-2.json", "--dossier", z.z, "--secours", z.racine / "s1") == 78
     assert "champ_invalide" in capsys.readouterr().err
+
+
+def test_blocage_oublie_ou_suspension(z, capsys):  # noqa: F811
+    """Une version qui oublie un blocage ne rend pas la machine nommable ; une machine suspendue non plus."""
+    publier(z, 1, {"serveur-g": 1})
+    publier(z, 2, {}, suspendus=["serveur-h"])
+    for adresse in (G, H):
+        assert nommer(z, "--primaire", adresse, "--voir") == 78 and "identifiant_perime" in capsys.readouterr().err
+    assert nommer(z, "--primaire", K, "--voir") == 0
+
+
+def avec_relais(z, pouvoirs, secondaire=None):  # noqa: F811
+    """Première succession, avec un relais que l'outil ne sait pas encore écrire ; un administrateur l'accepte."""
+    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": "zone-a", "version": 1, "emis": l.ecrire_date(maintenant_utc()),
+                           "primaire": {"nom": "serveur-g", "adresse": G}, "secondaire": secondaire and {"nom": "serveur-h", "adresse": secondaire},
+                           "panne": {"arbitre": "passerelle-p1", "delai": 600, "duree": 3600, "pouvoirs": pouvoirs}})
+    (z.z / "documents" / "succession-1.json").write_text(rv.signer_succession(corps, vues.controleur(z.racine / "c", "zone-a")))
+    assert accorder(z, 1) == 0
+
+
+def test_retirer_le_secondaire_garde_le_relais(z, capsys):  # noqa: F811
+    avec_relais(z, "limite", H)
+    assert "après 600 s" in poser(z, capsys, 2, "--retirer", "secondaire")
+    assert rv.lire_succession((z.z / "documents" / "succession-2.json").read_text()).panne
+
+
+@pytest.mark.parametrize(("pouvoirs", "seul"), [("complet", False), ("limite", True)])
+def test_relais_complet_demande_toujours_un_administrateur(z, capsys, pouvoirs, seul):  # noqa: F811
+    """Même si le réglage laisse le principal nommer seul."""
+    avec_relais(z, pouvoirs)
+    z.terminal = True
+    assert regler(z, "--regler", "successeur=principal") == 0
+    z.terminal = False
+    capsys.readouterr()
+    assert nommer(z, "--secondaire", H, "--voir") == 0
+    vu = capsys.readouterr().out
+    assert ("complice" in vu) is seul and ("complets" in vu) is not seul
+    fin, sorti = nommer(z, "--confirmer", vu.rsplit("--confirmer ", 1)[1].split()[0], "--identite", z.racine / "c"), capsys.readouterr()
+    assert (fin, "terminal" in sorti.err) == ((78, True) if seul else (0, False)) and ("pas encore en vigueur" in sorti.out) is not seul
+
+
+def test_ce_qui_change_est_dit(z, capsys):  # noqa: F811
+    z.terminal = True
+    assert regler(z, "--regler", "successeur=principal") == 0
+    capsys.readouterr()
+    assert nommer(z, "--primaire", G, "--voir") == 0
+    vu = capsys.readouterr().out
+    assert f"primaire : serveur-g ({G}) (avant : personne)" in vu and "secondaire : PERSONNE (inchangé)" in vu and "retiré avec" not in vu
+    assert nommer(z, "--confirmer", vu.rsplit("--confirmer ", 1)[1].split()[0], "--identite", z.racine / "c") == 0
+    capsys.readouterr()
+    assert nommer(z, "--primaire", H, "--voir") == 0
+    e = empreinte(capsys)
+    assert nommer(z, "--confirmer", e, "--identite", z.racine / "c") == 0
+    assert f"primaire : serveur-h ({H}) (avant : serveur-g)" in capsys.readouterr().out      # redit au terminal, avant le « oui »
+
+
+def test_demande_mal_faite(z, capsys):  # noqa: F811
+    """Le motif compte : « rien à changer » laisserait croire que tout est en place."""
+    for mots in ((), ("--primaire", G, "--retirer", "primaire")):
+        assert nommer(z, *mots, "--voir") == 78 and "champ_invalide" in capsys.readouterr().err
+    assert nommer(z, "--primaire", G, "--voir") == 0
+    e, c = empreinte(capsys), ("--identite", z.racine / "c")
+    for mots in ((), (*c, "--primaire", G), (*c, "--secondaire", H), (*c, "--retirer", "secondaire")):
+        assert nommer(z, "--confirmer", e, *mots) == 78 and "champ_invalide" in capsys.readouterr().err

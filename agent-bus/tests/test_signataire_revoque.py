@@ -7,6 +7,7 @@ import json
 import pytest
 from cryptography.hazmat.primitives import serialization as se
 from test_bloquer import GROUPE, bloquer, corps, publier, signer
+from test_configuration_admin import CONNECTEUR, VOISINE, configurer, table
 from test_demandes import PHRASE, admin, lieu, modele, porter  # noqa: F401
 from test_documents_admin import zone  # noqa: F401
 from test_droits_admin import accorder as accorder_d
@@ -18,6 +19,7 @@ from mqtt_agent_bus.federation import phrase as ph
 from mqtt_agent_bus.federation import releve as rv
 from mqtt_agent_bus.federation.certificats import Signataire, empreinte, lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
+from mqtt_agent_bus.federation.configuration import verifier_configuration
 from mqtt_agent_bus.federation.documents import comptent
 from mqtt_agent_bus.federation.documents import en_vigueur as reglages_en_vigueur
 from mqtt_agent_bus.federation.droits import confirmer, verifier_droits
@@ -71,9 +73,14 @@ def test_bloquer_apres_la_revocation(z, capsys):  # noqa: F811
     assert "À RELIRE EN ENTIER" in dit and "révoqué depuis" in dit and all(x in dit for x in ("mobile-g", "mobile-h", "mobile-k", "--lever"))
     assert bloquer(z, "--confirmer", e, "--identite", z.racine / "c") == 78 and "certificat_revoque" in capsys.readouterr().err
     assert bloquer(z, "--confirmer", e, "--identite", z.racine / "c2") == 0
+    assert "Une passerelle neuve refuse la dernière" in dit
     assert corps(z, 3)["brules"] == {"mobile-g": 2, "mobile-h": 1, "mobile-m": 1} and corps(z, 3)["suspendus"] == ["mobile-k"]
     i, ecartes = en_vigueur([(d / "identifiants-3.json").read_text()], [(d / "reglages-1.json").read_text()], neuve(z), maintenant_utc())
     assert not ecartes and i.brule("zone-a", GROUPE, "mobile-g") == 2
+    capsys.readouterr()
+    assert bloquer(z, "mobile-n", "--voir") == 0
+    dit = capsys.readouterr().out                                # la dernière est saine, mais elle a recopié celles du révoqué
+    assert "À RELIRE EN ENTIER" in dit and "Une passerelle neuve refuse" not in dit
 
 
 def test_rebloquer_un_nom_deja_bloque_par_le_revoque(z, capsys):  # noqa: F811
@@ -190,3 +197,26 @@ def test_un_accord_donne_avant_vaut_encore(z, capsys):  # noqa: F811
     c, t = neuve(z), maintenant_utc()
     d = verifier_droits((z.z / "documents" / "droits-zone-b-2.json").read_text(), c, t)
     assert d.ouvertures and not confirmer(d, Identifiants(reglages=[reglages_en_vigueur(z.z, "zone-a", c, t)[0]]), c).en_attente
+
+
+def test_configuration_apres_la_revocation(z, capsys):  # noqa: F811
+    """La même table se signe de nouveau, relue en entier ; altérée, elle est refusée même si son signataire est révoqué."""
+    voulue = table(z, CONNECTEUR, VOISINE)
+    assert configurer(z, "--voir", "--table", voulue) == 0
+    assert configurer(z, "--confirmer", montre(capsys)[1], "--identite", z.racine / "c") == 0
+    revoquer(z)
+    d, c = z.z / "documents", neuve(z)
+    with pytest.raises(ErreurFederation, match="révoqué"):
+        verifier_configuration((d / "configuration-passerelle-1-1.json").read_text(), c, maintenant_utc())
+    capsys.readouterr()
+    assert configurer(z, "--voir", "--table", voulue) == 0
+    dit, e = montre(capsys)
+    assert "À RELIRE EN ENTIER" in dit and "connecteur-zone-a" in dit and "organisation-b/passerelle-2" in dit
+    assert configurer(z, "--confirmer", e, "--identite", z.racine / "c") == 78 and "certificat_revoque" in capsys.readouterr().err
+    assert configurer(z, "--confirmer", e, "--identite", z.racine / "c2") == 0
+    assert verifier_configuration((d / "configuration-passerelle-1-2.json").read_text(), c, maintenant_utc())[0].version == 2
+    premiere = d / "configuration-passerelle-1-1.json"
+    o = json.loads(premiere.read_text())
+    premiere.write_text(json.dumps({**o, "corps": o["corps"].replace("organisation-b/passerelle-2", "organisation-b/passerelle-3")}))
+    capsys.readouterr()
+    assert configurer(z, "--voir", "--table", voulue) == 78 and "signature_invalide" in capsys.readouterr().err
