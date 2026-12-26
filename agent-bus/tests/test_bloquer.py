@@ -158,4 +158,4 @@ def test_une_copie_en_retard_ne_peut_pas_se_voir_donc_elle_se_dit(z, capsys):  #
     vue = empreinte(capsys)
     assert bloquer(z, "--confirmer", vue, "--identite", z.racine / "c") == 0
     dit = capsys.readouterr().out
-    assert "version 2 ou plus" in dit and "ignoré" in dit and "vérifier après le dépôt" in dit
+    assert "version 2 ou plus" in dit and "ignorée" in dit and "vérifier après le dépôt" in dit

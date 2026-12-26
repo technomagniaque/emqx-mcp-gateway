@@ -1278,6 +1278,25 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   comparer avec la version que la zone tient, et refuser bruyamment. D'ici là, `--confirmer` demande de le vérifier.
 - *À faire quand l'outil connaîtra les groupes* : une levée publiée dans le document d'un groupe devra compter elle aussi, sinon « déjà bloqué » serait faux.
 
+**Remplacer** une machine bloquée, ou lever le vol, demande la preuve d'un administrateur ; le contrôleur seul n'y peut rien. Quatre gestes :
+
+1. `remplacer <zone> <machine>… --voir` écrit les textes à autoriser dans `a-confirmer/remplacement-….json`. Avec `--lever`, la machine retrouvée reprend son nom.
+2. `accorder <ce fichier> --cle <clé>`, **au terminal**, montre ce que chaque texte autorise, puis le signe et rend `accord-….json`.
+3. `remplacer <zone> --accord <fichier> --voir` montre le document complet et son empreinte.
+4. `remplacer <zone> --confirmer <empreinte>` signe ce texte-là, comme `bloquer`.
+
+- La remplaçante porte le numéro qui suit le plus grand numéro bloqué, et reprend les droits du nom d'origine : aucun document de droits n'est refait. L'ancienne reste bloquée pour toujours.
+- L'outil refuse ce que les passerelles ne suivraient pas : machine non bloquée, déjà remplacée, levée interdite par les réglages, administrateur bloqué ou absent des réglages en vigueur.
+- **Le document ne suffit pas à faire entrer la remplaçante** : il lui faut une clé neuve et un certificat à son nouveau nom, signé hors ligne (`demander`, `certifier`, `installer` ; une
+  invitation pour un téléphone). L'outil le dit avec le nom exact. Une levée n'en demande pas.
+- **Un accord ne sert que pour le numéro bloqué qu'il nomme.** Si la machine est bloquée de nouveau entre-temps, il ne vaut plus rien et il faut en demander un autre.
+- **Bloquer l'administrateur qui avait accordé** éteint ses accords chez une passerelle neuve ; celles qui les ont déjà vus les gardent (§ 3). `bloquer --voir` nomme les machines touchées et la
+  commande à lancer **après** ce blocage : un autre administrateur signe le même texte, et les deux preuves restent côte à côte.
+- Une machine qui a déjà une remplaçante ne se lève plus, même si l'accord de cette remplaçante est mort : une passerelle suivrait l'une, une autre la seconde.
+- `accorder` prévient quand le dossier de l'administrateur ne connaît pas le blocage : sa copie est peut-être en retard, mais l'accord servira ensuite sans lui.
+- La clé d'un administrateur ne se remplace pas ainsi : le secours en nomme une autre, sous un autre nom.
+- *Limite* : pour l'instant, seul un administrateur de toute la zone donne cet accord par l'outil, et seules les machines du contrôleur principal sont prises en charge, pas celles d'un groupe.
+
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
 **Règles**
