@@ -140,7 +140,7 @@ def _hote(voulu: str | None, pem: str) -> str:
     """Nom par lequel la passerelle joint son propre serveur. ``localhost`` d'abord : beaucoup de routeurs ne renvoient pas vers l'intérieur une connexion qui en part."""
     noms = [str(n.value) for n in lire_certificat(pem).extensions.get_extension_for_class(x509.SubjectAlternativeName).value]
     if voulu is None:
-        return dm.LOCAL if dm.LOCAL in noms else noms[0]
+        return dm.BOUCLE if dm.BOUCLE in noms else noms[0]
     try:
         nom = str(dm.nom_de_serveur(voulu).value)       # une adresse IPv6 a plusieurs écritures
     except ValueError:
