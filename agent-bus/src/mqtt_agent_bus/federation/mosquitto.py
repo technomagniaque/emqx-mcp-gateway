@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from cryptography.hazmat.primitives.serialization import Encoding
+
 from ..config import DEFAULT_PREFIX
+from .confiance import Organisation
 from .remise import MAX_REMISE
 
 
@@ -50,6 +53,12 @@ pattern write federation/v1/montee/%u
 pattern write federation/v1/presence/%u
 pattern read federation/v1/descente/%u
 """
+
+
+def autorites_zone(hote: Organisation) -> str:
+    """``ac.pem`` du serveur d'une zone : les autorités d'**une** organisation, celle qui tient ce serveur. Mosquitto ne lit que le CN, que chaque organisation donne comme elle
+    veut : une seconde pourrait y prendre le nom de n'importe quelle machine de la première, et celui du connecteur."""
+    return "".join(c.public_bytes(Encoding.PEM).decode("ascii") for c in (*hote.ancres, *hote.ancres_appareils))
 
 
 def acl_zone(connecteur: str, machines: Iterable[str] = (), prefixe: str = DEFAULT_PREFIX) -> str:

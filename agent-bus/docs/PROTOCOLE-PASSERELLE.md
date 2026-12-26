@@ -523,6 +523,11 @@ rien. La liste est toujours complète : une zone partenaire qui n'y est pas n'es
 - Lien coupé : le connecteur oublie ce que cette passerelle disait. Sans aucune passerelle, la réponse est « inconnu », pas « absente ».
 - *Prévu, non codé* : la montrer aux agents de la zone, et un réglage du propriétaire pour ne pas dire sa présence.
 
+**Le serveur de la zone n'admet que les autorités d'une seule organisation**, celle qui le tient (`mosquitto.autorites_zone`). Mosquitto ne lit que le CN, et chaque organisation donne les
+siens comme elle veut. *Pas codé* : faire entrer sur ce serveur les machines d'une seconde organisation qui gère la même zone ; l'outil refuse une telle zone.
+Une machine n'y a qu'**une** connexion, celle de son hub, par où passent tous ses agents et ses sessions MCP. Les modes sans hub (`gateway`, `check --direct`) couperaient ce hub : ils n'ont
+pas leur place sur ce serveur.
+
 **Sur le serveur de la zone**, le connecteur a ses propres sujets :
 
 | Sujet | Qui publie | Qui lit |

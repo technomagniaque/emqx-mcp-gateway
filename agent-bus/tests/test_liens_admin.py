@@ -4,6 +4,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
@@ -12,12 +16,15 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID as Usage
 from cryptography.x509.oid import NameOID
 from test_demandes import PHRASE, admin, code, lieu, modele, noms, porter  # noqa: F401
+from test_reseau import Serveur, attendre
 
 from mqtt_agent_bus.federation import administration as ad
 from mqtt_agent_bus.federation import lancement as la
 from mqtt_agent_bus.federation import liens as li
 from mqtt_agent_bus.federation import liens_admin as la_
+from mqtt_agent_bus.federation import mosquitto
 from mqtt_agent_bus.federation.certificats import lire_certificat
+from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.reseau import maintenant_utc
 
 P1, P2 = "organisation-a/passerelle-p1", "organisation-a/passerelle-p2"
@@ -39,7 +46,7 @@ def l2(lieu, paire):  # noqa: F811
     lieu.copie, lieu.org_b, lieu.liens = lieu.racine / "copie", lieu.racine / "org-b", lieu.racine / "usb-liens"
     shutil.copytree(paire, lieu.org_b)
     lieu.liens.mkdir()
-    for machine, org, role in (("connecteur", lieu.org, ("connecteur", "zone-a")), ("p1", lieu.org, ("passerelle", "p1", "--adresse", "p.exemple")),
+    for machine, org, role in (("connecteur", lieu.org, ("connecteur", "zone-a")), ("p1", lieu.org, ("passerelle", "p1", "--adresse", "127.0.0.1")),
                                ("voisine", lieu.org_b, ("passerelle", "p1", "--adresse", "q.exemple"))):
         usb = lieu.racine / f"usb-{machine}"
         assert admin("demander", *role, "--dossier", lieu.racine / machine) == 0
@@ -239,9 +246,91 @@ def test_revoquer(l2, capsys):
     assert revoquer(l2, "six.crl", "organisation-b/passerelle-p1") == 78 and "terminal_requis" in capsys.readouterr().err
 
 
+def test_le_serveur_d_une_zone_n_admet_qu_une_organisation(l2):
+    assert admin("creer-zone", "zone-a", "--autorites", l2.org, "--criticite", "standard", "--controleur", "claude@serveur-a", "--dossier", l2.racine / "z") == 0
+    texte = json.loads((l2.racine / "z" / "confiance.json").read_text())
+    b = (l2.org_b / "ac" / "organisation.crt").read_text()
+    texte["organisations"]["organisation-b"] = {"ac_pem": b, "ac_appareils_pem": "", "revoquee": False}
+    texte["zones"]["zone-a"] = {**texte["zones"]["zone-a"], "organisations": ["organisation-a", "organisation-b"],
+                                "controleurs": {"organisation-a": "claude@serveur-a", "organisation-b": "claude@serveur-b"}}
+    c = Confiance.lire(json.dumps(texte))          # le protocole, lui, permet deux organisations dans une zone
+    admises = x509.load_pem_x509_certificates(mosquitto.autorites_zone(c.organisations["organisation-a"]).encode())
+    assert admises == [ad.lire_autorite(l2.org, n)[0] for n in ("organisation", "appareils-1", "appareils-2")] and lire_certificat(b) not in admises
+
+
 def test_une_organisation_neuve_a_un_registre_vide_dans_ses_deux_copies(l2, capsys):
     assert registres(l2) == [{}, {}]
     assert admin("verifier-copie", l2.copie) == 0 and "registre des liens : 0 émis" in capsys.readouterr().out
     (l2.copie / "liens.json").write_text("{}")
     l2.phrases = [PHRASE]
     assert admin("verifier-copie", l2.copie) == 78
+
+
+def serveur(dossier, autorites, certificat, acl):
+    """Mosquitto bavard, avec les seuls fichiers que l'outil a rendus."""
+    s = Serveur(dossier, SimpleNamespace(pem=autorites), SimpleNamespace(cert_pem=certificat.with_suffix(".crt").read_text(), cle_pem=certificat.with_suffix(".cle").read_text()), acl)
+    s.eteindre()
+    with (dossier / "mosquitto.conf").open("a") as f:
+        f.write("log_type all\n")
+    s.allumer()
+    return s
+
+
+@pytest.mark.skipif(not shutil.which("mosquitto"), reason="mosquitto absent")
+def test_les_vrais_programmes_avec_les_seuls_certificats_de_l_outil(l2):
+    """Rien n'est fabriqué ici : autorités, identités, lien, service, zone et liste viennent des commandes. La passerelle répond au connecteur ; son service révoqué, elle n'entre plus."""
+    usb, d = l2.racine / "usb-zone", l2.racine
+    assert admin("demander", "serveur-de-zone", "zone-a", "--adresse", "127.0.0.1", "--dossier", d / "zone") == 0
+    shutil.copytree(d / "zone" / "a-certifier", usb)
+    assert admin("certifier", usb, "--autorites", l2.org) == 0 and admin("installer", usb, "--dossier", d / "zone") == 0
+    assert admin("creer-zone", "zone-a", "--autorites", l2.org, "--criticite", "standard", "--controleur", "claude@serveur-a", "--dossier", d / "z") == 0
+    demander(l2, "connecteur")
+    demander(l2, "p1")
+    l2.phrases = [PHRASE]
+    assert certifier(l2) == 0
+    for machine in ("connecteur", "p1"):
+        assert admin("installer-lien", l2.liens, "--dossier", d / machine) == 0
+    ac = {n: (l2.org / "ac" / f"{n}.crt").read_text() for n in ad.AUTORITES}
+    s = serveur(d / "mosquitto-p1", ac["liens"], d / "p1" / "passerelle-p1+serveur", mosquitto.acl_passerelle("passerelle-p1"))
+    z = serveur(d / "mosquitto-zone", mosquitto.autorites_zone(Confiance.charger(d / "z" / "confiance.json").organisations["organisation-a"]), d / "zone" / "serveur-zone-a", mosquitto.acl_zone("connecteur-zone-a"))
+
+    def liaison(port, certificat, autorite):
+        return {"hote": "127.0.0.1", "port": port, "ac": str(autorite), "certificat": f"{certificat}.crt", "cle": f"{certificat}.cle"}
+
+    def lien(machine, membre):
+        base = f"{d / machine / 'liens'}/{membre.replace('/', '+')}+vers+{P1.replace('/', '+')}"
+        return liaison(s.port, base, f"{base}.serveur-ac.crt")
+    commun = {"v": 1, "organisation": "organisation-a", "confiance": str(d / "z" / "confiance.json")}
+    fichiers = {
+        "passerelle": {**commun, "base": str(d / "p.db"), "identite": {"certificat": str(d / "p1" / "passerelle-p1.crt"), "cle": str(d / "p1" / "passerelle-p1.cle")},
+                       "serveur": lien("p1", P1 + "+service"), "membres": [{"nom": CONNECTEUR, "zones": ["zone-a"], "groupe": None, "par": None}], "gestion": ["zone-a"], "voisines": []},
+        "connecteur": {**commun, "base": str(d / "c.db"), "identite": {"certificat": str(d / "connecteur" / "connecteur-zone-a.crt"), "cle": str(d / "connecteur" / "connecteur-zone-a.cle")},
+                       "zone": liaison(z.port, d / "connecteur" / "connecteur-zone-a", l2.org / "ac" / "organisation.crt"), "passerelles": [{"nom": P1, **lien("connecteur", CONNECTEUR)}],
+                       "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": [], "presence": "accords"}}
+    programmes = []
+    try:
+        for role, c in fichiers.items():
+            (d / f"{role}.json").write_text(json.dumps(c))
+            (d / f"{role}.json").chmod(0o600)
+            programmes.append(subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(d / f"{role}.json")], stderr=open(d / f"{role}.journal", "a")))
+        journal = s.dossier / "journal"
+
+        def repond():
+            t = journal.read_text()
+            return any("Received PUBLISH from passerelle-p1+service" in x and "descente/connecteur-zone-a" in x for x in t.splitlines()) and "Sending PUBLISH to connecteur-zone-a" in t
+        assert attendre(repond, 25), journal.read_text()[-3000:] + "".join((d / f"{r}.journal").read_text()[-1500:] for r in fichiers)
+        assert revoquer(l2, "service.crl", P1 + "+service") == 0
+        with (s.dossier / "mosquitto.conf").open("a") as f:
+            f.write(f"crlfile {d / 'service.crl'}\n")
+        s.eteindre()
+        avant = len(journal.read_text())
+        s.allumer()
+        assert attendre(lambda: "certificate verify failed" in journal.read_text()[avant:] and "as connecteur-zone-a" in journal.read_text()[avant:], 25), journal.read_text()[avant:][-3000:]
+        assert "as passerelle-p1+service" not in journal.read_text()[avant:]
+    finally:
+        for p in programmes:
+            p.send_signal(signal.SIGTERM)
+        for p in programmes:
+            p.wait(20)
+        s.eteindre()
+        z.eteindre()
