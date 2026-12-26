@@ -38,7 +38,7 @@ def contenu(d):
     return {p.name: p.read_bytes() for p in (d / "ac").iterdir()}
 
 
-def test_trois_autorites_distinctes_en_deux_copies(deux):
+def test_quatre_autorites_distinctes_en_deux_copies(deux):
     ad.creer_organisation(deux, "organisation-a", PHRASE)
     assert contenu(deux[0]) == contenu(deux[1]) and sorted(contenu(deux[0])) == FICHIERS
     for d in deux:
@@ -46,7 +46,7 @@ def test_trois_autorites_distinctes_en_deux_copies(deux):
         assert {p.stat().st_mode & 0o777 for p in (d / "ac").iterdir()} == {0o600}
         assert [p.name for p in d.parent.iterdir()] == ["org"]                                        # aucun dossier d'attente
     lues = [ad.ouvrir_autorite(deux[1], a, PHRASE) for a in ad.AUTORITES]
-    assert len({c.public_key().public_numbers() for c, _ in lues}) == len({c.subject for c, _ in lues}) == 3
+    assert len({c.public_key().public_numbers() for c, _ in lues}) == len({c.subject for c, _ in lues}) == 4
     assert code(lambda: ad.ouvrir_autorite(deux[0], "organisation", PHRASE.replace("baki", "baka"))) == "phrase_fausse"
 
 
@@ -158,7 +158,7 @@ def test_verifier_copie(deux, terminal, capsys, tmp_path):
     assert main(["admin", "verifier-copie", str(deux[1])]) == 0
     dit = capsys.readouterr().out
     empreinte = ad.ouvrir_autorite(deux[0], "organisation", PHRASE)[0].fingerprint(ad.hashes.SHA256()).hex()
-    assert "mot n° 3" in dit and "organisation-a" in dit and empreinte[:16] in dit.replace(" ", "")
+    assert "mot n° 3" in dit and "organisation-a" in dit and empreinte[:24] in dit.replace(" ", "")
     assert not any(m in dit for m in [*MOTS, "bako", "jexa"]) and contenu(deux[1]) == avant
     terminal.reponses = [PHRASE.replace("baki", "bako")] * 4
     assert main(["admin", "verifier-copie", str(deux[1])]) == 78

@@ -8,12 +8,10 @@ Un accord voyage avec sa règle. Retirée, elle le perd : remise plus tard, elle
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import documents as do
 from . import lecture as l
-from .certificats import Signataire
+from . import vues
 from .confiance import Confiance
 from .demandes import ecrire_tous
 from .droits import (ENTREE, MAX_DROITS, MON_GROUPE, SORTIE, Droits, Regle, confirmer, lire_accord, lire_corps_droits, lire_document, octets_ouverture, signer_droits,
@@ -33,8 +31,7 @@ from .numeros import Identifiants
 from .preuves import empreinte_cle, empreinte_texte, lire_signee, preuve
 from .reseau import maintenant_utc
 
-VUE_VALABLE = timedelta(hours=24)
-MAX_VUE = 2 * MAX_DROITS + 4096                    # le corps y est un texte, ses guillemets sont doublés
+MAX_VUE = vues.taille(MAX_DROITS)
 Ligne = tuple[str, dict[str, Any], Regle]          # (sens, règle telle qu'écrite, règle lue)
 
 
@@ -121,10 +118,6 @@ def _attente(corps: str, morts: frozenset[str], dossier: Path, confiance: Confia
     return [x for x in _lignes(l.lire_objet(corps, MAX_DROITS), organisation) if (x[0], x[2]) in muettes]
 
 
-def _sha(corps: str) -> str:
-    return hashlib.sha256(corps.encode("utf-8")).hexdigest()
-
-
 def nouveaux_droits(deja: Signes, organisation: str, zone: str, avec: str, regles: str, accords: list[str], maintenant: datetime) -> tuple[str, list[str]]:
     """(corps suivant, ce qui change)."""
     place = deja.place
@@ -163,13 +156,6 @@ def _regle_de(texte: str) -> tuple[str, Regle]:
     return o.sens, o.regle
 
 
-def _organisation(confiance: Confiance, zone: str) -> str:
-    organisations = confiance.zone(zone).organisations
-    if len(organisations) != 1:
-        raise ErreurFederation("pas_encore_code", "zone gérée à plusieurs : l'outil ne sait pas encore réunir leurs signatures")
-    return organisations[0]
-
-
 def _dire_attente(attente: list[Ligne], corps: str) -> None:
     objet = l.lire_objet(corps, MAX_DROITS)
     for s, _, r in attente:
@@ -179,17 +165,13 @@ def _dire_attente(attente: list[Ligne], corps: str) -> None:
 def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, maintenant: datetime) -> None:
     if args.regles is None:
         raise ErreurFederation("champ_invalide", "--voir demande --regles")
-    organisation, deja = _organisation(confiance, args.zone), signes(dossier, args.zone, args.avec, confiance, maintenant)
+    organisation, deja = vues.organisation_de(confiance, args.zone), signes(dossier, args.zone, args.avec, confiance, maintenant)
     place = deja.place
     corps, lignes = nouveaux_droits(deja, organisation, args.zone, l.identifiant(args.avec, "avec"), do.lire_fichier(args.regles.expanduser(), MAX_DROITS),
                                     [do.lire_fichier(a.expanduser(), MAX_DROITS) for a in args.accord], maintenant)
     if not lignes:
         raise ErreurFederation("rien_a_changer", "ces droits sont déjà en vigueur")
-    attente, vue = _attente(corps, deja.morts, dossier, confiance, organisation, maintenant), dossier / "a-confirmer" / f"droits-{args.avec}.json"
-    vue.parent.mkdir(mode=0o700, exist_ok=True)
-    neuf = vue.with_name(f".{vue.name}.{os.getpid()}")
-    ecrire_tous({neuf: l.ecrire_json({"base": _sha(place[1]) if place else None, "corps": corps})})
-    os.replace(neuf, vue)                          # une vue n'est pas signée : la suivante la remplace
+    attente, vue = _attente(corps, deja.morts, dossier, confiance, organisation, maintenant), vues.ecrire(dossier, f"droits-{args.avec}.json", place[1] if place else None, corps)
     print(f"Droits de {args.zone} avec {args.avec}. Ce qui change :\n   " + "\n   ".join(lignes))
     _dire_attente(attente, corps)
     if deja.manquent:
@@ -197,36 +179,22 @@ def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, mainten
               "alors que la passerelle le refuserait.")
     if attente:
         print(f"Pour l'accord, au terminal d'un administrateur :\n   mqtt-agent-bus admin accorder {vue} …")
-    print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {_sha(corps)}")
-
-
-def _lire_vue(chemin: Path) -> tuple[str | None, str]:
-    c = l.lire_champs(l.lire_objet(do.lire_fichier(chemin, MAX_VUE), MAX_VUE), {"base": l.facultatif(l.empreinte_sha256), "corps": l.chaine(MAX_DROITS)}, "vue")
-    return c["base"], c["corps"]
+    print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
 def _confirmer(args: argparse.Namespace, dossier: Path, confiance: Confiance, maintenant: datetime) -> None:
     if args.identite is None or args.regles is not None or args.accord:
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans --regles ni --accord : il signe ce que --voir a montré")
-    base, corps = _lire_vue(dossier / "a-confirmer" / f"droits-{l.identifiant(args.avec, 'avec')}.json")
-    if _sha(corps) != args.confirmer:
-        raise ErreurFederation("empreinte_differente", "ce n'est pas le texte qui a été montré : refaire --voir")
+    base, corps = vues.lire_montree(dossier / "a-confirmer" / f"droits-{l.identifiant(args.avec, 'avec')}.json", MAX_DROITS, args.confirmer)
     deja, d = signes(dossier, args.zone, args.avec, confiance, maintenant), lire_corps_droits(corps)
     place = deja.place
-    if (_sha(place[1]) if place else None) != base or maintenant - d.emis > VUE_VALABLE:
-        raise ErreurFederation("vue_depassee", "la version en vigueur a changé depuis, ou la vue a plus d'un jour : refaire --voir")
+    vues.exiger_a_jour(base, place[1] if place else None, d.emis, maintenant)
     if (d.zone, d.avec) != (args.zone, args.avec):
         raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone")
-    organisation, identite = _organisation(confiance, args.zone), args.identite.expanduser().absolute()
-    cle, cert = (identite / f"controleur-{args.zone}.{x}" for x in ("cle", "crt"))
-    texte = do.lire_fichier(cle, 4096)
-    if cle.stat().st_mode & 0o077:
-        raise ErreurFederation("fichier_expose", f"{cle} : une clé ne doit être lisible que par son propriétaire (chmod 600)")
-    signe = signer_droits(corps, [(organisation, Signataire(do.lire_fichier(cert, 8192), texte))])
+    organisation = vues.organisation_de(confiance, args.zone)
+    signe = signer_droits(corps, [(organisation, vues.controleur(args.identite, args.zone))])
     verifier_droits(signe, confiance, maintenant)
-    chemin = dossier / "documents" / f"droits-{d.avec}-{d.version}.json"
-    chemin.parent.mkdir(mode=0o700, exist_ok=True)
-    ecrire_tous({chemin: signe})
+    chemin = vues.ranger(dossier, f"droits-{d.avec}-{d.version}.json", signe)
     print(f"{chemin} : signé, à déposer dans la zone.")
     _dire_attente(_attente(corps, deja.morts, dossier, confiance, organisation, maintenant), corps)
 
@@ -244,11 +212,11 @@ def accorder_regles(chemin: Path, dossier: Path, cle: Path | None) -> None:
     if cle is None:
         raise ErreurFederation("champ_invalide", "une règle de droits demande la clé d'un administrateur (--cle)")
     confiance, maintenant = Confiance.charger(dossier / "confiance.json"), maintenant_utc()
-    corps = _lire_vue(chemin)[1]
+    corps = vues.lire(chemin, MAX_DROITS)[1]
     objet = l.lire_objet(corps, MAX_DROITS)
     lus = lire_corps_droits(corps)
     zone = lus.zone
-    organisation = _organisation(confiance, zone)
+    organisation = vues.organisation_de(confiance, zone)
     deja = signes(dossier, zone, lus.avec, confiance, maintenant)
     attente, reglages = _attente(corps, deja.morts, dossier, confiance, organisation, maintenant), do.en_vigueur(dossier, zone, confiance, maintenant)
     if not attente or reglages is None:

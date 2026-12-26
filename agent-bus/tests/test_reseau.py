@@ -189,7 +189,7 @@ class Reseau:
         etat = self.etat("passerelle")
         table = Table([Inscrit(f"{o}/connecteur-zone-{x}", frozenset({f"zone-{x}"})) for x, o in (("a", A), ("b", B))])
         p = Passerelle(self.identite_p, A, etat, self.locale, table, reseau.maintenant_utc())
-        self.demarrer("passerelle", reseau.ServicePasserelle(p, etat, ("127.0.0.1", self.serveur_p.port), self.tls(self.ac[A], self.lien, "passerelle-1")))
+        self.demarrer("passerelle", reseau.ServicePasserelle(p, etat, ("127.0.0.1", self.serveur_p.port), self.tls(self.ac[A], self.lien, "passerelle-1+service")))
 
     def connecteur(self, x):
         o, cn, etat = A if x == "a" else B, f"connecteur-zone-{x}", self.etat(x)
@@ -486,7 +486,7 @@ def test_serveur_qui_porte_un_autre_nom(tmp_path):
         (x.serveur_p.dossier / "serveur.pem").write_text(faux.cert_pem)
         (x.serveur_p.dossier / "serveur.key").write_text(faux.cle_pem)
         x.serveur_p.allumer()
-        espion = x.fil(x.serveur_p, x.ac[A], x.lien, "passerelle-1", "federation/v1/montee/+", "federation/v1/presence/+")
+        espion = x.fil(x.serveur_p, x.ac[A], x.lien, "passerelle-1+service", "federation/v1/montee/+", "federation/v1/presence/+")
         assert attendre(lambda: espion.raisons)
         x.connecteur("a")
         time.sleep(3)

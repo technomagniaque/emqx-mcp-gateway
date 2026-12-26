@@ -58,6 +58,23 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
 - **Certificat de lien** : pour ses membres qui ne sont pas des appareils (connecteurs, passerelles voisines), le serveur MQTT de la
   passerelle ne fait confiance qu'à l'AC de **cette** passerelle, qui leur donne un certificat de lien. Deux organisations ne peuvent
   donc jamais présenter le même nom à la passerelle.
+  - Il est émis hors ligne par l'autorité `liens` de l'organisation, valable un an. Il nomme le membre en entier et la passerelle, dans un champ `subjectAltName`
+    (`agentbus-lien:v1:<organisation>/<CN>:<organisation>/passerelle-<id>`). Un registre retient à qui chaque CN a été donné et le refuse à tout autre.
+  - **Mosquitto n'en lit que le CN.** Notre code lit le champ là où il tient le certificat : à l'émission, à l'installation et au démarrage du membre. Au démarrage (et par `--verifier`), un lien d'un autre membre,
+    d'une autre passerelle ou expiré est refusé avec sa raison ; il prévient 60 jours avant la fin. La passerelle, elle, ne reçoit
+    qu'un nom : un lien fait pour une passerelle ouvre aussi les autres de la **même** organisation, et seule la table des membres de chacune décide de ce qu'elle remet.
+  - **Volé**, il permet au pire de lire et de bloquer le courrier de ce membre sur son propre sujet, jamais de signer à sa place ni de lire celui d'un autre.
+  - **Le révoquer** : le retirer de la table des membres, ce qui arrête aussitôt ce qui lui est remis ; puis donner à Mosquitto une liste signée par l'autorité `liens` (`crlfile`). Un
+    rechargement (`SIGHUP`) ferme la porte sans déranger les autres, mais **ne coupe pas une connexion déjà ouverte** : redémarrer Mosquitto la coupe.
+  - **Une liste expirée ferme la porte à tous.** Il lui faut une longue durée et un avertissement bien avant. Si c'est arrivé : la refaire hors ligne, puis recharger.
+  - **Le service de la passerelle** entre sur son propre serveur sous un nom réservé, `passerelle-<id>+service`, seul à tout voir. Aucun membre ne peut le porter : une voisine de même CN, venue
+    d'une autre organisation, n'a que les droits d'un membre.
+    Son certificat vient de la même autorité `liens`, avec son propre champ (`agentbus-service:v1:<organisation>/passerelle-<id>`), et s'inscrit au même registre : il se révoque donc
+    comme un lien. Jamais un lien ne passe pour un service, ni l'inverse. Le nom entier tient dans les 64 caractères d'un CN : 45 au plus après `passerelle-`.
+  - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
+  - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
+    le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
+  - **Pas terminé, ne pas déployer** : manque la commande qui écrit les fichiers de Mosquitto et des services (`preparer`, § 15) ; d'ici là, rien ne pose la liste sur la passerelle.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
 - **Certificat du serveur MQTT d'une passerelle** : CN `passerelle-<id>`, usage `serverAuth` **seul**, émis **hors ligne** par `ac_pem`, avec
@@ -508,6 +525,11 @@ rien. La liste est toujours complète : une zone partenaire qui n'y est pas n'es
 - Lien coupé : le connecteur oublie ce que cette passerelle disait. Sans aucune passerelle, la réponse est « inconnu », pas « absente ».
 - *Prévu, non codé* : la montrer aux agents de la zone, et un réglage du propriétaire pour ne pas dire sa présence.
 
+**Le serveur de la zone n'admet que les autorités d'une seule organisation**, celle qui le tient (`mosquitto.autorites_zone`). Mosquitto ne lit que le CN, et chaque organisation donne les
+siens comme elle veut. *Pas codé* : faire entrer sur ce serveur les machines d'une seconde organisation qui gère la même zone ; l'outil refuse une telle zone.
+Une machine n'y a qu'**une** connexion, celle de son hub, par où passent tous ses agents et ses sessions MCP. Les modes sans hub (`gateway`, `check --direct`) couperaient ce hub : ils n'ont
+pas leur place sur ce serveur.
+
 **Sur le serveur de la zone**, le connecteur a ses propres sujets :
 
 | Sujet | Qui publie | Qui lit |
@@ -559,7 +581,8 @@ Forme du fichier : en tête de `lancement.py`. Tout y est obligatoire, donc aucu
 - `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` (essayés avec systemd 257 dans un conteneur Debian 13, montage `tests/essai_systemd.py`) et `deploy/launchd/`. *Non essayé* : macOS et launchd.
 
 `mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
-certificat. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.
+certificat, tout comme son identifiant MQTT (`use_username_as_clientid`, essais `test_identifiant_mqtt.py`) : un membre ne peut ni couper un autre membre, ni vider sa file. Il
+n'a donc qu'une connexion par serveur. Une écoute sans adresse vaut pour IPv4 et IPv6. MQTT 5, qualité de service 1, session gardée une heure.
 
 Une passerelle voisine est un membre comme un autre. La table des membres dit quelles zones chaque membre peut
 **représenter** : une enveloppe dont la zone d'origine n'est pas représentée par ce membre est refusée. Un appareil y est
@@ -1175,7 +1198,7 @@ Relevé dans le code, rien n'est essayé sur un Mac.
 
 Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un autre shell, arrêt immédiat avec un message clair.
 
-## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
+## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
 
 `mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il ne se connecte à rien : il lit et écrit des fichiers. Seule `deposer` parle au hub de la
 machine. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
@@ -1197,11 +1220,15 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 
 | Commande | Où | Qui signe |
 |---|---|---|
-| `creer-organisation` | hors ligne | personne : crée les trois autorités, en **deux copies** relues avant de finir |
-| `verifier-copie <dossier>` | hors ligne, après avoir débranché et rebranché le support | personne : rouvre les trois autorités avec le papier, montre leurs empreintes |
+| `creer-organisation` | hors ligne | personne : crée les quatre autorités (membres, appareils 1 et 2, liens), en **deux copies** relues avant de finir |
+| `verifier-copie <dossier>` | hors ligne, après avoir débranché et rebranché le support | personne : rouvre les quatre autorités avec le papier, montre leurs empreintes |
 | `demander <rôle> <nom>` | la machine concernée | la clé neuve prouve qu'elle est là |
 | `certifier <demande ou dossier>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
 | `installer <dossier rendu>` | la machine concernée | personne : contrôle, puis range |
+| `demander-lien <passerelle>` | la machine d'un connecteur ou d'une passerelle | la clé neuve prouve qu'elle est là ; vers sa propre passerelle, c'est le certificat de service |
+| `certifier-liens <dossier>` | hors ligne, chez l'organisation de la passerelle, avec ses **deux** copies | personne au terminal, puis l'autorité `liens`, après avoir montré chaque membre, ce qu'il pourra et son empreinte |
+| `installer-lien <dossier rendu>` | la machine du membre | juge chaque lien pour ce membre et cette passerelle, et l'autorité du serveur ; vers une autre organisation, `--confiance`, sinon une personne au terminal ; puis met en service |
+| `revoquer-lien <membre>` | hors ligne, avec les **deux** copies | personne au terminal, puis l'autorité `liens` : signe la liste pour Mosquitto, et dit ce qu'il reste à faire pour fermer |
 | `creer-zone <zone>` | hors ligne | personne : écrit `confiance.json` (certificats publics), sans quoi aucun document ne se juge |
 | `creer-cle <nom> --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
 | `reglages`, `revoquer` | poste du secours | secours ; second accord si `seuil` vaut `2` |
@@ -1217,7 +1244,21 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 en reçoit deux, `passerelle-<id>` et `passerelle-<id>+serveur` (§ 2) ; `serveur-de-zone` fait celui du Mosquitto de la zone, au nom `serveur-<zone>`, qui n'est pas un membre.
 `certifier` refuse tout le dossier si une seule demande contient autre chose qu'un nom, un groupe ou des adresses, ou si une clé s'y trouve ; il montre l'empreinte de chaque
 clé (96 bits), la même que sur la machine. Durée : 2 ans. `installer` ne range un certificat qu'à côté de sa clé, et ne change jamais l'autorité déjà en place. Un téléphone ne passe pas par là :
-il lui faut une invitation. *Pas encore prévu* : les certificats de lien (§ 2), et le renouvellement.
+il lui faut une invitation. *Pas encore prévu* : le renouvellement, sauf celui des liens.
+
+**Liens** (§ 2) : le registre `liens.json` est dans chaque copie de l'organisation, vide dès le départ : absent, il est perdu, et l'outil s'arrête. Il s'écrit dans les deux copies, relu,
+**avant** qu'un certificat soit rendu : une panne laisse au pire un numéro inscrit pour rien, jamais un certificat que personne ne saurait révoquer. Si une copie est en retard, l'outil garde
+tout ce que l'une ou l'autre sait, et refuse si elles se contredisent. La liste d'un membre déjà révoqué peut se refaire. Révoquer ne ferme rien tout seul : il reste à porter la liste sur
+chaque passerelle et à y redémarrer Mosquitto.
+
+- **Renouveler un lien, ou en reprendre un après révocation** : les mêmes commandes. La nouvelle clé se prépare à côté, dans `liens/<lien>/<clé>/` ; l'ancienne sert jusqu'à ce que
+  `installer-lien` bascule `liens/<lien>/actuel` d'un seul renommage, clé, certificat et autorité ensemble. Une coupure laisse l'une ou l'autre paire, jamais un mélange, et relancer
+  finit. L'ancienne paire est gardée, un certificat plus ancien ne revient pas, et chaque numéro émis reste révocable. Les services lisent leurs certificats au démarrage : les redémarrer.
+- Un certificat neuf mais émis **avant** celui en service n'est pas pris, et l'outil le dit : l'horloge de la machine hors ligne retardait sans doute.
+- **Une autorité se montre toujours de la même façon**, 96 bits, dans `certifier`, `installer`, `verifier-copie`, `certifier-liens` et `installer-lien` : on la compare de vive voix.
+- **L'autorité du serveur** vient par le même voyage que le certificat, et ne se prouve pas elle-même. Pour la propre organisation du membre, elle doit être celle déjà installée sur la
+  machine. Pour une autre, `--confiance confiance.json` la juge ; sinon l'outil montre son empreinte et attend « oui » d'une personne au terminal. Au démarrage, passerelle et connecteur
+  refusent un lien dont l'autorité n'est pas celle que `confiance.json` donne à l'organisation de la passerelle visée : cette organisation doit donc y figurer.
 
 **Réglages** : le dossier d'une zone contient `confiance.json` et `documents/reglages-<version>.json`, une version par fichier. L'outil part de la dernière version **en vigueur**, en garde
 tout ce qu'on ne change pas, et montre la différence avant de signer. Une version qui attend une seconde clé (`seuil`) n'est pas en vigueur ; dépassée par une autre, elle ne
@@ -1227,6 +1268,15 @@ s'accorde plus. L'outil refuse de nommer un administrateur dont le genre de clé
 `--confirmer <empreinte>` signe ce texte et rien d'autre, sans terminal : refus si la version en vigueur a changé ou si la vue a plus d'un jour. `accorder`, au terminal, rend un fichier que
 le contrôleur reprend par `--accord`. L'accord d'une règle gardée est recopié ; celui d'une règle retirée est mort, comme à la passerelle (`accord_retire`). L'outil le sait par les versions
 signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'une d'elles lui échapperait. *Pas encore* : zone gérée par plusieurs organisations, changement de mandat.
+
+**Bloquer** : `bloquer <zone> <machine>… --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le contrôleur suffit, sans accord. Le document reprend tout le reste (preuves, suspendus) et,
+pour chaque machine, le plus grand numéro bloqué de **toutes** les versions signées du dossier. On donne le nom exact, `mobile-g.r2` pour un remplaçant. Si un vol levé avait rendu
+son premier nom à la machine, le blocage monte d'un numéro : la levée ne sert plus jamais, et le remplaçant suivant est `.r3`. La machine d'un contrôleur est refusée : son vol se
+déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de vérifier chaque nom. Signer ne bloque rien tant que le document n'est pas déposé dans la zone.
+
+- *À faire dans `deposer`* : un dossier auquel manquent les **dernières** versions ne peut pas le savoir, et signe une version déjà dépassée, que la passerelle ignore. `deposer` devra
+  comparer avec la version que la zone tient, et refuser bruyamment. D'ici là, `--confirmer` demande de le vérifier.
+- *À faire quand l'outil connaîtra les groupes* : une levée publiée dans le document d'un groupe devra compter elle aussi, sinon « déjà bloqué » serait faux.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 

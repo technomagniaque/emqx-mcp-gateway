@@ -33,6 +33,7 @@ from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
 from .membres import Type, lire_cn
+from .mosquitto import nom_de_service
 from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
@@ -261,7 +262,7 @@ class ServicePasserelle(_Service):
         super().__init__(etat, horloge)
         self._p, self._presents = passerelle, dict[str, bool]()           # présent -> dit ``pris``
         cn = passerelle.nom.partition("/")[2]
-        self._lien = _Lien(self, passerelle.nom, cn, adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"])
+        self._lien = _Lien(self, passerelle.nom, nom_de_service(cn), adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"])
         self._cn, self._vers = cn, dict[str, _Lien]()
         for nom, (ou, contexte) in (voisines or {}).items():
             voisine = lire_cn(nom.partition("/")[2], (Type.PASSERELLE,)).cn

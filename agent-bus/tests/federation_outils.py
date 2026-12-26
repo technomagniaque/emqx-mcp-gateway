@@ -8,7 +8,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from mqtt_agent_bus.federation import liens
 from mqtt_agent_bus.federation.certificats import Signataire
+from mqtt_agent_bus.inscription.autorite import signer_feuille
 
 MAINTENANT = datetime(2026, 12, 22, 15, 0, 0, tzinfo=timezone.utc)
 DEBUT = MAINTENANT - timedelta(days=21)
@@ -64,6 +66,14 @@ class Autorite:
             c = c.add_extension(x509.UnrecognizedExtension(x509.ObjectIdentifier("1.3.6.1.4.1.99999.1"), b"\x05\x00"),
                                 critical=True)
         return pem(c.sign(self.cle, hachage or hashes.SHA384())), cle
+
+    def lien(self, membre, passerelle, quand=None) -> Signataire:
+        """Certificat de lien, ou de service, comme l'outil l'écrit."""
+        x, cle = liens.porte(membre, passerelle), ec.generate_private_key(ec.SECP256R1())
+        s = Signataire(signer_feuille(self.cert, self.cle, cle.public_key(), x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, x.cn)]), ExtendedKeyUsageOID.CLIENT_AUTH,
+                                      quand or datetime.now(timezone.utc), liens.VIE, x509.SubjectAlternativeName([x509.UniformResourceIdentifier(x.champ)])), pem_cle(cle))
+        s.cle_pem = pem_cle(cle)
+        return s
 
     def signataire(self, cn, **kw) -> Signataire:
         cert, cle = self.emettre(cn, **kw)

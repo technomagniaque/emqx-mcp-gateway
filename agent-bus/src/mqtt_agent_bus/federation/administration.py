@@ -5,6 +5,8 @@
     ac/organisation.crt, .cle    émet les membres de confiance : passerelles, connecteurs, contrôleurs, secours
     ac/appareils-1.crt, .cle     émet agents et téléphones ; elle seule ira sur le service d'inscription
     ac/appareils-2.crt, .cle     prend la suite de la première, sans nouvelle invitation
+    ac/liens.crt, .cle           émet les certificats de lien (§ 2) : ils ouvrent la porte d'un serveur MQTT et ne signent rien ; jamais dans ``confiance.json``
+    liens.json                   registre des liens émis : à qui chaque nom a été donné, et de quoi révoquer ; vide au départ, donc absent veut dire perdu
 
 Les clés (``phrase.fermer``) ne s'ouvrent qu'avec une phrase tirée au hasard, montrée une fois au terminal."""
 from __future__ import annotations
@@ -26,13 +28,15 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from . import lecture as l
+from . import liens as li
 from . import phrase as ph
-from .certificats import controler_ac
+from .certificats import controler_ac, empreinte_montree
 from .erreurs import ErreurFederation
 from .reseau import maintenant_utc
 
 VIE_AUTORITE = timedelta(days=3650)
-AUTORITES = {"organisation": "", "appareils-1": " appareils 1", "appareils-2": " appareils 2"}
+AUTORITES = {"organisation": "", "appareils-1": " appareils 1", "appareils-2": " appareils 2", "liens": " liens"}
+REGISTRE = "liens.json"
 ESSAIS = 3
 GARDENT_L_ECRAN = {"TMUX": "tmux", "STY": "screen", "ZELLIJ": "zellij"}
 EFFACER = "\033[3J\033[2J\033[H"                   # l'écran et ce qui a défilé, là où le terminal le permet
@@ -101,6 +105,16 @@ def ouvrir_autorite(dossier: Path, nom: str, phrase: str) -> tuple[x509.Certific
     return cert, cle
 
 
+def lire_registre(dossier: Path) -> li.Registre:
+    chemin = dossier / REGISTRE
+    try:
+        return li.lire_registre(_relire(chemin).decode("utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ErreurFederation("copie_illisible", f"{chemin} : registre des liens absent ou illisible ; le recopier depuis l'autre copie de l'organisation") from exc
+    except ErreurFederation as refus:
+        raise ErreurFederation(refus.code, f"{chemin} : {refus.message}") from refus
+
+
 def exiger_neufs(dossiers: list[Path]) -> None:
     for d in dossiers:
         if os.path.lexists(d):
@@ -124,8 +138,10 @@ def creer_organisation(dossiers: list[Path], nom: str, phrase: str) -> None:
             for f, (cert, coffre) in textes.items():
                 _ecrire(neuf / "ac" / f"{f}.crt", cert)
                 _ecrire(neuf / "ac" / f"{f}.cle", coffre)
+            _ecrire(neuf / REGISTRE, li.ecrire_registre({}))
             for f in textes:
                 ouvrir_autorite(neuf, f, phrase)
+            lire_registre(neuf)
         for d, a in zip(dossiers, attentes, strict=True):
             os.rename(Path(a.name) / "neuf", d)
             places.append((d, Path(a.name) / "neuf"))
@@ -212,13 +228,14 @@ def _verifier_copie(args: argparse.Namespace) -> None:
     exiger_terminal()
     dossier = args.dossier.expanduser().absolute()
     certs = {nom: lire_autorite(dossier, nom)[0] for nom in AUTORITES}                      # illisible : dit avant de demander la phrase
+    liens = [e for x in lire_registre(dossier).values() for e in x]
     phrase = phrase_tapee("Phrase de l'organisation (rien ne s'affiche) : ", lambda p: ouvrir_autorite(dossier, "organisation", p))
     for nom in AUTORITES:
         ouvrir_autorite(dossier, nom, phrase)
     print(f"{dossier} : les {len(certs)} autorités s'ouvrent avec votre papier. Les empreintes doivent être les mêmes sur l'autre copie.")
     for cert in certs.values():
-        h = cert.fingerprint(hashes.SHA256()).hex()[:16]
-        print(f"   {cert.subject.rfc4514_string()[3:]} : {' '.join(h[i:i + 4] for i in range(0, 16, 4))}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
+        print(f"   {cert.subject.rfc4514_string()[3:]} : {empreinte_montree(cert)}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
+    print(f"   registre des liens : {len(liens)} émis, {sum(1 for e in liens if e.revoque)} révoqué(s) ; les mêmes nombres sont attendus sur l'autre copie.")
 
 
 def ajouter_commandes(p: argparse.ArgumentParser) -> argparse._SubParsersAction:

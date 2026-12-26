@@ -3,13 +3,19 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from cryptography.hazmat.primitives.serialization import Encoding
+
 from ..config import DEFAULT_PREFIX
+from .confiance import Organisation
 from .remise import MAX_REMISE
 
 
 def configuration(port: int, dossier: str) -> str:
     """``dossier`` : ``ac.pem`` (autorité des membres), ``serveur.pem``, ``serveur.key``, ``acl``, et la base du serveur. Sans adresse, l'écoute vaut
-    pour IPv4 et IPv6."""
+    pour IPv4 et IPv6.
+
+    ``use_username_as_clientid`` : l'identifiant MQTT est celui du certificat, lui aussi. Choisi par le client, il permettrait à un membre de prendre celui d'un autre, de le
+    couper et de vider sa file. Un membre n'a donc qu'une connexion par serveur : la seconde remplace la première."""
     return f"""per_listener_settings false
 listener {port}
 cafile {dossier}/ac.pem
@@ -18,6 +24,7 @@ keyfile {dossier}/serveur.key
 tls_version tlsv1.3
 require_certificate true
 use_identity_as_username true
+use_username_as_clientid true
 allow_anonymous false
 acl_file {dossier}/acl
 max_packet_size {MAX_REMISE + 4096}
@@ -30,9 +37,14 @@ autosave_interval 30
 """
 
 
+def nom_de_service(cn: str) -> str:
+    """Nom du service d'une passerelle sur **son** serveur. ``lire_cn`` n'admet pas de ``+`` : aucun membre, d'aucune organisation, ne peut le porter."""
+    return f"{cn}+service"
+
+
 def acl_passerelle(cn: str) -> str:
-    """Chaque membre n'écrit et ne lit que sous son propre nom ; seule la passerelle voit tout."""
-    return f"""user {cn}
+    """Chaque membre n'écrit et ne lit que sous son propre nom ; seul le service de la passerelle voit tout. Une voisine de même CN n'est qu'un membre."""
+    return f"""user {nom_de_service(cn)}
 topic read federation/v1/montee/+
 topic read federation/v1/presence/+
 topic write federation/v1/descente/+
@@ -41,6 +53,12 @@ pattern write federation/v1/montee/%u
 pattern write federation/v1/presence/%u
 pattern read federation/v1/descente/%u
 """
+
+
+def autorites_zone(hote: Organisation) -> str:
+    """``ac.pem`` du serveur d'une zone : les autorités d'**une** organisation, celle qui tient ce serveur. Mosquitto ne lit que le CN, que chaque organisation donne comme elle
+    veut : une seconde pourrait y prendre le nom de n'importe quelle machine de la première, et celui du connecteur."""
+    return "".join(c.public_bytes(Encoding.PEM).decode("ascii") for c in (*hote.ancres, *hote.ancres_appareils))
 
 
 def acl_zone(connecteur: str, machines: Iterable[str] = (), prefixe: str = DEFAULT_PREFIX) -> str:

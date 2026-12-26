@@ -24,9 +24,11 @@ from ..inscription.autorite import MAX_CSR, cle_de_csr, nom_de_serveur, signer_f
 from . import administration as ad
 from . import lecture as l
 from . import phrase as ph
-from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, empreinte, lire_certificat, valide_a, verifier_feuille
+from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, courte, empreinte_montree, lire_certificat, valide_a, verifier_feuille
 from .erreurs import ErreurFederation
+from .liens import exiger_nom_court
 from .membres import DE_GROUPE, PRINCIPAL, Type, est_secours, lire_cn
+from .mosquitto import nom_de_service
 from .reseau import maintenant_utc
 
 VIE = timedelta(days=730)                          # § 3 ; ``verifier`` prévient 60 jours avant la fin
@@ -42,12 +44,6 @@ POURRA = {Type.CONTROLEUR: "pourra changer les droits de la zone, donner des ord
           Type.AGENT: "pourra écrire des messages dans la zone, et ailleurs seulement là où les droits le permettent",
           Type.ADMIN: "pourra remplacer le contrôleur et changer les réglages de la zone : à garder hors ligne, jamais sur une machine en service"}
 A_CERTIFIER, AC = "a-certifier", "organisation.crt"
-
-
-def courte(octets: bytes) -> str:
-    """96 bits, à comparer à l'œil entre deux écrans."""
-    h = octets.hex()[:24]
-    return " ".join(h[i:i + 4] for i in range(0, 24, 4))
 
 
 def _der(cle: ec.EllipticCurvePublicKey) -> bytes:
@@ -128,6 +124,7 @@ def identites(role: str, nom: str, groupe: str | None = None, adresses: Iterable
         return [Identite(cn, groupe, adresses)]
     if not adresses:
         raise ErreurFederation("champ_invalide", "adresses : une passerelle est aussi un serveur, il en faut au moins une")
+    exiger_nom_court(nom_de_service(cn))
     return [Identite(cn, groupe), Identite(cn, groupe, adresses)]
 
 
@@ -345,12 +342,12 @@ def _certifier(args: argparse.Namespace) -> None:
         raise ErreurFederation("autorite_changee", f"{dossier / AC} : ce dossier contient déjà l'autorité d'une autre organisation")
     ecrire_tous(textes)
     print(f"Certificats écrits dans {dossier}, valables jusqu'au {min(maintenant + VIE, ac.not_valid_after_utc):%Y-%m-%d}.\n"
-          f"Empreinte de l'autorité, que « installer » montrera : {courte(bytes.fromhex(empreinte(ac)))}")
+          f"Empreinte de l'autorité, que « installer » montrera : {empreinte_montree(ac)}")
 
 
 def _installer(args: argparse.Namespace) -> None:
     ac, noms = installer(_chemin(args.source), _chemin(args.dossier), maintenant_utc())
-    print(f"Installés : {', '.join(noms)}.\nAutorité {_organisation(ac)}, empreinte : {courte(bytes.fromhex(empreinte(ac)))}. "
+    print(f"Installés : {', '.join(noms)}.\nAutorité {_organisation(ac)}, empreinte : {empreinte_montree(ac)}. "
           "Elle doit être celle montrée par « certifier ».")
 
 

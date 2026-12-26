@@ -27,6 +27,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from cryptography import x509
+
 from ..signature_ordres import SignataireMessages
 from . import disque
 from . import lecture as l
@@ -37,6 +39,8 @@ from .connecteur import CONTROLEURS, Connecteur
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type
+from .liens import PREVENIR, juger_sans_autorite
+from .mosquitto import nom_de_service
 from .relais import Passerelle
 from .signes import Signes
 from .reseau import Adresse, ServiceConnecteur, ServicePasserelle, contexte_client, maintenant_utc
@@ -190,8 +194,25 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
     if locale.verifier(identite.cert_pem, organisation, maintenant).membre.type is not attendu:
         raise ErreurFederation("type_refuse", f"identite : il faut le certificat d'un membre de type {role}")
 
-    def lien(x: dict[str, Any]) -> tuple[Adresse, ssl.SSLContext]:
-        return d.liaison(x, identite.cn)
+    moi = f"{organisation}/{identite.cn}"
+
+    def lien(x: dict[str, Any], vers: str, membre: str = moi) -> tuple[Adresse, ssl.SSLContext]:
+        """``vers`` : la passerelle dont ce certificat ouvre le serveur."""
+        chemin = d.chemin(x["certificat"])
+        try:
+            fin = juger_sans_autorite(d.lire(x["certificat"]), membre, vers, maintenant)
+        except ErreurFederation as refus:
+            raise ErreurFederation(refus.code, f"{chemin} : {refus.message}") from refus
+        if fin - maintenant < PREVENIR:
+            journal.warning("%s : ce certificat de lien finit dans %d jours ; en demander un autre (demander-lien)", chemin, (fin - maintenant).days)
+        connue = locale.organisations.get(vers.partition("/")[0])
+        try:
+            autorites = x509.load_pem_x509_certificates(d.lire(x["ac"]).encode())
+        except ValueError as exc:
+            raise ErreurFederation("certificat_du_lien", f"{d.chemin(x['ac'])} : autorité illisible") from exc
+        if connue is None or not set(autorites) <= set(connue.ancres):
+            raise ErreurFederation("certificat_du_lien", f"{d.chemin(x['ac'])} : ce n'est pas l'autorité que confiance.json donne à l'organisation de {vers}")
+        return d.liaison(x, membre.partition("/")[2])
 
     def base() -> Etat:
         return Etat(":memory:") if essai else _ouvrir(d.chemin(c["base"]))
@@ -199,9 +220,9 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
     def nommees(nom: str) -> dict[str, tuple[Adresse, ssl.SSLContext]]:
         if len({x["nom"] for x in c[nom]}) != len(c[nom]):
             raise ErreurFederation("identifiant_en_double", f"{nom} : un nom y est deux fois")
-        return {x["nom"]: lien(x) for x in c[nom]}
+        return {x["nom"]: lien(x, x["nom"]) for x in c[nom]}
     if role == "passerelle":
-        table, serveur, voisines = Table(c["membres"]), lien(c["serveur"]), nommees("voisines")
+        table, serveur, voisines = Table(c["membres"]), lien(c["serveur"], moi, nom_de_service(moi)), nommees("voisines")
         etat = base()
         return ServicePasserelle(Passerelle(identite, organisation, etat, locale, table, maintenant, c["gestion"]), etat, *serveur, locale=locale, voisines=voisines)
     if not set(c["avis_de_relais"]) <= set(CONTROLEURS):
@@ -211,7 +232,7 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
             raise ErreurFederation("reglage_pas_encore_code", "avis_de_relais : les administrateurs seuls, sur leur téléphone, ce n'est pas encore codé ; "
                                                               "ajouter « controleurs », ou laisser vide")
         journal.warning("avis_de_relais : seuls les contrôleurs sont servis ; la remise aux administrateurs, sur leur téléphone, n'est pas encore codée")
-    zone, passerelles = lien(c["zone"]), nommees("passerelles")
+    zone, passerelles = d.liaison(c["zone"], identite.cn), nommees("passerelles")
     bus = SignataireMessages(str(d.chemin(c["zone"]["certificat"])), str(d.chemin(c["zone"]["cle"])))
     etat = base()
     connecteur = Connecteur(identite, organisation, etat, locale, passerelles, maintenant, c["avis_de_relais"], c["avis_non_lu"])
