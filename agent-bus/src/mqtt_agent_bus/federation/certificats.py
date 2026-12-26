@@ -57,6 +57,17 @@ def empreinte(cert: x509.Certificate) -> str:
     return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
+def courte(octets: bytes) -> str:
+    """96 bits, à comparer à l'œil entre deux écrans ou de vive voix."""
+    h = octets.hex()[:24]
+    return " ".join(h[i:i + 4] for i in range(0, 24, 4))
+
+
+def empreinte_montree(cert: x509.Certificate) -> str:
+    """Seule écriture d'une autorité devant une personne : toutes les commandes montrent la même."""
+    return courte(bytes.fromhex(empreinte(cert)))
+
+
 def lire_certificat(pem: str) -> x509.Certificate:
     """Un seul certificat, sans rien autour : un second bloc serait ignoré par certains outils."""
     if not isinstance(pem, str) or len(pem) > MAX_CERT_PEM or not _PEM_UNIQUE_RE.fullmatch(pem):

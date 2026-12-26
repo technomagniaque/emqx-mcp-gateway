@@ -15,7 +15,8 @@ from . import administration as ad
 from . import lecture as l
 from . import phrase as ph
 from .confiance import Confiance
-from .demandes import courte, ecrire_tous
+from .certificats import courte
+from .demandes import ecrire_tous
 from .erreurs import ErreurFederation
 from .numeros import CLE_MATERIELLE, PHRASE
 from .preuves import empreinte_cle

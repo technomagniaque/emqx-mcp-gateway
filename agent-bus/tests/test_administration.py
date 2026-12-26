@@ -158,7 +158,7 @@ def test_verifier_copie(deux, terminal, capsys, tmp_path):
     assert main(["admin", "verifier-copie", str(deux[1])]) == 0
     dit = capsys.readouterr().out
     empreinte = ad.ouvrir_autorite(deux[0], "organisation", PHRASE)[0].fingerprint(ad.hashes.SHA256()).hex()
-    assert "mot n° 3" in dit and "organisation-a" in dit and empreinte[:16] in dit.replace(" ", "")
+    assert "mot n° 3" in dit and "organisation-a" in dit and empreinte[:24] in dit.replace(" ", "")
     assert not any(m in dit for m in [*MOTS, "bako", "jexa"]) and contenu(deux[1]) == avant
     terminal.reponses = [PHRASE.replace("baki", "bako")] * 4
     assert main(["admin", "verifier-copie", str(deux[1])]) == 78

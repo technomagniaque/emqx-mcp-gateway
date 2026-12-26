@@ -30,7 +30,7 @@ from ..inscription.autorite import MAX_CSR, cle_de_csr
 from . import administration as ad
 from . import demandes as dm
 from . import liens as li
-from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, lire_certificat, valide_a
+from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, empreinte_montree, lire_certificat, valide_a
 from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .membres import lire_cn
@@ -54,12 +54,6 @@ def _nom_de_cle(cle: ec.EllipticCurvePublicKey) -> str:
 def nom_du_voyage(lien: li.Lien | li.Service, cle: str) -> str:
     """Avec la clé : l'ancien certificat, resté sur la clé USB, ne se confond pas avec le nouveau."""
     return f"{nom_de_fichier(lien)}+{cle}"
-
-
-def empreinte_courte(cert: x509.Certificate) -> str:
-    """La même que montre ``verifier-copie``."""
-    h = cert.fingerprint(hashes.SHA256()).hex()[:16]
-    return " ".join(h[i:i + 4] for i in range(0, 16, 4))
 
 
 def pourra(lien: li.Lien | li.Service) -> str:
@@ -225,19 +219,20 @@ def exiger_reconnue(organisation: str, cert: x509.Certificate, confiance: Confia
     if connue.revoquee:
         raise ErreurFederation("organisation_revoquee", f"organisation révoquée : {organisation}")
     if cert not in connue.ancres:
-        raise ErreurFederation("autorite_changee", f"l'autorité venue avec le dossier (empreinte {empreinte_courte(cert)}) n'est pas celle que confiance.json donne à {organisation}")
+        raise ErreurFederation("autorite_changee", f"l'autorité venue avec le dossier (empreinte {empreinte_montree(cert)}) n'est pas celle que confiance.json donne à {organisation}")
 
 
 def installer(source: Path, dossier: Path, maintenant: datetime,
-              accepter: Callable[[str, x509.Certificate], None]) -> list[tuple[li.Lien | li.Service, datetime]]:
+              accepter: Callable[[str, x509.Certificate], None]) -> tuple[list[tuple[li.Lien | li.Service, datetime]], list[str]]:
     """Met en service les certificats des clés de cette machine, chacun jugé pour ce membre-ci et cette passerelle-là. L'autorité du serveur vient par le même voyage et ne se prouve
-    pas elle-même : celle de ma propre organisation doit être celle déjà installée ici ; ``accepter`` juge celle d'une autre. Rien n'est écrit avant que tout soit jugé."""
+    pas elle-même : celle de ma propre organisation doit être celle déjà installée ici ; ``accepter`` juge celle d'une autre. Rien n'est écrit avant que tout soit jugé.
+    (liens mis en service, certificats neufs mais émis avant celui en service)"""
     moi = identite_de(dossier)
     ac, pem_serveur = lire_certificat(dm._lire(source / AC_LIENS, MAX_CERT_PEM)), dm._lire(source / AC_SERVEUR, MAX_CERT_PEM)
     serveur, organisation = lire_certificat(pem_serveur), li.organisation_des_liens(ac)
     if dm._organisation(serveur) != organisation:
         raise ErreurFederation("autorite_changee", f"{source} : {AC_LIENS} et {AC_SERVEUR} ne sont pas de la même organisation")
-    choisis = dict[Path, tuple[tuple[tuple[datetime, datetime], bool], Path, str, li.Lien | li.Service]]()
+    retards, choisis = [], dict[Path, tuple[tuple[tuple[datetime, datetime], bool], Path, str, li.Lien | li.Service]]()
     for g in (g for ici in sorted((dossier / LIENS).glob("*+vers+*")) for g in _cles(ici)):
         ici, venu = g.parent, source / f"{g.parent.name}+{g.name}.crt"
         if not venu.exists():
@@ -246,6 +241,9 @@ def installer(source: Path, dossier: Path, maintenant: datetime,
         cert, en_service = lire_certificat(pem), _en_service(ici)
         rang = _age(cert), not (g / f"{LIEN}.crt").exists()             # émis à la même seconde : celui qui n'a encore jamais été rangé
         if en_service and (g.name == (ici / ACTUEL).resolve().name or rang <= (en_service, False)):
+            if rang[1] and rang[0] < en_service:
+                retards.append(f"{venu.name} : émis le {cert.not_valid_before_utc:%Y-%m-%d %H:%M}, avant celui en service ({en_service[0]:%Y-%m-%d %H:%M}) : "
+                               "l'horloge de la machine hors ligne retardait ? La régler, puis refaire une demande (--refaire)")
             continue                               # déjà en service, ou plus ancien : il ne revient jamais
         lien = li.lire_lien(pem)
         li.juger(pem, ac, nom_de_service(moi) if lien.passerelle == moi else moi, lien.passerelle, maintenant)
@@ -254,7 +252,7 @@ def installer(source: Path, dossier: Path, maintenant: datetime,
         if ici not in choisis or rang > choisis[ici][0]:
             choisis[ici] = rang, g, pem, lien
     if not choisis:
-        raise ErreurFederation("rien_a_installer", f"{source} : aucun certificat plus récent que ceux en service pour une clé de {dossier / LIENS}")
+        raise ErreurFederation("rien_a_installer", f"{source} : aucun certificat plus récent que ceux en service pour une clé de {dossier / LIENS}" + "".join(f"\n   {r}" for r in retards))
     if organisation != moi.partition("/")[0]:
         accepter(organisation, serveur)
     elif serveur != lire_certificat(dm._lire(dossier / dm.AC, MAX_CERT_PEM)):
@@ -267,7 +265,7 @@ def installer(source: Path, dossier: Path, maintenant: datetime,
             _basculer(ici, g.name)
     except OSError as exc:
         raise ErreurFederation("ecriture_impossible", f"{exc.filename or dossier} : {exc.strerror} ; ce qui servait sert encore") from exc
-    return [(lien, rang[0][1]) for rang, _, _, lien in choisis.values()]
+    return [(lien, rang[0][1]) for rang, _, _, lien in choisis.values()], retards
 
 
 def _basculer(ici: Path, cle: str) -> None:
@@ -340,13 +338,13 @@ def _certifier(args: argparse.Namespace) -> None:
     ecrire_registres(dossiers, li.inscrire(registre, rendus.values()))
     dm.ecrire_tous({**{source / f"{nom}.crt": pem for nom, pem in rendus.items()}, **communs})
     print(f"\n{len(rendus)} certificat(s) de lien dans {source}, valables {li.VIE.days} jours, inscrits au registre des deux copies.\n"
-          f"Empreinte de l'autorité de {organisation} : {empreinte_courte(lire_certificat(pem_serveur))}. « installer-lien » la montrera à une autre organisation : dites-la-lui de vive voix.\n"
+          f"Empreinte de l'autorité de {organisation} : {empreinte_montree(lire_certificat(pem_serveur))}. « installer-lien » la montrera à une autre organisation : dites-la-lui de vive voix.\n"
           "Rapportez ce dossier à la machine de chaque membre, pour « installer-lien ».")
 
 
 def _accepter(organisation: str, cert: x509.Certificate, confiance: Confiance | None) -> None:
     """Autorité d'une autre organisation : jugée par ``confiance.json``, sinon par une personne."""
-    vue = empreinte_courte(cert)
+    vue = empreinte_montree(cert)
     if confiance:
         exiger_reconnue(organisation, cert, confiance)
         return
@@ -359,8 +357,11 @@ def _accepter(organisation: str, cert: x509.Certificate, confiance: Confiance | 
 def _installer(args: argparse.Namespace) -> None:
     dossier = dm._chemin(args.dossier)
     confiance = Confiance.charger(dm._chemin(args.confiance)) if args.confiance else None
-    for lien, fin in installer(dm._chemin(args.source), dossier, maintenant_utc(), lambda o, cert: _accepter(o, cert, confiance)):
+    faits, retards = installer(dm._chemin(args.source), dossier, maintenant_utc(), lambda o, cert: _accepter(o, cert, confiance))
+    for lien, fin in faits:
         print(f"{lien.membre} vers {lien.passerelle} : en service dans {dossier / LIENS / nom_de_fichier(lien) / ACTUEL}, jusqu'au {fin:%Y-%m-%d}")
+    for r in retards:
+        print(f"PAS mis en service, {r}")
     print("Redémarrez le service de cette machine : il lit ses certificats au démarrage. Les anciennes clés sont gardées.")
 
 

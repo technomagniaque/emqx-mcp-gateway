@@ -30,7 +30,7 @@ from cryptography.x509.oid import NameOID
 from . import lecture as l
 from . import liens as li
 from . import phrase as ph
-from .certificats import controler_ac
+from .certificats import controler_ac, empreinte_montree
 from .erreurs import ErreurFederation
 from .reseau import maintenant_utc
 
@@ -234,8 +234,7 @@ def _verifier_copie(args: argparse.Namespace) -> None:
         ouvrir_autorite(dossier, nom, phrase)
     print(f"{dossier} : les {len(certs)} autorités s'ouvrent avec votre papier. Les empreintes doivent être les mêmes sur l'autre copie.")
     for cert in certs.values():
-        h = cert.fingerprint(hashes.SHA256()).hex()[:16]
-        print(f"   {cert.subject.rfc4514_string()[3:]} : {' '.join(h[i:i + 4] for i in range(0, 16, 4))}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
+        print(f"   {cert.subject.rfc4514_string()[3:]} : {empreinte_montree(cert)}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
     print(f"   registre des liens : {len(liens)} émis, {sum(1 for e in liens if e.revoque)} révoqué(s) ; les mêmes nombres sont attendus sur l'autre copie.")
 
 
