@@ -102,10 +102,11 @@ def _voir(args: argparse.Namespace) -> None:
     lire_identifiants(l.ecrire_json({"corps": corps}))
     vues.ecrire(dossier, VUE, deja.corps, corps)
     print(f"À bloquer pour toujours dans {args.zone}, au nom de {organisation} :")
-    for nom, numero in faits.items():
+    finals = l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
+    for nom in faits:
         origine = l.separer_numero(nom)[0]
         print(f"   {nom} : plus aucun message, ni envoyé ni reçu, dès que les passerelles ont ce document. Ses droits restent à son nom d'origine ; ils passeront à "
-              f"{origine}.r{numero + 1} quand un administrateur l'autorisera.")
+              f"{origine}.r{finals[origine] + 1} quand un administrateur l'autorisera.")
         if origine in administrateurs:
             print("      C'est aussi un administrateur : ses accords ne compteront plus. Bloqué, il ne revient que par le secours.")
     print("Vérifiez chaque nom : l'outil ne sait pas quelles machines existent, une faute de frappe bloquerait un nom vide et laisserait passer la vraie.")
@@ -126,7 +127,8 @@ def _confirmer(args: argparse.Namespace) -> None:
     signe = signer_identifiants(corps, vues.controleur(args.identite, args.zone))
     verifier_identifiants(signe, confiance, maintenant)
     chemin = vues.ranger(dossier, f"identifiants-{d.version}.json", signe)
-    print(f"{chemin} : signé. Rien n'est encore bloqué : à déposer dans la zone tout de suite.")
+    print(f"{chemin} : signé. Rien n'est encore bloqué : à déposer dans la zone tout de suite.\n"
+          f"Si une autre machine a déjà signé une version {d.version} ou plus, ce blocage sera ignoré : vérifier après le dépôt que la zone tient bien cette version.")
 
 
 def _bloquer(args: argparse.Namespace) -> None:

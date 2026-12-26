@@ -1274,6 +1274,10 @@ pour chaque machine, le plus grand numéro bloqué de **toutes** les versions si
 son premier nom à la machine, le blocage monte d'un numéro : la levée ne sert plus jamais, et le remplaçant suivant est `.r3`. La machine d'un contrôleur est refusée : son vol se
 déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de vérifier chaque nom. Signer ne bloque rien tant que le document n'est pas déposé dans la zone.
 
+- *À faire dans `deposer`* : un dossier auquel manquent les **dernières** versions ne peut pas le savoir, et signe une version déjà dépassée, que la passerelle ignore. `deposer` devra
+  comparer avec la version que la zone tient, et refuser bruyamment. D'ici là, `--confirmer` demande de le vérifier.
+- *À faire quand l'outil connaîtra les groupes* : une levée publiée dans le document d'un groupe devra compter elle aussi, sinon « déjà bloqué » serait faux.
+
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
 **Règles**

@@ -131,6 +131,8 @@ def test_ce_qui_est_montre(z, capsys):  # noqa: F811
     nom = next(iter(json.loads(admin_.read_text())))
     assert bloquer(z, nom, "mobile-g", "--voir") == 0
     dit = capsys.readouterr().out
+    lignes = dit.splitlines()
+    assert "aussi un administrateur" in lignes[next(i for i, x in enumerate(lignes) if x.startswith(f"   {nom} :")) + 1]
     assert dit.count("aussi un administrateur") == 1 and "mobile-g.r2" in dit and "pour toujours" in dit and "manque" not in dit
     publier(z, 3, {"mobile-g": 1})
     assert bloquer(z, "mobile-h", "--voir") == 0 and "il manque 2 version(s)" in capsys.readouterr().out
@@ -141,3 +143,19 @@ def test_un_document_d_ailleurs_est_refuse(z, capsys):  # noqa: F811
     d = z.z / "documents"
     (d / "identifiants-2.json").write_text((d / "identifiants-1.json").read_text())
     assert bloquer(z, "mobile-h", "--voir") == 78 and "document_deplace" in capsys.readouterr().err
+
+
+def test_deux_noms_de_la_meme_machine_annoncent_le_bon_remplacant(z, capsys):  # noqa: F811
+    assert bloquer(z, "mobile-g", "mobile-g.r2", "--voir") == 0
+    dit = capsys.readouterr().out
+    assert dit.count("mobile-g.r3") == 2 and "passeront à mobile-g.r2" not in dit
+
+
+def test_une_copie_en_retard_ne_peut_pas_se_voir_donc_elle_se_dit(z, capsys):  # noqa: F811
+    """S'il manque les dernières versions, rien ne le montre ici : la passerelle ignorerait ce blocage, et la machine marcherait encore."""
+    publier(z, 1, {"mobile-h": 1})
+    assert bloquer(z, "mobile-g", "--voir") == 0
+    vue = empreinte(capsys)
+    assert bloquer(z, "--confirmer", vue, "--identite", z.racine / "c") == 0
+    dit = capsys.readouterr().out
+    assert "version 2 ou plus" in dit and "ignoré" in dit and "vérifier après le dépôt" in dit
