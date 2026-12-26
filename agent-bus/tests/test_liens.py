@@ -95,7 +95,7 @@ def test_champ_absent_double_ou_contraire_au_nom(ac, champs):
 
 
 def test_registre_un_nom_n_est_donne_qu_a_un_seul_membre(ac):
-    r = li.inscrire(li.lire_registre(None), [emettre(ac)])
+    r = li.inscrire({}, [emettre(ac)])
     r2 = li.inscrire(r, [emettre(ac), emettre(ac, passerelle="organisation-a/passerelle-p2"), emettre(ac, "organisation-c/connecteur-zone-c")])
     assert li.lire_registre(li.ecrire_registre(r2)) == r2 and [len(r2[m]) for m in sorted(r2)] == [3, 1] and len(r[MEMBRE]) == 1
     intrus = emettre(ac, "organisation-c/connecteur-zone-b", "organisation-a/passerelle-p2")                    # le même CN, d'une autre organisation

@@ -180,10 +180,7 @@ def _serie(valeur: object, nom: str) -> int:
 _EMIS = {"passerelle": l.nom_qualifie, "serie": _serie, "fin": l.date_utc, "revoque": l.facultatif(l.date_utc)}
 
 
-def lire_registre(texte: str | None) -> Registre:
-    """``None`` : aucun lien n'a encore été émis."""
-    if texte is None:
-        return {}
+def lire_registre(texte: str) -> Registre:
     c = l.lire_champs(l.lire_objet(texte, MAX_REGISTRE), {"v": l.version_1, "liens": l.quelconque}, "registre des liens")["liens"]
     if not isinstance(c, dict):
         raise ErreurFederation("champ_invalide", "registre des liens : objet attendu")
@@ -202,14 +199,34 @@ def ecrire_registre(registre: Registre) -> str:
     return texte
 
 
-def inscrire(registre: Registre, pems: Iterable[str]) -> Registre:
-    """Registre complété. Un nom donné ne se reprend jamais, même après la fin ou la révocation du lien : à appeler **avant** de rendre un certificat."""
-    neuf, qui = dict(registre), {m.partition("/")[2]: m for m in registre}
-    for pem in pems:
-        x, cert = lire_lien(pem), lire_certificat(pem)
+def reunir(un: Registre, autre: Registre) -> Registre:
+    """Tout ce que l'une ou l'autre copie sait. Une panne entre les deux écritures en laisse une en retard, jamais fausse ; une révocation l'emporte."""
+    tous = dict[str, dict[int, Emis]]()
+    for registre in (un, autre):
+        for membre, liens in registre.items():
+            for e in liens:
+                connu = tous.setdefault(membre, {}).setdefault(e.serie, e)
+                if replace(connu, revoque=None) != replace(e, revoque=None):
+                    raise ErreurFederation("registre_abime", f"les deux copies se contredisent sur le lien {e.serie:x} de {membre}")
+                dates = [d for d in (connu.revoque, e.revoque) if d]
+                tous[membre][e.serie] = replace(connu, revoque=min(dates, default=None))
+    return lire_registre(ecrire_registre({m: tuple(x.values()) for m, x in tous.items()}))
+
+
+def exiger_noms_libres(registre: Registre, liens: Iterable[Lien | Service]) -> None:
+    """Un nom donné ne se reprend jamais, même après la fin ou la révocation du lien."""
+    qui = {m.partition("/")[2]: m for m in registre}
+    for x in liens:
         if qui.setdefault(x.cn, x.membre) != x.membre:
             raise ErreurFederation("nom_deja_donne", f"{x.cn} est déjà le nom de {qui[x.cn]} sur vos passerelles : {x.membre} y prendrait ses messages. "
                                                      "Cette organisation doit donner un autre nom à ce membre")
+
+
+def inscrire(registre: Registre, pems: Iterable[str]) -> Registre:
+    """Registre complété, à écrire **avant** de rendre un certificat."""
+    neuf, lus = dict(registre), [(lire_lien(p), lire_certificat(p)) for p in pems]
+    exiger_noms_libres(registre, [x for x, _ in lus])
+    for x, cert in lus:
         neuf[x.membre] = (*neuf.get(x.membre, ()), Emis(x.passerelle, cert.serial_number, cert.not_valid_after_utc))
     return neuf
 
