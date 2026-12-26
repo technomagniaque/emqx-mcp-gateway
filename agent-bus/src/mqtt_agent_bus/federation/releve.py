@@ -353,7 +353,9 @@ def _droits_perdus(r: Releve, sans: Sequence[Releve]) -> Releve:
     if r.du_principal:
         return replace(r, tenait=not ici, rendus=frozenset(x.rendu for x in ici if x.rendu), deja=deja)
     nom = l.separer_numero(lire_cn(r.accuse[0]).nom)[0]
-    return replace(r, tenait=any(x.rendu is None and x.complet and x.titulaire == nom for x in ici), deja=deja)
+    tenus = {COMPLET if x.complet else LIMITE for x in ici if x.titulaire == nom}
+    return replace(r, tenait=any(x.rendu is None and x.complet and x.titulaire == nom for x in ici), deja=deja,
+                   interim=COMPLET if COMPLET in tenus else LIMITE if tenus else None)
 
 
 def _calculer(tous: Sequence[tuple[str, Vol]], retours: Iterable[Retour], tombe: Callable[[str, str], bool]) -> list[Releve]:
@@ -399,4 +401,5 @@ def _d_une_zone(vols: Sequence[tuple[str, Vol]], bruts: list[Releve], partout: S
     titulaire = next((s for s in (v.succession.primaire, v.succession.secondaire)
                       if s and s.nom not in accuses and not tombe(v.organisation, s.nom)), None)
     return [replace(b, titulaire=titulaire and titulaire.nom, adresse=titulaire and titulaire.adresse, complet=NIVEAUX[-rang] != PRIMAIRE_LIMITE,
-                    rendu=rendu, gardes_du_retour=retour.gardes if retour else frozenset()) if b.du_principal else b for b in bruts]
+                    rendu=rendu, gardes_du_retour=retour.gardes if retour else frozenset(),
+                    rendu_le=int(retour.emis.timestamp()) if retour else 0) if b.du_principal else b for b in bruts]

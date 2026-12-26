@@ -1109,6 +1109,13 @@ Une succession plus récente en vigueur la fait refuser (`succession_depassee`).
 
 - Signé par celui qui tient le rôle en entier (primaire, ou principal rétabli qui renouvelle son certificat) ; ou deux secours ; ou un administrateur
   avec un secours ou avec l'intérimaire `limite` (`retour_non_signe`). Un intérimaire limité ne signe jamais seul : volé, il nommerait un complice.
+- **Retraits et ouvertures** : un retrait (révocation, blocage) signé par quelqu'un qui tenait le rôle et n'est accusé de rien ne tombe pas parce que le rôle change de mains. Une
+  ouverture (droits, nominations) ne reste que si le texte de retour la cite. Les listes et les blocages de l'intérim comptent donc encore après le retour, cités ou non. Comme après une
+  panne, ces listes n'écartent ni un contrôleur, ni un secours, et le principal rendu les lève par `listes_levees`. Ses propres blocages ne peuvent en oublier aucun (`identifiant_oublie`).
+- Un retrait non cité ne vaut que sous un mandat qui ne dépasse pas la seconde `emis` du retour. Le premier mandat du principal rendu doit donc être **plus grand** que cette seconde : dès qu'une
+  passerelle a reçu ce premier texte, l'ancien successeur n'y publie plus rien (`mandat_depasse`), même antidaté. **Avant**, il peut encore révoquer des téléphones, des agents et des
+  sous-contrôleurs, ou bloquer des machines : le principal rendu signe donc son premier texte tout de suite. Un retrait **cité** est accepté même après ce premier texte.
+- Le successeur déclaré volé après le retour perd aussi ses retraits, sauf ceux que cette déclaration cite.
 - Signé par quelqu'un déclaré volé ensuite, il tombe, sauf si cette déclaration le garde. L'outil le garde quand le retour était honnête.
 
 *Limites*

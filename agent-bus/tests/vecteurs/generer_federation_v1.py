@@ -1721,8 +1721,13 @@ def vols(at: Atelier, publies: dict) -> dict:
         accord = [(lire_certificat(at.s(q).cert_pem).public_key(), at.s(q).signer(nm.octets_retrait(c))) for q in [preuve_de] if q]
         return "nominations", nm.signer_nominations(c, at.s(qui), accord)
 
-    def blocage(qui, machine="mobile-a"):
-        c = corps_de(groupe=None, mandat=1, brules={machine: 1}, suspendus=[], preuves=[])
+    def liste(qui, *vises, mandat=1):
+        c = l.ecrire_json({"v": 1, "organisation": A, "mandat": mandat, "version": next(versions), "emis": quand(-3600), "pour_zone": "zone-a",
+                           "revoques": [marque(q) for q in vises], "groupes": [], "documents_gardes": []})
+        return "revocations", r.signer_revocations(c, s(qui))
+
+    def blocage(qui, machine="mobile-a", mandat=1):
+        c = corps_de(groupe=None, mandat=mandat, brules={machine: 1}, suspendus=[], preuves=[])
         return "identifiants", idf.signer_identifiants(c, s(qui))
 
     def lire_cn_de(x):
@@ -1736,7 +1741,8 @@ def vols(at: Atelier, publies: dict) -> dict:
         return "vol", rl.signer_vol(c, suc[1], [], [a for q in admins for a in accords(c, rl.octets_vol, q)])
     prouve = vol(suc, "admin_a_2", admin=admin, secours=["admin_a_1"], gardes=[r1])
     ancien, du_primaire, du_secondaire = (blocage(q, "mobile-h") for q in ("controleur_a", "souscontroleur_g", "souscontroleur_h"))
-    anciens_noms = nommes()
+    anciens_noms, de_l_interim, revoque = nommes(), liste("souscontroleur_g", "souscontroleur_h"), "certificat_revoque"
+    trop = int((MAINTENANT - timedelta(seconds=3599)).timestamp())
     rendu_gardant = retour("souscontroleur_g", gardes=[du_primaire])
     seul3 = vol(suc, "souscontroleur_g", "admin_a_2", secours=["admin_a_1"], gardes=[r3])
     rendu = retour("souscontroleur_g")
@@ -1807,6 +1813,17 @@ def vols(at: Atelier, publies: dict) -> dict:
         ("garde_par_le_primaire_seul_les_blocages", [r2, suc, vol(suc, "souscontroleur_g", accuse="neuf", gardes=[ancien]), ancien], {"souscontroleur_g": "limite"}),
         ("garde_par_le_primaire_seul_rien_d_autre", [r2, suc, vol(suc, "souscontroleur_g", accuse="neuf", gardes=[anciens_noms]), (anciens_noms, "nominations_non_signees")],
          {"souscontroleur_g": "limite"}),
+        # Un retrait (révocation, blocage) ne tombe pas avec le rôle rendu, cité ou non ; sous un mandat pris après le retour, il ne vaut rien.
+        ("retraits_de_l_interim_apres_le_retour", [r1, suc, prouve, de_l_interim, du_primaire, rendu], {"neuf": "complet", "souscontroleur_g": None, "souscontroleur_h": revoque}),
+        ("retraits_de_l_interim_recus_apres_le_retour", [r1, suc, prouve, rendu, de_l_interim, du_primaire], {"neuf": "complet", "souscontroleur_h": revoque}),
+        ("une_liste_de_l_interim_n_ecarte_pas_le_principal_rendu", [r1, suc, prouve, liste("souscontroleur_g", "neuf"), rendu], {"neuf": "complet"}),
+        ("retraits_sous_un_mandat_pris_apres_le_retour", [r1, suc, prouve, rendu, (liste("souscontroleur_g", "souscontroleur_h", mandat=trop), "revocations_non_signees"),
+                                                           (blocage("souscontroleur_g", "mobile-h", mandat=trop), "identifiants_non_signes")], {"neuf": "complet"}),
+        ("retraits_d_un_successeur_vole_apres_le_retour", [r1, suc, prouve, rendu, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g", gardes=[rendu]),
+                                                            (de_l_interim, revoque), (du_primaire, revoque)], {"neuf": "complet", "souscontroleur_h": None}),
+        ("retraits_gardes_d_un_successeur_vole_apres_le_retour", [r1, suc, prouve, rendu, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g",
+                                                                                                gardes=[rendu, de_l_interim, du_primaire]), de_l_interim, du_primaire],
+         {"neuf": "complet", "souscontroleur_h": revoque}),
         ("garde_un_successeur_jamais_titulaire", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_h", gardes=[du_secondaire]),
                                                   (du_secondaire, "identifiants_non_signes")], {"controleur_a": "complet"}),
     ]
