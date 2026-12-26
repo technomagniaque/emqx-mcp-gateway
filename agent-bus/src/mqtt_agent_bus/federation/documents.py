@@ -233,6 +233,10 @@ def _accorder(args: argparse.Namespace) -> None:
         from .remplacer import accorder_remplacement
 
         return accorder_remplacement(chemin, dossier, args.cle)
+    if chemin.name.startswith("succession-"):
+        from .nommer import accorder_succession
+
+        return accorder_succession(chemin, dossier, args.cle)
     confiance, brut = Confiance.charger(dossier / "confiance.json"), lire_fichier(chemin)
     r, corps = verifier_reglages(brut, confiance, maintenant), corps_de(brut)
     if (derniers := en_vigueur(dossier, r.zone, confiance, maintenant)) and derniers[0].version > r.version:
