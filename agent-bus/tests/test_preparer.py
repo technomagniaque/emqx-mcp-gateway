@@ -8,10 +8,12 @@ import subprocess
 import sys
 
 import pytest
+from federation_outils import Autorite, pem_cle
 from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
 from test_liens_admin import CONNECTEUR, P1, certifier, demander, l2, paire, revoquer  # noqa: F401
-from test_reseau import attendre, port_libre
+from test_reseau import attendre, de_serveur, port_libre
 
+from mqtt_agent_bus.federation import mosquitto as mq
 from mqtt_agent_bus.federation import preparer as pr
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 
@@ -91,7 +93,7 @@ def test_les_vrais_programmes_sur_les_seuls_dossiers_de_l_outil(pret, capsys):
 def test_ce_que_la_passerelle_recoit(pret, capsys):
     assert passerelle(pret, "s-p1", "--final", "/srv/agentbus") == 0
     c = json.loads((pret.racine / "s-p1" / "passerelle" / "passerelle.json").read_text())
-    assert c["membres"] == [{"nom": CONNECTEUR, "zones": ["zone-a"], "groupe": None, "par": None}] and c["gestion"] == ["zone-a"] and c["serveur"]["hote"] == "127.0.0.1"
+    assert c["membres"] == [{"nom": CONNECTEUR, "zones": ["zone-a"], "groupe": None, "par": None}] and c["gestion"] == ["zone-a"] and c["serveur"]["hote"] == "localhost"
     conf = (pret.racine / "s-p1" / "mosquitto" / "mosquitto.conf").read_text()
     assert "/srv/agentbus/mosquitto/serveur.key" in conf and str(pret.racine) not in conf and "\ncrlfile" not in conf
     assert passerelle(pret) == 78 and "deja_present" in capsys.readouterr().err
@@ -133,3 +135,62 @@ def test_adresse(texte, attendu):
         with pytest.raises(ErreurFederation) as e:
             pr.adresse(texte)
         assert e.value.code == "champ_invalide"
+
+
+def test_hote_compare_au_certificat(pret, capsys):
+    assert passerelle(pret, "s-x", "--hote", "bus.exemple") == 78
+    dit = capsys.readouterr().err
+    assert "champ_invalide" in dit and "127.0.0.1, localhost" in dit and not (pret.racine / "s-x").exists()
+    assert passerelle(pret, "s-ip", "--hote", "127.0.0.1") == 0
+    assert json.loads((pret.racine / "s-ip" / "passerelle" / "passerelle.json").read_text())["serveur"]["hote"] == "127.0.0.1"
+
+
+@pytest.fixture
+def ailleurs(pret):
+    """La zone a déjà son serveur, et une autorité étrangère à la fédération."""
+    ac = Autorite("autorite-du-site")
+    pret.site, (cert, cle) = ac, ac.emettre("connecteur-zone-a")
+    pret.paire_zone = ("--zone-ac", pret.racine / "site.crt", "--zone-certificat", pret.racine / "site-c.crt", "--zone-cle", pret.racine / "site-c.cle")
+    for nom, texte in (("site.crt", ac.pem), ("site-c.crt", cert), ("site-c.cle", pem_cle(cle))):
+        (pret.racine / nom).write_text(texte)
+    return pret
+
+
+@pytest.mark.skipif(not shutil.which("mosquitto"), reason="mosquitto absent")
+def test_zone_d_une_autre_autorite(ailleurs, capsys):
+    d, port = ailleurs.racine, port_libre()
+    s = d / "mosquitto-site"
+    s.mkdir()
+    serveur = de_serveur(ailleurs.site, "bus-du-site")
+    for nom, texte in (("ac.pem", ailleurs.site.pem), ("serveur.pem", serveur.cert_pem), ("serveur.key", serveur.cle_pem), ("acl", mq.acl_zone("connecteur-zone-a")),
+                       ("mosquitto.conf", mq.configuration(port, str(s)) + "log_type all\n")):
+        (s / nom).write_text(texte)
+        (s / nom).chmod(0o600)
+    assert connecteur(ailleurs, "s-c", *ailleurs.paire_zone, zone=port) == 0 and "signe aussi les messages" in capsys.readouterr().out
+    assert connecteur(ailleurs, "s-sans", zone=port) == 0
+    with open(d / "site.journal", "a") as j:
+        ici = [subprocess.Popen(["mosquitto", "-c", str(s / "mosquitto.conf")], stdout=j, stderr=j)]
+        try:
+            assert attendre(lambda: "running" in (d / "site.journal").read_text())
+            for sortie, attendu in (("s-sans", "OpenSSL Error"), ("s-c", "as connecteur-zone-a")):
+                assert attendu not in (d / "site.journal").read_text()
+                ici.append(subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", "connecteur", "--fichier", str(d / sortie / "connecteur" / "connecteur.json")], stderr=open(d / "c.journal", "a")))
+                assert attendre(lambda: attendu in (d / "site.journal").read_text(), 25), (d / "site.journal").read_text()[-2000:] + (d / "c.journal").read_text()[-2000:]
+                ici[-1].send_signal(signal.SIGTERM)
+                ici[-1].wait(20)
+        finally:
+            for p in ici:
+                p.send_signal(signal.SIGTERM)
+            for p in ici:
+                p.wait(20)
+
+
+def test_paire_de_zone_refusee(ailleurs, capsys):
+    """Un autre nom n'entrerait pas ; une clé seule ne veut rien dire ; une clé que le bus ne sait pas signer se refuse ici."""
+    _, ac, _, cert, _, cle = ailleurs.paire_zone
+    assert connecteur(ailleurs, "s-x", "--zone-ac", ac, "--zone-certificat", cert) == 78 and "champ_invalide" in capsys.readouterr().err
+    pem, k = ailleurs.site.emettre("connecteur-zone-b")
+    cert.write_text(pem)
+    cle.write_text(pem_cle(k))
+    assert connecteur(ailleurs, "s-x", *ailleurs.paire_zone) == 78 and "certificat_du_lien" in capsys.readouterr().err
+    assert not (ailleurs.racine / "s-x").exists() and not restes(ailleurs)

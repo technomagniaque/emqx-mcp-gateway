@@ -19,6 +19,7 @@ from typing import Any
 
 from cryptography import x509
 
+from ..auth import AuthError
 from . import demandes as dm
 from . import documents as do
 from . import lecture as l
@@ -125,7 +126,7 @@ def _passerelle(a: argparse.Namespace, identite: Path, confiance: Path, final: P
     if not ac.exists():
         raise ErreurFederation("lien_absent", f"{ac} manque : certificat de service installé par une ancienne version ; le renouveler (« demander-lien --refaire »)")
     fichiers: Fichiers = {"confiance.json": do.lire_fichier(confiance)}
-    hote = a.hote or _premiere_adresse(do.lire_fichier(serveur.with_name(serveur.name + ".crt"), MAX_CERT_PEM))
+    hote = _hote(a.hote, do.lire_fichier(serveur.with_name(serveur.name + ".crt"), MAX_CERT_PEM))
     corps = {"v": 1, "organisation": organisation, "confiance": "confiance.json", "base": str(a.base), "identite": _paire(identite / cn, "identite", fichiers),
              "serveur": _liaison(identite, service, (hote, a.port), fichiers),
              "membres": [{"nom": f"{organisation}/{dm.ROLES['connecteur']}{z}", "zones": [z], "groupe": None, "par": None} for z in dict.fromkeys(a.gestion)],
@@ -135,9 +136,18 @@ def _passerelle(a: argparse.Namespace, identite: Path, confiance: Path, final: P
             "mosquitto": _serveur(serveur, do.lire_fichier(ac, MAX_CERT_PEM), mosquitto.acl_passerelle(cn), a.port, final / "mosquitto", liste, maintenant)}
 
 
-def _premiere_adresse(pem: str) -> str:
-    noms = list(lire_certificat(pem).extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
-    return str(noms[0].value)
+def _hote(voulu: str | None, pem: str) -> str:
+    """Nom par lequel la passerelle joint son propre serveur. ``localhost`` d'abord : beaucoup de routeurs ne renvoient pas vers l'intérieur une connexion qui en part."""
+    noms = [str(n.value) for n in lire_certificat(pem).extensions.get_extension_for_class(x509.SubjectAlternativeName).value]
+    if voulu is None:
+        return dm.LOCAL if dm.LOCAL in noms else noms[0]
+    try:
+        nom = str(dm.nom_de_serveur(voulu).value)       # une adresse IPv6 a plusieurs écritures
+    except ValueError:
+        nom = ""
+    if nom not in noms:
+        raise ErreurFederation("champ_invalide", f"--hote {voulu} : le certificat de ce serveur ne le prouve pas. Possibles : {', '.join(noms)}")
+    return nom
 
 
 def _connecteur(a: argparse.Namespace, identite: Path, confiance: Path, final: Path, maintenant: datetime) -> dict[str, Fichiers]:
@@ -147,10 +157,17 @@ def _connecteur(a: argparse.Namespace, identite: Path, confiance: Path, final: P
     organisation, _, cn = moi.partition("/")
     if cn != dm.ROLES["connecteur"] + a.nom:
         raise ErreurFederation("membre_inconnu", f"{identite} est l'identité de {cn}")
-    fichiers: Fichiers = {"confiance.json": do.lire_fichier(confiance), "zone-ac.crt": do.lire_fichier(identite / dm.AC, MAX_CERT_PEM)}
+    if (a.zone_certificat is None) != (a.zone_cle is None):
+        raise ErreurFederation("champ_invalide", "--zone-certificat et --zone-cle vont ensemble")
+    ac_zone = a.zone_ac.expanduser() if a.zone_ac else identite / dm.AC
+    fichiers: Fichiers = {"confiance.json": do.lire_fichier(confiance), "zone-ac.crt": do.lire_fichier(ac_zone, 10 * MAX_CERT_PEM)}
     paire, (hote, port) = _paire(identite / cn, "identite", fichiers), adresse(a.serveur)
+    pour_la_zone = paire
+    if a.zone_certificat:
+        pour_la_zone = {"certificat": "zone.crt", "cle": "zone.cle"}
+        fichiers |= {"zone.crt": do.lire_fichier(a.zone_certificat.expanduser(), MAX_CERT_PEM), "zone.cle": do.lire_fichier(a.zone_cle.expanduser(), 4096)}
     corps = {"v": 1, "organisation": organisation, "confiance": "confiance.json", "base": str(a.base), "identite": paire,
-             "zone": {"hote": hote, "port": port, "ac": "zone-ac.crt", **paire}, "passerelles": _nommees(identite, moi, a.passerelle, fichiers),
+             "zone": {"hote": hote, "port": port, "ac": "zone-ac.crt", **pour_la_zone}, "passerelles": _nommees(identite, moi, a.passerelle, fichiers),
              "prefixe": a.prefixe, "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"], "presence": "accords"}
     return {"connecteur": {**fichiers, "connecteur.json": l.ecrire_json(corps)}}
 
@@ -174,7 +191,10 @@ def _juger(dossier: Path, services: dict[str, Fichiers]) -> None:
 
     for role in services:
         if role != "mosquitto":
-            juger(role, dossier / role / f"{role}.json", essai=True)
+            try:
+                juger(role, dossier / role / f"{role}.json", essai=True)
+            except AuthError as exc:               # la paire présentée à la zone signe aussi les messages du bus
+                raise ErreurFederation("cle_refusee", f"certificat présenté à la zone : {exc}") from exc
             continue
         try:
             ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(dossier / role / "serveur.pem", dossier / role / "serveur.key")
@@ -207,6 +227,8 @@ def _preparer(a: argparse.Namespace) -> None:
         print(f"Au départ, seuls entrent les connecteurs de : {', '.join(dict.fromkeys(a.gestion))}. Tout autre membre s'ajoute par « configuration », signée.")
         if a.liste is None:
             print("Aucune liste de révocation : un lien révoqué entrerait encore. Après « revoquer-lien », préparer de nouveau avec --liste.")
+    if a.role == "connecteur" and a.zone_certificat:
+        print("Le certificat présenté à la zone signe aussi les messages remis sur son bus : les hubs de la zone doivent reconnaître son autorité.")
     if a.role == "serveur-de-zone":
         print("Machines qui ont un hub ici : " + (", ".join(dict.fromkeys(a.machine)) or "aucune (--machine)"))
     print("Ces dossiers contiennent des clés : ne pas les copier ailleurs. Après un renouvellement, préparer un dossier neuf, puis redémarrer le service.")
@@ -224,11 +246,14 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--final", type=Path, help="où ce dossier vivra, s'il est déplacé ensuite")
     c.add_argument("--base", type=Path, help="base du service, sur un disque de cette machine")
     c.add_argument("--port", type=int, help="port d'écoute du Mosquitto de cette machine")
-    c.add_argument("--hote", help="passerelle : nom de son propre serveur (sans lui, le premier de son certificat)")
+    c.add_argument("--hote", help="passerelle : nom de son propre serveur, parmi ceux de son certificat (sans lui, localhost)")
     c.add_argument("--gestion", action="append", default=[], metavar="ZONE", help="passerelle : zone dont le contrôleur la configure")
     c.add_argument("--voisine", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="passerelle qu'elle appelle")
     c.add_argument("--liste", type=Path, help="passerelle : liste rendue par « revoquer-lien »")
     c.add_argument("--serveur", metavar="HOTE:PORT", help="connecteur : serveur MQTT de sa zone")
+    c.add_argument("--zone-ac", type=Path, help="connecteur : autorité du serveur de la zone, si ce n'est pas l'organisation")
+    c.add_argument("--zone-certificat", type=Path, help="connecteur : certificat présenté à la zone, si elle a sa propre autorité ; même nom que le connecteur")
+    c.add_argument("--zone-cle", type=Path, help="connecteur : clé de ce certificat")
     c.add_argument("--passerelle", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="connecteur : par ordre de préférence")
     c.add_argument("--machine", action="append", default=[], help="serveur de zone : machine qui a un hub")
     c.add_argument("--prefixe", default=DEFAULT_PREFIX, help="préfixe des sujets de la zone")

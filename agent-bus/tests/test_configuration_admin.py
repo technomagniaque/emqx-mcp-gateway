@@ -121,12 +121,13 @@ def test_signataire_revoque_tout_est_a_relire(z, capsys, monkeypatch, tmp_path):
     """Après un vol, la version en place vaut encore à la passerelle : la même table se signe de nouveau, une fois relue en entier."""
     (tmp_path / "documents").mkdir()
     (tmp_path / "documents" / "configuration-passerelle-1-1.json").write_text(signee(1))
-    assert not ca.signes(tmp_path, "passerelle-1", A, confiance(), MAINTENANT).a_relire
+    assert not ca.signes(tmp_path, "passerelle-1", A, confiance(), MAINTENANT).revoquees
+    (tmp_path / "documents" / "configuration-passerelle-1-2.json").write_text(signee(2, qui="admin_a"))     # un autre, en règle, a signé la suite
     sans = confiance().avec_revocations(A, "admin-organisation-a", [_marque("controleur_a")])
-    assert ca.signes(tmp_path, "passerelle-1", A, sans, MAINTENANT).a_relire
+    assert ca.signes(tmp_path, "passerelle-1", A, sans, MAINTENANT).revoquees == (1,)
     signer(z, capsys, CONNECTEUR, VOISINE)
     vrai = ca.signes
-    monkeypatch.setattr(ca, "signes", lambda *a: replace(vrai(*a), a_relire=True))
+    monkeypatch.setattr(ca, "signes", lambda *a: replace(vrai(*a), revoquees=(1,)))
     capsys.readouterr()
     assert configurer(z, "--voir", "--table", table(z, CONNECTEUR, VOISINE)) == 0
     dit = capsys.readouterr().out

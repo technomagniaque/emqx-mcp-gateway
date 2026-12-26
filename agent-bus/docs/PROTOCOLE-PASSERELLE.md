@@ -1303,7 +1303,8 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 - L'outil montre **tous** les membres ajoutés, retirés, modifiés, coupés ou rétablis, sans abréger. La première version remplace toute la table du fichier local : il le dit.
 - Il refuse une table qui met hors service le connecteur de la zone qui signe, même si une autre zone de gestion restait : le contrôleur de celle-ci peut le faire.
-- **Signataire révoqué** : la version en place vaut encore à la passerelle. L'outil montre alors **toute** la table à relire, et accepte de signer de nouveau la même.
+- **Signataire révoqué** : la version en place vaut encore à la passerelle. L'outil montre alors **toute** la table à relire, et accepte de signer de nouveau la même. Il le fait dès qu'**une**
+  version du dossier vient d'un signataire révoqué, même remplacée : la suivante a pu recopier un membre du voleur sans le montrer.
 - *Limite* : l'outil ne connaît ni les zones de gestion ni l'adresse des voisines, écrites dans le fichier local de la passerelle. Le résultat se lit dans l'alerte `configuration_acceptee`
   ou `configuration_refusee`. Une copie en retard du dossier a la même limite que pour `bloquer`.
 
@@ -1313,6 +1314,11 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
 - **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
 - L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
+- **La passerelle joint son propre serveur par `localhost`**, que `demander passerelle` ajoute toujours à son certificat : beaucoup de routeurs ne renvoient pas vers l'intérieur une connexion
+  qui en part. `--hote` en choisit un autre, parmi les noms de ce certificat seulement. *Limite* : sur une même machine, `localhost` ne distingue pas deux passerelles de l'organisation ; il ne protège
+  pas d'un programme déjà installé là avec la clé de l'une d'elles.
+- **Zone qui a déjà son serveur et son autorité** : `preparer connecteur` prend `--zone-ac`, et `--zone-certificat` avec `--zone-cle` pour la paire présentée à cette zone, au nom du connecteur.
+  Cette paire signe aussi les messages remis sur le bus : les hubs de la zone doivent reconnaître son autorité. Sans ces options, tout vient de l'organisation.
 - Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.

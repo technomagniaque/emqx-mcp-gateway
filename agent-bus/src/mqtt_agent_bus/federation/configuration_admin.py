@@ -26,27 +26,27 @@ class Signes:
 
     version: int = 0
     corps: str | None = None                       # de la dernière
-    a_relire: bool = False                         # son signataire est révoqué : elle reste en vigueur, mais plus personne n'en répond
+    revoquees: tuple[int, ...] = ()                # versions d'un signataire révoqué. Même remplacées depuis : ce qu'elles ont ajouté a pu être recopié sans être montré
     manquent: int = 0
 
 
 def signes(dossier: Path, passerelle: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
     forme = re.compile(rf"configuration-{re.escape(passerelle)}-([1-9][0-9]*)\.json")
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("configuration-*.json") if (m := forme.fullmatch(p.name))}
-    corps, a_relire = None, False
+    corps, revoquees = None, list[int]()
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(cf.MAX_CONFIGURATION))
-        c, a_relire = cf.lire_configuration(brut), False
+        c = cf.lire_configuration(brut)
         try:
             cf.verifier_configuration(brut, confiance, min(maintenant, c.emis))
         except ErreurFederation as refus:
             if refus.code != "certificat_revoque":
                 raise
-            a_relire = True                        # sa signature ne prouve plus rien : ``--voir`` montrera tout, pas seulement les différences
+            revoquees.append(version)              # sa signature ne prouve plus rien : ``--voir`` montrera tout, pas seulement les différences
         if (c.organisation, c.passerelle, c.version) != (organisation, passerelle, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {c.version} de {c.nom}")
         corps = do.corps_de(brut)
-    return Signes(max(trouves, default=0), corps, a_relire, max(trouves, default=0) - len(trouves))
+    return Signes(max(trouves, default=0), corps, tuple(revoquees), max(trouves, default=0) - len(trouves))
 
 
 def nouvelle(deja: Signes, organisation: str, zone: str, passerelle: str, table: str, maintenant: datetime) -> str:
@@ -97,14 +97,15 @@ def _voir(args: argparse.Namespace) -> None:
     corps = nouvelle(deja, organisation, args.zone, passerelle, do.lire_fichier(args.table.expanduser(), cf.MAX_CONFIGURATION), maintenant)
     avant, apres = cf.lire_corps(deja.corps) if deja.corps else None, cf.lire_corps(corps)
     lignes = differences(avant, apres)
-    if not lignes and not deja.a_relire:
+    if not lignes and not deja.revoquees:
         raise ErreurFederation("rien_a_changer", "cette table est déjà la dernière signée")
     vues.ecrire(dossier, f"configuration-{passerelle}.json", deja.corps, corps)
     print(f"Table de {apres.nom}, version {apres.version}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
     if avant is None:
         print("C'est la première : elle remplacera toute la table du fichier local de la passerelle. Un membre qui n'est qu'inscrit là-bas n'entrera plus.")
-    if deja.a_relire:
-        print("À RELIRE EN ENTIER : le signataire de la version en place est révoqué, il a pu y ajouter n'importe qui. Voici toute la table qui sera signée :\n   "
+    if deja.revoquees:
+        print(f"À RELIRE EN ENTIER : signataire révoqué depuis, version(s) {', '.join(map(str, deja.revoquees))}. Il a pu ajouter n'importe qui, et la suite l'a recopié. "
+              "Voici toute la table qui sera signée :\n   "
               + "\n   ".join(differences(None, apres)))
     if deja.manquent:
         print(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans {dossier / 'documents'}. Ce qui change est compté depuis la dernière d'ici.")
