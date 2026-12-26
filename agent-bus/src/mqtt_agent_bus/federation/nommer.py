@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -21,7 +20,6 @@ from . import releve as rv
 from . import vues
 from .adresses import lire_adresse
 from .confiance import Confiance
-from .demandes import ecrire_tous
 from .erreurs import ErreurFederation
 from .numeros import PRINCIPAL, PRINCIPAL_SEUL, Reglages
 from .preuves import empreinte_cle
@@ -235,9 +233,7 @@ def accorder_succession(chemin: Path, dossier: Path, cle: Path | None) -> None:
     objet["accords"] += ecrire_accords(corps, [(ouverte.public_key(), ouverte.sign(rv.octets_succession(corps, accord=True), ec.ECDSA(hashes.SHA256())))])
     neuf = l.ecrire_json(objet)
     z.juger(neuf)
-    attente = chemin.with_name(f".{chemin.name}.neuf")     # jamais à moitié écrit ; il ne fait que gagner une signature
-    ecrire_tous({attente: neuf})
-    os.replace(attente, chemin)
+    ad.remplacer(chemin, neuf)                       # jamais à moitié écrit ; il ne fait que gagner une signature
     _dire_etat(z, chemin, s, True)
 
 

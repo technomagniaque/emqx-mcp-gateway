@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -172,27 +171,12 @@ def lire_registres(dossiers: tuple[Path, Path]) -> tuple[li.Registre, bool]:
     return li.reunir(*lus), lus[0] != lus[1]
 
 
-def _remplacer(chemin: Path, texte: str) -> None:
-    """D'un coup, et sur le disque au retour : on y lit l'ancien texte ou le nouveau, jamais un morceau."""
-    fd, attente = tempfile.mkstemp(dir=chemin.parent, prefix=f".{chemin.name}-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(texte)
-            f.flush()
-            ad._sur_le_support(f.fileno())
-        os.replace(attente, chemin)
-    except BaseException:
-        Path(attente).unlink(missing_ok=True)
-        raise
-    ad._synchroniser(chemin.parent)
-
-
 def ecrire_registres(dossiers: tuple[Path, Path], registre: li.Registre) -> None:
     """Chaque copie est remplacée d'un coup, puis relue."""
     texte = li.ecrire_registre(registre)
     for d in dossiers:
         try:
-            _remplacer(d / REGISTRE, texte)
+            ad.remplacer(d / REGISTRE, texte)
             relu = ad._relire(d / REGISTRE).decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise ErreurFederation("ecriture_impossible", f"{d / REGISTRE} : le registre ne s'écrit pas ; aucun certificat n'est rendu") from exc
@@ -260,10 +244,10 @@ def installer(source: Path, dossier: Path, maintenant: datetime,
         raise ErreurFederation("autorite_changee", f"{source / AC_SERVEUR} n'est pas l'autorité de {organisation} installée sur cette machine")
     try:
         for _, g, pem, lien in choisis.values():
-            _remplacer(g / SERVEUR_AC, pem_serveur)
+            ad.remplacer(g / SERVEUR_AC, pem_serveur)
             if isinstance(lien, li.Service):
-                _remplacer(g / MEMBRES_AC, ac.public_bytes(serialization.Encoding.PEM).decode("ascii"))
-            _remplacer(g / f"{LIEN}.crt", pem)
+                ad.remplacer(g / MEMBRES_AC, ac.public_bytes(serialization.Encoding.PEM).decode("ascii"))
+            ad.remplacer(g / f"{LIEN}.crt", pem)
         for ici, (_, g, _, _) in choisis.items():
             _basculer(ici, g.name)
     except OSError as exc:

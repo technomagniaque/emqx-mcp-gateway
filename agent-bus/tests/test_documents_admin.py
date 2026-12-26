@@ -189,3 +189,12 @@ def test_chaque_valeur_permise_a_sa_phrase():
                 "secours_partage": rg.SECOURS_PARTAGE}
     assert {c: set(v) for c, v in permises.items()} == {c: set(do.CLAIR[c][1]) for c in permises} and set(do.GENRES_CLAIRS) == set(rg.GENRES)
     assert set(do.CLAIR) == set(do.REGLABLES) - {"genres"}
+
+
+def test_une_coupure_pendant_l_accord_ne_le_bloque_pas(zone, capsys):
+    """Le reste d'un accord interrompu ne doit pas empêcher de le refaire."""
+    assert regler(zone, "--administrateur", zone.fiche[0], *PREMIER) == 0 and regler(zone, "--regler", "seuil=2") == 0
+    d = zone.z / "documents"
+    (d / ".reglages-2.json.neuf").write_text("{")
+    assert admin("accorder", d / "reglages-2.json", "--dossier", zone.z, "--cle", zone.cle[0]) == 0, capsys.readouterr().err
+    assert lu(zone, 2).seuil == 2 and not list(d.glob(".reglages-2.json-*"))

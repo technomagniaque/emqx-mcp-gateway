@@ -157,6 +157,21 @@ def creer_organisation(dossiers: list[Path], nom: str, phrase: str) -> None:
             a.cleanup()
 
 
+def remplacer(chemin: Path, texte: str) -> None:
+    """D'un coup, et sur le disque au retour : on y lit l'ancien texte ou le nouveau, jamais un morceau."""
+    fd, attente = tempfile.mkstemp(dir=chemin.parent, prefix=f".{chemin.name}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(texte)
+            f.flush()
+            _sur_le_support(f.fileno())
+        os.replace(attente, chemin)
+    except BaseException:
+        Path(attente).unlink(missing_ok=True)
+        raise
+    _synchroniser(chemin.parent)
+
+
 def _synchroniser(dossier: Path) -> None:
     fd = os.open(dossier, os.O_RDONLY)
     try:

@@ -64,6 +64,14 @@ def test_nommer_puis_accorder(z, capsys):  # noqa: F811
     assert accorder(z, 1) == 78 and "deja_accorde" in capsys.readouterr().err
 
 
+def test_une_coupure_pendant_l_accord_ne_le_bloque_pas(z, capsys):  # noqa: F811
+    """Le reste d'un accord interrompu ne doit pas empêcher de le refaire."""
+    assert nommer(z, "--primaire", G, "--voir") == 0 and confirmer(z, capsys) == 0
+    (z.z / "documents" / ".succession-1.json.neuf").write_text("{")
+    assert accorder(z, 1) == 0, capsys.readouterr().err
+    assert jugee(z, 1) == ("serveur-g", None)
+
+
 def test_terminee_une_fois_le_seuil_a_deux(z, capsys):  # noqa: F811
     z.terminal = True
     assert regler(z, "--regler", "seuil=2") == 0

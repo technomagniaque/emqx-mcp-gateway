@@ -5,7 +5,6 @@ signature n'est pas en vigueur : la suivante repart de la dernière qui l'est, e
 from __future__ import annotations
 
 import argparse
-import os
 import re
 from collections.abc import Iterable
 from datetime import datetime
@@ -259,9 +258,7 @@ def _accorder(args: argparse.Namespace) -> None:
         objet["accords"] += ecrire_accords(corps, [(cle.public_key(), cle.sign(octets_accord(corps), ec.ECDSA(hashes.SHA256())))])
     neuf = l.ecrire_json(objet)
     complet = _complet(verifier_reglages(neuf, confiance, maintenant_utc()), place[0])
-    attente = chemin.with_name(f".{chemin.name}.neuf")     # le fichier n'est jamais à moitié écrit ; il ne fait que gagner une signature
-    ecrire_tous({attente: neuf})
-    os.replace(attente, chemin)
+    ad.remplacer(chemin, neuf)                     # jamais à moitié écrit ; il ne fait que gagner une signature
     _dire_etat(chemin, complet)
 
 
