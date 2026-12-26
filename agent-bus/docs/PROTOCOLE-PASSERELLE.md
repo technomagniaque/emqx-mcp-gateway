@@ -1323,7 +1323,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 **Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
 
-- Code de sortie, pour une surveillance : 0 rien, 1 à prévoir, 2 à corriger maintenant, 78 commande impossible. Un dossier absent, ou sans rien de reconnu, est « à corriger ».
+- Code de sortie, pour une surveillance : 0 rien, 1 à prévoir, 3 à corriger maintenant, 78 commande impossible, 2 commande mal tapée. Un dossier absent, ou sans rien de reconnu, est « à corriger ».
 - **Dates** : certificats et liens 60 jours avant la fin ; autorités un an avant, celles de `confiance.json` comprises, car elles se changent partout à la fois ; liste de révocation un dixième
   de sa vie avant, un an au plus. Une clé d'avant un renouvellement, gardée à côté, ne compte plus.
 - **Rangement** : clé lisible par d'autres comptes (à prévoir seulement si une phrase la ferme), fichier ou dossier modifiable par un autre compte, clé qui n'est pas celle de son certificat.

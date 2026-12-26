@@ -6,9 +6,12 @@ import shutil
 import signal
 import subprocess
 import sys
+from datetime import timedelta
 
 import pytest
-from federation_outils import Autorite, pem_cle
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from federation_outils import DEBUT, MAINTENANT, Autorite, pem_cle
 from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
 from test_liens_admin import CONNECTEUR, P1, certifier, demander, l2, paire, revoquer  # noqa: F401
 from test_reseau import attendre, de_serveur, port_libre
@@ -104,6 +107,11 @@ def test_ce_que_la_passerelle_recoit(pret, capsys):
     (lambda x: preparer(x, "passerelle", "p2", "p1", "s-x", "--port", 1, "--base", "/x.db", "--gestion", "zone-a"), "membre_inconnu"),
     (lambda x: passerelle(x, "s-x", "--base", "p.db"), "champ_invalide"),
     (lambda x: passerelle(x, "s-x", "--final", "ailleurs"), "champ_invalide"),
+    (lambda x: passerelle(x, "s-x", "--final", "/srv/a\nlistener 1"), "champ_invalide"),                                              # une ligne de plus dans mosquitto.conf
+    (lambda x: preparer(x, "passerelle", "p1", "p1", "s-x", "--base", "/x.db", "--gestion", "zone-a"), "champ_invalide"),
+    (lambda x: preparer(x, "passerelle", "p1", "p1", "s-x", "--port", 1, "--gestion", "zone-a"), "champ_invalide"),
+    (lambda x: preparer(x, "connecteur", "zone-a", "connecteur", "s-x", "--base", "/x.db", "--passerelle", f"{P1}=h.exemple:1"), "champ_invalide"),
+    (lambda x: preparer(x, "connecteur", "zone-a", "connecteur", "s-x", "--serveur", "h.exemple:1", "--passerelle", f"{P1}=h.exemple:1"), "champ_invalide"),
     (lambda x: passerelle(x, "s-x", "--voisine", "organisation-b/passerelle-p1=q.exemple:8883"), "lien_absent"),
     (lambda x: passerelle(x, "s-x", "--voisine", "passerelle-p1=q.exemple:8883"), "champ_invalide"),
     (lambda x: connecteur(x, "s-x", "--passerelle", f"{P1}=127.0.0.1:1"), "identifiant_en_double"),                                   # jugé par le service lui-même
@@ -126,8 +134,28 @@ def test_liste_fausse_ou_d_ailleurs(pret, capsys):
     assert passerelle(pret, "s-ok", "--liste", pret.racine / "bonne.crl") == 0 and (pret.racine / "s-ok" / "mosquitto" / "revoques.crl").exists()
 
 
+@pytest.mark.parametrize("nom, fin", [("organisation-a liens", 1), ("organisation-a liens", -1), ("autre", 1)])
+def test_liste_expiree_ou_d_une_autre_autorite(nom, fin):
+    """Le même nom ne suffit pas : c'est la signature qui prouve. Une liste expirée ferme la porte à tous."""
+    ac, autre = Autorite("organisation-a liens"), Autorite(nom)
+    for signataire, juste in ((ac, fin > 0), (autre, False)):
+        c = x509.CertificateRevocationListBuilder().issuer_name(signataire.cert.subject).last_update(DEBUT).next_update(MAINTENANT + timedelta(days=fin))
+        pem = c.sign(signataire.cle, hashes.SHA384()).public_bytes(serialization.Encoding.PEM).decode()
+        if juste:
+            pr._juger_liste(pem, ac.cert, MAINTENANT)
+            continue
+        with pytest.raises(ErreurFederation) as e:
+            pr._juger_liste(pem, ac.cert, MAINTENANT)
+        assert e.value.code == "liste_refusee"
+
+
+def test_un_lien_symbolique_mort_n_est_pas_un_dossier_neuf(pret, capsys):
+    (pret.racine / "s-x").symlink_to(pret.racine / "nulle-part")
+    assert passerelle(pret, "s-x") == 78 and "deja_present" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("texte, attendu", [("a.exemple:8883", ("a.exemple", 8883)), ("192.0.2.1:1", ("192.0.2.1", 1)), ("[2001:db8::1]:8883", ("2001:db8::1", 8883)),
-                                            ("2001:db8::1:8883", None), ("a.exemple", None), ("a.exemple:0", None), ("a.exemple:65536", None), (":8883", None), ("[a.exemple]:1", None), ("a.exemple:٣", None)])
+                                            ("2001:db8::1:8883", None), ("a.exemple", None), ("a.exemple:0", None), ("a.exemple:65536", None), (":8883", None), ("[a.exemple]:1", None), ("a.exemple:٣", None), ("[2001:db8::1:8883", None), ("2001:db8::1]:8883", None)])
 def test_adresse(texte, attendu):
     if attendu:
         assert pr.adresse(texte) == attendu

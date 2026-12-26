@@ -93,7 +93,7 @@ def _serveur(base: Path, ac: str, acl: str, port: int, final: Path, liste: str |
     _paire(base, "serveur", fichiers, "key", "pem")
     if not valide_a(lire_certificat(fichiers["serveur.pem"]), maintenant):
         raise ErreurFederation("certificat_expire", f"{base}.crt : certificat du serveur hors de ses dates")
-    if any(c in str(final) for c in "\r\n") or str(final) != str(final).strip():
+    if any(c in str(final) for c in "\r\n"):
         raise ErreurFederation("champ_invalide", "ce chemin ne peut pas s'écrire dans mosquitto.conf")
     if liste is not None:
         _juger_liste(liste, lire_certificat(ac), maintenant)

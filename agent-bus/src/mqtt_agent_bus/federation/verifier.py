@@ -1,6 +1,6 @@
 """``verifier`` : ce qui expire bientôt, ce qui manque et ce qui est mal rangé (contrat § 15). Lit seulement ; aucun réseau, aucune clé montrée.
 
-Code de sortie : 0 rien, 1 à prévoir, 2 à corriger maintenant, 78 commande impossible."""
+Code de sortie : 0 rien, 1 à prévoir, 3 à corriger maintenant, 78 commande impossible. Jamais 2 : ``argparse`` le rend pour une commande mal tapée."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +25,7 @@ from .reseau import maintenant_utc
 
 RAPPEL, BIENTOT, GRAVE = range(3)
 NIVEAUX = {RAPPEL: "Rappel", BIENTOT: "À PRÉVOIR", GRAVE: "À CORRIGER"}
+CODES = {RAPPEL: 0, BIENTOT: 1, GRAVE: 3}
 JOURS = 60
 UN_AN = timedelta(days=365)                        # une autorité ou sa liste se change sur toutes les machines à la fois
 MAX_LU = 16 * 1024 * 1024
@@ -226,7 +227,7 @@ def examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, cop
 
 
 def code_de_sortie(constats: Iterable[Constat]) -> int:
-    return max((c.niveau for c in constats), default=RAPPEL)
+    return CODES[max((c.niveau for c in constats), default=RAPPEL)]
 
 
 def _verifier(a: argparse.Namespace) -> None:
@@ -243,7 +244,7 @@ def _verifier(a: argparse.Namespace) -> None:
 
 
 def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
-    c = commandes.add_parser("verifier", help="dit ce qui expire bientôt, manque ou est mal rangé, sans rien changer ; sort en 0 (rien), 1 (à prévoir) ou 2 (à corriger)")
+    c = commandes.add_parser("verifier", help="dit ce qui expire bientôt, manque ou est mal rangé, sans rien changer ; sort en 0 (rien), 1 (à prévoir) ou 3 (à corriger)")
     c.add_argument("dossiers", type=Path, nargs="+", help="dossiers écrits par l'outil : identité, zone, autorités, services préparés")
     c.add_argument("--jours", type=int, default=JOURS, help=f"prévenir ce nombre de jours avant la fin d'un certificat ({JOURS})")
     c.add_argument("--copie", type=Path, help="autre copie du même dossier, à comparer")
