@@ -64,7 +64,7 @@ def _entre(bornes: tuple[int, int]) -> l.Validateur:
     return lire
 
 
-def _passerelle(valeur: Any, nom: str) -> str:
+def nom_de_passerelle(valeur: Any, nom: str) -> str:
     return lire_cn(l.identifiant(valeur, nom), (Type.PASSERELLE,)).cn
 
 
@@ -80,7 +80,7 @@ def lire_membre(valeur: Any, nom: str) -> Inscrit:
 
 def lire_corps(corps: str) -> Configuration:
     c = l.lire_champs(l.lire_objet(corps, MAX_CONFIGURATION), {
-        "v": l.version_1, "organisation": l.identifiant, "passerelle": _passerelle, "zone": l.identifiant, "mandat": l.entier_positif,
+        "v": l.version_1, "organisation": l.identifiant, "passerelle": nom_de_passerelle, "zone": l.identifiant, "mandat": l.entier_positif,
         "version": l.entier_positif, "emis": l.date_utc, "membres": l.liste(lire_membre, MAX_MEMBRES),
         "coupures": l.liste(l.nom_qualifie, MAX_MEMBRES), "limites": _limites}, "configuration")
     resultat = Configuration(c["organisation"], c["passerelle"], c["zone"], c["mandat"], c["version"], c["emis"], tuple(c["membres"]),

@@ -34,6 +34,7 @@ from .reseau import maintenant_utc
 VIE = timedelta(days=730)                          # § 3 ; ``verifier`` prévient 60 jours avant la fin
 SERVEUR = "serveur-"                               # serveur MQTT d'une zone : ce n'est pas un membre
 MAX_ADRESSES = 10
+BOUCLE = "localhost"                                # le service d'une passerelle joint son propre serveur sans sortir de la machine, donc sans dépendre du routeur
 ROLES = {"controleur": "controleur-", "souscontroleur": "souscontroleur-", "connecteur": "connecteur-", "passerelle": "passerelle-", "agent": "agent-",
          "secours": "admin-", "serveur-de-zone": SERVEUR}
 # Pour qui signe sans être du métier : ce qui doit le faire réagir devant une demande anormale.
@@ -106,7 +107,7 @@ class Identite:
         return x509.SubjectAlternativeName([nom_de_serveur(a) for a in self.adresses]) if self.adresses else None
 
     def __str__(self) -> str:
-        return self.nom + (f", groupe {self.groupe}" if self.groupe else "") + (f", serveur {', '.join(self.adresses)}" if self.adresses else "")
+        return self.nom + (f", groupe {self.groupe}" if self.groupe else "") + (f", serveur {', '.join(a + ' (cette machine elle-même, normal)' if a == BOUCLE else a for a in self.adresses)}" if self.adresses else "")
 
 
 def identites(role: str, nom: str, groupe: str | None = None, adresses: Iterable[str] = (), numero: int | None = None) -> list[Identite]:
@@ -125,7 +126,7 @@ def identites(role: str, nom: str, groupe: str | None = None, adresses: Iterable
     if not adresses:
         raise ErreurFederation("champ_invalide", "adresses : une passerelle est aussi un serveur, il en faut au moins une")
     exiger_nom_court(nom_de_service(cn))
-    return [Identite(cn, groupe), Identite(cn, groupe, adresses)]
+    return [Identite(cn, groupe), Identite(cn, groupe, (*(a for a in adresses if a != BOUCLE), BOUCLE))]
 
 
 def _demande(i: Identite, cle: ec.EllipticCurvePrivateKey) -> str:

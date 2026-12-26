@@ -100,7 +100,8 @@ def test_du_membre_au_membre(l2, capsys):
     for machine, membre in (("connecteur", CONNECTEUR), ("p1", P1 + "+service"), ("voisine", "organisation-b/passerelle-p1")):
         assert installer(l2, machine) == 0
         d = rangement(l2, machine, membre)
-        assert {p.stat().st_mode & 0o777 for p in (d / "actuel").iterdir()} == {0o600} and noms(d / "actuel") == ["lien.cle", "lien.crt", "serveur-ac.crt"]
+        assert {p.stat().st_mode & 0o777 for p in (d / "actuel").iterdir()} == {0o600}
+        assert noms(d / "actuel") == ["lien.cle", "lien.crt", *(["membres-ac.crt"] if membre.endswith("+service") else []), "serveur-ac.crt"]
         dossier = la._Dossier(d / "actuel")
         li.juger_sans_autorite(dossier.lire("lien.crt"), membre, P1, maintenant_utc())
         assert dossier.liaison({"hote": "p.exemple", "port": 8883, "ac": "serveur-ac.crt", "certificat": "lien.crt", "cle": "lien.cle"}, membre.partition("/")[2])

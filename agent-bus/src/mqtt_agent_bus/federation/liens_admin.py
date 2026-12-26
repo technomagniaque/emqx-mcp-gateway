@@ -40,6 +40,7 @@ from .reseau import maintenant_utc
 LIENS, A_CERTIFIER, REGISTRE = "liens", "liens-a-certifier", ad.REGISTRE
 AC_LIENS, AC_SERVEUR, REVOQUES = "liens.crt", "organisation.crt", "revoques.crl"
 ACTUEL, LIEN, SERVEUR_AC = "actuel", "lien", "serveur-ac.crt"
+MEMBRES_AC = "membres-ac.crt"                      # à côté du certificat de service : l'autorité que le Mosquitto de cette passerelle reconnaît
 Demande = tuple[li.Lien | li.Service, ec.EllipticCurvePublicKey]
 
 
@@ -258,8 +259,10 @@ def installer(source: Path, dossier: Path, maintenant: datetime,
     elif serveur != lire_certificat(dm._lire(dossier / dm.AC, MAX_CERT_PEM)):
         raise ErreurFederation("autorite_changee", f"{source / AC_SERVEUR} n'est pas l'autorité de {organisation} installée sur cette machine")
     try:
-        for _, g, pem, _ in choisis.values():
+        for _, g, pem, lien in choisis.values():
             _remplacer(g / SERVEUR_AC, pem_serveur)
+            if isinstance(lien, li.Service):
+                _remplacer(g / MEMBRES_AC, ac.public_bytes(serialization.Encoding.PEM).decode("ascii"))
             _remplacer(g / f"{LIEN}.crt", pem)
         for ici, (_, g, _, _) in choisis.items():
             _basculer(ici, g.name)

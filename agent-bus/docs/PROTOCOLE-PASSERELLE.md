@@ -74,7 +74,8 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
   - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
     le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
-  - **Pas terminé, ne pas déployer** : manque la commande qui écrit les fichiers de Mosquitto et des services (`preparer`, § 15) ; d'ici là, rien ne pose la liste sur la passerelle.
+  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : rien ne porte encore une nouvelle liste sur la passerelle tout seul, et `verifier`
+    prévient avant qu'elle expire.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
 - **Certificat du serveur MQTT d'une passerelle** : CN `passerelle-<id>`, usage `serverAuth` **seul**, émis **hors ligne** par `ac_pem`, avec
@@ -1296,6 +1297,39 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - `accorder` prévient quand le dossier de l'administrateur ne connaît pas le blocage : sa copie est peut-être en retard, mais l'accord servira ensuite sans lui.
 - La clé d'un administrateur ne se remplace pas ainsi : le secours en nomme une autre, sous un autre nom.
 - *Limite* : pour l'instant, seul un administrateur de toute la zone donne cet accord par l'outil, et seules les machines du contrôleur principal sont prises en charge, pas celles d'un groupe.
+
+**Configurer une passerelle** : `configuration <zone de gestion> <passerelle> --table <fichier> --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le fichier donne l'état voulu en entier :
+`{"membres":[…],"coupures":[…],"limites":{…}}` (§ 5).
+
+- L'outil montre **tous** les membres ajoutés, retirés, modifiés, coupés ou rétablis, sans abréger. La première version remplace toute la table du fichier local : il le dit.
+- Il refuse une table qui met hors service le connecteur de la zone qui signe, même si une autre zone de gestion restait : le contrôleur de celle-ci peut le faire.
+- **Signataire révoqué** : la version en place vaut encore à la passerelle. L'outil montre alors **toute** la table à relire, et accepte de signer de nouveau la même. Il le fait dès qu'**une**
+  version du dossier vient d'un signataire révoqué, même remplacée : la suivante a pu recopier un membre du voleur sans le montrer.
+- *Limite* : l'outil ne connaît ni les zones de gestion ni l'adresse des voisines, écrites dans le fichier local de la passerelle. Le résultat se lit dans l'alerte `configuration_acceptee`
+  ou `configuration_refusee`. Une copie en retard du dossier a la même limite que pour `bloquer`.
+
+**Préparer les services** : `preparer passerelle | connecteur | serveur-de-zone <nom> --dossier <identité> --confiance confiance.json --sortie <dossier neuf>`, avec les adresses et les ports.
+
+- Un dossier par service, `passerelle/`, `connecteur/` ou `mosquitto/`, complet et à donner au compte de ce service : aucun n'a à lire la clé d'un autre. Tout y est en 0600.
+- Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
+- **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
+- L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
+- **La passerelle joint son propre serveur par `localhost`**, que `demander passerelle` ajoute toujours à son certificat : beaucoup de routeurs ne renvoient pas vers l'intérieur une connexion
+  qui en part. `--hote` en choisit un autre, parmi les noms de ce certificat seulement. *Limite* : sur une même machine, `localhost` ne distingue pas deux passerelles de l'organisation ; il ne protège
+  pas d'un programme déjà installé là avec la clé de l'une d'elles.
+- **Zone qui a déjà son serveur et son autorité** : `preparer connecteur` prend `--zone-ac`, et `--zone-certificat` avec `--zone-cle` pour la paire présentée à cette zone, au nom du connecteur.
+  Cette paire signe aussi les messages remis sur le bus : les hubs de la zone doivent reconnaître son autorité. Sans ces options, tout vient de l'organisation.
+- Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
+
+**Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
+
+- Code de sortie, pour une surveillance : 0 rien, 1 à prévoir, 2 à corriger maintenant, 78 commande impossible. Un dossier absent, ou sans rien de reconnu, est « à corriger ».
+- **Dates** : certificats et liens 60 jours avant la fin ; autorités un an avant, celles de `confiance.json` comprises, car elles se changent partout à la fois ; liste de révocation un dixième
+  de sa vie avant, un an au plus. Une clé d'avant un renouvellement, gardée à côté, ne compte plus.
+- **Rangement** : clé lisible par d'autres comptes (à prévoir seulement si une phrase la ferme), fichier ou dossier modifiable par un autre compte, clé qui n'est pas celle de son certificat.
+- **Service préparé avant un renouvellement** : dit quand l'identité et le dossier préparé sont donnés ensemble.
+- **Versions signées** : dit celles qui manquent au milieu. *Limite* : il ne sait pas qu'une version plus récente existe ailleurs ; `--copie` montre ce qui diffère entre deux copies.
+- Il ne juge ni les signatures ni les droits : c'est `montrer`, *pas encore codé*. Il ne dit pas non plus si le service en marche a relu ses fichiers.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 

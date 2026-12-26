@@ -10,8 +10,8 @@ from .confiance import Organisation
 from .remise import MAX_REMISE
 
 
-def configuration(port: int, dossier: str) -> str:
-    """``dossier`` : ``ac.pem`` (autorité des membres), ``serveur.pem``, ``serveur.key``, ``acl``, et la base du serveur. Sans adresse, l'écoute vaut
+def configuration(port: int, dossier: str, revocations: bool = False) -> str:
+    """``dossier`` : ``ac.pem`` (autorité des membres), ``serveur.pem``, ``serveur.key``, ``acl``, la base du serveur, et ``revoques.crl`` si ``revocations``. Sans adresse, l'écoute vaut
     pour IPv4 et IPv6.
 
     ``use_username_as_clientid`` : l'identifiant MQTT est celui du certificat, lui aussi. Choisi par le client, il permettrait à un membre de prendre celui d'un autre, de le
@@ -19,6 +19,7 @@ def configuration(port: int, dossier: str) -> str:
     return f"""per_listener_settings false
 listener {port}
 cafile {dossier}/ac.pem
+{f"crlfile {dossier}/revoques.crl" if revocations else "# aucune liste de révocation"}
 certfile {dossier}/serveur.pem
 keyfile {dossier}/serveur.key
 tls_version tlsv1.3
