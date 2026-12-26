@@ -18,7 +18,7 @@ from . import documents as do
 from . import lecture as l
 from . import vues
 from .confiance import Confiance
-from .demandes import ecrire_tous
+from .demandes import ROLES, ecrire_tous
 from .erreurs import ErreurFederation
 from .identifiants import MAX_AUTORISATION, MAX_ENTREES, MAX_IDENTIFIANTS, lire_autorisation, lire_identifiants, lire_preuve, octets_autorisation
 from .membres import PRINCIPAL
@@ -64,6 +64,18 @@ def en_clair(p: Preuve) -> str:
     if p.valable == 1:
         return f"{p.machine} : vol levé. Cette machine-là retrouve son nom et tous ses droits : seulement si vous l'avez de nouveau en main, et l'avez vérifiée"
     return f"{p.machine} : remplacée par {p.machine}.r{p.valable}, qui reprend tous ses droits. L'ancienne reste bloquée pour toujours"
+
+
+def certificat_a_faire(p: Preuve) -> str | None:
+    """Le document rend les droits au nouveau nom ; seule une clé neuve, certifiée hors ligne à ce nom, permet d'entrer."""
+    if p.valable == 1:
+        return None
+    nom = f"{p.machine}.r{p.valable}"
+    debut = f"{nom} n'entrera qu'avec une clé neuve et un nouveau certificat à ce nom, signé hors ligne"
+    role = next((r for r, prefixe in ROLES.items() if prefixe and nom.startswith(prefixe)), None)
+    if role is None:
+        return f"{debut} : un téléphone les obtient par une invitation à ce nom, jamais par une copie de l'ancienne clé"
+    return f"{debut} : sur la nouvelle machine, « demander {role} {nom.removeprefix(ROLES[role])} », puis « certifier » hors ligne, puis « installer »"
 
 
 def nouveau(deja: bl.Signes, accords: Iterable[str], organisation: str, zone: str, maintenant: datetime) -> tuple[str, list[Preuve]]:
@@ -118,6 +130,8 @@ def _voir(args: argparse.Namespace) -> None:
     print(f"Identifiants de {args.zone}, version {deja.version + 1}. Ce qui change :")
     for p in recues:
         print(f"   {en_clair(p)}")
+        if a_faire := certificat_a_faire(p):
+            print(f"      RESTE À FAIRE : {a_faire}")
     bl.dire_manquent(deja, dossier)
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 

@@ -9,6 +9,10 @@ from test_demandes import admin, lieu, modele  # noqa: F401
 from test_documents_admin import zone  # noqa: F401
 from test_droits_admin import z  # noqa: F401
 
+from mqtt_agent_bus.federation.demandes import ROLES, identites
+from mqtt_agent_bus.federation.numeros import Preuve
+from mqtt_agent_bus.federation.remplacer import certificat_a_faire
+
 
 def remplacer(z, *mots):  # noqa: F811
     return admin("remplacer", "zone-a", *mots, "--dossier", z.z)
@@ -93,3 +97,50 @@ def test_un_accord_falsifie_ou_d_une_autre_zone(z, capsys):  # noqa: F811
     f.write_text(f.read_text().replace("mobile-g", "mobile-h"))
     assert remplacer(z, "--accord", f, "--voir") == 78 and "signature_invalide" in capsys.readouterr().err
     assert bloquer(z, "mobile-h", "--voir") == 0 and empreinte(capsys)
+
+
+def test_le_nouveau_certificat_a_faire_signer_est_dit(z, capsys):  # noqa: F811
+    """Le document ne suffit pas : la remplaçante n'entre qu'avec un certificat à son nouveau nom. Une levée n'en demande pas."""
+    signer(z, capsys, "mobile-g", "mobile-h")
+    assert remplacer(z, "mobile-g", "--voir") == 0 and accorder(z) == 0
+    dit = finir(z, capsys)
+    assert "nouveau certificat" in dit and "invitation" in dit and "demander" not in dit      # mobile-… : un téléphone
+    assert remplacer(z, "mobile-h", "--lever", "--voir") == 0 and accorder(z) == 0
+    assert "nouveau certificat" not in finir(z, capsys)
+
+
+def test_deux_remplacements_en_meme_temps(z, capsys):  # noqa: F811
+    """Deux accords séparés entrent dans un seul document ; montrés l'un après l'autre, le second ne s'écrit pas par-dessus le premier."""
+    signer(z, capsys, "mobile-g", "mobile-h")
+    for nom in ("mobile-g", "mobile-h"):
+        assert remplacer(z, nom, "--voir") == 0 and accorder(z) == 0
+    un, deux = fichiers(z, "accord")
+    capsys.readouterr()
+    vues = []
+    for f in (un, deux):
+        assert remplacer(z, "--accord", f, "--voir") == 0
+        vues.append(empreinte(capsys))
+    assert remplacer(z, "--confirmer", vues[0], "--identite", z.racine / "c") == 78          # une autre vue l'a remplacée
+    assert remplacer(z, "--confirmer", vues[1], "--identite", z.racine / "c") == 0
+    assert remplacer(z, "--confirmer", vues[1], "--identite", z.racine / "c") == 78 and not (z.z / "documents" / "identifiants-3.json").exists()
+    capsys.readouterr()
+    assert remplacer(z, "--accord", un, "--voir") == 0
+    assert remplacer(z, "--confirmer", empreinte(capsys), "--identite", z.racine / "c") == 0
+    assert numero(z, 3, "mobile-g") == numero(z, 3, "mobile-h") == 2
+
+
+def test_deux_accords_dans_un_seul_document(z, capsys):  # noqa: F811
+    signer(z, capsys, "mobile-g", "mobile-h")
+    for nom in ("mobile-g", "mobile-h"):
+        assert remplacer(z, nom, "--voir") == 0 and accorder(z) == 0
+    un, deux = fichiers(z, "accord")
+    capsys.readouterr()
+    assert remplacer(z, "--accord", un, "--accord", deux, "--voir") == 0
+    assert remplacer(z, "--confirmer", empreinte(capsys), "--identite", z.racine / "c") == 0
+    assert numero(z, 2, "mobile-g") == numero(z, 2, "mobile-h") == 2
+
+
+def test_la_commande_annoncee_pour_un_agent_est_acceptee_par_l_outil():
+    dit = certificat_a_faire(Preuve(machine=ROLES["agent"] + "a", brule=1, valable=2, empreinte=""))
+    role, nom = dit.split("« demander ")[1].split(" »")[0].split()
+    assert identites(role, nom)[0].cn == ROLES["agent"] + "a.r2"
