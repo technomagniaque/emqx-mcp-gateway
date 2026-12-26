@@ -30,6 +30,7 @@ VIE = timedelta(days=365)                          # la moitié d'un certificat 
 ENTETE, ENTETE_SERVICE = "agentbus-lien:v1:", "agentbus-service:v1:"
 SUITE_AC = " liens"                                # CN de l'autorité : ``<organisation> liens``
 MAX_CN = 64
+PREVENIR = timedelta(days=60)                      # le renouveler demande un voyage hors ligne
 MAX_REGISTRE = 1024 * 1024
 MEMBRES = (Type.CONNECTEUR, Type.PASSERELLE)       # un appareil présente son propre certificat, sur une écoute à part
 
@@ -136,18 +137,25 @@ def lire_lien(pem: str) -> Lien | Service:
 def juger(pem: str, ac: x509.Certificate, membre: str, passerelle: str, maintenant: datetime) -> None:
     """Refuse un lien qui n'est pas de cette autorité, pas pour ce membre, pas pour cette passerelle, ou plus valable."""
     controler_ac(ac)
-    cert = lire_certificat(pem)
-    if not emis_par(cert, ac):
+    if not emis_par(lire_certificat(pem), ac):
         raise ErreurFederation("certificat_non_reconnu", "certificat de lien d'une autre autorité")
+    juger_sans_autorite(pem, membre, passerelle, maintenant)
+    if passerelle.partition("/")[0] != (qui := organisation_des_liens(ac)):
+        raise ErreurFederation("passerelle_etrangere", f"{passerelle} n'est pas une passerelle de {qui} : sa propre organisation doit émettre ce certificat")
+    if not valide_a(ac, maintenant):
+        raise ErreurFederation("certificat_expire", "autorité des liens expirée ou pas encore valide")
+
+
+def juger_sans_autorite(pem: str, membre: str, passerelle: str, maintenant: datetime) -> datetime:
+    """Au démarrage d'un membre : le serveur jugera l'autorité, mais ne dirait pas pourquoi il refuse le reste. Renvoie la fin du lien."""
     lien = lire_lien(pem)
     if lien.membre != membre:
         raise ErreurFederation("lien_d_un_autre_membre", f"ce certificat de lien est pour {lien.membre}, il faut {membre}")
     if lien.passerelle != passerelle:
         raise ErreurFederation("lien_d_une_autre_passerelle", f"ce certificat de lien ouvre {lien.passerelle}, il faut {passerelle}")
-    if passerelle.partition("/")[0] != (qui := organisation_des_liens(ac)):
-        raise ErreurFederation("passerelle_etrangere", f"{passerelle} n'est pas une passerelle de {qui} : sa propre organisation doit émettre ce certificat")
-    if not valide_a(cert, maintenant) or not valide_a(ac, maintenant):
+    if not valide_a(cert := lire_certificat(pem), maintenant):
         raise ErreurFederation("certificat_expire", "certificat de lien expiré ou pas encore valide")
+    return cert.not_valid_after_utc
 
 
 @dataclass(frozen=True)

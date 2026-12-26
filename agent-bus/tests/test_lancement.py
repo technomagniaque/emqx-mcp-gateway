@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -41,11 +42,15 @@ class Programmes(Reseau):
     def liaison(self, nom, port, ac_serveur, emetteur, cn):
         return {"hote": self.hotes.get(nom, "127.0.0.1"), "port": port, "ac": self.ecrire(f"{nom}.ac", ac_serveur.pem), **self.paire(nom, emetteur.signataire(cn))}
 
+    def lien_vers(self, nom, membre, passerelle=P, **change):
+        s = self.lien.lien(membre, passerelle, **change)
+        return {"hote": self.hotes.get(nom, "127.0.0.1"), "port": self.serveur_p.port, "ac": self.ecrire(f"{nom}.ac", self.ac[A].pem), **self.paire(nom, s)}
+
     def fichier_passerelle(self, **change):
         membres = [{"nom": f"{o}/connecteur-zone-{x}", "zones": [f"zone-{x}"], "groupe": None, "par": None} for x, o in (("a", A), ("b", B))]
         return self.ecrire("passerelle.json", json.dumps({
             "v": 1, "organisation": A, "confiance": "confiance.json", "base": "passerelle.db", "identite": self.paire("identite-p", self.identite_p),
-            "serveur": self.liaison("lien-p", self.serveur_p.port, self.ac[A], self.lien, "passerelle-1+service"), "membres": membres, "gestion": ["zone-a"],
+            "serveur": self.lien_vers("lien-p", P + "+service"), "membres": membres, "gestion": ["zone-a"],
             "voisines": [], **change}))
 
     def fichier_connecteur(self, x, **change):
@@ -53,7 +58,7 @@ class Programmes(Reseau):
         return self.ecrire(f"connecteur-{x}.json", json.dumps({
             "v": 1, "organisation": o, "confiance": "confiance.json", "base": f"{x}.db", "identite": self.paire(f"identite-{x}", self.ac[o].signataire(cn)),
             "zone": self.liaison(f"lien-{x}", self.serveurs[x].port, ac, ac, cn),
-            "passerelles": [{"nom": P, **self.liaison(f"lien-{x}-p", self.serveur_p.port, self.ac[A], self.lien, cn)}],
+            "passerelles": [{"nom": P, **self.lien_vers(f"lien-{x}-p", f"{o}/{cn}")}],
             "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"],
             "presence": "accords", **change}))
 
@@ -172,12 +177,38 @@ def test_modeles_de_service(role):
 def test_certificats_qui_ne_vont_pas(r):
     mauvais = r.paire("autre", r.ac[A].signataire("connecteur-zone-a"))
     assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(identite=mauvais), essai=True)) == "type_refuse"
-    lien = r.liaison("lien-x", 1, r.ac[A], r.lien, "passerelle-9")
-    assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(serveur=lien), essai=True)) == "certificat_du_lien"
+    lien = {**r.lien_vers("lien-x", P + "+service"), **r.paire("nu", r.lien.signataire("passerelle-1+service"))}
+    assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(serveur=lien), essai=True)) == "lien_refuse"
     croise = {**r.paire("un", r.identite_p), "cle": r.paire("deux", r.ac[A].signataire("passerelle-1"))["cle"]}
     assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(identite=croise), essai=True)) == "cle_refusee"
     etranger = r.paire("etranger", r.ac[B].signataire("passerelle-1"))
     assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(identite=etranger), essai=True)) == "certificat_non_reconnu"
+
+
+def test_au_demarrage_un_lien_d_un_autre_est_refuse(r):
+    """Mosquitto ne lit que le nom : sans ce contrôle, l'erreur se verrait en service, par un silence."""
+    ici, p2 = f"{A}/connecteur-zone-a", f"{A}/passerelle-2"
+    vieux = la.maintenant_utc() - timedelta(days=366)
+    for membre, passerelle, change, dit in (
+            (ici, p2, {}, "lien_d_une_autre_passerelle"), (f"{B}/connecteur-zone-a", P, {}, "lien_d_un_autre_membre"), (P + "+service", P, {}, "lien_d_un_autre_membre"),
+            (ici, P, {"quand": vieux}, "certificat_expire")):
+        x = [{"nom": P, **r.lien_vers("essai", membre, passerelle, **change)}]
+        with pytest.raises(l.ErreurFederation) as exc:
+            la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", passerelles=x), essai=True)
+        assert exc.value.code == dit and "essai.pem" in exc.value.message
+    for membre, passerelle, dit in ((f"{B}/passerelle-1", P, "lien_d_un_autre_membre"), (p2 + "+service", p2, "lien_d_un_autre_membre")):
+        assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(serveur=r.lien_vers("s", membre, passerelle)), essai=True)) == dit
+    voisine = {"nom": f"{B}/passerelle-2", **r.lien_vers("v", f"{A}/passerelle-1", f"{B}/passerelle-2")}
+    assert la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisines=[voisine], membres=[{"nom": voisine["nom"], "zones": ["zone-b"], "groupe": None, "par": None}]), essai=True)
+    assert code(lambda: la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisines=[{**voisine, "nom": f"{B}/passerelle-3"}]), essai=True)) == "lien_d_une_autre_passerelle"
+
+
+def test_un_lien_presque_fini_se_dit_au_demarrage(r, caplog):
+    x = [{"nom": P, **r.lien_vers("essai", f"{A}/connecteur-zone-a", quand=la.maintenant_utc() - timedelta(days=340))}]
+    assert la.preparer("connecteur", r.tmp / r.fichier_connecteur("a", passerelles=x), essai=True)
+    assert "essai.pem" in caplog.text and "24 jours" in caplog.text
+    caplog.clear()
+    assert la.preparer("connecteur", r.tmp / r.fichier_connecteur("a"), essai=True) and "jours" not in caplog.text
 
 
 def test_erreur_de_configuration_dite_sans_pile_ni_secret(r):
@@ -217,7 +248,7 @@ def test_faute_de_frappe_nommee(r):
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("passerelle", r.tmp / r.fichier_passerelle(voisine=[]), essai=True)
     assert "'voisine'" in exc.value.message and "voisines" in exc.value.message
-    lien = {**r.liaison("lien-y", 1, r.ac[A], r.lien, "passerelle-1+service"), "prot": 1}
+    lien = {**r.lien_vers("lien-y", P + "+service"), "prot": 1}
     with pytest.raises(l.ErreurFederation) as exc:
         la.preparer("passerelle", r.tmp / r.fichier_passerelle(serveur=lien), essai=True)
     assert "serveur" in exc.value.message and "'prot'" in exc.value.message
