@@ -1297,6 +1297,15 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - La clé d'un administrateur ne se remplace pas ainsi : le secours en nomme une autre, sous un autre nom.
 - *Limite* : pour l'instant, seul un administrateur de toute la zone donne cet accord par l'outil, et seules les machines du contrôleur principal sont prises en charge, pas celles d'un groupe.
 
+**Configurer une passerelle** : `configuration <zone de gestion> <passerelle> --table <fichier> --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le fichier donne l'état voulu en entier :
+`{"membres":[…],"coupures":[…],"limites":{…}}` (§ 5).
+
+- L'outil montre **tous** les membres ajoutés, retirés, modifiés, coupés ou rétablis, sans abréger. La première version remplace toute la table du fichier local : il le dit.
+- Il refuse une table qui met hors service le connecteur de la zone qui signe, même si une autre zone de gestion restait : le contrôleur de celle-ci peut le faire.
+- **Signataire révoqué** : la version en place vaut encore à la passerelle. L'outil montre alors **toute** la table à relire, et accepte de signer de nouveau la même.
+- *Limite* : l'outil ne connaît ni les zones de gestion ni l'adresse des voisines, écrites dans le fichier local de la passerelle. Le résultat se lit dans l'alerte `configuration_acceptee`
+  ou `configuration_refusee`. Une copie en retard du dossier a la même limite que pour `bloquer`.
+
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
 **Règles**
