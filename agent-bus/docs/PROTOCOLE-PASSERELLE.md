@@ -74,7 +74,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
   - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
     le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
-  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : rien ne porte encore une nouvelle liste sur la passerelle tout seul, et rien ne
+  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : rien ne porte encore une nouvelle liste sur la passerelle tout seul, et `verifier`
     prévient avant qu'elle expire.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
@@ -1320,6 +1320,16 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - **Zone qui a déjà son serveur et son autorité** : `preparer connecteur` prend `--zone-ac`, et `--zone-certificat` avec `--zone-cle` pour la paire présentée à cette zone, au nom du connecteur.
   Cette paire signe aussi les messages remis sur le bus : les hubs de la zone doivent reconnaître son autorité. Sans ces options, tout vient de l'organisation.
 - Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
+
+**Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
+
+- Code de sortie, pour une surveillance : 0 rien, 1 à prévoir, 2 à corriger maintenant, 78 commande impossible. Un dossier absent, ou sans rien de reconnu, est « à corriger ».
+- **Dates** : certificats et liens 60 jours avant la fin ; autorités un an avant, celles de `confiance.json` comprises, car elles se changent partout à la fois ; liste de révocation un dixième
+  de sa vie avant, un an au plus. Une clé d'avant un renouvellement, gardée à côté, ne compte plus.
+- **Rangement** : clé lisible par d'autres comptes (à prévoir seulement si une phrase la ferme), fichier ou dossier modifiable par un autre compte, clé qui n'est pas celle de son certificat.
+- **Service préparé avant un renouvellement** : dit quand l'identité et le dossier préparé sont donnés ensemble.
+- **Versions signées** : dit celles qui manquent au milieu. *Limite* : il ne sait pas qu'une version plus récente existe ailleurs ; `--copie` montre ce qui diffère entre deux copies.
+- Il ne juge ni les signatures ni les droits : c'est `montrer`, *pas encore codé*. Il ne dit pas non plus si le service en marche a relu ses fichiers.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 

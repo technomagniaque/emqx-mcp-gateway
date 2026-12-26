@@ -1,9 +1,250 @@
-"""``verifier`` : ce qui expire bientôt, ce qui manque et ce qui est mal rangé (contrat § 15). Ne change jamais rien."""
+"""``verifier`` : ce qui expire bientôt, ce qui manque et ce qui est mal rangé (contrat § 15). Lit seulement ; aucun réseau, aucune clé montrée.
+
+Code de sortie : 0 rien, 1 à prévoir, 2 à corriger maintenant, 78 commande impossible."""
 from __future__ import annotations
 
-from datetime import datetime
+import argparse
+import filecmp
+import os
+import re
+import stat
+from collections.abc import Iterable, Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from .bloquer import faire
+from .demandes import ROLES, _chemin
+from .erreurs import ErreurFederation
+from .liens_admin import ACTUEL, LIENS, _age
+from .reseau import maintenant_utc
+
+RAPPEL, BIENTOT, GRAVE = range(3)
+NIVEAUX = {RAPPEL: "Rappel", BIENTOT: "À PRÉVOIR", GRAVE: "À CORRIGER"}
+JOURS = 60
+UN_AN = timedelta(days=365)                        # une autorité ou sa liste se change sur toutes les machines à la fois
+MAX_LU = 16 * 1024 * 1024
+_PEM_EN_JSON = re.compile(rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\\n]+-----END CERTIFICATE-----")
+_VERSION = re.compile(r"(.+)-([1-9]\d{0,9})\.json")
 
 
-def examiner(dossiers: list[Path], maintenant: datetime, jours: int = 60, copie: Path | None = None) -> list:
-    return []
+class Constat(NamedTuple):
+    niveau: int
+    chemin: Path
+    texte: str
+
+
+def _propre(texte: str) -> str:
+    """Un nom venu d'une clé USB ne commande pas le terminal."""
+    return texte if texte.isprintable() else ascii(texte)
+
+
+def _nom(nom: x509.Name) -> str:
+    return _propre(", ".join(str(a.value) for a in nom.get_attributes_for_oid(NameOID.COMMON_NAME)) or nom.rfc4514_string())
+
+
+def _dates(chemin: Path, quoi: str, debut: datetime, fin: datetime | None, avant: timedelta, maintenant: datetime, effet: str) -> Iterator[Constat]:
+    if debut > maintenant:
+        yield Constat(GRAVE, chemin, f"{quoi} : ne vaut qu'à partir du {debut:%Y-%m-%d}. L'horloge de cette machine est-elle juste ?")
+    elif fin is None or fin <= maintenant:
+        yield Constat(GRAVE, chemin, f"{quoi} : " + (f"expiré(e) depuis le {fin:%Y-%m-%d}" if fin else "sans date de fin") + f" ; {effet}")
+    elif fin - maintenant < avant:
+        yield Constat(BIENTOT, chemin, f"{quoi} : expire le {fin:%Y-%m-%d}, dans {(fin - maintenant).days} jour(s) ; {effet}")
+
+
+def _est_autorite(cert: x509.Certificate) -> bool:
+    try:
+        return cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    except x509.ExtensionNotFound:
+        return False
+
+
+def _role(cert: x509.Certificate) -> tuple[object, ...]:
+    """Deux certificats de même rôle : le plus récent remplace l'autre. L'adresse d'un serveur peut changer ; le champ d'un lien, lui, dit quel lien."""
+    e = {type(x.value): x.value for x in cert.extensions}
+    usages, noms = e.get(x509.ExtendedKeyUsage), e.get(x509.SubjectAlternativeName)
+    serveur = isinstance(usages, x509.ExtendedKeyUsage) and ExtendedKeyUsageOID.SERVER_AUTH in usages
+    return cert.issuer, cert.subject, serveur, None if serveur else noms
+
+
+class _Tournee:
+    def __init__(self, maintenant: datetime, jours: int):
+        self.maintenant, self.avant = maintenant, timedelta(days=jours)
+        self.constats: list[Constat] = []
+        self.feuilles: list[tuple[Path, x509.Certificate]] = []
+
+    def dossier(self, racine: Path) -> None:
+        if not racine.is_dir():
+            self.dire(GRAVE, racine, "ce dossier n'existe pas ou ne se lit pas")
+            return
+        reconnus = 0
+        for ici, sous, noms in os.walk(racine, onerror=lambda e: self.dire(GRAVE, Path(str(e.filename)), "illisible")):      # ne suit aucun lien symbolique
+            sous.sort()
+            dossier = Path(ici)
+            self._droits(dossier, dossier.stat().st_mode)
+            for nom in sorted(n for n in noms if not n.startswith("._")):                   # « ._… » : laissé par un Mac
+                reconnus += self._fichier(dossier / nom)
+            if dossier.name == "documents":
+                self._versions(dossier, noms)
+        if not reconnus:
+            self.dire(GRAVE, racine, "aucun certificat, clé ni document ici : est-ce le bon dossier ?")
+
+    def dire(self, niveau: int, chemin: Path, texte: str) -> None:
+        self.constats.append(Constat(niveau, chemin, texte))
+
+    def _droits(self, chemin: Path, mode: int) -> bool:
+        if mode & 0o022:
+            self.dire(GRAVE, chemin, f"un autre compte de cette machine peut le changer (droits {stat.S_IMODE(mode):04o})")
+        return not mode & 0o022
+
+    def _fichier(self, chemin: Path) -> bool:
+        try:
+            mode = chemin.stat().st_mode
+            if not stat.S_ISREG(mode):
+                return False
+            with chemin.open("rb") as f:
+                lu = f.read(4096)
+                pem, cle = b"-----BEGIN " in lu, chemin.suffix in (".cle", ".key")
+                if not pem and not cle and chemin.suffix not in (".crt", ".pem", ".crl", ".json"):
+                    self._droits(chemin, mode)
+                    return False
+                lu += f.read(MAX_LU)
+        except OSError as exc:
+            self.dire(GRAVE, chemin, f"illisible : {exc.strerror}")
+            return True
+        surs = self._droits(chemin, mode)
+        if chemin.suffix == ".json":
+            if chemin.name != "confiance.json":     # un document signé garde le certificat de son signataire, même expiré
+                return True
+            lu = b"\n".join(_PEM_EN_JSON.findall(lu)).replace(b"\\n", b"\n")        # autorités reconnues, celles des partenaires comprises
+        try:
+            if cle or b"PRIVATE KEY-----" in lu:
+                self._cle(chemin, lu, mode if surs else 0)
+            if b"-----BEGIN X509 CRL-----" in lu or chemin.suffix == ".crl":
+                self._liste(chemin, lu)
+            elif b"-----BEGIN CERTIFICATE-----" in lu or chemin.suffix == ".crt":
+                self._certificats(chemin, lu)
+        except (ValueError, TypeError, x509.DuplicateExtension):
+            self.dire(GRAVE, chemin, "abîmé, ou pas ce que son nom annonce")
+        return True
+
+    def _certificats(self, chemin: Path, lu: bytes) -> None:
+        actuel = chemin.parent.parent / ACTUEL
+        if actuel.is_symlink() and actuel.resolve() != chemin.parent.resolve():
+            return                                 # clé d'avant un renouvellement, gardée à côté : elle ne sert plus
+        for cert in x509.load_pem_x509_certificates(lu):
+            autorite = _est_autorite(cert)
+            quoi, avant = (f"autorité {_nom(cert.subject)}", max(UN_AN, self.avant)) if autorite else (f"certificat de {_nom(cert.subject)}", self.avant)
+            effet = "à changer sur toutes les machines qui la connaissent" if autorite else "à renouveler (« demander », ou « demander-lien --refaire » pour un lien)"
+            self.constats += _dates(chemin, quoi, cert.not_valid_before_utc, cert.not_valid_after_utc, avant, self.maintenant, effet)
+            if not autorite:
+                self.feuilles.append((chemin, cert))
+
+    def _liste(self, chemin: Path, lu: bytes) -> None:
+        liste = x509.load_pem_x509_crl(lu)
+        fin = liste.next_update_utc
+        avant = min(UN_AN, (fin - liste.last_update_utc) / 10) if fin else UN_AN
+        self.constats += _dates(chemin, f"liste de révocation de {_nom(liste.issuer)}", liste.last_update_utc, fin, avant, self.maintenant,
+                                "expirée, elle fait refuser tout le monde ; « revoquer-lien » en donne une neuve")
+
+    def _cle(self, chemin: Path, lu: bytes, mode: int) -> None:
+        fermee = b"BEGIN ENCRYPTED PRIVATE KEY" in lu or lu.lstrip().startswith(b"{")      # par une phrase
+        if mode & 0o044:
+            self.dire(BIENTOT if fermee else GRAVE, chemin, "clé lisible par d'autres comptes" + (" ; sa phrase est alors sa seule protection" if fermee else " : chmod 600, et la remplacer si quelqu'un a pu la lire"))
+        if fermee:
+            return
+        cle = serialization.load_pem_private_key(lu, None).public_key()
+        sien = next((p for s in (".crt", ".pem") if (p := chemin.with_suffix(s)) != chemin and p.is_file()), None)
+        if sien is not None and _cle_du_certificat(sien) not in (None, _publique(cle)):
+            self.dire(GRAVE, chemin, f"ce n'est pas la clé de {sien.name}")
+        if chemin.name.startswith(ROLES["controleur"]):
+            self.dire(RAPPEL, chemin, "cette clé signe les droits de la zone et se vole avec sa machine : à protéger comme un mot de passe d'administrateur")
+
+    def _versions(self, dossier: Path, noms: Iterable[str]) -> None:
+        genres: dict[str, list[int]] = {}
+        for m in filter(None, map(_VERSION.fullmatch, noms)):
+            genres.setdefault(m[1], []).append(int(m[2]))
+        for genre, versions in sorted(genres.items()):
+            suite = [0, *sorted(versions)]
+            trous = [f"{a + 1}" if b == a + 2 else f"{a + 1} à {b - 1}" for a, b in zip(suite, suite[1:]) if b > a + 1]
+            if trous:
+                self.dire(GRAVE, dossier, f"{_propre(genre)} : version(s) signée(s) absente(s) : {', '.join(trous)}. Les recopier depuis une autre copie avant de signer la suivante")
+
+    def remplaces(self) -> None:
+        recents: dict[tuple[object, ...], tuple[Path, x509.Certificate]] = {}
+        for p, c in sorted(self.feuilles, key=lambda f: (_age(f[1]), LIENS in f[0].parts)):      # émis à la même seconde : celui en service dans l'identité fait foi
+            recents[_role(c)] = p, c
+        for p, c in self.feuilles:
+            neuf, autre = recents[_role(c)]
+            if c != autre:
+                self.dire(BIENTOT, p, f"certificat de {_nom(c.subject)} remplacé par un plus récent, {neuf} : préparer un dossier neuf (« preparer »), puis redémarrer le service")
+
+
+def _publique(cle: object) -> bytes:
+    return cle.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)  # type: ignore[attr-defined]
+
+
+def _cle_du_certificat(chemin: Path) -> bytes | None:
+    try:
+        return _publique(x509.load_pem_x509_certificate(chemin.read_bytes()).public_key())
+    except (OSError, ValueError):
+        return None                                # déjà dit pour ce fichier-là
+
+
+def _comparer(dossier: Path, copie: Path) -> Iterator[Constat]:
+    if not copie.is_dir():
+        yield Constat(GRAVE, copie, "la copie n'existe pas ou ne se lit pas")
+        return
+    if copie.resolve() == dossier.resolve():
+        yield Constat(GRAVE, copie, "c'est le même dossier, pas une copie")
+        return
+    ici, la = ({p.relative_to(d) for p in d.rglob("*") if p.is_file() and not p.name.startswith("._")} for d in (dossier, copie))
+    for r in sorted(ici ^ la):
+        yield Constat(BIENTOT, (dossier if r in ici else copie) / r, f"absent de {copie if r in ici else dossier}")
+    for r in sorted(ici & la):
+        try:
+            pareils = filecmp.cmp(dossier / r, copie / r, shallow=False)
+        except OSError as exc:
+            yield Constat(GRAVE, Path(str(exc.filename)), "illisible")
+            continue
+        if not pareils:
+            yield Constat(BIENTOT, copie / r, f"différent de {dossier / r}")
+
+
+def examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, copie: Path | None = None) -> list[Constat]:
+    t = _Tournee(maintenant, jours)
+    for d in dossiers:
+        t.dossier(d)
+    t.remplaces()
+    if copie is not None:
+        t.constats += _comparer(dossiers[0], copie)
+    return sorted(t.constats, key=lambda c: (-c.niveau, str(c.chemin)))
+
+
+def code_de_sortie(constats: Iterable[Constat]) -> int:
+    return max((c.niveau for c in constats), default=RAPPEL)
+
+
+def _verifier(a: argparse.Namespace) -> None:
+    if a.jours < 1 or a.copie and len(a.dossiers) != 1:
+        raise ErreurFederation("champ_invalide", "--jours : au moins 1 ; --copie : se compare à un seul dossier")
+    maintenant = maintenant_utc()
+    constats = examiner([_chemin(d) for d in a.dossiers], maintenant, a.jours, a.copie and _chemin(a.copie))
+    for c in constats:
+        print(f"{NIVEAUX[c.niveau]} — {_propre(str(c.chemin))} : {c.texte}")
+    a.code = code_de_sortie(constats)
+    if not a.code:
+        print("Rien à signaler." if not constats else "Rien d'autre à signaler.")
+    print(f"Date de cette machine : {maintenant:%Y-%m-%d %H:%M} (temps universel).")
+
+
+def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
+    c = commandes.add_parser("verifier", help="dit ce qui expire bientôt, manque ou est mal rangé, sans rien changer ; sort en 0 (rien), 1 (à prévoir) ou 2 (à corriger)")
+    c.add_argument("dossiers", type=Path, nargs="+", help="dossiers écrits par l'outil : identité, zone, autorités, services préparés")
+    c.add_argument("--jours", type=int, default=JOURS, help=f"prévenir ce nombre de jours avant la fin d'un certificat ({JOURS})")
+    c.add_argument("--copie", type=Path, help="autre copie du même dossier, à comparer")
+    c.set_defaults(faire=lambda a: faire(_verifier, a), code=0)

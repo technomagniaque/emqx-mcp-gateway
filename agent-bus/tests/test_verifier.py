@@ -12,7 +12,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from federation_outils import DEBUT, Autorite, pem_cle
 from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
-from test_liens_admin import CONNECTEUR, certifier, demander, l2, paire, revoquer  # noqa: F401
+from test_liens_admin import P1, certifier, demander, l2, paire  # noqa: F401
 from test_preparer import connecteur, passerelle, preparer, pret  # noqa: F401
 
 from mqtt_agent_bus.federation import verifier as v
@@ -87,6 +87,26 @@ def test_plusieurs_autorites_dans_un_fichier(ici):
     assert c.chemin.name == "ac.pem" and "agent-b" in c.texte
 
 
+def test_autorites_reconnues_par_confiance(ici):
+    """Celle d'un partenaire expire sans bruit ailleurs. Le certificat gardé dans un document signé, lui, a le droit d'être ancien."""
+    ecrire(ici.d / "confiance.json", json.dumps({"organisations": [{"ac": [ici.ac.pem, Autorite("organisation-b").pem]}]}))
+    ecrire(ici.d / "documents" / "reglages-1.json", json.dumps({"cert_pem": ici.ac.pem}))
+    assert not examiner(ici)
+    constats = [c for c in examiner(ici, 3300) if c.niveau == v.BIENTOT]
+    assert dits(constats) == [(v.BIENTOT, "confiance.json")] * 2 + [(v.BIENTOT, "organisation.crt")] and "organisation-b" in constats[1].texte
+
+
+@pytest.mark.parametrize("ordre", [(0, 1), (1, 0)])
+def test_deux_certificats_de_la_meme_seconde(ici, ordre):
+    """Leurs dates ne les départagent pas : celui que l'identité a en service fait foi, quel que soit l'ordre des dossiers."""
+    neuf, prepare = ici.racine / "identite" / "liens" / "x" / "k" / "lien.crt", ici.racine / "prepare" / "vers-p.crt"
+    for p in (neuf, prepare):
+        ecrire(p, ici.ac.emettre("connecteur-zone-a")[0])
+    os.symlink("k", neuf.parent.parent / "actuel")
+    dossiers = [ici.racine / "identite", ici.racine / "prepare"]
+    assert dits(v.examiner([dossiers[i] for i in ordre], DEBUT + J)) == [(v.BIENTOT, "vers-p.crt")]
+
+
 # --- droits et clés -----------------------------------------------------------------------------------
 @pytest.mark.parametrize("nom, mode, niveau", [("agent-serveur-a.cle", 0o640, v.GRAVE), ("agent-serveur-a.cle", 0o604, v.GRAVE), ("agent-serveur-a.cle", 0o400, None),
                                                ("agent-serveur-a.crt", 0o644, None), ("agent-serveur-a.crt", 0o664, v.GRAVE), ("organisation.crt", 0o646, v.GRAVE), (".", 0o755, None), (".", 0o770, v.GRAVE)])
@@ -156,16 +176,20 @@ def photo(racine):
 
 
 def test_sur_les_dossiers_de_l_outil(pret, capsys):  # noqa: F811
-    d, loin = pret.racine, maintenant_utc() + 700 * J
+    d = pret.racine
     assert passerelle(pret) == 0 and connecteur(pret) == 0 and preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", 8884) == 0
     tout = [d / n for n in ("connecteur", "p1", "zone", "z", "s-p1", "s-c", "s-z")]
     avant = photo(d)
     capsys.readouterr()
-    assert admin("verifier", *tout) == 0 and "Rien à signaler" in capsys.readouterr().out
+    code, dit = admin("verifier", *tout), capsys.readouterr().out
+    assert code == 0 and "Rien à signaler" in dit, dit
     assert admin("verifier", pret.org, "--copie", pret.copie) == 0
     assert photo(d) == avant
-    vieux = v.examiner(tout, loin)
-    assert vieux and {c.niveau for c in vieux} == {v.BIENTOT} and {"lien.crt", "service.crt", "serveur.pem"} <= {c.chemin.name for c in vieux}
+    dans = lambda n: v.examiner(tout, maintenant_utc() + n * J)                # un lien vit un an, un certificat de membre deux
+    un_an, deux_ans = dans(320), dans(700)
+    assert dits(un_an) == [(v.BIENTOT, n) for n in ("lien.crt", "lien.crt", f"vers-{P1.replace('/', '+')}.crt", "service.crt")]
+    assert {c.chemin.name for c in deux_ans if c.niveau == v.GRAVE} == {c.chemin.name for c in un_an}
+    assert {"connecteur-zone-a.crt", "identite.crt", "serveur.pem"} <= {c.chemin.name for c in deux_ans if c.niveau == v.BIENTOT}
 
     # Lien renouvelé : l'ancienne clé, gardée à côté, ne compte plus ; mais le service préparé avant s'en sert encore.
     assert admin("demander-lien", "organisation-a/passerelle-p1", "--dossier", d / "connecteur", "--refaire") == 0
@@ -180,7 +204,8 @@ def test_sur_les_dossiers_de_l_outil(pret, capsys):  # noqa: F811
 
 def test_codes_de_sortie(ici, capsys):
     """0 rien, 1 à prévoir, 2 à corriger maintenant ; un simple rappel ne réveille personne."""
-    assert admin("verifier", ici.d) == 2                                       # les certificats d'essai sont expirés aujourd'hui
+    (ici.d / "agent-serveur-a.cle").chmod(0o644)
+    assert admin("verifier", ici.d) == 2
     dit = capsys.readouterr().out
     assert dit.splitlines()[0].startswith("À CORRIGER") and "PRIVATE" not in dit
     pour = {(): 0, (v.RAPPEL,): 0, (v.BIENTOT, v.RAPPEL): 1, (v.RAPPEL, v.GRAVE, v.BIENTOT): 2}
