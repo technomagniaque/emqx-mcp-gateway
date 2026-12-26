@@ -167,6 +167,27 @@ def test_un_vieux_texte_cite_n_efface_aucun_blocage(v, capsys):  # noqa: F811
     assert titulaire_unique(c) == "serveur-g"
 
 
+@pytest.mark.parametrize(("noms", "refus"), [(("mobile-k", "mobile-m"), None), (("mobile-m",), "identifiant_oublie")])
+def test_un_texte_cite_remplace_celui_tombe_avec_le_role(v, noms, refus):  # noqa: F811
+    """Le texte en place vient de l'ancien certificat, que personne n'accuse. Le voleur a fait monter le mandat avec le neuf."""
+    poser(v, 2, "c", *noms)
+    crt, t = renouveler(v), maintenant_utc()
+    droits_du_voleur = signer_droits(l.ecrire_json({"v": 1, "zone": "zone-a", "avec": "zone-b", "mandats": {"organisation-a": int(t.timestamp())}, "version": 1,
+                                                    "emis": l.ecrire_date(t), "sortie": [], "entree": [], "ouvertures": []}),
+                                     [("organisation-a", vues.controleur(v.racine / "c2", "zone-a"))])
+    voler(v, "--certificat", crt, qui=("--cle", v.cle[0], "--certificat", crt))
+    poser(v, 1, "c", "mobile-k")                                          # connu de la passerelle, pas du dossier qui a servi à déclarer
+    e, c, t = neuf(v, "reglages-1", "identifiants-1")
+    e.recevoir_droits(droits_du_voleur, c, t)
+    neuf(v, "vol-1", e=e)
+    if refus:
+        with pytest.raises(ErreurFederation, match=refus):
+            neuf(v, "identifiants-2", e=e)
+        return
+    _, c, t = neuf(v, "identifiants-2", e=e)
+    assert bloques(e, c, t, *noms) == [True, True]
+
+
 def test_un_certificat_revoque_par_une_liste_reste_refuse(v):  # noqa: F811
     garde = poser(v, 1, "c", "mobile-k")
     crt = renouveler(v)
