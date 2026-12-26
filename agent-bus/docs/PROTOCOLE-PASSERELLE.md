@@ -1265,6 +1265,11 @@ s'accorde plus. L'outil refuse de nommer un administrateur dont le genre de clé
 le contrôleur reprend par `--accord`. L'accord d'une règle gardée est recopié ; celui d'une règle retirée est mort, comme à la passerelle (`accord_retire`). L'outil le sait par les versions
 signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'une d'elles lui échapperait. *Pas encore* : zone gérée par plusieurs organisations, changement de mandat.
 
+**Bloquer** : `bloquer <zone> <machine>… --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le contrôleur suffit, sans accord. Le document reprend tout le reste (preuves, suspendus) et,
+pour chaque machine, le plus grand numéro bloqué de **toutes** les versions signées du dossier. On donne le nom exact, `mobile-g.r2` pour un remplaçant. Si un vol levé avait rendu
+son premier nom à la machine, le blocage monte d'un numéro : la levée ne sert plus jamais, et le remplaçant suivant est `.r3`. La machine d'un contrôleur est refusée : son vol se
+déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de vérifier chaque nom. Signer ne bloque rien tant que le document n'est pas déposé dans la zone.
+
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
 **Règles**

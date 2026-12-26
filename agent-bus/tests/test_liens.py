@@ -1,12 +1,17 @@
 """Certificats de lien : ils ouvrent la porte d'une seule passerelle, à un seul membre, et ne prouvent jamais une identité."""
 from __future__ import annotations
 
+import ipaddress
+import json
 from datetime import timedelta
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from test_demandes import lieu, modele  # noqa: F401
+from cryptography.x509.name import _ASN1Type
+from cryptography.x509.oid import NameOID
+from test_demandes import code, lieu, modele  # noqa: F401
 
 from mqtt_agent_bus.federation import administration as ad
 from mqtt_agent_bus.federation import demandes as dm
@@ -199,3 +204,41 @@ def test_une_passerelle_au_nom_trop_long_est_refusee_des_la_demande():
     dm.identites("passerelle", "x" * 45, adresses=["p.example"])
     with pytest.raises(ErreurFederation, match="champ_invalide"):
         dm.identites("passerelle", "x" * 46, adresses=["p.example"])
+
+
+def fait_main(sujet, champ=None):
+    cle = ec.generate_private_key(ec.SECP256R1())
+    nom, t = x509.Name(sujet), maintenant_utc()
+    c = x509.CertificateBuilder().subject_name(nom).issuer_name(nom).public_key(cle.public_key()).serial_number(5).not_valid_before(t).not_valid_after(t + timedelta(days=1))
+    return (c.add_extension(x509.SubjectAlternativeName([champ]), critical=False) if champ else c).sign(cle, hashes.SHA256())
+
+
+CN, BITS = NameOID.COMMON_NAME, NameOID.X500_UNIQUE_IDENTIFIER
+
+
+@pytest.mark.parametrize("sujet", [[], [x509.NameAttribute(CN, "organisation-a")], [x509.NameAttribute(CN, "organisation-b liens"), x509.NameAttribute(CN, "organisation-a liens")],
+                                   [x509.NameAttribute(BITS, b"organisation-a liens", _ASN1Type.BitString)]])
+def test_ce_n_est_pas_l_autorite_des_liens(sujet):
+    assert li.organisation_des_liens(fait_main([x509.NameAttribute(CN, "organisation-a liens")])) == "organisation-a"
+    assert code(lambda: li.organisation_des_liens(fait_main(sujet))) == "certificat_non_reconnu"
+
+
+def test_un_champ_d_un_autre_genre_n_est_pas_un_lien():
+    champ, nom = li.Lien(MEMBRE, PASSERELLE).champ, [x509.NameAttribute(CN, "connecteur-zone-b")]
+    lire = lambda x: li.lire_lien(fait_main(nom, x).public_bytes(serialization.Encoding.PEM).decode())  # noqa: E731
+    assert lire(x509.UniformResourceIdentifier(champ)) == li.Lien(MEMBRE, PASSERELLE)
+    for faux in (x509.DNSName(champ), x509.IPAddress(ipaddress.ip_address("::1"))):
+        assert code(lambda: lire(faux)) == "lien_refuse"
+
+
+@pytest.mark.parametrize("liens,dit", [({MEMBRE: []}, "registre_abime"), ([], "champ_invalide"), *(({MEMBRE: [{"passerelle": PASSERELLE, "serie": s, "fin": "2027-01-01T00:00:00Z", "revoque": None}]},
+                                                                                                    "champ_invalide") for s in (5, "", "05", "A", "f" * 41))])
+def test_registre_mal_ecrit(liens, dit):
+    assert code(lambda: li.lire_registre(json.dumps({"v": 1, "liens": liens}))) == dit
+
+
+def test_le_refus_dit_vers_quelle_passerelle():
+    for passerelle, dit in ((PASSERELLE, True), (None, False)):
+        with pytest.raises(ErreurFederation) as exc:
+            li.revoquer({}, MEMBRE, maintenant_utc(), passerelle)
+        assert (f"vers {PASSERELLE}" in exc.value.message) is dit
