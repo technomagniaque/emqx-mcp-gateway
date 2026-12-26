@@ -68,7 +68,10 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - **Une liste expirée ferme la porte à tous.** Il lui faut une longue durée et un avertissement bien avant. Si c'est arrivé : la refaire hors ligne, puis recharger.
   - **Le service de la passerelle** entre sur son propre serveur sous un nom réservé, `passerelle-<id>+service`, seul à tout voir. Aucun membre ne peut le porter : une voisine de même CN, venue
     d'une autre organisation, n'a que les droits d'un membre.
-  - **Pas terminé, ne pas déployer** : manquent les commandes de l'outil et le certificat du service de la passerelle lui-même.
+    Son certificat vient de la même autorité `liens`, avec son propre champ (`agentbus-service:v1:<organisation>/passerelle-<id>`), et s'inscrit au même registre : il se révoque donc
+    comme un lien. Jamais un lien ne passe pour un service, ni l'inverse. Le nom entier tient dans les 64 caractères d'un CN : 45 au plus après `passerelle-`.
+  - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
+  - **Pas terminé, ne pas déployer** : manquent les commandes de l'outil.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
 - **Certificat du serveur MQTT d'une passerelle** : CN `passerelle-<id>`, usage `serverAuth` **seul**, émis **hors ligne** par `ac_pem`, avec

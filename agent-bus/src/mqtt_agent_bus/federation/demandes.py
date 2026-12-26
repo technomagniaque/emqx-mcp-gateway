@@ -26,7 +26,9 @@ from . import lecture as l
 from . import phrase as ph
 from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, empreinte, lire_certificat, valide_a, verifier_feuille
 from .erreurs import ErreurFederation
+from .liens import exiger_nom_court
 from .membres import DE_GROUPE, PRINCIPAL, Type, est_secours, lire_cn
+from .mosquitto import nom_de_service
 from .reseau import maintenant_utc
 
 VIE = timedelta(days=730)                          # § 3 ; ``verifier`` prévient 60 jours avant la fin
@@ -128,6 +130,7 @@ def identites(role: str, nom: str, groupe: str | None = None, adresses: Iterable
         return [Identite(cn, groupe, adresses)]
     if not adresses:
         raise ErreurFederation("champ_invalide", "adresses : une passerelle est aussi un serveur, il en faut au moins une")
+    exiger_nom_court(nom_de_service(cn))
     return [Identite(cn, groupe), Identite(cn, groupe, adresses)]
 
 

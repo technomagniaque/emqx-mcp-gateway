@@ -3,13 +3,9 @@ from __future__ import annotations
 
 import ssl
 import time
-from datetime import timedelta
 
 import paho.mqtt.client as mqtt
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization as se
-from cryptography.hazmat.primitives.asymmetric import ec
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 from test_demandes import lieu, modele  # noqa: F401
@@ -17,8 +13,6 @@ from test_liens_mosquitto import banc, pytestmark  # noqa: F401
 from test_reseau import attendre
 
 from mqtt_agent_bus.federation import mosquitto
-from mqtt_agent_bus.federation.reseau import maintenant_utc
-from mqtt_agent_bus.inscription.autorite import signer_feuille
 
 B, C = "connecteur-zone-b", "connecteur-zone-c"
 SUJET = f"federation/v1/descente/{B}"
@@ -50,20 +44,11 @@ def tomber(c):
     c.socket().close()
 
 
-def service(banc, passerelle):  # noqa: F811
-    cle = ec.generate_private_key(ec.SECP256R1())
-    nom = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, mosquitto.nom_de_service(passerelle))])
-    pem = signer_feuille(banc.ac, banc.cle, cle.public_key(), nom, x509.ExtendedKeyUsageOID.CLIENT_AUTH, maintenant_utc(), timedelta(days=1), None)
-    chemin = banc.racine / "service.pem"
-    chemin.write_text(pem + cle.private_bytes(se.Encoding.PEM, se.PrivateFormat.PKCS8, se.NoEncryption()).decode())
-    return chemin
-
-
 def test_prendre_l_identifiant_d_un_autre_ne_donne_rien(banc):  # noqa: F811
     s = banc.serveur("passerelle-p1")
     (_, bon), (_, autre) = banc.lien(B, "passerelle-p1"), banc.lien(C, "passerelle-p1")
     honnete = ouvrir(s, bon, B, SUJET)
-    p = ouvrir(s, service(banc, "passerelle-p1"), "service")
+    p = ouvrir(s, banc.service("passerelle-p1")[1], "service")
     voleur = ouvrir(s, autre, B)
     assert not attendre(lambda: honnete.coupures, 2)
     voleur.disconnect()

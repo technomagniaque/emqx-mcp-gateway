@@ -15,6 +15,7 @@ from mqtt_agent_bus.federation.certificats import lire_certificat, verifier_feui
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.phrase import ouvrir
 from mqtt_agent_bus.federation.reseau import maintenant_utc
+from mqtt_agent_bus.inscription.autorite import signer_feuille
 from test_demandes import PHRASE
 
 MEMBRE, PASSERELLE = "organisation-b/connecteur-zone-b", "organisation-a/passerelle-p1"
@@ -54,7 +55,9 @@ def test_expire_ou_d_une_autre_autorite(ac, lieu):  # noqa: F811
     with pytest.raises(ErreurFederation, match="certificat_expire"):
         li.juger(emettre(ac), ac[0], MEMBRE, PASSERELLE, maintenant_utc() + li.VIE + timedelta(days=1))
     autre = ad.lire_autorite(lieu.org, "organisation")
-    faux = li.emettre(autre[0], ouvrir(autre[1], PHRASE), li.Lien(MEMBRE, PASSERELLE), neuve(), maintenant_utc())
+    vrai = li.Lien(MEMBRE, PASSERELLE)
+    faux = signer_feuille(autre[0], ouvrir(autre[1], PHRASE), neuve(), x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, vrai.cn)]), x509.ExtendedKeyUsageOID.CLIENT_AUTH,
+                          maintenant_utc(), li.VIE, x509.SubjectAlternativeName([x509.UniformResourceIdentifier(vrai.champ)]))
     with pytest.raises(ErreurFederation):
         li.juger(faux, ac[0], MEMBRE, PASSERELLE, maintenant_utc())
 
@@ -84,7 +87,6 @@ def test_liens_impossibles(membre, passerelle):
     [], ["agentbus-lien:v1:" + MEMBRE], ["agentbus-lien:v2:" + MEMBRE + ":" + PASSERELLE], ["agentbus-lien:v1:" + MEMBRE + ":" + PASSERELLE] * 2,
     ["agentbus-lien:v1:organisation-b/connecteur-autre:" + PASSERELLE]])
 def test_champ_absent_double_ou_contraire_au_nom(ac, champs):
-    from mqtt_agent_bus.inscription.autorite import signer_feuille
     san = x509.SubjectAlternativeName([x509.UniformResourceIdentifier(c) for c in champs]) if champs else None
     nom = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "connecteur-zone-b")])
     pem = signer_feuille(*ac, neuve(), nom, x509.ExtendedKeyUsageOID.CLIENT_AUTH, maintenant_utc(), li.VIE, san)
@@ -148,3 +150,52 @@ def test_un_registre_trop_grand_n_est_pas_ecrit(monkeypatch, ac):
     monkeypatch.setattr(li, "MAX_REGISTRE", len(li.ecrire_registre(r)) - 1)
     with pytest.raises(ErreurFederation):
         li.ecrire_registre(r)
+
+
+SERVICE = PASSERELLE + "+service"
+
+
+def test_certificat_de_service_inscrit_et_revocable_comme_un_lien(ac):
+    pem = li.emettre(*ac, li.Service(PASSERELLE), neuve(), maintenant_utc())
+    assert lire_certificat(pem).subject.rfc4514_string() == "CN=passerelle-p1\\+service" and li.lire_lien(pem) == li.Service(PASSERELLE)
+    li.juger(pem, ac[0], SERVICE, PASSERELLE, maintenant_utc())
+    r = li.inscrire({}, [pem, emettre(ac)])
+    assert li.lire_registre(li.ecrire_registre(r)) == r and set(r) == {SERVICE, MEMBRE}
+    crl = x509.load_pem_x509_crl(li.liste(*ac, li.revoquer(r, SERVICE, maintenant_utc()), maintenant_utc()).encode())
+    assert [x.serial_number for x in crl] == [lire_certificat(pem).serial_number]
+
+
+def test_ni_un_lien_pour_un_service_ni_l_inverse(ac):
+    voisine = "organisation-b/passerelle-p1"
+    service, lien = li.emettre(*ac, li.Service(PASSERELLE), neuve(), maintenant_utc()), emettre(ac, voisine)
+    for pem, membre, passerelle in ((service, voisine, PASSERELLE), (service, PASSERELLE, PASSERELLE), (lien, SERVICE, PASSERELLE),
+                                    (service, "organisation-a/passerelle-p2+service", "organisation-a/passerelle-p2"), (service, SERVICE, "organisation-a/passerelle-p2")):
+        with pytest.raises(ErreurFederation):
+            li.juger(pem, ac[0], membre, passerelle, maintenant_utc())
+    for nom in ("organisation-a/connecteur-p1", "passerelle-p1", SERVICE, "organisation-a/" + "passerelle-" + "x" * 46):
+        with pytest.raises(ErreurFederation):
+            li.Service(nom)
+    li.Service("organisation-a/passerelle-" + "x" * 45)
+
+
+@pytest.mark.parametrize("cn,champ", [
+    ("passerelle-p1", "agentbus-service:v1:" + PASSERELLE), ("passerelle-p1+service", f"agentbus-lien:v1:organisation-b/passerelle-p1:{PASSERELLE}"),
+    ("passerelle-p1+service", "agentbus-service:v1:organisation-a/passerelle-p2"), ("passerelle-p1+service", f"agentbus-service:v1:{PASSERELLE}:{PASSERELLE}")])
+def test_service_au_champ_contraire_au_nom(ac, cn, champ):
+    nom, san = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, cn)]), x509.SubjectAlternativeName([x509.UniformResourceIdentifier(champ)])
+    with pytest.raises(ErreurFederation):
+        li.lire_lien(signer_feuille(*ac, neuve(), nom, x509.ExtendedKeyUsageOID.CLIENT_AUTH, maintenant_utc(), li.VIE, san))
+
+
+def test_l_autorite_d_une_organisation_n_ouvre_que_ses_passerelles(ac):
+    """Un lien pour la passerelle d'une autre n'ouvrirait rien ; un service, lui, prendrait un nom qui n'est pas à elle."""
+    for x in (li.Lien(MEMBRE, "organisation-c/passerelle-p1"), li.Service("organisation-b/passerelle-p1")):
+        with pytest.raises(ErreurFederation, match="passerelle_etrangere"):
+            li.emettre(*ac, x, neuve(), maintenant_utc())
+
+
+def test_une_passerelle_au_nom_trop_long_est_refusee_des_la_demande():
+    """Son certificat de service ne tiendrait pas dans les 64 caractères d'un CN : mieux vaut le dire avant de la créer."""
+    dm.identites("passerelle", "x" * 45, adresses=["p.example"])
+    with pytest.raises(ErreurFederation, match="champ_invalide"):
+        dm.identites("passerelle", "x" * 46, adresses=["p.example"])

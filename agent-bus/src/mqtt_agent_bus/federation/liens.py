@@ -3,6 +3,7 @@
 Mosquitto n'y lit que le CN. Notre code y lit en plus un champ (URI du ``subjectAltName``) qui nomme le membre en entier et la passerelle :
 
     agentbus-lien:v1:<organisation>/<CN du membre>:<organisation>/passerelle-<id>
+    agentbus-service:v1:<organisation>/passerelle-<id>                               le service de la passerelle, sur son propre serveur
 
 Deux organisations peuvent avoir un membre de même CN ; sur une même passerelle, l'un prendrait le sujet de l'autre. Le registre retient donc à qui chaque CN a été
 donné, et le refuse à tout autre."""
@@ -23,9 +24,12 @@ from . import lecture as l
 from .certificats import ILLISIBLE, controler_ac, emis_par, lire_certificat, valide_a
 from .erreurs import ErreurFederation
 from .membres import Type, lire_cn
+from .mosquitto import nom_de_service
 
 VIE = timedelta(days=365)                          # la moitié d'un certificat de membre : volé et oublié, il s'éteint plus tôt
-ENTETE = "agentbus-lien:v1:"
+ENTETE, ENTETE_SERVICE = "agentbus-lien:v1:", "agentbus-service:v1:"
+SUITE_AC = " liens"                                # CN de l'autorité : ``<organisation> liens``
+MAX_CN = 64
 MAX_REGISTRE = 1024 * 1024
 MEMBRES = (Type.CONNECTEUR, Type.PASSERELLE)       # un appareil présente son propre certificat, sur une écoute à part
 
@@ -45,16 +49,73 @@ class Lien:
     def cn(self) -> str:
         return self.membre.partition("/")[2]
 
+    @property
+    def champ(self) -> str:
+        return f"{ENTETE}{self.membre}:{self.passerelle}"
 
-def emettre(ac: x509.Certificate, cle_ac: ec.EllipticCurvePrivateKey, lien: Lien, cle: ec.EllipticCurvePublicKey, maintenant: datetime) -> str:
-    champ = x509.SubjectAlternativeName([x509.UniformResourceIdentifier(f"{ENTETE}{lien.membre}:{lien.passerelle}")])
+
+@dataclass(frozen=True)
+class Service:
+    """Le service d'une passerelle sur son propre serveur, où lui seul voit tout. Son nom n'est celui d'aucun membre possible."""
+
+    passerelle: str                                # nom qualifié
+
+    def __post_init__(self) -> None:
+        lire_cn(l.nom_qualifie(self.passerelle, "passerelle").partition("/")[2], (Type.PASSERELLE,))
+        exiger_nom_court(self.cn)
+
+    @property
+    def cn(self) -> str:
+        return nom_de_service(self.passerelle.partition("/")[2])
+
+    @property
+    def membre(self) -> str:
+        """Sa place au registre."""
+        return nom_de_service(self.passerelle)
+
+    @property
+    def champ(self) -> str:
+        return ENTETE_SERVICE + self.passerelle
+
+
+def exiger_nom_court(cn: str) -> None:
+    if len(cn) > MAX_CN:
+        raise ErreurFederation("champ_invalide", f"nom de passerelle trop long : {MAX_CN - len(nom_de_service('passerelle-'))} caractères au plus après « passerelle- »")
+
+
+def porte(membre: str, passerelle: str) -> Lien | Service:
+    """Ce que ``membre`` peut avoir pour entrer sur le serveur de ``passerelle``."""
+    return Service(passerelle) if membre == nom_de_service(passerelle) else Lien(membre, passerelle)
+
+
+def organisation_des_liens(ac: x509.Certificate) -> str:
+    noms = [a.value for a in ac.subject]
+    if len(noms) != 1 or not isinstance(noms[0], str) or not noms[0].endswith(SUITE_AC):
+        raise ErreurFederation("certificat_non_reconnu", "ce n'est pas l'autorité « liens » d'une organisation")
+    return l.identifiant(noms[0].removesuffix(SUITE_AC), "organisation")
+
+
+def emettre(ac: x509.Certificate, cle_ac: ec.EllipticCurvePrivateKey, lien: Lien | Service, cle: ec.EllipticCurvePublicKey, maintenant: datetime) -> str:
+    champ = x509.SubjectAlternativeName([x509.UniformResourceIdentifier(lien.champ)])
     nom = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, lien.cn)])
     pem = signer_feuille(ac, cle_ac, cle, nom, ExtendedKeyUsageOID.CLIENT_AUTH, maintenant, VIE, champ)
     juger(pem, ac, lien.membre, lien.passerelle, maintenant)
     return pem
 
 
-def lire_lien(pem: str) -> Lien:
+def lire_champ(texte: str) -> Lien | Service:
+    """Relu en reconstruisant le lien, puis comparé : une seule écriture par lien."""
+    membre, _, passerelle = texte.removeprefix(ENTETE).partition(":")
+    try:
+        lien = Service(texte.removeprefix(ENTETE_SERVICE)) if texte.startswith(ENTETE_SERVICE) else Lien(membre, passerelle)
+    except ErreurFederation as exc:
+        raise ErreurFederation("lien_refuse", f"certificat de lien mal rempli ({exc.message})") from exc
+    if lien.champ != texte:
+        raise ErreurFederation("lien_refuse", "certificat de lien mal rempli")
+    return lien
+
+
+def lire_lien(pem: str) -> Lien | Service:
     """Ce que le certificat dit de lui-même ; ``juger`` vérifie qui le dit."""
     cert = lire_certificat(pem)
     try:
@@ -64,13 +125,11 @@ def lire_lien(pem: str) -> Lien:
         champs, noms = [], []
     except ILLISIBLE as exc:
         raise ErreurFederation("certificat_invalide", "certificat illisible") from exc
-    if len(champs) != 1 or not isinstance(champs[0], x509.UniformResourceIdentifier) or not champs[0].value.startswith(ENTETE) \
-            or champs[0].value.count(":") != 3:
+    if len(champs) != 1 or not isinstance(champs[0], x509.UniformResourceIdentifier) or not champs[0].value.startswith((ENTETE, ENTETE_SERVICE)):
         raise ErreurFederation("lien_refuse", "ce certificat n'est pas un certificat de lien : il ne dit pas pour quel membre ni pour quelle passerelle")
-    membre, _, passerelle = champs[0].value.removeprefix(ENTETE).partition(":")
-    lien = Lien(membre, passerelle)
+    lien = lire_champ(champs[0].value)
     if noms != [lien.cn]:
-        raise ErreurFederation("lien_refuse", f"ce certificat de lien est au nom de {noms}, mais dit être pour {membre}")
+        raise ErreurFederation("lien_refuse", f"ce certificat de lien est au nom de {noms}, mais dit être pour {lien.membre}")
     return lien
 
 
@@ -85,6 +144,8 @@ def juger(pem: str, ac: x509.Certificate, membre: str, passerelle: str, maintena
         raise ErreurFederation("lien_d_un_autre_membre", f"ce certificat de lien est pour {lien.membre}, il faut {membre}")
     if lien.passerelle != passerelle:
         raise ErreurFederation("lien_d_une_autre_passerelle", f"ce certificat de lien ouvre {lien.passerelle}, il faut {passerelle}")
+    if passerelle.partition("/")[0] != (qui := organisation_des_liens(ac)):
+        raise ErreurFederation("passerelle_etrangere", f"{passerelle} n'est pas une passerelle de {qui} : sa propre organisation doit émettre ce certificat")
     if not valide_a(cert, maintenant) or not valide_a(ac, maintenant):
         raise ErreurFederation("certificat_expire", "certificat de lien expiré ou pas encore valide")
 
@@ -120,7 +181,7 @@ def lire_registre(texte: str | None) -> Registre:
         raise ErreurFederation("champ_invalide", "registre des liens : objet attendu")
     registre = {m: tuple(Emis(**l.lire_champs(e, _EMIS, "registre des liens")) for e in l.liste(l.quelconque, 1000)(x, "registre des liens")) for m, x in c.items()}
     series = [e.serie for x in registre.values() for e in x]
-    noms = {Lien(m, e.passerelle).cn for m, x in registre.items() for e in x}
+    noms = {porte(m, e.passerelle).cn for m, x in registre.items() for e in x}
     if len(set(series)) != len(series) or len(noms) != len(registre) or not all(registre.values()):
         raise ErreurFederation("registre_abime", "registre des liens incohérent : reprendre l'autre copie")
     return registre

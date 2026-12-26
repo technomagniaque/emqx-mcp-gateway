@@ -53,11 +53,19 @@ class Banc:
         chemin.write_text(pem + cle.private_bytes(se.Encoding.PEM, se.PrivateFormat.PKCS8, se.NoEncryption()).decode())
         return pem, chemin
 
+    def service(self, passerelle):
+        """Certificat de service, comme l'outil l'émet."""
+        cle = ec.generate_private_key(ec.SECP256R1())
+        pem = li.emettre(self.ac, self.cle, li.Service(f"organisation-a/{passerelle}"), cle.public_key(), maintenant_utc())
+        chemin = self.racine / f"service-{time.monotonic_ns()}.pem"
+        chemin.write_text(pem + cle.private_bytes(se.Encoding.PEM, se.PrivateFormat.PKCS8, se.NoEncryption()).decode())
+        return pem, chemin
+
     def client(self, serveur, chemin, cn):
         tls = ssl.create_default_context(cadata=serveur.ac_pem)
         tls.check_hostname = False
         tls.load_cert_chain(chemin)
-        return Fil(serveur, tls, cn, [f"federation/v1/descente/{cn}"])
+        return Fil(serveur, tls, cn, [] if "+" in cn else [f"federation/v1/descente/{cn}"])
 
     def liste(self, *pems, vie=timedelta(days=365), depuis=timedelta(minutes=10)):
         t = maintenant_utc()
@@ -162,3 +170,27 @@ def test_le_nom_qui_voit_tout_ne_peut_etre_celui_d_un_lien():
             li.Lien(f"organisation-b/{noms[0]}", "organisation-a/passerelle-p1")
         with pytest.raises(ErreurFederation):
             lire_cn(noms[0])
+
+
+TOUT = [("federation/v1/montee/+", 1), ("federation/v1/presence/+", 1), ("federation/v1/descente/+", 1)]
+
+
+@pytest.mark.parametrize("chez,voit", [("passerelle-p1", True), ("passerelle-p2", False)])
+def test_un_certificat_de_service_ne_voit_tout_que_chez_lui(banc, chez, voit):
+    """Mosquitto le laisse entrer partout où l'on croit la même autorité ; le nom réservé d'une autre passerelle n'y a aucun droit."""
+    s, (_, service), (_, membre) = banc.serveur(chez), banc.service("passerelle-p1"), banc.lien(B, "passerelle-p1")
+    x, m = banc.client(s, service, "passerelle-p1+service"), banc.client(s, membre, B)
+    assert entre(x) and entre(m)
+    x.c.subscribe(TOUT)
+    time.sleep(0.5)
+    m.publier(f"federation/v1/montee/{B}", "secret")
+    x.publier(f"federation/v1/descente/{B}", "remis")
+    assert attendre(lambda: x.recus and m.recus, 1.5) == voit and bool(x.recus) == bool(m.recus) == voit
+    assert x.c.is_connected()                      # il était bien là, à écouter
+
+
+def test_un_certificat_de_service_vole_se_revoque(banc):
+    (pem, vole), (autre, bon) = banc.service("passerelle-p1"), banc.lien(B, "passerelle-p1")
+    registre = li.inscrire({}, [pem, autre])
+    s = banc.serveur("passerelle-p1", li.liste(banc.ac, banc.cle, li.revoquer(registre, "organisation-a/passerelle-p1+service", maintenant_utc()), maintenant_utc()))
+    assert refuse(banc, s, vole, "passerelle-p1+service") and entre(banc.client(s, bon, B)) and entre(banc.client(s, banc.service("passerelle-p1")[1], "passerelle-p1+service"))
