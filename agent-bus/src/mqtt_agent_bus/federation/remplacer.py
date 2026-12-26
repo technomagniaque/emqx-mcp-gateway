@@ -1,0 +1,165 @@
+"""``remplacer`` : donner les droits d'une machine bloquée à sa remplaçante, ou lever le vol (contrat § 3 et § 15). Il faut la preuve d'un administrateur, jamais le contrôleur seul :
+
+``remplacer <zone> <machine>… --voir``           écrit les textes à autoriser dans ``a-confirmer/remplacement-….json`` ;
+``accorder <ce fichier> --cle …``                un administrateur, au terminal, les signe et rend un fichier d'accord ;
+``remplacer <zone> --accord <fichier> --voir``   montre le document complet et son empreinte ; ``--confirmer`` signe ce texte, comme ``bloquer``."""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterable
+from datetime import datetime
+from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from . import bloquer as bl
+from . import documents as do
+from . import lecture as l
+from . import vues
+from .confiance import Confiance
+from .demandes import ecrire_tous
+from .erreurs import ErreurFederation
+from .identifiants import MAX_AUTORISATION, MAX_ENTREES, MAX_IDENTIFIANTS, lire_autorisation, lire_identifiants, lire_preuve, octets_autorisation
+from .membres import PRINCIPAL
+from .numeros import Identifiants, Preuve
+from .preuves import empreinte_cle, preuve
+from .reseau import maintenant_utc
+
+NOM = "remplacement-"
+
+
+def jugement(corps: str | None, dossier: Path, zone: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
+    """Ce que décideront les passerelles, avec les réglages en vigueur : un administrateur bloqué ne compte plus."""
+    reglages = do.en_vigueur(dossier, zone, confiance, maintenant)
+    if reglages is None:
+        raise ErreurFederation("reglages_absents", f"{dossier / 'documents'} : sans réglages signés, la zone n'a aucun administrateur, donc aucune preuve ne compte")
+    return Identifiants([lire_identifiants(l.ecrire_json({"corps": corps}))] if corps else [], [reglages[0]])
+
+
+def textes(machines: Iterable[str], lever: bool, deja: bl.Signes, juge: Identifiants, organisation: str, zone: str) -> list[str]:
+    """Textes à faire signer par un administrateur."""
+    faits, groupe = [], f"{organisation}/{PRINCIPAL}"
+    for nom in dict.fromkeys(machines):
+        origine = l.machine_origine(nom, "machine")
+        bloque = deja.brules.get(origine, 0)
+        if juge.est_une_cle(zone, groupe, origine):
+            raise ErreurFederation("nom_de_cle", f"{origine} est la clé d'un administrateur, pas une machine : le secours en nomme une autre, sous un autre nom")
+        if not bloque:
+            raise ErreurFederation("machine_non_bloquee", f"{origine} n'est pas bloquée : la bloquer d'abord, sinon l'ancienne et la nouvelle se confondraient")
+        if bloque >= l.NUMERO_MAX and not lever:
+            raise ErreurFederation("numero_epuise", f"{origine} n'a plus de numéro libre : retirer ses droits")
+        valable, actuel = 1 if lever else bloque + 1, juge.numero(zone, groupe, origine)
+        if actuel == valable:
+            raise ErreurFederation("rien_a_changer", f"{juge.nom_en_vigueur(zone, groupe, origine)} est déjà le nom valable")
+        if lever and actuel:
+            raise ErreurFederation("deja_remplacee", f"{origine} a déjà une remplaçante, qui l'emporte sur une levée")
+        if lever and not juge.reglages[organisation, zone].levee:
+            raise ErreurFederation("levee_interdite", "les réglages de la zone interdisent de lever un vol : la remplacer")
+        faits.append(l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "machine": origine, "brule": bloque, "valable": valable}))
+    return faits
+
+
+def en_clair(p: Preuve) -> str:
+    if p.valable == 1:
+        return f"{p.machine} : vol levé. Cette machine-là retrouve son nom et tous ses droits : seulement si vous l'avez de nouveau en main, et l'avez vérifiée"
+    return f"{p.machine} : remplacée par {p.machine}.r{p.valable}, qui reprend tous ses droits. L'ancienne reste bloquée pour toujours"
+
+
+def nouveau(deja: bl.Signes, accords: Iterable[str], organisation: str, zone: str, maintenant: datetime) -> tuple[str, list[Preuve]]:
+    """Corps suivant, avec les preuves reçues ; tout le reste est recopié."""
+    if deja.corps is None:
+        raise ErreurFederation("machine_non_bloquee", "aucune machine n'est bloquée dans ce dossier")
+    corps, recues = l.lire_objet(deja.corps, MAX_IDENTIFIANTS), []
+    connus = {p["texte"] for p in corps["preuves"]}
+    for fichier in accords:
+        for brute in l.lire_champs(l.lire_objet(fichier, MAX_IDENTIFIANTS), {"preuves": l.liste(l.quelconque, MAX_ENTREES)}, "fichier d'accords")["preuves"]:
+            o, z, p = lire_preuve(brute)
+            if (o, z) != (organisation, zone):
+                raise ErreurFederation("document_deplace", f"cet accord est pour {o}, zone {z}")
+            if p.brule != deja.brules.get(p.machine):
+                raise ErreurFederation("accord_depasse", f"{p.machine} : le numéro bloqué a changé depuis cet accord, qui ne sert plus à rien : en demander un autre")
+            if brute["texte"] not in connus:
+                corps["preuves"].append(brute)
+                connus.add(brute["texte"])
+                recues.append(p)
+    if not recues:
+        raise ErreurFederation("rien_a_changer", "ces accords sont déjà dans le document")
+    return l.ecrire_json({**corps, "version": deja.version + 1, "emis": l.ecrire_date(maintenant), "brules": deja.brules}), recues
+
+
+def _demander(args: argparse.Namespace) -> None:
+    dossier, confiance, organisation, deja, maintenant = bl.lire(args)
+    juge = jugement(deja.corps, dossier, args.zone, confiance, maintenant)
+    voulus = textes(args.machines, args.lever, deja, juge, organisation, args.zone)
+    contenu = l.ecrire_json({"textes": voulus})
+    chemin = dossier / "a-confirmer" / f"{NOM}{vues.sha(contenu)[:16]}.json"
+    chemin.parent.mkdir(mode=0o700, exist_ok=True)
+    if not chemin.exists():
+        ecrire_tous({chemin: contenu})
+    print("À autoriser par un administrateur, sans effet d'ici là :")
+    for t in voulus:
+        print(f"   {en_clair(lire_autorisation(t)[2])}")
+    print(f"À son terminal :\n   mqtt-agent-bus admin accorder {chemin} …\npuis ici : remplacer {args.zone} --accord <fichier rendu> --voir")
+
+
+def _voir(args: argparse.Namespace) -> None:
+    if bool(args.machines) == bool(args.accord) or args.lever and args.accord:
+        raise ErreurFederation("champ_invalide", "--voir demande des noms de machine, ou les fichiers rendus par « accorder » (--accord), pas les deux")
+    if args.machines:
+        return _demander(args)
+    dossier, confiance, organisation, deja, maintenant = bl.lire(args)
+    corps, recues = nouveau(deja, [do.lire_fichier(a.expanduser(), MAX_IDENTIFIANTS) for a in args.accord], organisation, args.zone, maintenant)
+    juge = jugement(corps, dossier, args.zone, confiance, maintenant)
+    for p in recues:
+        if juge.numero(args.zone, f"{organisation}/{PRINCIPAL}", p.machine) != p.valable:
+            raise ErreurFederation("accord_sans_effet", f"{p.machine} : les passerelles ne suivraient pas cet accord (administrateur qui ne compte plus, levée interdite, ou déjà remplacée)")
+    vues.ecrire(dossier, bl.VUE, deja.corps, corps)
+    print(f"Identifiants de {args.zone}, version {deja.version + 1}. Ce qui change :")
+    for p in recues:
+        print(f"   {en_clair(p)}")
+    bl.dire_manquent(deja, dossier)
+    print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
+
+
+def accorder_remplacement(chemin: Path, dossier: Path, cle: Path | None) -> None:
+    """``accorder`` sur une demande de remplacement. Le terminal est déjà exigé ; chaque phrase montrée vient du texte même qui sera signé."""
+    if cle is None:
+        raise ErreurFederation("champ_invalide", "un remplacement demande la clé d'un administrateur (--cle)")
+    confiance, maintenant = Confiance.charger(dossier / "confiance.json"), maintenant_utc()
+    voulus = l.lire_champs(l.lire_objet(do.lire_fichier(chemin, MAX_IDENTIFIANTS), MAX_IDENTIFIANTS), {"textes": l.liste(l.chaine(MAX_AUTORISATION), 1000)}, "demande")["textes"]
+    lus = [lire_autorisation(t) for t in voulus]
+    if len({(o, z) for o, z, _ in lus}) != 1:
+        raise ErreurFederation("champ_invalide", "demande vide, ou pour plusieurs zones")
+    organisation, zone, _ = lus[0]
+    if organisation != vues.organisation_de(confiance, zone):
+        raise ErreurFederation("organisation_hors_zone", f"{organisation} ne gère pas {zone}")
+    deja = bl.signes(dossier, zone, organisation, confiance, maintenant)
+    if perime := [p.machine for _, _, p in lus if deja.brules.get(p.machine, 0) > p.brule]:
+        raise ErreurFederation("accord_depasse", f"{', '.join(perime)} : bloquée de nouveau depuis cette demande")
+    juge = jugement(deja.corps, dossier, zone, confiance, maintenant)
+    print(f"Ce que vous autorisez dans {zone}, au nom de {organisation} :")
+    for _, _, p in lus:
+        print(f"   {en_clair(p)}")
+    do.demander_oui("Donner votre accord ?")
+    ouverte = do.ouvrir_cle(cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")
+    if empreinte_cle(ouverte.public_key()) not in juge.juges(organisation, zone):
+        raise ErreurFederation("administrateur_inconnu", "cette clé n'est pas celle d'un administrateur de toute la zone, en règle dans les réglages en vigueur")
+    rendu = l.ecrire_json({"preuves": [preuve(t, ouverte.public_key(), ouverte.sign(octets_autorisation(t), ec.ECDSA(hashes.SHA256()))) for t in voulus]})
+    sortie = chemin.with_name(f"accord-{vues.sha(rendu)[:16]}.json")
+    ecrire_tous({sortie: rendu})
+    print(f"{sortie} : à rendre au contrôleur, pour « remplacer {zone} --accord {sortie} --voir »")
+
+
+def _remplacer(args: argparse.Namespace) -> None:
+    if args.confirmer and (args.accord or args.lever):
+        raise ErreurFederation("champ_invalide", "--confirmer signe ce que --voir a montré, sans --accord ni --lever")
+    bl.faire(_voir if args.voir else bl.confirmer, args)
+
+
+def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
+    c = commandes.add_parser("remplacer", help="donne les droits d'une machine bloquée à sa remplaçante, avec la preuve d'un administrateur")
+    c.add_argument("--lever", action="store_true", help="machine retrouvée : elle reprend son nom, sans remplaçante")
+    c.add_argument("--accord", type=Path, action="append", default=[], help="fichier rendu par « accorder »")
+    bl.arguments(c, "nom d'origine de la machine bloquée, sans « .r2 »")
+    c.set_defaults(faire=_remplacer)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import argparse
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -80,17 +80,22 @@ def nouveau(deja: Signes, organisation: str, zone: str, machines: Iterable[str],
     return texte, faits
 
 
-def _lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, Signes, datetime]:
+def lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, Signes, datetime]:
     dossier, maintenant = args.dossier.expanduser().absolute(), maintenant_utc()
     confiance = Confiance.charger(dossier / "confiance.json")
     organisation = vues.organisation_de(confiance, args.zone)
     return dossier, confiance, organisation, signes(dossier, args.zone, organisation, confiance, maintenant), maintenant
 
 
+def dire_manquent(deja: Signes, dossier: Path) -> None:
+    if deja.manquent:
+        print(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans {dossier / 'documents'} : un blocage fait par l'une d'elles n'est pas connu ici.")
+
+
 def _voir(args: argparse.Namespace) -> None:
     if not args.machines:
         raise ErreurFederation("champ_invalide", "--voir demande au moins un nom de machine")
-    dossier, confiance, organisation, deja, maintenant = _lire(args)
+    dossier, confiance, organisation, deja, maintenant = lire(args)
     corps, faits = nouveau(deja, organisation, args.zone, args.machines, frozenset(a.machine for a in confiance.zone(args.zone).controleurs.values()), maintenant)
     for nom in dict.fromkeys(args.machines):
         if nom not in faits:
@@ -110,15 +115,14 @@ def _voir(args: argparse.Namespace) -> None:
         if origine in administrateurs:
             print("      C'est aussi un administrateur : ses accords ne compteront plus. Bloqué, il ne revient que par le secours.")
     print("Vérifiez chaque nom : l'outil ne sait pas quelles machines existent, une faute de frappe bloquerait un nom vide et laisserait passer la vraie.")
-    if deja.manquent:
-        print(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans {dossier / 'documents'} : un blocage fait par l'une d'elles n'est pas connu ici.")
+    dire_manquent(deja, dossier)
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
-def _confirmer(args: argparse.Namespace) -> None:
+def confirmer(args: argparse.Namespace) -> None:
     if args.identite is None or args.machines:
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans nom de machine : il signe ce que --voir a montré")
-    dossier, confiance, organisation, deja, maintenant = _lire(args)
+    dossier, confiance, organisation, deja, maintenant = lire(args)
     base, corps = vues.lire_montree(dossier / "a-confirmer" / VUE, MAX_IDENTIFIANTS, args.confirmer)
     d = lire_identifiants(l.ecrire_json({"corps": corps}))
     vues.exiger_a_jour(base, deja.corps, d.emis, maintenant)
@@ -127,24 +131,28 @@ def _confirmer(args: argparse.Namespace) -> None:
     signe = signer_identifiants(corps, vues.controleur(args.identite, args.zone))
     verifier_identifiants(signe, confiance, maintenant)
     chemin = vues.ranger(dossier, f"identifiants-{d.version}.json", signe)
-    print(f"{chemin} : signé. Rien n'est encore bloqué : à déposer dans la zone tout de suite.\n"
-          f"Si une autre machine a déjà signé une version {d.version} ou plus, ce blocage sera ignoré : vérifier après le dépôt que la zone tient bien cette version.")
+    print(f"{chemin} : signé, sans effet d'ici là : à déposer dans la zone tout de suite.\n"
+          f"Si une autre machine a déjà signé une version {d.version} ou plus, cette version-ci sera ignorée : vérifier après le dépôt que la zone tient bien cette version.")
 
 
-def _bloquer(args: argparse.Namespace) -> None:
+def faire(quoi: Callable[[argparse.Namespace], None], args: argparse.Namespace) -> None:
     try:
-        (_voir if args.voir else _confirmer)(args)
+        quoi(args)
     except OSError as exc:
         raise ErreurFederation("ecriture_impossible", f"{exc.filename} : {exc.strerror}") from exc
 
 
-def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
-    c = commandes.add_parser("bloquer", help="arrête une machine volée ou perdue : --voir, puis --confirmer")
+def arguments(c: argparse.ArgumentParser, machines: str) -> None:
     c.add_argument("zone")
-    c.add_argument("machines", nargs="*", help="nom exact, par exemple mobile-g, ou mobile-g.r2 pour son remplaçant")
+    c.add_argument("machines", nargs="*", help=machines)
     c.add_argument("--dossier", type=Path, required=True, help="dossier de la zone, avec confiance.json")
     c.add_argument("--identite", type=Path, help="dossier d'identité du contrôleur")
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")
-    c.set_defaults(faire=_bloquer)
+
+
+def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
+    c = commandes.add_parser("bloquer", help="arrête une machine volée ou perdue : --voir, puis --confirmer")
+    arguments(c, "nom exact, par exemple mobile-g, ou mobile-g.r2 pour son remplaçant")
+    c.set_defaults(faire=lambda args: faire(_voir if args.voir else confirmer, args))
