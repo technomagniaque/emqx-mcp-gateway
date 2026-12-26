@@ -37,11 +37,8 @@ def signes(dossier: Path, passerelle: str, organisation: str, confiance: Confian
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(cf.MAX_CONFIGURATION))
         c = cf.lire_configuration(brut)
-        try:
-            cf.verifier_configuration(brut, confiance, min(maintenant, c.emis))
-        except ErreurFederation as refus:
-            if refus.code != "certificat_revoque":
-                raise
+        emis = min(maintenant, c.emis)
+        if vues.relire(lambda x, brut=brut, emis=emis: cf.verifier_configuration(brut, x, emis), confiance)[1]:
             revoquees.append(version)              # sa signature ne prouve plus rien : ``--voir`` montrera tout, pas seulement les différences
         if (c.organisation, c.passerelle, c.version) != (organisation, passerelle, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {c.version} de {c.nom}")
@@ -85,7 +82,7 @@ def differences(avant: cf.Configuration | None, apres: cf.Configuration) -> list
 
 def _lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, str, Signes, datetime]:
     dossier, maintenant = args.dossier.expanduser().absolute(), maintenant_utc()
-    confiance = Confiance.charger(dossier / "confiance.json")
+    confiance = vues.confiance_du_dossier(dossier, maintenant)
     organisation, passerelle = vues.organisation_de(confiance, args.zone), cf.nom_de_passerelle(args.passerelle, "passerelle")
     return dossier, confiance, organisation, passerelle, signes(dossier, passerelle, organisation, confiance, maintenant), maintenant
 
@@ -99,7 +96,7 @@ def _voir(args: argparse.Namespace) -> None:
     lignes = differences(avant, apres)
     if not lignes and not deja.revoquees:
         raise ErreurFederation("rien_a_changer", "cette table est déjà la dernière signée")
-    vues.ecrire(dossier, f"configuration-{passerelle}.json", deja.corps, corps)
+    vues.ecrire(dossier, f"configuration-{passerelle}.json", vues.base(deja.corps, deja.revoquees), corps)
     print(f"Table de {apres.nom}, version {apres.version}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
     if avant is None:
         print("C'est la première : elle remplacera toute la table du fichier local de la passerelle. Un membre qui n'est qu'inscrit là-bas n'entrera plus.")
@@ -118,7 +115,7 @@ def _confirmer(args: argparse.Namespace) -> None:
     dossier, confiance, organisation, passerelle, deja, maintenant = _lire(args)
     base, corps = vues.lire_montree(dossier / "a-confirmer" / f"configuration-{passerelle}.json", cf.MAX_CONFIGURATION, args.confirmer)
     c = cf.lire_corps(corps)
-    vues.exiger_a_jour(base, deja.corps, c.emis, maintenant)
+    vues.exiger_a_jour(base, vues.base(deja.corps, deja.revoquees), c.emis, maintenant)
     if (c.organisation, c.zone, c.passerelle) != (organisation, args.zone, passerelle):
         raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone ou d'une autre passerelle")
     signe = cf.signer_configuration(corps, vues.controleur(args.identite, args.zone))

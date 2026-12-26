@@ -34,20 +34,28 @@ class Signes:
     corps: str | None = None                       # de la dernière
     brules: dict[str, int] = field(default_factory=dict)      # le plus grand de **toutes** : une omission ne rend rien
     manquent: int = 0
+    revoquees: tuple[int, ...] = ()                # versions d'un signataire révoqué depuis : leurs blocages comptent, le reste est à relire
+    perdue: bool = False                           # la dernière en est une : une passerelle neuve la refuse
+    reactives: tuple[str, ...] = ()                # suspendus dans une version, plus dans la dernière
 
 
 def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("identifiants-*.json") if (m := _FICHIER.fullmatch(p.name))}
-    corps, brules = None, dict[str, int]()
+    corps, brules, revoquees, suspendus, dernier = None, dict[str, int](), list[int](), set[str](), None
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(MAX_IDENTIFIANTS))
-        d = verifier_identifiants(brut, confiance, min(maintenant, lire_identifiants(brut).emis))
+        emis = min(maintenant, lire_identifiants(brut).emis)
+        d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_identifiants(brut, c, emis), confiance)
         if (d.organisation, d.zone, d.groupe, d.version) != (organisation, zone, None, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {d.version} de {d.organisation}, zone {d.zone}, groupe {d.groupe or 'principal'}")
         for m, n in d.brules.items():
             brules[m] = max(n, brules.get(m, 0))
-        corps = do.corps_de(brut)
-    return Signes(max(trouves, default=0), corps, brules, max(trouves, default=0) - len(trouves))
+        if revoquee:
+            revoquees.append(version)
+        suspendus |= d.suspendus
+        corps, dernier = do.corps_de(brut), d
+    return Signes(max(trouves, default=0), corps, brules, max(trouves, default=0) - len(trouves), tuple(revoquees), bool(dernier and dernier.version in revoquees),
+                  tuple(sorted(suspendus - dernier.suspendus)) if dernier else ())
 
 
 def numero_a_bloquer(nom: str, bloque: int, leve: bool) -> int | None:
@@ -84,7 +92,7 @@ def nouveau(deja: Signes, organisation: str, zone: str, machines: Iterable[str],
 
 def lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, Signes, datetime]:
     dossier, maintenant = args.dossier.expanduser().absolute(), maintenant_utc()
-    confiance = Confiance.charger(dossier / "confiance.json")
+    confiance = vues.confiance_du_dossier(dossier, maintenant)
     organisation = vues.organisation_de(confiance, args.zone)
     return dossier, confiance, organisation, signes(dossier, args.zone, organisation, confiance, maintenant), maintenant
 
@@ -104,6 +112,18 @@ def dire_accords_morts(avant: Identifiants, apres: Identifiants, corps: str, org
                   f"      Pour qu'elle passe partout, un autre administrateur l'autorise après ce blocage : remplacer {zone} {m}{' --lever' if nom == m else ''} --voir")
 
 
+def dire_a_relire(deja: Signes, corps: str) -> None:
+    c = l.lire_objet(corps, MAX_IDENTIFIANTS)
+    lignes = [f"{m} : bloqué jusqu'au numéro {n}" for m, n in sorted(c["brules"].items())] + [f"{m} : suspendu" for m in sorted(c["suspendus"])]
+    for p in c["preuves"]:
+        o = l.lire_objet(p["texte"], MAX_IDENTIFIANTS)
+        lignes.append(f"{o['machine']} : accord signé par un administrateur, " + ("vol levé" if o["valable"] == 1 else f"remplacée par {o['machine']}.r{o['valable']}"))
+    lignes += [f"ATTENTION, {m} a été suspendu, puis réactivé : s'il devait le rester, le bloquer ou le suspendre de nouveau" for m in deja.reactives]
+    vues.dire_a_relire(deja.revoquees, deja.perdue, lignes)
+    if deja.revoquees:
+        print("   Si le révoqué a bloqué une machine honnête, la rendre ensuite par « remplacer … --lever », avec l'accord d'un administrateur.")
+
+
 def dire_manquent(deja: Signes, dossier: Path) -> None:
     if deja.manquent:
         print(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans {dossier / 'documents'} : un blocage fait par l'une d'elles n'est pas connu ici.")
@@ -117,12 +137,14 @@ def _voir(args: argparse.Namespace) -> None:
     for nom in dict.fromkeys(args.machines):
         if nom not in faits:
             print(f"{nom} est déjà bloqué. Si la machine à arrêter est un remplaçant, donner son nom entier (« .r2 », « .r3 »…).")
-    if not faits:
+    if not faits and deja.perdue:
+        print("Ces blocages ne tiennent que par un signataire révoqué depuis : à signer de nouveau.")
+    elif not faits:
         raise ErreurFederation("rien_a_changer", "tous ces noms sont déjà bloqués")
     reglages = do.en_vigueur(dossier, args.zone, confiance, maintenant)
     administrateurs = {l.separer_numero(n)[0] for n in reglages[0].administrateurs} if reglages else set()
     lire_identifiants(l.ecrire_json({"corps": corps}))
-    vues.ecrire(dossier, VUE, deja.corps, corps)
+    vues.ecrire(dossier, VUE, vues.base(deja.corps, deja.revoquees), corps)
     print(f"À bloquer pour toujours dans {args.zone}, au nom de {organisation} :")
     finals = l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
     for nom in faits:
@@ -133,6 +155,7 @@ def _voir(args: argparse.Namespace) -> None:
             print("      C'est aussi un administrateur : ses accords ne compteront plus. Bloqué, il ne revient que par le secours.")
     if avant := jugement(deja.corps, dossier, args.zone, confiance, maintenant):
         dire_accords_morts(avant, jugement(corps, dossier, args.zone, confiance, maintenant), corps, organisation, args.zone)
+    dire_a_relire(deja, corps)
     print("Vérifiez chaque nom : l'outil ne sait pas quelles machines existent, une faute de frappe bloquerait un nom vide et laisserait passer la vraie.")
     dire_manquent(deja, dossier)
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
@@ -144,7 +167,7 @@ def confirmer(args: argparse.Namespace) -> None:
     dossier, confiance, organisation, deja, maintenant = lire(args)
     base, corps = vues.lire_montree(dossier / "a-confirmer" / VUE, MAX_IDENTIFIANTS, args.confirmer)
     d = lire_identifiants(l.ecrire_json({"corps": corps}))
-    vues.exiger_a_jour(base, deja.corps, d.emis, maintenant)
+    vues.exiger_a_jour(base, vues.base(deja.corps, deja.revoquees), d.emis, maintenant)
     if (d.organisation, d.zone) != (organisation, args.zone):
         raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone")
     signe = signer_identifiants(corps, vues.controleur(args.identite, args.zone))

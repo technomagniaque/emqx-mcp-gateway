@@ -133,12 +133,13 @@ def _voir(args: argparse.Namespace) -> None:
     for p in recues:
         if juge.numero(args.zone, groupe, p.machine) != p.valable or p.valable == 1 and (p.machine, p.brule) in doubles:
             raise ErreurFederation("accord_sans_effet", f"{p.machine} : les passerelles ne suivraient pas cet accord (administrateur qui ne compte plus, levée interdite, ou déjà remplacée)")
-    vues.ecrire(dossier, bl.VUE, deja.corps, corps)
+    vues.ecrire(dossier, bl.VUE, vues.base(deja.corps, deja.revoquees), corps)
     print(f"Identifiants de {args.zone}, version {deja.version + 1}. Ce qui change :")
     for p in recues:
         print(f"   {en_clair(p)}")
         if a_faire := certificat_a_faire(p):
             print(f"      RESTE À FAIRE : {a_faire}")
+    bl.dire_a_relire(deja, corps)
     bl.dire_manquent(deja, dossier)
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
@@ -147,7 +148,8 @@ def accorder_remplacement(chemin: Path, dossier: Path, cle: Path | None) -> None
     """``accorder`` sur une demande de remplacement. Le terminal est déjà exigé ; chaque phrase montrée vient du texte même qui sera signé."""
     if cle is None:
         raise ErreurFederation("champ_invalide", "un remplacement demande la clé d'un administrateur (--cle)")
-    confiance, maintenant = Confiance.charger(dossier / "confiance.json"), maintenant_utc()
+    maintenant = maintenant_utc()
+    confiance = vues.confiance_du_dossier(dossier, maintenant)
     voulus = l.lire_champs(l.lire_objet(do.lire_fichier(chemin, MAX_IDENTIFIANTS), MAX_IDENTIFIANTS), {"textes": l.liste(l.chaine(MAX_AUTORISATION), 1000)}, "demande")["textes"]
     lus = [lire_autorisation(t) for t in voulus]
     if len({(o, z) for o, z, _ in lus}) != 1:

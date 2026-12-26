@@ -1270,6 +1270,12 @@ s'accorde plus. L'outil refuse de nommer un administrateur dont le genre de clé
 le contrôleur reprend par `--accord`. L'accord d'une règle gardée est recopié ; celui d'une règle retirée est mort, comme à la passerelle (`accord_retire`). L'outil le sait par les versions
 signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'une d'elles lui échapperait. *Pas encore* : zone gérée par plusieurs organisations, changement de mandat.
 
+**Signataire révoqué depuis** : `bloquer`, `remplacer`, `droits`, `configuration` et `nommer-successeur` appliquent `confiance.json` et les listes `documents/revocations-*.json`. Une version
+dont le signataire est révoqué depuis sert encore de base : sa signature est vérifiée comme les autres, ses blocages comptent (le plus grand numéro), tout ce qui sera signé est montré en
+entier, et la même chose se signe de nouveau. Elle n'est jamais dite en vigueur, sauf si la liste garde ce document. Une révocation survenue après `--voir` oblige à le refaire.
+Noms des fichiers de `documents/` : `revocations-<…>.json` pour les listes, `vol-<version>.json` pour les vols ; `revoquer` et `declarer-vol` écriront ceux-là.
+*Pas encore* : vol déclaré (§ 9) et changement de mandat ; réglages signés par un secours révoqué, qui arrêtent toujours l'outil.
+
 **Nommer un successeur** : `nommer-successeur <zone> [--primaire <agent@machine>] [--secondaire <agent@machine>] [--retirer primaire|secondaire] --voir`, puis `--confirmer <empreinte>`
 sur la machine du principal. Ce qui n'est pas cité ne change pas ; le relais en cas de panne est recopié et montré, aucune option ne le règle encore. L'outil ne propose aucun nom.
 Le document `succession-<version>.json` n'est en vigueur qu'après `accorder`, avec la clé d'un administrateur. Si le réglage `successeur` vaut `principal`, plus personne ne passe après :
