@@ -24,7 +24,9 @@ T = TypeVar("T")
 
 def confiance_du_dossier(dossier: Path, maintenant: datetime) -> Confiance:
     """``confiance.json`` et les listes ``documents/revocations-*.json``, comme une passerelle. Une liste non admise est dite, jamais comptée."""
-    confiance = Confiance.charger(dossier / "confiance.json")
+    confiance = do.confiance_de(dossier, maintenant)
+    if confiance.releves:                          # un vol : la passerelle en mémoire a déjà compté les listes
+        return confiance
     listes = [do.lire_fichier(p, taille(MAX_REVOCATIONS)) for p in sorted((dossier / "documents").glob("revocations-*.json"))]
     confiance, ecartees = appliquer(confiance, listes, maintenant)
     for exc in ecartees.values():
@@ -40,7 +42,41 @@ def relire(verifier: Callable[[Confiance], T], confiance: Confiance) -> tuple[T,
     except ErreurFederation as refus:
         if refus.code not in REVOQUE:
             raise
-    return verifier(confiance.sans_revocation()), True
+    premier = None
+    for ancienne in confiance.sous_chaque_interim():
+        try:
+            return verifier(ancienne), True
+        except ErreurFederation as exc:
+            premier = premier or exc
+    raise premier
+
+
+def du_voleur(brut: str, confiance: Confiance) -> bool:
+    """Signé par quelqu'un que ce dossier déclare volé, gardé ou non."""
+    from .releve import signe_par
+
+    return signe_par(brut, {e for r in confiance.releves for _, e in (r.accuse, *r.secours)})
+
+
+def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, actuel: int, maintenant: datetime) -> int:
+    """Mandat du prochain document. Après un vol du principal, celui du premier texte de son successeur est la seconde présente : un mandat ne dépasse jamais la seconde où il
+    est signé, donc elle dépasse tout ce que le voleur a publié avant, connu d'ici ou non. S'il a publié ensuite, son texte posé dans ``documents/`` suffit à la reprendre."""
+    if not any(v.du_principal and (v.organisation, v.zone) == (organisation, zone) for v in confiance.releves):
+        return actuel
+    from .rejeu import vols_du_principal
+    from .releve import signe_par
+
+    vols = vols_du_principal(dossier, zone)
+    voleurs, honnete, depasse = {e for _, e in vols}, 0, max(s for s, _ in vols)
+    for p in sorted((dossier / "documents").glob("*.json")):
+        brut = do.lire_fichier(p, 1 << 20)
+        c = l.lire_objet(do.corps_de(brut), 1 << 20)
+        vu = c.get("mandat") or c.get("mandats", {}).get(organisation) if zone in (c.get("zone"), c.get("pour_zone")) else None
+        if vu and signe_par(brut, voleurs):
+            depasse = max(depasse, vu + 1)
+        elif vu:
+            honnete = max(honnete, vu)
+    return honnete if honnete >= depasse else int(maintenant.timestamp())
 
 
 def base(corps: str | None, revoquees: Sequence[int]) -> str | None:
@@ -100,7 +136,11 @@ def exiger_a_jour(base: str | None, place: str | None, emis: datetime, maintenan
 
 
 def controleur(identite: Path, zone: str) -> Signataire:
-    cle, cert = (identite.expanduser().absolute() / f"controleur-{zone}.{x}" for x in ("cle", "crt"))
+    """Le contrôleur, ou à défaut l'unique sous-contrôleur de ce dossier : la confiance dira s'il tient le rôle."""
+    dossier = identite.expanduser().absolute()
+    cle, cert = (dossier / f"controleur-{zone}.{x}" for x in ("cle", "crt"))
+    if not cert.exists() and len(autres := sorted(dossier.glob("souscontroleur-*.crt"))) == 1:
+        cle, cert = autres[0].with_suffix(".cle"), autres[0]
     texte = do.lire_fichier(cle, 4096)
     if cle.stat().st_mode & 0o077:
         raise ErreurFederation("fichier_expose", f"{cle} : une clé ne doit être lisible que par son propriétaire (chmod 600)")

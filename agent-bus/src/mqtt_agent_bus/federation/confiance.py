@@ -215,6 +215,13 @@ class Confiance:
         """Pour relire ce qu'un principal, volé depuis, avait signé : la succession qu'il a laissée compte encore."""
         return Confiance(self.organisations, self.zones, frozenset())
 
+    def sous_chaque_interim(self) -> list[Confiance]:
+        """Pour relire ce qu'un successeur du principal volé avait signé avant d'être écarté à son tour : ``sans_revocation``, puis avec chacun au rôle."""
+        nue, vols = self.sans_revocation(), [v for v in self.releves if v.du_principal]
+        noms = {l.separer_numero(lire_cn(v.accuse[0]).nom)[0] for v in self.releves if not v.du_principal}
+        noms |= {g for x in self.listes.values() for g in x.groupes}
+        return [nue, *(nue.avec_releves(replace(v, titulaire=nom, complet=True, rendu=None) for v in vols) for nom in sorted(noms) if vols)]
+
     @classmethod
     def lire(cls, brut: str | bytes) -> Confiance:
         champs = l.lire_champs(l.lire_objet(brut, MAX_CONFIANCE), {

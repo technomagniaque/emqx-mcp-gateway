@@ -101,7 +101,7 @@ def nouveau(deja: bl.Signes, accords: Iterable[str], organisation: str, zone: st
                 recues.append(p)
     if not recues:
         raise ErreurFederation("rien_a_changer", "ces accords sont déjà dans le document")
-    return l.ecrire_json({**corps, "version": deja.version + 1, "emis": l.ecrire_date(maintenant), "brules": deja.brules}), recues
+    return l.ecrire_json({**corps, "mandat": deja.mandat, "version": deja.version + 1, "emis": l.ecrire_date(maintenant), "brules": deja.brules}), recues
 
 
 def _demander(args: argparse.Namespace) -> None:

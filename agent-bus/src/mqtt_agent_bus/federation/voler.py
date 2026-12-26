@@ -1,0 +1,355 @@
+"""``declarer-vol`` : écarter pour toujours le contrôleur principal, ou un successeur, dont la clé a été volée (contrat § 12 et § 15).
+
+L'outil montre, une personne signe au terminal, et une passerelle en mémoire (``rejeu.py``) dit si les signatures suffisent. ``a-confirmer/vol-….json`` réunit les signatures ;
+``documents/vol-<version>.json`` n'est écrit que lorsqu'une passerelle l'accepte."""
+from __future__ import annotations
+
+import argparse
+import re
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from . import administration as ad
+from . import bloquer as bl
+from . import documents as do
+from . import droits_admin as da
+from . import lecture as l
+from . import releve as rv
+from . import vues
+from .certificats import empreinte, lire_certificat
+from .confiance import Confiance, Releve
+from .configuration import MAX_CONFIGURATION
+from .demandes import ecrire_tous
+from .droits import MAX_DROITS, verifier_droits
+from .erreurs import ErreurFederation
+from .identifiants import MAX_IDENTIFIANTS, verifier_identifiants
+from .membres import est_secours
+from .preuves import empreinte_cle
+from .reglages import ecrire_accords, verifier_reglages
+from .rejeu import Rejeu
+from .reseau import maintenant_utc
+from .revocations import verifier_revocations
+
+GARDER, LAISSER = "garder", "laisser"
+_FICHIER = re.compile(r"vol-([1-9]\d{0,9})\.json")
+INCOMPLET = ("vol_non_prouve", "second_juge_manquant")
+VERIFIER: dict[str, Callable[..., Any]] = {"droits": verifier_droits, "identifiants": verifier_identifiants, "reglages": verifier_reglages, "revocations": verifier_revocations}
+
+
+class Cas:
+    """Ce que le dossier dit aujourd'hui, jugé par une passerelle en mémoire."""
+
+    def __init__(self, dossier: Path, zone: str, autres: Sequence[Path]):
+        self.dossier, self.zone, self.maintenant = dossier.expanduser().absolute(), zone, maintenant_utc()
+        self.dossiers = [self.dossier, *(d.expanduser().absolute() for d in autres)]
+        self.rejeu = Rejeu(self.dossiers, self.maintenant)
+        self.confiance, self.etat = self.rejeu.confiance, self.rejeu.etat
+        self.organisation = vues.organisation_de(self.confiance, zone)
+        lieu = f"{self.organisation}/{zone}"
+        textes = self.etat.documents(f"successions/{lieu}")
+        if not textes:
+            raise ErreurFederation("succession_absente", f"{zone} n'a aucun successeur confirmé : une déclaration de vol ne servirait à rien. Un secours révoque le certificat volé "
+                                                         "(liste de révocation), puis l'autorité de l'organisation en fait un neuf")
+        self.texte = textes[0]
+        self.succession = rv.lire_succession(self.texte)
+        en_place = self.etat.identifiants(self.confiance, self.maintenant).reglages
+        if (self.organisation, zone) not in en_place:
+            raise ErreurFederation("reglages_absents", f"{zone} n'a pas de réglages en vigueur dans ce dossier : ils disent qui peut prouver un vol")
+        self.reglages = en_place[self.organisation, zone]
+        self.version = max((int(m[1]) for p in (self.dossier / "documents").glob("vol-*.json") if (m := _FICHIER.fullmatch(p.name))), default=0)
+
+    def signes_par(self, ecartes: Iterable[str]) -> dict[str, tuple[str, str]]:
+        """Empreinte -> (genre, texte) des documents en vigueur que ces certificats ont signés seuls."""
+        en_place, ecartes = {brut for _, _, brut in self.etat.pieces()}, set(ecartes)
+        return {rv.empreinte_du_corps(b): (p.name.partition("-")[0], b) for p, b in self.rejeu.textes.items()
+                if not p.name.startswith(("vol-", "succession-")) and b in en_place and rv.signe_par(b, ecartes)}
+
+    def exiger_neuf(self, certificat: str) -> None:
+        """Une déclaration du primaire seul, aux pouvoirs limités, peut encore être complétée par une autre, mieux prouvée."""
+        if any(v.accuse[1] == certificat and niveau != rv.PRIMAIRE_LIMITE for niveau, v in self.etat.vols()):
+            raise ErreurFederation("deja_declare", "ce certificat est déjà déclaré volé dans ce dossier")
+
+    def apres(self, v: rv.Vol) -> Confiance:
+        return self.etat.confiance(self.rejeu.locale, self.maintenant, plus=[(rv.JUGES, v)])
+
+    def tient(self, apres: Confiance, genre: str, brut: str) -> bool:
+        """Ce document compte-t-il encore après la déclaration ? La table d'une passerelle reste en place quoi qu'il arrive (contrat § 5)."""
+        if genre == "configuration":
+            return True
+        if genre not in VERIFIER:
+            return False
+        try:
+            VERIFIER[genre](brut, apres, self.maintenant)
+        except ErreurFederation:
+            return False
+        return True
+
+
+def _releve(apres: Confiance, v: rv.Vol) -> Releve:
+    return next(r for r in apres.releves if r.accuse == v.accuse and r.zone == v.zone)
+
+
+def _accuse(c: Cas, nom: str) -> str:
+    """CN de l'accusé."""
+    if nom == f"controleur-{c.zone}":
+        return nom
+    origine = nom.removeprefix("souscontroleur-")
+    if origine not in [x.nom for x in (c.succession.primaire, c.succession.secondaire) if x]:
+        raise ErreurFederation("accuse_inconnu", f"{nom} n'est ni controleur-{c.zone}, ni un de ses successeurs. Un téléphone ou un agent volé s'arrête par « bloquer »")
+    return f"souscontroleur-{origine}"
+
+
+def _certificat(c: Cas, cn: str, fichier: Path | None) -> str:
+    """Empreinte du certificat volé : celui du fichier donné, sinon le seul de ce nom qui a signé dans ce dossier."""
+    if fichier is not None:
+        cert = c.confiance.sans_revocation().verifier(do.lire_fichier(fichier.expanduser(), 8192), c.organisation, c.maintenant)
+        if cert.cn != cn:
+            raise ErreurFederation("certificat_inattendu", f"{fichier} est le certificat de {cert.cn}, pas de {cn}")
+        return cert.empreinte
+    trouves = {e for b in c.rejeu.textes.values() for n, e in _signataires(b) if n == cn}
+    if len(trouves) != 1:
+        raise ErreurFederation("certificat_introuvable" if not trouves else "certificat_ambigu",
+                               f"{len(trouves)} certificat(s) de {cn} dans les documents de ce dossier : donner celui qui a été volé, par --certificat (sa clé n'est pas utile)")
+    return trouves.pop()
+
+
+def _signataires(brut: str) -> list[tuple[str, str]]:
+    d = l.lire_objet(brut, len(brut.encode("utf-8")))
+    certs = [lire_certificat(s["cert_pem"]) for s in d["signatures"]] if "signatures" in d else [lire_certificat(d["cert_pem"])]
+    return [(str(x.subject.rfc4514_string().split("CN=", 1)[-1].split(",", 1)[0]), empreinte(x)) for x in certs]
+
+
+def _secours(c: Cas) -> list[str]:
+    """Certificats du secours qui part avec le principal, d'après les réglages signés de toutes ses zones."""
+    connues = {l.lire_objet(do.corps_de(b), MAX_CONFIGURATION).get("zone") for p, b in c.rejeu.textes.items() if p.name.startswith("reglages-")}
+    if manquent := sorted({n for n, z in c.confiance.zones.items() if c.organisation in z.organisations} - connues):
+        raise ErreurFederation("zone_manquante", f"ce secours sert aussi à {', '.join(manquent)} : donner le dossier de chacune par --autre-zone, sinon elle perdrait ses réglages "
+                                                 "et ses administrateurs")
+    noms = (f"admin-{c.organisation}", f"admin-{c.organisation}-1")
+    trouves = sorted({e for p, b in c.rejeu.textes.items() if p.name.startswith("reglages-") for n, e in _signataires(b) if n in noms})
+    if not trouves:
+        raise ErreurFederation("certificat_introuvable", f"aucun document de {' ou '.join(noms)} dans ces dossiers")
+    return trouves
+
+
+def _juges_bloques(c: Cas, brut: str) -> list[str]:
+    """Administrateurs, puis successeurs, que ce document bloque ou suspend."""
+    d = l.lire_objet(do.corps_de(brut), MAX_IDENTIFIANTS)
+    touches = {*d["brules"], *d["suspendus"]}
+    administrateurs = {l.separer_numero(n)[0] for n in c.reglages.administrateurs}
+    successeurs = {x.nom for x in (c.succession.primaire, c.succession.secondaire) if x}
+    return [*sorted(touches & administrateurs), *sorted(touches & successeurs - administrateurs)]
+
+
+def _corps(c: Cas, cn: str, a: argparse.Namespace) -> str:
+    certificat = _certificat(c, cn, a.certificat)
+    c.exiger_neuf(certificat)
+    if a.viser_le_secours and cn != f"controleur-{c.zone}":
+        raise ErreurFederation("champ_invalide", "le secours ne part qu'avec le contrôleur principal")
+    vises = _secours(c) if a.viser_le_secours else []
+    signes = c.signes_par([certificat, *vises])
+    if inconnus := sorted(set(a.garder) - signes.keys()):
+        raise ErreurFederation("document_inconnu", f"{inconnus[0]} n'est pas l'empreinte d'un document en vigueur signé par l'accusé : --voir les montre")
+    gardes = set(a.garder) | {e for e, (genre, _) in signes.items() if genre == "reglages"}
+    for e, (genre, brut) in signes.items():
+        if genre != "identifiants":
+            continue
+        juges = _juges_bloques(c, brut)
+        if juges and a.blocages is None:
+            raise ErreurFederation("choix_requis", f"l'accusé a bloqué ou suspendu {', '.join(juges)}, qui peut juger ou succéder. Choisir : --blocages laisser, tous ses blocages tombent, "
+                                                   "les vrais aussi, et le successeur les refait ; ou --blocages garder, ils restent tous, et ces noms-là avec")
+        if a.blocages != LAISSER:
+            gardes.add(e)
+    corps = {"v": 1, "organisation": c.organisation, "zone": c.zone, "version": c.version + 1, "emis": l.ecrire_date(c.maintenant), "succession": c.succession.empreinte,
+             "accuse": {"cn": cn, "certificat": certificat}, "secours": vises, "documents_gardes": []}
+    for e in sorted(gardes):                       # une garde sans effet serait une promesse fausse
+        genre, brut = signes[e]
+        essai = rv.lire_vol(rv.signer_vol(l.ecrire_json({**corps, "documents_gardes": [e]}), c.texte))
+        if c.tient(c.apres(essai), genre, brut):
+            corps["documents_gardes"].append(e)
+        elif e in a.garder:
+            raise ErreurFederation("document_non_gardable", f"{e} : aucune passerelle ne garderait ce document ({genre}) ; le successeur doit le signer de nouveau")
+    return l.ecrire_json(corps)
+
+
+def _droits(c: Cas, brut: str) -> list[str]:
+    corps = do.corps_de(brut)
+    d = l.lire_objet(corps, MAX_DROITS)
+    morts = da.signes(c.dossier, c.zone, d["avec"], c.confiance, c.maintenant).morts
+    signees = {da._regle_de(o["texte"]) for o in d["ouvertures"]}
+    muettes = {(s, r) for s, _, r in da._attente(corps, morts, c.dossier, c.confiance, c.organisation, c.maintenant)}
+    return [f"   {da.en_clair(d, s, r)}\n         " + ("accord encore bon : le successeur recopie cette règle sans rien redemander" if (s, r) in signees - muettes else
+                                                       "aucun accord d'administrateur valable : à relire") for s, _, r in da._lignes(d, c.organisation)]
+
+
+def _tombe(c: Cas, genre: str, brut: str) -> list[str]:
+    d = l.lire_objet(do.corps_de(brut), MAX_CONFIGURATION)
+    if genre == "droits":
+        return [f"droits avec {d['avec']} : échanges COUPÉS jusqu'à ce que le successeur les signe de nouveau. Règles :", *_droits(c, brut)]
+    if genre == "identifiants":
+        return [f"blocages : {m} ne sera plus bloqué" for m in sorted({*d["brules"], *d["suspendus"]})] or ["blocages : aucun n'était en cours"]
+    if genre == "revocations":
+        return [f"liste de révocation : {len(d['revoques'])} certificat(s) et {len(d['groupes'])} groupe(s) redeviennent acceptés, sauf si un secours les a aussi révoqués. "
+                "Elle ne peut pas être gardée : un secours, ou le successeur, la signe de nouveau", *(f"   {x}" for x in [*d["groupes"], *d["revoques"]])]
+    return [f"{genre} : ne compte plus, à signer de nouveau"]
+
+
+def _garde(c: Cas, genre: str, brut: str) -> list[str]:
+    d = l.lire_objet(do.corps_de(brut), MAX_CONFIGURATION)
+    if genre == "identifiants":
+        noms = sorted({*d["brules"], *d["suspendus"]})
+        return [f"blocages, version {d['version']} : restent bloqués {', '.join(noms) or 'aucun nom'}", *(["   si l'un d'eux l'a été par le voleur, le rendre ensuite par "
+                                                                                                        f"« remplacer {c.zone} <nom> --lever »"] if noms else [])]
+    if genre == "configuration":
+        return [f"table de {d['passerelle']}, version {d['version']} : la passerelle la garde en place, voleur compris s'il y a ajouté quelqu'un. À relire EN ENTIER et à signer de nouveau"]
+    return [f"{genre}, version {d['version']}" + (f", zone {d['zone']}" if genre == "reglages" else f", avec {d['avec']}" if genre == "droits" else "")]
+
+
+def _montrer(c: Cas, v: rv.Vol) -> None:
+    apres = c.apres(v)
+    r, zones = _releve(apres, v), sorted(n for n, z in c.confiance.zones.items() if v.organisation in z.organisations)
+    print(f"DÉCLARATION DE VOL, version {v.version}, préparée le {v.emis:%Y-%m-%d %H:%M} UTC\n"
+          f"   accusé : {v.accuse[0]}, certificat {v.accuse[1][:24]}\n"
+          f"   écarté POUR TOUJOURS, dans toutes les zones de {v.organisation} : {', '.join(zones)}")
+    if v.du_principal:
+        print(f"   prend sa place aussitôt : {r.titulaire}, à {r.adresse}" if r.titulaire else "   prend sa place : PERSONNE. Aucun successeur en règle : la zone ne pourra plus rien changer")
+        if c.reglages.vol == 2:
+            print("   si le primaire est seul à signer, ses pouvoirs seront limités : arrêter des téléphones et des agents, rien d'autre, jusqu'à la preuve d'un administrateur")
+        accords = l.lire_objet(v.texte, rv.MAX_DOCUMENT)["accords"]
+        print(f"   succession citée : version {v.succession.version}, du {v.succession.emis:%Y-%m-%d %H:%M}, " + ("confirmée par un administrateur" if accords else
+              "signée par le principal SEUL : un voleur a pu y nommer son complice. Vérifier ce nom auprès du propriétaire"))
+        print(f"   secours : {len(v.secours)} certificat(s) écarté(s) avec lui, {', '.join(sorted(x[:24] for x in v.secours))}" if v.secours else
+              "   secours : aucun n'est écarté. Si la clé du sien a pu être volée avec lui, refaire avec --viser-le-secours")
+    en_place = c.signes_par([v.accuse[1], *v.secours])
+    tiennent = {e: x for e, x in en_place.items() if c.tient(apres, *x)}
+    for titre, dire, choisis in (("Ce qui RESTE de ce qu'il a signé :", _garde, tiennent), ("Ce qui TOMBE avec lui :", _tombe, {e: x for e, x in en_place.items() if e not in tiennent})):
+        print(titre + ("" if choisis else " rien"))
+        for e, (genre, brut) in sorted(choisis.items(), key=lambda x: x[1][0]):
+            print("\n".join(f"   {x}" for x in dire(c, genre, brut)) + ("" if genre == "revocations" else f"\n      empreinte : {e}"))
+    ecartes = {v.accuse[1], *v.secours}
+    for p, exc in c.rejeu.refus.items():
+        if not p.name.startswith(("vol-", "succession-")) and rv.signe_par(c.rejeu.textes[p], ecartes):
+            print(f"Refusé par toute passerelle qui avait les textes précédents, donc ni gardé ni compté : {p.name} ({exc})")
+    _dire_effaces(c, v)
+    signes = max((l.date_utc(l.lire_objet(do.corps_de(b), MAX_CONFIGURATION)["emis"], "emis") for _, b in en_place.values()), default=None)
+    if signes:
+        print(f"Dernier document de l'accusé connu ici : {signes:%Y-%m-%d %H:%M} UTC. S'il en a publié d'autres depuis, les copier d'abord dans {c.dossier / 'documents'} : ce qu'ils disent "
+              "n'est pas montré ici.")
+
+
+def _dire_effaces(c: Cas, v: rv.Vol) -> None:
+    """Noms qu'il a pu rendre au voleur : ils ne reviennent pas tout seuls."""
+    if not v.du_principal:
+        return
+    deja = bl.signes(c.dossier, c.zone, c.organisation, c.confiance, c.maintenant)
+    derniers = l.lire_objet(deja.corps, MAX_IDENTIFIANTS)["brules"] if deja.corps else {}
+    administrateurs = {l.separer_numero(n)[0] for n in c.reglages.administrateurs}
+    lignes = [(m not in administrateurs, m, f"bloqué jusqu'au numéro {n} dans une version, disparu depuis. Le prochain « bloquer » du successeur le reprend tout seul")
+              for m, n in deja.brules.items() if n > derniers.get(m, 0)]
+    lignes += [(m not in administrateurs, m, f"suspendu dans une version, réactivé depuis. Si ce n'était pas voulu : « bloquer {c.zone} --suspendre {m} --voir » par le successeur")
+               for m in deja.reactives]
+    if lignes:
+        print("À VÉRIFIER UN PAR UN, il a pu les rendre à dessein :\n   " + "\n   ".join(f"{m}{'' if pas_admin else ' (ADMINISTRATEUR)'} : {dit}" for pas_admin, m, dit in sorted(lignes)))
+
+
+def _declarer(a: argparse.Namespace) -> None:
+    ad.exiger_terminal()
+    c = Cas(a.dossier, a.zone, a.autre_zone)
+    corps = _corps(c, _accuse(c, a.accuse), a)
+    texte = rv.signer_vol(corps, c.texte)
+    v = rv.lire_vol(texte)
+    chemin = c.dossier / "a-confirmer" / f"vol-{v.empreinte[:16]}.json"
+    chemin.parent.mkdir(mode=0o700, exist_ok=True)
+    ecrire_tous({chemin: texte})
+    _montrer(c, v)
+    autres = "".join(f" --autre-zone {d}" for d in c.dossiers[1:])
+    print(f"Pour l'instant, rien n'est signé et rien ne change. {_qui(c, v)}\nChacun, à son terminal, jamais sur la machine de l'accusé :\n"
+          f"   mqtt-agent-bus admin accorder {chemin} --dossier {c.dossier}{autres} …")
+
+
+def _qui(c: Cas, v: rv.Vol) -> str:
+    if not v.du_principal:
+        return "Il faut un secours (--secours) et un administrateur de toute la zone (--cle), ou deux secours."
+    return ("Il faut un administrateur de toute la zone (--cle), ou deux secours qui ne sont pas visés (--secours)"
+            + (", ou le primaire seul (--identite)" if c.reglages.vol == 3 or c.reglages.vol == 2 and not v.secours else "") + ".")
+
+
+def _signer(c: Cas, v: rv.Vol, brut: str, a: argparse.Namespace) -> str:
+    """Le même texte, avec une signature de plus. Une signature qui ne peut pas servir est refusée avant d'ouvrir la clé, sauf celle d'un administrateur."""
+    objet, corps = l.lire_objet(brut, rv.MAX_DOCUMENT), do.corps_de(brut)
+    if a.cle:
+        cle = do.ouvrir_cle(a.cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")
+        if empreinte_cle(cle.public_key()) not in c.etat.juges_du_vol(v, c.rejeu.locale, c.maintenant):
+            raise ErreurFederation("administrateur_inconnu", "cette clé n'est pas celle d'un administrateur de toute la zone, en règle dans les réglages en vigueur")
+        accord = ecrire_accords(corps, [(cle.public_key(), cle.sign(rv.octets_vol(corps, accord=True), ec.ECDSA(hashes.SHA256())))])
+        if accord[0]["cle"] in [x["cle"] for x in objet["accords"]]:
+            raise ErreurFederation("deja_accorde", "cette clé a déjà signé : il en faut une autre")
+        return l.ecrire_json({**objet, "accords": [*objet["accords"], *accord]})
+    dossier = (a.secours or a.identite).expanduser().absolute()
+    if a.identite:
+        primaire = c.succession.primaire
+        cert = do.lire_fichier(dossier / f"souscontroleur-{primaire.nom}.crt", 8192) if primaire and (dossier / f"souscontroleur-{primaire.nom}.crt").exists() else None
+        if cert is None or not v.du_principal:
+            raise ErreurFederation("signataire_refuse", "seul le primaire peut signer avec son identité, et seulement contre le contrôleur principal")
+        s = vues.controleur(dossier, c.zone)
+    else:
+        s = do._signataire(dossier)
+        if not est_secours(s.cn, c.organisation):
+            raise ErreurFederation("signataire_refuse", f"{s.cn} n'est pas un secours de {c.organisation}")
+    if empreinte(lire_certificat(s.cert_pem)) in {v.accuse[1], *v.secours}:
+        raise ErreurFederation("signataire_refuse", f"{s.cn} est visé par cette déclaration")
+    if s.cn in [cn for cn, _ in v.signataires]:
+        raise ErreurFederation("deja_accorde", f"{s.cn} a déjà signé : il faut une autre clé")
+    return l.ecrire_json({**objet, "signatures": [*objet["signatures"], *l.lire_objet(rv.signer_vol(corps, v.texte, [s]), rv.MAX_DOCUMENT)["signatures"]]})
+
+
+def accorder_vol(chemin: Path, dossier: Path, a: argparse.Namespace) -> None:
+    bl.faire(lambda a: _accorder(chemin, dossier, a), a)
+
+
+def _accorder(chemin: Path, dossier: Path, a: argparse.Namespace) -> None:
+    ad.exiger_terminal()
+    brut = do.lire_fichier(chemin, rv.MAX_DOCUMENT)
+    v = rv.lire_vol(brut)
+    if chemin.name != f"vol-{v.empreinte[:16]}.json":
+        raise ErreurFederation("empreinte_differente", f"{chemin} : ce n'est pas le texte qui a été préparé, ou il est déjà complet")
+    c = Cas(dossier, v.zone, a.autre_zone)
+    if v.organisation != c.organisation:
+        raise ErreurFederation("document_deplace", f"cette déclaration est celle de {v.organisation}")
+    c.exiger_neuf(v.accuse[1])
+    if v.version != c.version + 1 or v.succession.empreinte != c.succession.empreinte:
+        raise ErreurFederation("vue_depassee", "une autre déclaration ou une autre succession est en vigueur depuis : refaire « declarer-vol »")
+    _montrer(c, v)
+    print("Ne dites oui que si vous avez vérifié ce vol vous-même : ceci ne s'annule pas.")
+    do.demander_oui("Déclarer ce vol ?")
+    neuf = _signer(c, v, brut, a)
+    try:
+        c.rejeu.recevoir("vol", neuf, c.maintenant)
+    except ErreurFederation as exc:
+        if exc.code not in INCOMPLET:
+            raise
+        ad.remplacer(chemin, neuf)                 # il ne fait que gagner une signature
+        print(f"{chemin} : signé, mais cela ne suffit pas encore, rien ne change : {exc}.\n{_qui(c, v)}")
+        return
+    fini = vues.ranger(c.dossier, f"vol-{v.version}.json", neuf)
+    print(f"{fini} : complet. Sans effet d'ici là : à déposer dans la zone et chez ses partenaires TOUT DE SUITE, avant tout autre document.")
+    if v.du_principal and (r := _releve(c.etat.confiance(c.rejeu.locale, c.maintenant), v)).titulaire:
+        print(f"Ensuite, sur sa machine, {r.titulaire} " + ("signe de nouveau ce qui est tombé, puis relit ce qui reste (--identite <son dossier>)." if r.complet else
+              "n'a que des pouvoirs limités. Pour tout lui rendre, un administrateur refait « declarer-vol » et la signe."))
+
+
+def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
+    c = commandes.add_parser("declarer-vol", help="prépare et montre une déclaration de vol du contrôleur principal ou d'un successeur ; « accorder » la signe")
+    c.add_argument("zone")
+    c.add_argument("accuse", help="controleur-<zone>, ou le nom du successeur volé")
+    c.add_argument("--dossier", type=Path, required=True, help="dossier de la zone, avec confiance.json et documents/")
+    c.add_argument("--certificat", type=Path, help="certificat volé (.crt), si le dossier ne permet pas de le reconnaître")
+    c.add_argument("--viser-le-secours", action="store_true", help="écarte aussi le secours du principal, volé avec lui")
+    c.add_argument("--autre-zone", type=Path, action="append", default=[], metavar="DOSSIER", help="dossier d'une autre zone de l'organisation")
+    c.add_argument("--garder", action="append", default=[], metavar="EMPREINTE", help="document de l'accusé à laisser en vigueur")
+    c.add_argument("--blocages", choices=(GARDER, LAISSER), help="obligatoire si l'accusé a bloqué un administrateur ou un successeur")
+    c.set_defaults(faire=lambda a: bl.faire(_declarer, a))

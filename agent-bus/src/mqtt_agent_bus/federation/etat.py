@@ -586,11 +586,12 @@ class Etat:
         return self.confiance(locale, maintenant)
 
     def confiance(self, locale: Confiance, maintenant: datetime, sans: Callable[[str], bool] = lambda _: False,
-                  sans_vol: Callable[[str, Vol], bool] = lambda _n, _v: False) -> Confiance:
+                  sans_vol: Callable[[str, Vol], bool] = lambda _n, _v: False, plus: Iterable[tuple[str, Vol]] = ()) -> Confiance:
         """Confiance à utiliser : les vols d'abord, puis les listes de révocation. À refaire au démarrage.
 
-        ``sans``, ``sans_vol`` : listes et déclarations à ignorer, pour juger un accusé sans ce qu'il a signé seul."""
-        vols = [(n, v) for n, v in self._vols() if not sans_vol(n, v)]
+        ``sans``, ``sans_vol`` : listes et déclarations à ignorer, pour juger un accusé sans ce qu'il a signé seul.
+        ``plus`` : déclarations supposées admises, pour montrer leur effet avant de les signer."""
+        vols = [*((n, v) for n, v in self._vols() if not sans_vol(n, v)), *plus]
         retours = [lire_retour(b) for b in self.documents("retours")]
         listes, actes = [b for b in self.documents("revocations") if not sans(b)], self._actes()
         relais = self._relais(actes)
@@ -696,17 +697,12 @@ class Etat:
     def recevoir_vol(self, brut: str, locale: Confiance, maintenant: datetime) -> Confiance:
         """Juge et garde une déclaration de vol, puis rend la confiance à utiliser. ``locale`` : comme ``recevoir_revocations``."""
         v = lire_vol(brut)
-        accuse, vises = {v.accuse[1]}, {v.accuse[1], *v.secours}
-        # En mode 2, le primaire seul ne vise aucun secours : leurs listes comptent alors contre lui.
-        conf = self.confiance(locale, maintenant, lambda b: signe_par(b, vises),
-                              lambda niveau, x: niveau != JUGES and v.accuse in x.signataires)
-        vigueur = self._pour_juger(conf, accuse, maintenant)
+        conf, vigueur, juges, ailleurs = self._juges(v, locale, maintenant)
         en_place = [lire_succession(b) for b in self.documents(f"successions/{v.organisation}/{v.zone}")]
         if en_place and en_place[0].version > v.succession.version:
             raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
         r = vigueur.reglages.get((v.organisation, v.zone))
-        juges = vigueur.juges(v.organisation, v.zone) | self._voix(v, conf, maintenant)
-        niveau = juger_vol(brut, conf, maintenant, r, juges, self._ailleurs(v, conf, vigueur))
+        niveau = juger_vol(brut, conf, maintenant, r, juges, ailleurs)
         self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
         document = f"vols/{v.organisation}/{v.zone}/{v.accuse[1]}/{niveau}"
         reglages = self.documents(f"reglages/{v.organisation}")
@@ -715,6 +711,23 @@ class Etat:
                                    "des réglages tomberaient avec ce secours, écarté dans toutes les zones : la déclaration doit les garder")
         self._accepter(document, {document: 1}, v.version, v.empreinte, brut)
         return self.confiance(locale, maintenant)
+
+    def _juges(self, v: Vol, locale: Confiance, maintenant: datetime) -> tuple[Confiance, Identifiants, frozenset[str], frozenset[str] | None]:
+        """(confiance, réglages et blocages, administrateurs d'ici, administrateurs d'ailleurs), tous relus sans ce que l'accusé a signé seul."""
+        accuse, vises = {v.accuse[1]}, {v.accuse[1], *v.secours}
+        # En mode 2, le primaire seul ne vise aucun secours : leurs listes comptent alors contre lui.
+        conf = self.confiance(locale, maintenant, lambda b: signe_par(b, vises),
+                              lambda niveau, x: niveau != JUGES and v.accuse in x.signataires)
+        vigueur = self._pour_juger(conf, accuse, maintenant)
+        return conf, vigueur, vigueur.juges(v.organisation, v.zone) | self._voix(v, conf, maintenant), self._ailleurs(v, conf, vigueur)
+
+    def juges_du_vol(self, v: Vol, locale: Confiance, maintenant: datetime) -> frozenset[str]:
+        """Clés d'administrateurs dont la signature peut servir à cette déclaration."""
+        _, _, ici, ailleurs = self._juges(v, locale, maintenant)
+        return ici | (ailleurs or frozenset())
+
+    def vols(self) -> list[tuple[str, Vol]]:
+        return self._vols()
 
     @staticmethod
     def _ailleurs(v: Vol, confiance: Confiance, vigueur: Identifiants) -> frozenset[str] | None:

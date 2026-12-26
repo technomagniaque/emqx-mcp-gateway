@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         p_fed.add_argument("--launchd", action="store_true",
                            help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
-    from .federation import administration, bloquer, configuration_admin, demandes, documents, droits_admin, liens_admin, nommer, preparer, remplacer, verifier, zones
+    from .federation import administration, bloquer, configuration_admin, demandes, documents, droits_admin, liens_admin, nommer, preparer, remplacer, verifier, voler, zones
 
     commandes = administration.ajouter_commandes(sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau"))
     demandes.ajouter_commandes(commandes)
@@ -212,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
     remplacer.ajouter_commandes(commandes)
     configuration_admin.ajouter_commandes(commandes)
     nommer.ajouter_commandes(commandes)
+    voler.ajouter_commandes(commandes)
     preparer.ajouter_commandes(commandes)
     verifier.ajouter_commandes(commandes)
     liens_admin.ajouter_commandes(commandes)
