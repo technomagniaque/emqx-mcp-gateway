@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from test_bloquer import bloquer, corps, empreinte, numero, publier, signer
@@ -10,8 +11,9 @@ from test_documents_admin import zone  # noqa: F401
 from test_droits_admin import z  # noqa: F401
 
 from mqtt_agent_bus.federation.demandes import ROLES, identites
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.numeros import Preuve
-from mqtt_agent_bus.federation.remplacer import certificat_a_faire
+from mqtt_agent_bus.federation.remplacer import certificat_a_faire, textes
 
 
 def remplacer(z, *mots):  # noqa: F811
@@ -144,3 +146,38 @@ def test_la_commande_annoncee_pour_un_agent_est_acceptee_par_l_outil():
     dit = certificat_a_faire(Preuve(machine=ROLES["agent"] + "a", brule=1, valable=2, empreinte=""))
     role, nom = dit.split("« demander ")[1].split(" »")[0].split()
     assert identites(role, nom)[0].cn == ROLES["agent"] + "a.r2"
+
+
+def test_rien_de_bloque_dans_ce_dossier(z, capsys):  # noqa: F811
+    assert remplacer(z, "mobile-g", "--voir") == 78 and "machine_non_bloquee" in capsys.readouterr().err
+
+
+def test_une_remplacante_apres_une_levee(z, capsys):  # noqa: F811
+    """La machine retrouvée ne convient finalement plus : la remplaçante l'emporte, sans nouveau blocage."""
+    signer(z, capsys, "mobile-g")
+    for mots in (("--lever",), ()):
+        assert remplacer(z, "mobile-g", *mots, "--voir") == 0 and accorder(z) == 0
+        finir(z, capsys)
+    assert numero(z, 3, "mobile-g") == 2
+
+
+def test_options_contradictoires(z, capsys):  # noqa: F811
+    signer(z, capsys, "mobile-g")
+    assert remplacer(z, "mobile-g", "--voir") == 0 and accorder(z) == 0
+    f = fichiers(z, "accord")[-1]
+    capsys.readouterr()
+    for mots in (("--accord", f, "--lever", "--voir"), ("mobile-g", "--accord", f, "--voir"), ("--accord", f, "--confirmer", "0" * 64, "--identite", z.racine / "c")):
+        assert remplacer(z, *mots) == 78 and "champ_invalide" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("levee, bloque, lever, code", [(False, 1, False, None), (False, 1, True, "levee_interdite"), (True, 9999, True, None), (True, 9999, False, "numero_epuise")])
+def test_lever_interdit_ou_dernier_numero(levee, bloque, lever, code):
+    juge = SimpleNamespace(est_une_cle=lambda *_: False, numero=lambda *_: None, reglages={("organisation-a", "zone-a"): SimpleNamespace(levee=levee)})
+    deja = SimpleNamespace(brules={"mobile-g": bloque})
+    if code is None:
+        (texte,) = textes(["mobile-g"], lever, deja, juge, "organisation-a", "zone-a")
+        assert json.loads(texte)["valable"] == (1 if lever else 2)
+    else:
+        with pytest.raises(ErreurFederation) as e:
+            textes(["mobile-g"], lever, deja, juge, "organisation-a", "zone-a")
+        assert e.value.code == code
