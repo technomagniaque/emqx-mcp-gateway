@@ -30,11 +30,15 @@ NOM = "remplacement-"
 
 
 def jugement(corps: str | None, dossier: Path, zone: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
-    """Ce que décideront les passerelles, avec les réglages en vigueur : un administrateur bloqué ne compte plus."""
-    reglages = do.en_vigueur(dossier, zone, confiance, maintenant)
-    if reglages is None:
+    juge = bl.jugement(corps, dossier, zone, confiance, maintenant)
+    if juge is None:
         raise ErreurFederation("reglages_absents", f"{dossier / 'documents'} : sans réglages signés, la zone n'a aucun administrateur, donc aucune preuve ne compte")
-    return Identifiants([lire_identifiants(l.ecrire_json({"corps": corps}))] if corps else [], [reglages[0]])
+    return juge
+
+
+def remplacees(corps: str | None) -> set[tuple[str, int]]:
+    """(machine, numéro mort) qui ont une remplaçante écrite, même si son accord est mort : une passerelle qui l'a vu le garde, et ne suivrait pas une levée."""
+    return {(p.machine, p.brule) for p in lire_identifiants(l.ecrire_json({"corps": corps})).preuves if p.valable > 1} if corps else set()
 
 
 def textes(machines: Iterable[str], lever: bool, deja: bl.Signes, juge: Identifiants, organisation: str, zone: str) -> list[str]:
@@ -52,7 +56,7 @@ def textes(machines: Iterable[str], lever: bool, deja: bl.Signes, juge: Identifi
         valable, actuel = 1 if lever else bloque + 1, juge.numero(zone, groupe, origine)
         if actuel == valable:
             raise ErreurFederation("rien_a_changer", f"{juge.nom_en_vigueur(zone, groupe, origine)} est déjà le nom valable")
-        if lever and actuel:
+        if lever and (actuel or (origine, bloque) in remplacees(deja.corps)):
             raise ErreurFederation("deja_remplacee", f"{origine} a déjà une remplaçante, qui l'emporte sur une levée")
         if lever and not juge.reglages[organisation, zone].levee:
             raise ErreurFederation("levee_interdite", "les réglages de la zone interdisent de lever un vol : la remplacer")
@@ -83,7 +87,7 @@ def nouveau(deja: bl.Signes, accords: Iterable[str], organisation: str, zone: st
     if deja.corps is None:
         raise ErreurFederation("machine_non_bloquee", "aucune machine n'est bloquée dans ce dossier")
     corps, recues = l.lire_objet(deja.corps, MAX_IDENTIFIANTS), []
-    connus = {p["texte"] for p in corps["preuves"]}
+    connus = {(p["texte"], p["cle"]) for p in corps["preuves"]}        # le même texte signé par un autre compte : le premier est peut-être bloqué
     for fichier in accords:
         for brute in l.lire_champs(l.lire_objet(fichier, MAX_IDENTIFIANTS), {"preuves": l.liste(l.quelconque, MAX_ENTREES)}, "fichier d'accords")["preuves"]:
             o, z, p = lire_preuve(brute)
@@ -91,9 +95,9 @@ def nouveau(deja: bl.Signes, accords: Iterable[str], organisation: str, zone: st
                 raise ErreurFederation("document_deplace", f"cet accord est pour {o}, zone {z}")
             if p.brule != deja.brules.get(p.machine):
                 raise ErreurFederation("accord_depasse", f"{p.machine} : le numéro bloqué a changé depuis cet accord, qui ne sert plus à rien : en demander un autre")
-            if brute["texte"] not in connus:
+            if (brute["texte"], brute["cle"]) not in connus:
                 corps["preuves"].append(brute)
-                connus.add(brute["texte"])
+                connus.add((brute["texte"], brute["cle"]))
                 recues.append(p)
     if not recues:
         raise ErreurFederation("rien_a_changer", "ces accords sont déjà dans le document")
@@ -122,9 +126,12 @@ def _voir(args: argparse.Namespace) -> None:
         return _demander(args)
     dossier, confiance, organisation, deja, maintenant = bl.lire(args)
     corps, recues = nouveau(deja, [do.lire_fichier(a.expanduser(), MAX_IDENTIFIANTS) for a in args.accord], organisation, args.zone, maintenant)
-    juge = jugement(corps, dossier, args.zone, confiance, maintenant)
+    avant, juge = (jugement(c, dossier, args.zone, confiance, maintenant) for c in (deja.corps, corps))
+    groupe, doubles = f"{organisation}/{PRINCIPAL}", remplacees(corps)
+    if all(avant.numero(args.zone, groupe, p.machine) == p.valable for p in recues):
+        raise ErreurFederation("rien_a_changer", "ces machines ont déjà ce nom : un accord de plus ne changerait rien")
     for p in recues:
-        if juge.numero(args.zone, f"{organisation}/{PRINCIPAL}", p.machine) != p.valable:
+        if juge.numero(args.zone, groupe, p.machine) != p.valable or p.valable == 1 and (p.machine, p.brule) in doubles:
             raise ErreurFederation("accord_sans_effet", f"{p.machine} : les passerelles ne suivraient pas cet accord (administrateur qui ne compte plus, levée interdite, ou déjà remplacée)")
     vues.ecrire(dossier, bl.VUE, deja.corps, corps)
     print(f"Identifiants de {args.zone}, version {deja.version + 1}. Ce qui change :")
@@ -155,6 +162,8 @@ def accorder_remplacement(chemin: Path, dossier: Path, cle: Path | None) -> None
     print(f"Ce que vous autorisez dans {zone}, au nom de {organisation} :")
     for _, _, p in lus:
         print(f"   {en_clair(p)}")
+        if deja.brules.get(p.machine, 0) < p.brule:
+            print("      ATTENTION : ce dossier ne connaît pas ce blocage. Ne dites oui que si on vous a annoncé la perte de cette machine : votre accord servira ensuite sans vous.")
     do.demander_oui("Donner votre accord ?")
     ouverte = do.ouvrir_cle(cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")
     if empreinte_cle(ouverte.public_key()) not in juge.juges(organisation, zone):
