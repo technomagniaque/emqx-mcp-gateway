@@ -1103,7 +1103,8 @@ donc pas définitif : le texte se représente quand un autre entre.
   premier successeur ni déclaré volé, ni exclu par une liste qui compte. Sans successeur valable, personne ne le tient.
 - Le titulaire a les droits, l'adresse et le rang du principal. En mode `2` et sans preuve, l'intérim est `limite` : il révoque des téléphones et
   des agents, rien d'autre.
-- **Règle de l'accusé** : ce qu'il a signé seul ne compte ni pour écarter un juge, ni pour en ajouter un (blocages, listes, déclarations). Le
+- **Règle de l'accusé** : ce que son **rôle** a signé seul, sous n'importe quel certificat (`controleur-<zone>`, ou le successeur et ses remplaçants), ne compte ni pour écarter un juge, ni
+  pour en ajouter un (blocages, listes, déclarations). Qui a volé une machine peut en tenir plusieurs. L'ordre d'arrivée et la date annoncée n'y changent rien. Le
   dernier blocage signé par un secours compte toujours, même si l'accusé a publié ensuite. Exception : la succession en vigueur.
 - Déclaration faite par un primaire seul, lui-même déclaré volé ensuite : elle **tombe**, et le principal revient avec son secours. Prouvée par
   d'autres, elle reste, et le secondaire prend la suite.
@@ -1132,7 +1133,9 @@ donc pas définitif : le texte se représente quand un autre entre.
   un secours, ou publier une succession sans lui.
 - La voix d'un administrateur retiré (§ 3) est notée par la passerelle qui a vu sa nomination **avant** le retrait. Une passerelle qui n'a jamais reçu
   cette nomination refuse sa déclaration. Un administrateur nommé par le secours n'a pas cette limite.
-- Un administrateur volé et bloqué par le seul principal peut encore l'accuser. Il ne prend pas la zone, mais il la dérange : l'outil propose de
+- Cette voix ne vaut que contre le certificat qui a signé le retrait, pas contre un autre certificat du même rôle : un administrateur renvoyé honnêtement ne juge pas les
+  principaux suivants. Recours : un administrateur inscrit dans les réglages, signés par un secours, ou deux secours.
+- Un administrateur volé et bloqué par le seul principal peut encore l'accuser, même après un changement de certificat du principal. Il ne prend pas la zone, mais il la dérange : l'outil propose de
   faire signer aussi ce blocage par un secours.
 - Déclaration tombée : un certificat `controleur-<zone>` émis entre-temps par l'AC redevient valable par son nom seul ; l'outil le révoque.
 
@@ -1314,6 +1317,20 @@ dossier dans une passerelle en mémoire, et n'a aucune règle à lui. Sinon, il 
 - *Ce que l'accordant ne peut pas signer sans le voir* : `accorder` refuse, avant d'ouvrir la clé, une garde (`garde_inconnue`) ou un secours (`secours_inconnu`) absent du dossier, et un certificat accusé
   qui n'y a rien signé (`certificat_introuvable`), sauf s'il est donné par `--certificat`. L'outil dit d'où vient le certificat accusé et sa validité : renouvelé depuis, ce n'est peut-être pas le bon.
 - *Limite* : l'outil ne connaît que les documents du dossier. Il donne la date du dernier texte de l'accusé qu'il a vu.
+
+- *Successeur accusé qui avait rendu le rôle* : si la déclaration fait tomber ce retour, `--retour garder|laisser` est obligatoire (`choix_requis`). L'outil dit s'il l'avait signé seul, et qui tiendrait le
+  rôle dans chaque cas, ou `PERSONNE`. Garder un retour honnête laisse sa place au principal ; le laisser la retire à un complice qu'un successeur volé aurait nommé.
+
+**Rendre le rôle** : `rendre <zone> --certificat <neuf.crt> [--garder <empreinte>]… [--blocages garder|laisser]` montre et prépare `a-confirmer/retour-<début de l'empreinte>.json`, sans rien signer ;
+`accorder` remontre tout et signe (`--identite`, `--secours` ou `--cle`, avec `--certificat`). `documents/retour-<version>.json` n'est écrit que lorsqu'une passerelle en mémoire l'accepte.
+
+- *Qui signe* : celui qui tient le rôle en entier, seul ; ou deux secours ; ou un administrateur avec un secours ou avec un intérimaire limité.
+- *Le certificat rendu* : `controleur-<zone>`, en règle, jamais déclaré volé (`certificat_revoque`), et dont la **clé** n'est celle d'aucun certificat volé, ni d'aucun autre certificat du principal, connu du
+  dossier (`cle_deja_volee`). *Limite* : une passerelle ne voit qu'une empreinte de certificat, donc elle ne fait pas ce contrôle. Un certificat volé absent du dossier ne peut pas être comparé : l'outil le dit.
+- *Cités d'office* : les blocages et les listes de l'intérim. Si ces blocages touchent un administrateur, un successeur ou la machine du principal, `--blocages` est obligatoire (`choix_requis`). Droits et
+  nominations tombent, sauf `--garder`. La table d'une passerelle reste : à relire.
+- *Ensuite* : le premier texte du principal rendu a un mandat plus grand que la seconde du retour ; dans cette même seconde, l'outil demande d'attendre (`horloge_en_avance`). La succession en vigueur
+  vient du principal volé : la relire et la signer de nouveau.
 
 **Après un vol**, `bloquer`, `remplacer`, `droits` et `configuration` acceptent l'identité du successeur et changent de mandat. Le premier texte prend pour mandat la seconde présente (époque
 Unix) : un mandat ne dépasse jamais `emis` (§ 3), donc elle dépasse ce que le voleur a publié avant, à la tolérance près. Les suivants gardent ce mandat. Les horloges ont 120 s de tolérance (§ 3) : si un texte du

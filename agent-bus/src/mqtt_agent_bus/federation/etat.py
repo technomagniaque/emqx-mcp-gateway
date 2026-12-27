@@ -34,6 +34,7 @@ from .panne import Acte, decider, lire_acte, lire_vie, verifier_acte, verifier_v
 from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
 from .releve import (
     JUGES,
+    Retour,
     Succession,
     Vol,
     juger_vol,
@@ -41,7 +42,9 @@ from .releve import (
     lire_succession,
     lire_vol,
     releves,
+    role_de,
     signe_par,
+    signe_par_role,
     verifier_retour,
     verifier_succession,
 )
@@ -614,13 +617,13 @@ class Etat:
         return self.confiance(locale, maintenant)
 
     def confiance(self, locale: Confiance, maintenant: datetime, sans: Callable[[str], bool] = lambda _: False,
-                  sans_vol: Callable[[str, Vol], bool] = lambda _n, _v: False, plus: Iterable[tuple[str, Vol]] = ()) -> Confiance:
+                  sans_vol: Callable[[str, Vol], bool] = lambda _n, _v: False, plus: Iterable[tuple[str, Vol]] = (), rendus: Iterable[Retour] = ()) -> Confiance:
         """Confiance à utiliser : les vols d'abord, puis les listes de révocation. À refaire au démarrage.
 
         ``sans``, ``sans_vol`` : listes et déclarations à ignorer, pour juger un accusé sans ce qu'il a signé seul.
-        ``plus`` : déclarations supposées admises, pour montrer leur effet avant de les signer."""
+        ``plus``, ``rendus`` : déclarations et retours supposés admis, pour montrer leur effet avant de les signer."""
         vols = [*((n, v) for n, v in self._vols() if not sans_vol(n, v)), *plus]
-        retours = [lire_retour(b) for b in self.documents("retours")]
+        retours = [*(lire_retour(b) for b in self.documents("retours")), *rendus]
         listes, actes = [b for b in self.documents("revocations") if not sans(b)], self._actes()
         relais = self._relais(actes)
         finis = [replace(r, actif=False) for r in relais]          # ce qu'ils ont laissé compte, avant de savoir s'ils agissent encore
@@ -748,11 +751,11 @@ class Etat:
 
     def _juges(self, v: Vol, locale: Confiance, maintenant: datetime) -> tuple[Confiance, Identifiants, frozenset[str], frozenset[str] | None]:
         """(confiance, réglages et blocages, administrateurs d'ici, administrateurs d'ailleurs), tous relus sans ce que l'accusé a signé seul."""
-        accuse, vises = {v.accuse[1]}, {v.accuse[1], *v.secours}
+        role = role_de(v.accuse[0])
         # En mode 2, le primaire seul ne vise aucun secours : leurs listes comptent alors contre lui.
-        conf = self.confiance(locale, maintenant, lambda b: signe_par(b, vises),
-                              lambda niveau, x: niveau != JUGES and v.accuse in x.signataires)
-        vigueur = self._pour_juger(conf, accuse, maintenant)
+        conf = self.confiance(locale, maintenant, lambda b: signe_par_role(b, v.organisation, role, v.secours),
+                              lambda niveau, x: niveau != JUGES and x.organisation == v.organisation and role in {role_de(cn) for cn, _ in x.signataires})
+        vigueur = self._pour_juger(conf, v.organisation, role, maintenant)
         return conf, vigueur, vigueur.juges(v.organisation, v.zone) | self._voix(v, conf, maintenant), self._ailleurs(v, conf, vigueur)
 
     def juges_du_vol(self, v: Vol, locale: Confiance, maintenant: datetime) -> frozenset[str]:
@@ -775,9 +778,9 @@ class Etat:
 
     def _voix(self, v: Vol, confiance: Confiance, maintenant: datetime) -> frozenset[str]:
         """Administrateurs que l'accusé a retirés seul : ils jugent encore, mais lui seulement. Sans effet sur les droits."""
-        lieu, cles = f"{v.organisation}/{v.zone}", set[str]()
+        lieu, role, cles = f"{v.organisation}/{v.zone}", role_de(v.accuse[0]), set[str]()
         for document, brut in self._sous(f"voix/{lieu}/{v.accuse[1]}"):
-            nommes = self._pour_juger(confiance, {v.accuse[1]}, maintenant, [brut]).nommes_juges(v.organisation, v.zone)
+            nommes = self._pour_juger(confiance, v.organisation, role, maintenant, [brut]).nommes_juges(v.organisation, v.zone)
             nomination = document.rsplit("/", 1)[1]
             if nomination in nommes and not self.documents(f"retraits/{lieu}/{nomination}"):
                 cles.add(nommes[nomination])
@@ -792,7 +795,7 @@ class Etat:
         auteur, voix, retraits = empreinte(lire_certificat(n.cert_pem)), [], []
         nominations, avant = avant, self.documents(f"nominations/{lieu}") if avant is None else avant
         juges = self.identifiants(confiance, maintenant).juges(n.organisation, n.zone)
-        nommes = self._pour_juger(confiance, {auteur}, maintenant, nominations).nommes_juges(n.organisation, n.zone)
+        nommes = self._pour_juger(confiance, n.organisation, role_de(n.signataire), maintenant, nominations).nommes_juges(n.organisation, n.zone)
         for e in (nommes.keys() | notes) - restent:
             if est_secours(n.signataire, n.organisation) or n.accords & juges - {nommes.get(e)}:
                 retraits.append((f"retraits/{lieu}/{e}", n.version, n.empreinte, e))
@@ -815,10 +818,10 @@ class Etat:
         with self._verrou:
             self._ecrire([("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) VALUES (?, '{}', ?, ?, ?)", lignes)])
 
-    def _pour_juger(self, confiance: Confiance, accuse: Set[str], maintenant: datetime, nominations: list[str] | None = None) -> Identifiants:
-        """Administrateurs et réglages, sans les blocages que l'accusé a signés seul. Le dernier blocage signé par un secours compte
+    def _pour_juger(self, confiance: Confiance, organisation: str, role: str, maintenant: datetime, nominations: list[str] | None = None) -> Identifiants:
+        """Administrateurs et réglages, sans les blocages que ce rôle a signés seul, sous n'importe quel certificat. Le dernier blocage signé par un secours compte
         toujours, même si l'accusé a publié ensuite."""
-        blocages = [b for b in self.documents("identifiants") if not signe_par(b, accuse)]
+        blocages = [b for b in self.documents("identifiants") if not signe_par_role(b, organisation, role)]
         blocages += [b for b in self.documents("blocages") if b not in blocages]
         return en_vigueur(blocages, self.documents("reglages"), confiance, maintenant, (),
                           self.documents("nominations") if nominations is None else nominations)[0]

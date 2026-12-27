@@ -42,7 +42,8 @@ class Signes:
     reactives: tuple[str, ...] = ()                # suspendus dans une version, plus dans la dernière
 
 
-def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
+def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime, suite: bool = True) -> Signes:
+    """``suite`` : calculer aussi le mandat du prochain document, ce qui peut demander d'attendre."""
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("identifiants-*.json") if (m := _FICHIER.fullmatch(p.name))}
     corps, brules, revoquees, suspendus, dernier, ecarte = None, dict[str, int](), list[int](), set[str](), None, False
     for version, chemin in sorted(trouves.items()):
@@ -59,7 +60,7 @@ def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, ma
         suspendus |= d.suspendus
         corps, dernier = do.corps_de(brut), d
     return Signes(max(trouves, default=0), corps, brules, max(trouves, default=0) - len(trouves), tuple(revoquees), ecarte,
-                  vues.mandat(dossier, confiance, organisation, zone, dernier.mandat if dernier else 1, maintenant), tuple(sorted(suspendus - dernier.suspendus)) if dernier else ())
+                  vues.mandat(dossier, confiance, organisation, zone, dernier.mandat if dernier else 1, maintenant) if suite else 1, tuple(sorted(suspendus - dernier.suspendus)) if dernier else ())
 
 
 def numero_a_bloquer(nom: str, bloque: int, leve: bool) -> int | None:
@@ -106,8 +107,7 @@ def lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, Signes, dateti
     organisation = vues.organisation_de(confiance, args.zone)
     if confiance.histoire(organisation, args.zone) is None and vols_du_principal(dossier, args.zone):
         raise ErreurFederation("vol_non_prouve", "ce dossier contient un vol du contrôleur principal, mais il n'est pas admis : continuer ferait comme si le voleur tenait encore le rôle. "
-                               "Si un autre certificat du principal a bloqué l'administrateur qui l'avait signé : mettre ce fichier identifiants-… hors du dossier, accuser ce certificat "
-                               "(« declarer-vol » avec --certificat), puis remettre le fichier")
+                               "Voir pourquoi avec « declarer-vol », ou recopier du dossier d'une passerelle ce qui manque ici")
     if not getattr(args, "reprendre_les_blocages", False):
         _exiger_choix(dossier, args.zone, organisation, confiance, maintenant)
     return dossier, confiance, organisation, signes(dossier, args.zone, organisation, confiance, maintenant), maintenant

@@ -85,8 +85,8 @@ def interim(v, capsys, *noms):  # noqa: F811
     v.terminal = True
 
 
-def accuser_g(v):  # noqa: F811
-    assert declarer(v, accuse="serveur-g") == 0 and prouver(v, "--secours", v.racine / "s1") == 0 and prouver(v, "--cle", v.cle[0]) == 0
+def accuser_g(v, *mots):  # noqa: F811
+    assert declarer(v, *mots, accuse="serveur-g") == 0 and prouver(v, "--secours", v.racine / "s1") == 0 and prouver(v, "--cle", v.cle[0]) == 0
 
 
 def test_primaire_devenu_principal_puis_vole(v, capsys):  # noqa: F811
@@ -106,7 +106,7 @@ def test_le_primaire_vole_apres_le_retour_du_principal(v, capsys):  # noqa: F811
     (v.z / "documents" / "retour-1.json").write_text(rv.signer_retour(texte, [vues.controleur(v.racine / "g", "zone-a")]))
     e, c, t = neuf(v, "reglages-1", "vol-1", "identifiants-1", "retour-1")
     assert bloques(e, c, t, "mobile-m") == [True]
-    accuser_g(v)
+    accuser_g(v, "--retour", "laisser")
     cites = json.loads(json.loads(lire(v, "vol-2"))["corps"])["documents_gardes"]
     assert garde in cites
     for avec_retour in (["retour-1"], []):
