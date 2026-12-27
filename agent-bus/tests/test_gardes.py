@@ -141,9 +141,8 @@ def test_un_texte_cite_ne_remplace_jamais_celui_du_successeur(v, capsys):  # noq
     (v.z / "documents" / "identifiants-9.json").rename(v.racine / "de-cote.json")
     assert bloquer(v, "mobile-m", "--voir") == 0 and bloquer(v, "--confirmer", confirme(capsys)[1], "--identite", v.racine / "g") == 0
     e, c, t = neuf(v, "reglages-1", "vol-1", "identifiants-1")
-    with pytest.raises(ErreurFederation, match="document_ancien|mandat_depasse|identifiant_oublie"):
-        e.recevoir_identifiants(cite, c, t)
-    assert bloques(e, e.confiance(Confiance.charger(v.z / "confiance.json"), t), t, "mobile-m") == [True]
+    e.recevoir_identifiants(cite, c, t)                                  # à côté : ses blocages s'ajoutent
+    assert bloques(e, e.confiance(Confiance.charger(v.z / "confiance.json"), t), t, "mobile-m", "mobile-k") == [True, True]
 
 
 def test_un_vieux_texte_cite_n_efface_aucun_blocage(v, capsys):  # noqa: F811
@@ -162,13 +161,12 @@ def test_un_vieux_texte_cite_n_efface_aucun_blocage(v, capsys):  # noqa: F811
     assert prouver(v, "--cle", v.cle[0], "--certificat", crt) == 0
     (v.racine / "de-cote.json").rename(autre)
     e, c, t = neuf(v, "reglages-1", "identifiants-1", "identifiants-2", "vol-1")
-    with pytest.raises(ErreurFederation, match="document_ancien|identifiant_oublie"):
-        neuf(v, "identifiants-1", e=e)
-    assert titulaire_unique(c) == "serveur-g"
+    neuf(v, "identifiants-1", e=e)
+    assert titulaire_unique(c) == "serveur-g" and bloques(e, c, t, "mobile-k", "mobile-m") == [True, True]
 
 
-@pytest.mark.parametrize(("noms", "refus"), [(("mobile-k", "mobile-m"), None), (("mobile-m",), "identifiant_oublie")])
-def test_un_texte_cite_remplace_celui_tombe_avec_le_role(v, noms, refus):  # noqa: F811
+@pytest.mark.parametrize("noms", [("mobile-k", "mobile-m"), ("mobile-m",)])
+def test_un_texte_cite_s_ajoute_a_celui_en_place(v, noms):  # noqa: F811
     """Le texte en place vient de l'ancien certificat, que personne n'accuse. Le voleur a fait monter le mandat avec le neuf."""
     poser(v, 2, "c", *noms)
     crt, t = renouveler(v), maintenant_utc()
@@ -180,12 +178,8 @@ def test_un_texte_cite_remplace_celui_tombe_avec_le_role(v, noms, refus):  # noq
     e, c, t = neuf(v, "reglages-1", "identifiants-1")
     e.recevoir_droits(droits_du_voleur, c, t)
     neuf(v, "vol-1", e=e)
-    if refus:
-        with pytest.raises(ErreurFederation, match=refus):
-            neuf(v, "identifiants-2", e=e)
-        return
     _, c, t = neuf(v, "identifiants-2", e=e)
-    assert bloques(e, c, t, *noms) == [True, True]
+    assert bloques(e, c, t, "mobile-k", "mobile-m") == [True, True]
 
 
 def test_un_certificat_revoque_par_une_liste_reste_refuse(v):  # noqa: F811

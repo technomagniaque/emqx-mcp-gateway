@@ -207,3 +207,221 @@ def test_tous_les_ordres_sans_rien_perdre(interim):
         assert c.role(c.verifier(pem(v, "c2"), "organisation-a", t), "zone-a") == "complet"
 
 
+
+
+# --- plusieurs vols, plusieurs titulaires (banc ``Monde``) ---------------------------------------------------------------------
+from test_releve import COMPLICE as ENCORE  # noqa: E402
+from test_releve import ADMIN, CERTS, DATE, MAINTENANT, MAITRE, NEUF, PRIMAIRE, SECONDAIRE, Monde, code_de  # noqa: E402
+from test_releve import Z as ZONE  # noqa: E402
+
+from mqtt_agent_bus.federation import identifiants as idf  # noqa: E402
+
+TARD = l.ecrire_date(MAINTENANT + timedelta(seconds=60))
+BORNE = int(l.date_utc(DATE, "emis").timestamp())
+AUTRE = CERTS["souscontroleur-machine-d"]
+
+
+def bloc(m, qui, *noms, mandat=1, suspendus=()):
+    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": ZONE, "groupe": None, "mandat": mandat, "version": m.suite(), "emis": TARD if mandat > BORNE else DATE,
+                           "brules": dict.fromkeys(noms, 1), "suspendus": sorted(suspendus), "preuves": []})
+    return idf.signer_identifiants(corps, qui)
+
+
+def exclusion(m, qui, *vises, mandat=1, **champs):
+    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": mandat, "version": m.suite(), "emis": TARD if mandat > BORNE else DATE, "revoques": [rv.signataires(json.dumps({"cert_pem": x.cert_pem}))[0][1]
+                           for x in vises], "groupes": [], "pour_zone": ZONE, "documents_gardes": [], **champs})
+    return signer_revocations(corps, qui)
+
+
+def recevoir(m, *textes):
+    for t in textes:
+        if "brules" in json.loads(json.loads(t)["corps"]):
+            m.etat.recevoir_identifiants(t, m.conf, MAINTENANT)
+        else:
+            m.conf = m.etat.recevoir_revocations(t, m.locale, MAINTENANT)
+
+
+def brule(m, *noms):
+    v = m.etat.identifiants(m.conf, MAINTENANT)
+    return [v.brule(ZONE, "organisation-a", n) == 1 for n in noms]
+
+
+def second_vol(m, gardes=(), primaire="machine-c"):
+    """NEUF, rétabli, nomme un autre successeur, puis il est volé à son tour."""
+    m.succession = m.succeder(qui=NEUF, primaire=primaire, secondaire=None)
+    m.voler(admin=ADMIN, accuse=(MAITRE, NEUF), gardes=[m.reglages, *map(rv.empreinte_du_corps, gardes)])
+
+
+@pytest.mark.parametrize("primaire", ["machine-c", "machine-b"])
+@pytest.mark.parametrize("cite", [False, True])
+def test_second_vol(primaire, cite):
+    m = Monde(secondaire=False)
+    m.voler(admin=ADMIN)
+    textes = exclusion(m, CERTS[PRIMAIRE], AUTRE), bloc(m, CERTS[PRIMAIRE], "agent-x")
+    recevoir(m, *textes)
+    m.rendre([PRIMAIRE])
+    second_vol(m, textes if cite else (), primaire)
+    assert m.role(f"souscontroleur-{primaire}") == "complet"
+    assert not m.vivant("souscontroleur-machine-d") and brule(m, "agent-x") == [True]
+
+
+def test_principal_retabli_qui_renouvelle():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    m.rendre([PRIMAIRE])
+    recevoir(m, exclusion(m, NEUF, AUTRE), bloc(m, NEUF, "agent-x"))
+    m.rendre([NEUF], neuf=ENCORE)
+    assert (m.role(NEUF), m.role(ENCORE)) == (None, "complet")
+    assert not m.vivant("souscontroleur-machine-d") and brule(m, "agent-x") == [True]
+
+
+@pytest.mark.parametrize("cite", [False, True])
+def test_retraits_du_principal_accuse(cite):
+    m = Monde()
+    textes = exclusion(m, CERTS[MAITRE], AUTRE), bloc(m, CERTS[MAITRE], "agent-x")
+    recevoir(m, *textes)
+    m.voler(admin=ADMIN, gardes=[m.reglages, *(map(rv.empreinte_du_corps, textes) if cite else ())])
+    assert m.vivant("souscontroleur-machine-d") is not cite and brule(m, "agent-x") == [cite]
+
+
+@pytest.mark.parametrize("groupe", [False, True])
+def test_un_ancien_titulaire_n_arrete_pas_le_successeur_en_place(groupe):
+    """Un autre certificat du principal, volé mais pas encore déclaré, vise celui qui a pris le rôle."""
+    m = Monde()
+    m.voler(admin=ADMIN)
+    recevoir(m, exclusion(m, NEUF, AUTRE, *(() if groupe else (CERTS[PRIMAIRE],)), groupes=["machine-b"] if groupe else []), bloc(m, NEUF, "machine-b", "agent-x", suspendus=["machine-c"]))
+    assert m.role(PRIMAIRE) == "complet" and not m.vivant("souscontroleur-machine-d")
+    v = m.etat.identifiants(m.conf, MAINTENANT)
+    assert brule(m, "machine-b", "agent-x") == [False, True] and not v.suspendu(ZONE, "organisation-a", "machine-c")
+    recevoir(m, bloc(m, CERTS[PRIMAIRE], "agent-x", mandat=BORNE + 1))             # il n'a pas à se bloquer lui-même
+    assert brule(m, "machine-b", "agent-x") == [False, True]
+
+
+def test_un_texte_non_cite_ne_fait_pas_oublier_un_texte_cite():
+    for ordre in itertools.permutations(["cite", "liste", "autre", "vol"]):
+        m = Monde(secondaire=False)
+        m.voler(admin=ADMIN)
+        m.rendre([PRIMAIRE])
+        textes = {"cite": bloc(m, NEUF, "agent-x", mandat=2, suspendus=["agent-y"]), "liste": exclusion(m, NEUF, AUTRE, mandat=2), "autre": bloc(m, CERTS[PRIMAIRE], "agent-z", mandat=3)}
+        succession = m.succession = m.succeder(qui=NEUF, primaire="machine-c", secondaire=None)
+        vol = m.texte_vol(admin=ADMIN, accuse=(MAITRE, NEUF), succession=succession, gardes=[m.reglages, *(rv.empreinte_du_corps(textes[x]) for x in ("cite", "liste"))])
+        refus = []
+        for x in ordre:
+            try:
+                if x == "vol":
+                    m.conf = m.etat.recevoir_vol(vol, m.locale, MAINTENANT)
+                else:
+                    recevoir(m, textes[x])
+            except ErreurFederation as exc:
+                refus.append((x, exc.code))
+        for x, _ in list(refus):                                                   # une passerelle retente ce qu'elle a refusé
+            if x != "autre":
+                recevoir(m, textes[x])
+        assert brule(m, "agent-x") == [True] and not m.vivant("souscontroleur-machine-d"), (ordre, refus)
+        assert m.etat.identifiants(m.conf, MAINTENANT).suspendu(ZONE, "organisation-a", "agent-y"), (ordre, refus)
+        if ordre.index("autre") > ordre.index("cite"):
+            assert ("autre", "identifiant_oublie") in refus, (ordre, refus)
+        with pytest.raises(ErreurFederation, match="identifiant_oublie"):
+            recevoir(m, bloc(m, CERTS[SECONDAIRE], "agent-z", mandat=BORNE + 1))
+        recevoir(m, bloc(m, CERTS[SECONDAIRE], "agent-x", "agent-z", mandat=BORNE + 1))
+        assert not m.etat.identifiants(m.conf, MAINTENANT).suspendu(ZONE, "organisation-a", "agent-y")        # le titulaire lève une suspension
+
+
+def test_un_texte_cite_reste_quand_son_auteur_en_publie_un_autre():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    cites = exclusion(m, CERTS[PRIMAIRE], AUTRE), bloc(m, CERTS[PRIMAIRE], "agent-x", suspendus=["agent-y"])
+    recevoir(m, *cites)
+    m.rendre([PRIMAIRE], gardes=list(map(rv.empreinte_du_corps, cites)))
+    recevoir(m, exclusion(m, CERTS[PRIMAIRE], mandat=2), bloc(m, CERTS[PRIMAIRE], "agent-x", mandat=2))
+    assert not m.vivant("souscontroleur-machine-d") and m.etat.identifiants(m.conf, MAINTENANT).suspendu(ZONE, "organisation-a", "agent-y")
+
+
+@pytest.mark.parametrize("accuse", [None, "avant", "apres"])
+def test_qui_a_tenu_le_role(accuse):
+    """Le secondaire ne l'a jamais tenu tant que le primaire va bien ; accusé avant le vol, le primaire ne l'a jamais tenu ; accusé après, tous les deux."""
+    m = Monde()
+    def accuser():
+        m.voler(["admin-organisation-a-2"], admin=ADMIN, accuse=(PRIMAIRE, CERTS[PRIMAIRE]))
+    if accuse == "avant":
+        accuser()
+    m.voler(admin=ADMIN)
+    if accuse == "apres":
+        accuser()
+    tenus = m.conf.histoire("organisation-a", ZONE).tenus
+    assert set(tenus) == {None: {"machine-b"}, "avant": {"machine-c"}, "apres": {"machine-b", "machine-c"}}[accuse]
+
+
+def test_une_liste_laissee_ne_change_pas_qui_a_tenu():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    m.rendre([PRIMAIRE])
+    second_vol(m, primaire="machine-e")                                            # b et c ne sont plus nommés
+    avant = m.conf.histoire("organisation-a", ZONE).tenus
+    recevoir(m, exclusion(m, ENCORE, CERTS[PRIMAIRE], groupes=["machine-b"]))
+    assert m.conf.histoire("organisation-a", ZONE).tenus == avant and not m.vivant(PRIMAIRE)
+
+
+def test_une_liste_laissee_ne_garde_ni_ne_leve_rien():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    m.conf = m.etat.recevoir_revocations(exclusion(m, NEUF, listes_levees=["ab" * 32], documents_gardes=["cd" * 32]), m.locale, MAINTENANT)
+    assert all(not x.gardes for (_, s, z), x in m.conf.listes.items() if z and z.startswith(ZONE))
+
+
+def test_interim_limite_reste_limite_apres_le_retour():
+    m = Monde(vol=2)
+    m.voler([PRIMAIRE])
+    recevoir(m, exclusion(m, CERTS[PRIMAIRE], AUTRE))
+    m.rendre([PRIMAIRE], admin=ADMIN)
+    assert m.conf.histoire("organisation-a", ZONE).tenus == {"machine-b": "limite"} and m.vivant("souscontroleur-machine-d")
+    assert code_de(lambda: recevoir(m, bloc(m, CERTS[PRIMAIRE], "agent-x"))) == "identifiants_non_signes"
+
+
+@pytest.mark.parametrize(("mandat", "attendu"), [(BORNE, None), (BORNE + 1, ["identifiants_non_signes", "revocations_non_signees"])])
+def test_borne_du_dernier_changement_de_mains(mandat, attendu):
+    m = Monde()
+    m.voler(admin=ADMIN)
+    for texte in (exclusion(m, NEUF, AUTRE, mandat=mandat), bloc(m, NEUF, "agent-x", mandat=mandat)):
+        if attendu:
+            assert code_de(lambda t=texte: recevoir(m, t)) == attendu["revoques" in json.loads(json.loads(texte)["corps"])]
+        else:
+            recevoir(m, texte)
+
+
+def test_une_ouverture_n_est_pas_elargie():
+    """Citée, mais signée après le vol par un certificat du principal qui n'a jamais eu le rôle : elle ne compte pas."""
+    m = Monde()
+    for quand, attendu in ((BORNE, True), (BORNE + 1, False)):
+        m.voler(admin=ADMIN, gardes=[m.reglages, "ab" * 32]) if attendu else None
+        cert = m.conf.verifier(NEUF.cert_pem, "organisation-a", MAINTENANT, "ab" * 32)
+        assert m.conf.signe_pour(cert, ZONE, quand) is attendu
+    b = m.conf.verifier(CERTS[SECONDAIRE].cert_pem, "organisation-a", MAINTENANT, "ab" * 32)
+    assert not m.conf.signe_pour(b, ZONE, 1)
+
+
+def test_le_secondaire_qui_a_tenu_le_role_le_reste_dans_la_table():
+    """Primaire révoqué par un secours : le secondaire tient le rôle. Un second vol, avec un autre successeur, ne l'efface pas."""
+    m = Monde()
+    m.voler(admin=ADMIN)
+    m.revoquer("admin-organisation-a-2", groupes=["machine-b"])
+    assert m.role(SECONDAIRE) == "complet"
+    recevoir(m, exclusion(m, CERTS[SECONDAIRE], AUTRE), bloc(m, CERTS[SECONDAIRE], "agent-x"))
+    m.rendre([SECONDAIRE])
+    second_vol(m, primaire="machine-e")
+    assert not m.vivant("souscontroleur-machine-d") and brule(m, "agent-x") == [True]
+
+
+def test_l_outil_garde_une_liste_du_principal_vole(v, capsys):  # noqa: F811
+    from test_voler import attente, declarer, prouver
+    e = liste(v, "p", "c", "h", mandat=1)
+    capsys.readouterr()
+    assert declarer(v) == 0
+    dit = capsys.readouterr().out.split("Ce qui TOMBE")
+    assert "--garder" in dit[1] and e in dit[1]
+    assert declarer(v, "--garder", e) == 0
+    assert e in capsys.readouterr().out.split("Ce qui TOMBE")[0]
+    p = next(p for p in (v.z / "a-confirmer").glob("vol-*.json") if e in p.read_text())
+    assert prouver(v, "--cle", v.cle[0], fichier=p) == 0 and attente
+    c = neuf(v, "reglages-1", "revocations-p", "vol-1")[1]
+    assert revoque(v, c)

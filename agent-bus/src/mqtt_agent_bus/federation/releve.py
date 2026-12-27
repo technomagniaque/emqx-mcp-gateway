@@ -14,7 +14,7 @@ Une déclaration est jugée une fois, à la réception, puis gardée : perdre en
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Collection, Iterable, Sequence, Set
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence, Set
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -341,24 +341,7 @@ def releves(vols: Iterable[tuple[str, Vol]], retours: Iterable[Retour], tombe: C
     zone l'est dans toutes celles de son organisation.
 
     ``tombe`` (organisation, nom d'origine) : ce sous-contrôleur est-il révoqué par une liste qui compte ?"""
-    tous, retours = list(vols), list(retours)
-    return [_droits_perdus(r, _calculer([x for x in tous if (x[1].organisation, x[1].accuse) != (r.organisation, r.accuse)], retours, tombe)) if r.gardes else r
-            for r in _calculer(tous, retours, tombe)]
-
-
-def _droits_perdus(r: Releve, sans: Sequence[Releve]) -> Releve:
-    """``sans`` : la même chose sans aucune déclaration contre cet accusé. L'ordre d'arrivée ne compte donc pas."""
-    ici = [x for x in sans if (x.organisation, x.zone) == (r.organisation, r.zone) and x.du_principal]
-    deja = frozenset[str]().union(*(x.gardes | x.gardes_du_retour for x in ici))
-    if r.du_principal:
-        return replace(r, tenait=not ici, rendus=frozenset(x.rendu for x in ici if x.rendu), deja=deja)
-    nom = l.separer_numero(lire_cn(r.accuse[0]).nom)[0]
-    tenus = {COMPLET if x.complet else LIMITE for x in ici if x.titulaire == nom}
-    return replace(r, tenait=any(x.rendu is None and x.complet and x.titulaire == nom for x in ici), deja=deja,
-                   interim=COMPLET if COMPLET in tenus else LIMITE if tenus else None)
-
-
-def _calculer(tous: Sequence[tuple[str, Vol]], retours: Iterable[Retour], tombe: Callable[[str, str], bool]) -> list[Releve]:
+    tous = list(vols)
     par_retour = {(x.organisation, x.zone): x for x in retours}
 
     def leve(v: Vol, niveau: str) -> bool:
@@ -375,7 +358,7 @@ def _calculer(tous: Sequence[tuple[str, Vol]], retours: Iterable[Retour], tombe:
         vols_o = [(NIVEAUX[n], v) for (o, _, _), (n, v) in meilleurs.items() if o == organisation]
         bruts = [Releve(v.organisation, v.zone, v.accuse, _secours(n, v), v.gardes, v.du_principal, limite=n == PRIMAIRE_LIMITE) for n, v in vols_o]
         for zone in sorted({v.zone for _, v in vols_o}):
-            finals += _d_une_zone([(n, v) for n, v in vols_o if v.zone == zone], [b for b in bruts if b.zone == zone], bruts,
+            finals += _d_une_zone([(n, v) for n, v in vols_o if v.zone == zone], [b for b in bruts if b.zone == zone], bruts, vols_o,
                                   par_retour.get((organisation, zone)), tombe)
     return finals
 
@@ -386,9 +369,9 @@ def _secours(niveau: str, v: Vol) -> frozenset[Machine]:
     return frozenset((cn, e) for cn in noms for e in v.secours)
 
 
-def _d_une_zone(vols: Sequence[tuple[str, Vol]], bruts: list[Releve], partout: Sequence[Releve], retour: Retour | None,
+def _d_une_zone(vols: Sequence[tuple[str, Vol]], bruts: list[Releve], partout: Sequence[Releve], tous: Sequence[tuple[str, Vol]], retour: Retour | None,
                 tombe: Callable[[str, str], bool]) -> list[Releve]:
-    """``partout`` : tous les vols de l'organisation, dans toutes ses zones."""
+    """``partout``, ``tous`` : les vols de l'organisation, dans toutes ses zones."""
     if retour and any(m in {b.accuse, *b.secours} and retour.empreinte not in b.gardes for m in retour.signataires for b in partout):
         retour = None                    # signé par un voleur
     rendu = retour.certificat if retour and retour.certificat not in {b.accuse[1] for b in bruts if b.du_principal} else None
@@ -397,9 +380,19 @@ def _d_une_zone(vols: Sequence[tuple[str, Vol]], bruts: list[Releve], partout: S
         return bruts
     # Plusieurs principaux volés l'un après l'autre : la dernière succession compte.
     _, rang, v = max(principaux, key=lambda x: x[:2])
-    accuses = {l.separer_numero(lire_cn(b.accuse[0]).nom)[0] for b in partout if not b.du_principal}
-    titulaire = next((s for s in (v.succession.primaire, v.succession.secondaire)
-                      if s and s.nom not in accuses and not tombe(v.organisation, s.nom)), None)
+    accuses = {l.separer_numero(lire_cn(x.accuse[0]).nom)[0]: (x.emis, x.version) for _, x in tous if not x.du_principal}
+
+    def suite(x: Vol) -> Iterator[Successeur]:
+        """Ceux qui ont tenu le rôle après ce vol, dans l'ordre ; le dernier le tient encore, s'il n'est ni accusé ni révoqué."""
+        for s in (x.succession.primaire, x.succession.secondaire):
+            if s and accuses.get(s.nom, (x.emis, x.version)) >= (x.emis, x.version):       # accusé avant ce vol, il ne l'a jamais tenu
+                yield s
+                if s.nom not in accuses and not tombe(x.organisation, s.nom):
+                    return
+    titulaire = next((s for s in suite(v) if s.nom not in accuses and not tombe(v.organisation, s.nom)), None)
+    tenus = {s.nom: LIMITE for n, x in vols if x.du_principal for s in suite(x)}
+    tenus |= {s.nom: COMPLET for n, x in vols if x.du_principal and n != PRIMAIRE_LIMITE for s in suite(x)}
+    moments = sorted(int(x.emis.timestamp()) for x in [*(x for _, x in vols if x.du_principal), *([retour] if retour else [])])
     return [replace(b, titulaire=titulaire and titulaire.nom, adresse=titulaire and titulaire.adresse, complet=NIVEAUX[-rang] != PRIMAIRE_LIMITE,
-                    rendu=rendu, gardes_du_retour=retour.gardes if retour else frozenset(),
-                    rendu_le=int(retour.emis.timestamp()) if retour else 0) if b.du_principal else b for b in bruts]
+                    rendu=rendu, gardes_du_retour=retour.gardes if retour else frozenset(), tenus=tenus, moments=tuple(moments),
+                    nommes=frozenset(s.nom for s in (v.succession.primaire, v.succession.secondaire) if s)) if b.du_principal else b for b in bruts]

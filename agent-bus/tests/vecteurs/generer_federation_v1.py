@@ -1742,6 +1742,8 @@ def vols(at: Atelier, publies: dict) -> dict:
     prouve = vol(suc, "admin_a_2", admin=admin, secours=["admin_a_1"], gardes=[r1])
     ancien, du_primaire, du_secondaire = (blocage(q, "mobile-h") for q in ("controleur_a", "souscontroleur_g", "souscontroleur_h"))
     anciens_noms, de_l_interim, revoque = nommes(), liste("souscontroleur_g", "souscontroleur_h"), "certificat_revoque"
+    du_vole, suc_2 = liste("controleur_a", "souscontroleur_h"), succession(qui="neuf", primaire="serveur-z", secondaire=None)
+    second = vol(suc_2, "admin_a_2", admin=admin, accuse="neuf", gardes=[r1])
     trop = int((MAINTENANT - timedelta(seconds=3599)).timestamp())
     rendu_gardant = retour("souscontroleur_g", gardes=[du_primaire])
     seul3 = vol(suc, "souscontroleur_g", "admin_a_2", secours=["admin_a_1"], gardes=[r3])
@@ -1802,9 +1804,9 @@ def vols(at: Atelier, publies: dict) -> dict:
          {"neuf": None, "souscontroleur_h": "complet"}),
         ("retour_garde", [r1, suc, prouve, rendu, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g", gardes=[rendu])],
          {"neuf": "complet", "souscontroleur_h": None}),
-        # Un texte cité reste si son signataire est l'accusé et tenait le rôle sans cette déclaration, quel que soit son certificat.
+        # Un retrait compte si son signataire a tenu le rôle, et s'il est cité ou d'avant le dernier changement de mains.
         ("garde_l_autre_certificat_du_principal", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="neuf", gardes=[ancien]), ancien], {"souscontroleur_g": "complet"}),
-        ("autre_certificat_du_principal_non_garde", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="neuf"), (ancien, "identifiants_non_signes")],
+        ("autre_certificat_du_principal_non_cite", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="neuf"), ancien],
          {"souscontroleur_g": "complet"}),
         ("garde_le_successeur_devenu_principal", [r1, suc, prouve, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g", gardes=[du_primaire]), du_primaire],
          {"souscontroleur_h": "complet"}),
@@ -1824,6 +1826,9 @@ def vols(at: Atelier, publies: dict) -> dict:
         ("retraits_gardes_d_un_successeur_vole_apres_le_retour", [r1, suc, prouve, rendu, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_g",
                                                                                                 gardes=[rendu, de_l_interim, du_primaire]), de_l_interim, du_primaire],
          {"neuf": "complet", "souscontroleur_h": revoque}),
+        ("retraits_du_premier_successeur_apres_un_second_vol", [r1, suc, prouve, de_l_interim, du_primaire, rendu, suc_2, second], {"neuf": revoque, "souscontroleur_h": revoque}),
+        ("liste_non_citee_contre_le_successeur_en_place", [r1, suc, prouve, liste("neuf", "souscontroleur_g")], {"souscontroleur_g": "complet"}),
+        ("liste_citee_du_principal_accuse", [r1, suc, du_vole, vol(suc, "admin_a_2", admin=admin, gardes=[r1, du_vole])], {"controleur_a": revoque, "souscontroleur_h": revoque}),
         ("garde_un_successeur_jamais_titulaire", [r1, suc, vol(suc, "admin_a_2", admin=admin, accuse="souscontroleur_h", gardes=[du_secondaire]),
                                                   (du_secondaire, "identifiants_non_signes")], {"controleur_a": "complet"}),
     ]

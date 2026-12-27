@@ -89,7 +89,9 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
     if tardive:
         liste = replace(liste, groupes=(), documents_gardes=())
     role = confiance.role(cert, liste.pour_zone, liste.mandat) if liste.pour_zone is not None else None
-    laisse = confiance.retrait(cert, liste.pour_zone, liste.mandat) if liste.pour_zone is not None and role is None else None
+    laisse = confiance.laisse(cert, liste.pour_zone, liste.mandat) if liste.pour_zone is not None and role is None else None
+    if laisse:
+        liste = replace(liste, documents_gardes=(), listes_levees=())        # garder ou lever ouvre : seul le titulaire le fait
     limitee = tardive or LIMITE in (role, laisse)
     if liste.groupes and (limitee or liste.pour_zone is None and cert.membre.type is Type.SOUSCONTROLEUR):
         raise ErreurFederation("revocations_non_signees", "un sous-contrôleur ne révoque aucun groupe")
@@ -124,10 +126,15 @@ def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[R
         if (x.de_panne or x.laissee) and (x.organisation, x.pour_zone, x.empreinte) in levees:
             continue
         lieu = f"{x.pour_zone}/{x.mandat}" if x.de_panne else x.pour_zone
+        epargnes = None
+        if x.laissee:
+            lieu = f"{x.pour_zone}/{x.empreinte}"
+            if x.empreinte not in confiance.cites(x.organisation, x.pour_zone):
+                epargnes = confiance.epargnes(x.organisation, x.pour_zone)
         if x.tardive:
             lieu = f"{lieu}/{x.empreinte}"
         confiance = confiance.avec_revocations(x.organisation, x.signataire, x.revoques, x.groupes, gardes=x.documents_gardes,
-                                               pour_zone=lieu, agit=agit(x), limitee=x.limitee, de_panne=x.de_panne or x.laissee)
+                                               pour_zone=lieu, agit=agit(x), limitee=x.limitee, de_panne=x.de_panne or x.laissee, epargnes=epargnes)
     return confiance
 
 

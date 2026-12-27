@@ -1096,7 +1096,7 @@ Une succession plus récente en vigueur la fait refuser (`succession_depassee`).
   d'une autre zone n'est connu. Écarter le principal seul, sans viser le secours, reste toujours possible aussitôt.
 - `documents_gardes` : ce que les écartés avaient signé et qui reste. Les réglages signés par un secours visé, **de toutes les zones**, y sont
   obligatoires (`reglages_a_garder`) : sinon la zone perdrait ses administrateurs.
-- Après elle, le nom `controleur-<zone>` ne suffit plus : un autre certificat du même nom ne vaut rien sans acte de retour. Le rôle revient au
+- Après elle, le nom `controleur-<zone>` ne suffit plus : un autre certificat du même nom n'a pas le rôle sans acte de retour ; seuls ses retraits passés comptent encore (*Retrait*, plus bas). Le rôle revient au
   premier successeur ni déclaré volé, ni exclu par une liste qui compte. Sans successeur valable, personne ne le tient.
 - Le titulaire a les droits, l'adresse et le rang du principal. En mode `2` et sans preuve, l'intérim est `limite` : il révoque des téléphones et
   des agents, rien d'autre.
@@ -1109,14 +1109,19 @@ Une succession plus récente en vigueur la fait refuser (`succession_depassee`).
 
 - Signé par celui qui tient le rôle en entier (primaire, ou principal rétabli qui renouvelle son certificat) ; ou deux secours ; ou un administrateur
   avec un secours ou avec l'intérimaire `limite` (`retour_non_signe`). Un intérimaire limité ne signe jamais seul : volé, il nommerait un complice.
-- **Retraits et ouvertures** : un retrait (révocation, blocage) signé par quelqu'un qui tenait le rôle et n'est accusé de rien ne tombe pas parce que le rôle change de mains. Une
-  ouverture (droits, nominations) ne reste que si le texte de retour la cite. Les listes et les blocages de l'intérim comptent donc encore après le retour, cités ou non. Comme après une
-  panne, ces listes n'écartent ni un contrôleur, ni un secours, et le principal rendu les lève par `listes_levees`. Ses propres blocages ne peuvent en oublier aucun (`identifiant_oublie`).
-- Un retrait non cité ne vaut que sous un mandat qui ne dépasse pas la seconde `emis` du retour. Le premier mandat du principal rendu doit donc être **plus grand** que cette seconde : dès qu'une
-  passerelle a reçu ce premier texte, l'ancien successeur n'y publie plus rien (`mandat_depasse`), même antidaté. **Avant**, il peut encore révoquer des téléphones, des agents et des
-  sous-contrôleurs, ou bloquer des machines : le principal rendu signe donc son premier texte tout de suite. Un retrait **cité** est accepté même après ce premier texte.
-- Le successeur déclaré volé après le retour perd aussi ses retraits, sauf ceux que cette déclaration cite.
-- Signé par quelqu'un déclaré volé ensuite, il tombe, sauf si cette déclaration le garde. L'outil le garde quand le retour était honnête.
+- **Retrait** (révocation, blocage), après un vol comme après un retour. Il compte si son signataire **a tenu le rôle** dans la zone, et si le texte est **cité** (par une déclaration de vol
+  ou par le texte de retour) ou si son mandat ne dépasse pas la seconde `emis` du **dernier changement de mains** connu (vol du principal ou retour). Toute déclaration qui accuse ce
+  certificat-là doit en plus citer ce texte. L'ordre d'arrivée des vols ne compte pas.
+  - Ont tenu le rôle : tout certificat `controleur-<zone>` ; le primaire de la succession citée par chaque vol du principal ; son secondaire, si le primaire est accusé ou révoqué. Un successeur
+    accusé avant ce vol ne l'a jamais tenu. Un intérim limité le reste.
+  - Une telle liste n'écarte ni un contrôleur, ni un secours ; ses `documents_gardes` et ses `listes_levees` sont ignorés. Le titulaire la lève par `listes_levees`.
+  - **Non cité**, et tant que le rôle n'est pas rendu, un retrait n'arrête aucun successeur de la dernière succession : un ancien titulaire prendrait sinon la place de celui qui l'a remplacé.
+  - Un blocage cité **s'ajoute** à ceux en place, sans rien remplacer. Aucun texte suivant ne peut l'oublier (`identifiant_oublie`). Ses suspensions cessent quand le titulaire publie les siennes.
+- **Ouverture** (droits, nominations, clés d'ordres) : elle ne reste que **citée**, et si son signataire a tenu le rôle en entier. Le nom du principal ne suffit pas : ce certificat doit avoir été
+  accusé, ou rendu, ou cité par le texte de retour, ou avoir signé sous un mandat qui ne dépasse pas le premier vol. Citée par le primaire seul en mode 2, elle ne reste que si elle vient de l'accusé.
+- **Premier texte du titulaire** : son mandat doit être **plus grand** que la seconde du dernier changement de mains. Une passerelle qui l'a reçu refuse ensuite tout retrait non cité
+  (`mandat_depasse`), même honnête, même antidaté. **Avant**, un ancien titulaire peut encore révoquer des téléphones, des agents, des passerelles et des sous-contrôleurs qui ne succèdent pas,
+  et bloquer des machines, administrateurs compris. Il n'ouvre rien et ne prend pas le rôle. Le titulaire signe donc ce premier texte tout de suite.
 
 *Limites*
 
@@ -1292,12 +1297,12 @@ dossier dans une passerelle en mémoire, et n'a aucune règle à lui. Sinon, il 
   qu'il a signé, avec l'effet ; ses textes que les passerelles refusent ; les blocages disparus et les suspensions levées, administrateurs en tête, à vérifier un par un.
 - *Gardés d'office* : la dernière version **admise** des blocages, et les réglages signés par un secours visé. Si ces blocages touchent un administrateur ou un successeur, `--blocages` est
   obligatoire (`choix_requis`) : tous restent, ou tous tombent. Les droits tombent sauf `--garder` ; l'outil dit quelles règles portent un accord encore bon, que le successeur recopie.
-- *Ce qu'une garde peut garder* : un texte cité par son empreinte, si son signataire est l'accusé et si, **sans cette déclaration**, il avait le droit de le signer : tout certificat du
-  principal, ou du successeur qui tenait le rôle en entier, ou dont ce texte était déjà gardé (par le texte de retour, par exemple). L'ordre d'arrivée ne compte pas. Pour chaque texte, l'outil
+- *Ce qu'une garde peut garder* : un texte cité par son empreinte, selon les règles *Retrait* et *Ouverture* de la partie sur le retour. Pour chaque texte, l'outil
   dit quel certificat l'a signé et si c'est l'accusé. Prouvée par le primaire seul en mode 2, une déclaration garde ce qu'a signé le certificat accusé et, d'un autre certificat, les blocages de la zone
   seulement, qui n'ouvrent rien ; l'outil dit ce qui tomberait.
-- *Ce qu'une garde ne fait pas* : elle ne lève ni une révocation par une liste, ni une autre déclaration, et ne prolonge jamais un certificat expiré. Des blocages gardés ne remplacent jamais ceux que
-  le successeur a déjà signés, même avec un numéro plus grand. Une liste de révocation de l'accusé ne se garde pas (`document_non_gardable`). La table d'une passerelle reste toujours en place : à relire.
+- *Ce qu'une garde ne fait pas* : elle ne lève ni une révocation par une liste, ni une autre déclaration, et ne prolonge jamais un certificat expiré. Des blocages gardés s'ajoutent à ceux que
+  le successeur a déjà signés, sans rien en effacer. Une liste de révocation de l'accusé tombe, sauf `--garder` : relire d'abord qui elle écarte. La table d'une passerelle reste toujours en place : à relire.
+- *Retrait qui reste sans être cité* : l'outil le dit (`NON CITÉ`), avec le nom des successeurs sur lesquels il est sans effet et les documents qu'une liste ne garde plus.
 - *Limite des droits gardés* : cette protection ne couvre pas des droits cités par `--garder`. Si le successeur a signé les siens sans avoir dans son dossier ce texte cité, et que celui-ci porte un mandat plus
   grand, ou le même mandat et une version plus grande, une passerelle qui le reçoit ensuite le met à la place des droits du successeur, qui en signe alors de nouveaux.
 - *Ce que l'accordant ne peut pas signer sans le voir* : `accorder` refuse, avant d'ouvrir la clé, une garde (`garde_inconnue`) ou un secours (`secours_inconnu`) absent du dossier, et un certificat accusé

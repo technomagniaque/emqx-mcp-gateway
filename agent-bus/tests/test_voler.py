@@ -345,13 +345,15 @@ def renouveler(v):
     return v.racine / "c2" / "controleur-zone-a.crt"
 
 
-def test_ce_que_signait_l_ancien_certificat_tombe_aussi_et_se_voit(v, capsys):
-    publier(v, 1, {"mobile-k": 1})
+def test_ce_que_bloquait_l_ancien_certificat_reste_et_se_voit(v, capsys):
+    """Personne n'accuse ce certificat-là : ses blocages comptent encore, même non cités, sauf contre un successeur."""
+    publier(v, 1, {"mobile-k": 1, "serveur-g": 1})
     neuf_crt = renouveler(v)
     capsys.readouterr()
     assert declarer(v, "--certificat", neuf_crt, "--blocages", "laisser") == 0
     dit = capsys.readouterr().out
-    assert "mobile-k ne sera plus bloqué" in dit.split("Ce qui TOMBE")[1] and rv.empreinte_du_corps(lire(v, "identifiants-1")) in dit
+    reste = dit.split("Ce qui TOMBE")[0]
+    assert "restent bloqués mobile-k" in reste and "NON CITÉ" in reste and "SANS EFFET sur serveur-g" in reste and rv.empreinte_du_corps(lire(v, "identifiants-1")) in dit
 
 
 def reecrire(v, **change):

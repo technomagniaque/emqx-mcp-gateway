@@ -25,7 +25,7 @@ from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance
 from .droits import controler_dates
 from .erreurs import ErreurFederation
-from .membres import lire_groupe
+from .membres import est_secours, lire_groupe
 from .numeros import Document, Identifiants, Preuve
 from .nominations import verifier_nominations
 from .preuves import empreinte_texte, lire_signee
@@ -126,6 +126,11 @@ def verifier_identifiants(brut: str | bytes, confiance: Confiance, maintenant: d
     if d.groupe is None and confiance.relais_de(cert, d.zone, d.mandat) and any(
             l.separer_numero(m)[0] in {a.machine for a in confiance.zone(d.zone).controleurs.values()} for m in d.brules):
         raise ErreurFederation("champ_invalide", "pendant une panne, la machine d'un contrôleur ne se bloque pas")
+    if d.groupe is None and not est_secours(cert.cn, cert.organisation) and not confiance.role(cert, d.zone, d.mandat):
+        d = replace(d, laisse=True)
+        if d.empreinte not in confiance.cites(d.organisation, d.zone):       # sinon, un ancien titulaire arrêterait celui qui a pris sa place
+            nommes = confiance.epargnes(d.organisation, d.zone)
+            d = replace(d, brules={m: n for m, n in d.brules.items() if m not in nommes}, suspendus=d.suspendus - nommes)
     return replace(d, signataire=cert.cn, garde=cert.garde)
 
 
@@ -161,6 +166,9 @@ def en_vigueur(documents: Iterable[str], reglages: Iterable[str], confiance: Con
         except ErreurFederation:
             continue
         admises.append((r.organisation, r.zone, empreinte, portee))
-    return Identifiants(retenir(documents, verifier_identifiants), retenir(reglages, verifier_reglages), admises,
+    lus = retenir(documents, verifier_identifiants)
+    tenues = {(d.organisation, d.zone) for d in lus if d.groupe is None and not d.laisse}        # le titulaire a publié : ses suspensions remplacent les autres
+    lus = [replace(d, suspendus=frozenset()) if d.laisse and (d.organisation, d.zone) in tenues else d for d in lus]
+    return Identifiants(lus, retenir(reglages, verifier_reglages), admises,
                         retenir(nominations, verifier_nominations), retenir(cles_ordres, verifier_cles_ordres),
                         [(a.zone, a.souscontroleur, t) for a in retenir(attributions, verifier_attribution) for t in a.telephones]), ecartes

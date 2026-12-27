@@ -72,9 +72,9 @@ class Cas:
                 if (genre := p.name.partition("-")[0]) not in ("vol", "succession") and b in bruts and self.vaut(self.confiance, genre, b)}
 
     def touches(self, v: rv.Vol) -> dict[str, tuple[str, str]]:
-        """Ce que la déclaration ferait tomber si elle ne gardait rien, et la table des passerelles signée au nom du contrôleur accusé : elle reste, mais elle est à relire."""
+        """Ce que la déclaration ferait tomber ou laisserait à la merci d'un retard si elle ne gardait rien, et la table des passerelles signée au nom du contrôleur accusé : elle reste, mais elle est à relire."""
         apres = self.apres(replace(v, gardes=frozenset()))
-        return {e: (genre, b) for e, (genre, b) in self.en_place().items() if not self.vaut(apres, genre, b)
+        return {e: (genre, b) for e, (genre, b) in self.en_place().items() if not self.vaut(apres, genre, b) or self.laisse(apres, genre, b)
                 or genre == "configuration" and any(cn == v.accuse[0] for cn, _ in rv.signataires(b))}
 
     def exiger_neuf(self, certificat: str) -> None:
@@ -84,6 +84,11 @@ class Cas:
 
     def apres(self, v: rv.Vol, niveau: str = rv.JUGES) -> Confiance:
         return self.etat.confiance(self.rejeu.locale, self.maintenant, plus=[(niveau, v)])
+
+    def laisse(self, confiance: Confiance, genre: str, brut: str) -> bool:
+        """Un retrait dont l'auteur n'a plus le rôle : non cité, une passerelle qui le reçoit tard le refuse, et il n'arrête aucun successeur."""
+        lu = VERIFIER[genre](brut, confiance, self.maintenant) if genre in ("identifiants", "revocations") else None
+        return bool(getattr(lu, "laisse", False) or getattr(lu, "laissee", False))
 
     def vaut(self, confiance: Confiance, genre: str, brut: str) -> bool:
         """Ce document compte-t-il sous cette confiance ? La table d'une passerelle reste en place quoi qu'il arrive (contrat § 5)."""
@@ -197,7 +202,7 @@ def _tombe(c: Cas, genre: str, brut: str) -> list[str]:
         return [f"blocages : {m} ne sera plus bloqué" for m in sorted({*d["brules"], *d["suspendus"]})] or ["blocages : aucun n'était en cours"]
     if genre == "revocations":
         return [f"liste de révocation : {len(d['revoques'])} certificat(s) et {len(d['groupes'])} groupe(s) redeviennent acceptés, sauf si un secours les a aussi révoqués. "
-                "Elle ne peut pas être gardée : un secours, ou le successeur, la signe de nouveau", *(f"   {x}" for x in [*d["groupes"], *d["revoques"]])]
+                "Pour la garder, après avoir relu qui elle écarte : --garder, avec son empreinte", *(f"   {x}" for x in [*d["groupes"], *d["revoques"]])]
     return [f"{genre} : ne compte plus, à signer de nouveau"]
 
 
@@ -207,9 +212,22 @@ def _garde(c: Cas, genre: str, brut: str) -> list[str]:
         noms = sorted({*d["brules"], *d["suspendus"]})
         return [f"blocages, version {d['version']} : restent bloqués {', '.join(noms) or 'aucun nom'}", *(["   si l'un d'eux l'a été par le voleur, le rendre ensuite par "
                                                                                                         f"« remplacer {c.zone} <nom> --lever »"] if noms else [])]
+    if genre == "revocations":
+        return [f"liste de révocation, version {d['version']} : restent écartés {len(d['revoques'])} certificat(s) et {len(d['groupes'])} groupe(s), jamais un contrôleur ni un secours",
+                *(f"   {x}" for x in [*d["groupes"], *d["revoques"]]),
+                *(f"   document qu'elle gardait et qu'elle ne garde plus : {x}" for x in d["documents_gardes"])]
     if genre == "configuration":
         return [f"table de {d['passerelle']}, version {d['version']} : la passerelle la garde en place, voleur compris s'il y a ajouté quelqu'un. À relire EN ENTIER et à signer de nouveau"]
     return [f"{genre}, version {d['version']}" + (f", zone {d['zone']}" if genre == "reglages" else f", avec {d['avec']}" if genre == "droits" else "")]
+
+
+def _non_cite(c: Cas, apres: Confiance, genre: str, brut: str) -> list[str]:
+    """Ce qu'il faut savoir d'un retrait qui reste sans que la déclaration le garde."""
+    d = l.lire_objet(do.corps_de(brut), MAX_CONFIGURATION)
+    ignores = sorted(apres.epargnes(c.organisation, c.zone) & {*d.get("brules", ()), *d.get("suspendus", ()), *d.get("groupes", ())})
+    return ["   NON CITÉ : il compte encore, car son auteur n'est pas accusé, mais une passerelle qui le reçoit après le premier texte du successeur le refuse. --garder l'évite",
+            *([f"   SANS EFFET sur {', '.join(ignores)}, qui peut succéder : un ancien titulaire n'arrête pas son remplaçant"] if ignores else []),
+            *(["   un certificat de successeur, s'il est dans cette liste, n'est pas écarté non plus"] if genre == "revocations" else [])]
 
 
 def _origine(c: Cas, v: rv.Vol, donne: Path | None) -> str:
@@ -259,7 +277,8 @@ def _montrer(c: Cas, v: rv.Vol, origine: str) -> None:
         for e, (genre, brut) in sorted(choisis.items(), key=lambda x: x[1][0]):
             auteurs = [f"{cn}, certificat {x[:24]}" + (" (L'ACCUSÉ)" if x == v.accuse[1] else " (secours visé)" if x in v.secours else " (PAS le certificat accusé)")
                        for cn, x in rv.signataires(brut)]
-            print("\n".join(f"   {x}" for x in dire(c, genre, brut)) + f"\n      signé par {' et '.join(auteurs)}" + ("" if genre == "revocations" else f"\n      empreinte : {e}"))
+            dit = dire(c, genre, brut) + (_non_cite(c, apres, genre, brut) if e in tiennent and e not in v.gardes and c.laisse(apres, genre, brut) else [])
+            print("\n".join(f"   {x}" for x in dit) + f"\n      signé par {' et '.join(auteurs)}\n      empreinte : {e}")
     if v.du_principal and c.reglages.vol == 2:
         seul = c.apres(v, rv.PRIMAIRE_LIMITE)
         if tombes := [f"{genre}, version {l.lire_objet(do.corps_de(b), MAX_CONFIGURATION)['version']}" for genre, b in tiennent.values() if not c.vaut(seul, genre, b)]:

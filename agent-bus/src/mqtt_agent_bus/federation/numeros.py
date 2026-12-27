@@ -130,6 +130,7 @@ class Document:
     empreinte: str
     signataire: str = ""
     garde: bool = False
+    laisse: bool = False          # son signataire n'a plus le rôle du principal : ses blocages comptent encore
 
 
 @dataclass(frozen=True)
