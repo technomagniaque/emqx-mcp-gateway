@@ -1268,13 +1268,39 @@ s'accorde plus. L'outil refuse de nommer un administrateur dont le genre de clé
 **Droits** : `droits <zone> --avec <zone> --regles <fichier> --voir` écrit le texte exact dans `a-confirmer/`, dit chaque règle en une phrase et montre celles qui attendent un accord.
 `--confirmer <empreinte>` signe ce texte et rien d'autre, sans terminal : refus si la version en vigueur a changé ou si la vue a plus d'un jour. `accorder`, au terminal, rend un fichier que
 le contrôleur reprend par `--accord`. L'accord d'une règle gardée est recopié ; celui d'une règle retirée est mort, comme à la passerelle (`accord_retire`). L'outil le sait par les versions
-signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'une d'elles lui échapperait. *Pas encore* : zone gérée par plusieurs organisations, changement de mandat.
+signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'une d'elles lui échapperait. *Pas encore* : zone gérée par plusieurs organisations.
 
 **Signataire révoqué depuis** : `bloquer`, `remplacer`, `droits`, `configuration` et `nommer-successeur` appliquent `confiance.json` et les listes `documents/revocations-*.json`. Une version
 dont le signataire est révoqué depuis sert encore de base : sa signature est vérifiée comme les autres, ses blocages comptent (le plus grand numéro), tout ce qui sera signé est montré en
 entier, et la même chose se signe de nouveau. Elle n'est jamais dite en vigueur, sauf si la liste garde ce document. Une révocation survenue après `--voir` oblige à le refaire.
-Noms des fichiers de `documents/` : `revocations-<…>.json` pour les listes, `vol-<version>.json` pour les vols ; `revoquer` et `declarer-vol` écriront ceux-là.
-*Pas encore* : vol déclaré (§ 9) et changement de mandat ; réglages signés par un secours révoqué, qui arrêtent toujours l'outil.
+Noms des fichiers de `documents/` : `revocations-<…>.json` pour les listes, `vol-<version>.json` pour les vols ; `declarer-vol` écrit les seconds, `revoquer` écrira les premiers.
+*Pas encore* : réglages signés par un secours révoqué par une liste, qui arrêtent toujours l'outil.
+
+**Déclarer un vol** : `declarer-vol <zone> <controleur-zone | successeur> [--certificat <fichier.crt>] [--viser-le-secours] [--autre-zone <dossier>]… [--garder <empreinte>]…
+[--blocages garder|laisser]` montre tout et écrit le texte dans `a-confirmer/vol-….json`, sans rien signer. Chaque personne le signe ensuite par `accorder` (`--cle`, `--secours`, ou
+`--identite` pour le primaire), qui remontre tout. Terminal obligatoire pour les deux. `documents/vol-<version>.json` n'est écrit que lorsqu'une passerelle l'accepte : l'outil rejoue le
+dossier dans une passerelle en mémoire, et n'a aucune règle à lui. Sinon, il dit quelle signature manque.
+
+- *Montré* : l'accusé et les zones où il est écarté ; qui prend sa place, ou `PERSONNE` ; si la succession citée n'a été signée que par le principal ; ce qui reste et ce qui tombe de ce
+  qu'il a signé, avec l'effet ; ses textes que les passerelles refusent ; les blocages disparus et les suspensions levées, administrateurs en tête, à vérifier un par un.
+- *Gardés d'office* : la dernière version **admise** des blocages, et les réglages signés par un secours visé. Si ces blocages touchent un administrateur ou un successeur, `--blocages` est
+  obligatoire (`choix_requis`) : tous restent, ou tous tombent. Les droits tombent sauf `--garder` ; l'outil dit quelles règles portent un accord encore bon, que le successeur recopie.
+- *Ce qu'une garde peut garder* : un texte cité par son empreinte, si son signataire est l'accusé et si, **sans cette déclaration**, il avait le droit de le signer : tout certificat du
+  principal, ou du successeur qui tenait le rôle en entier, ou dont ce texte était déjà gardé (par le texte de retour, par exemple). L'ordre d'arrivée ne compte pas. Pour chaque texte, l'outil
+  dit quel certificat l'a signé et si c'est l'accusé. Prouvée par le primaire seul en mode 2, une déclaration garde ce qu'a signé le certificat accusé et, d'un autre certificat, les blocages de la zone
+  seulement, qui n'ouvrent rien ; l'outil dit ce qui tomberait.
+- *Ce qu'une garde ne fait pas* : elle ne lève ni une révocation par une liste, ni une autre déclaration, et ne prolonge jamais un certificat expiré. Des blocages gardés ne remplacent jamais ceux que
+  le successeur a déjà signés, même avec un numéro plus grand. Une liste de révocation de l'accusé ne se garde pas (`document_non_gardable`). La table d'une passerelle reste toujours en place : à relire.
+- *Limite des droits gardés* : cette protection ne couvre pas des droits cités par `--garder`. Si le successeur a signé les siens sans avoir dans son dossier ce texte cité, et que celui-ci porte un mandat plus
+  grand, ou le même mandat et une version plus grande, une passerelle qui le reçoit ensuite le met à la place des droits du successeur, qui en signe alors de nouveaux.
+- *Ce que l'accordant ne peut pas signer sans le voir* : `accorder` refuse, avant d'ouvrir la clé, une garde (`garde_inconnue`) ou un secours (`secours_inconnu`) absent du dossier, et un certificat accusé
+  qui n'y a rien signé (`certificat_introuvable`), sauf s'il est donné par `--certificat`. L'outil dit d'où vient le certificat accusé et sa validité : renouvelé depuis, ce n'est peut-être pas le bon.
+- *Limite* : l'outil ne connaît que les documents du dossier. Il donne la date du dernier texte de l'accusé qu'il a vu.
+
+**Après un vol**, `bloquer`, `remplacer`, `droits` et `configuration` acceptent l'identité du successeur et changent de mandat. Le premier texte prend pour mandat la seconde présente (époque
+Unix) : un mandat ne dépasse jamais `emis` (§ 3), donc elle dépasse ce que le voleur a publié avant, à la tolérance près. Les suivants gardent ce mandat. Les horloges ont 120 s de tolérance (§ 3) : si un texte du
+voleur connu du dossier est daté plus loin que l'heure présente, l'outil refuse et dit combien attendre (`horloge_en_avance`) ; sinon, il avertit pendant les 120 s qui suivent la déclaration. Un
+texte publié après, avant le dépôt de la déclaration, doit être copié dans `documents/` pour être dépassé. `bloquer … --suspendre <machine>` reprend une suspension qu'une version signée avait levée.
 
 **Nommer un successeur** : `nommer-successeur <zone> [--primaire <agent@machine>] [--secondaire <agent@machine>] [--retirer primaire|secondaire] --voir`, puis `--confirmer <empreinte>`
 sur la machine du principal. Ce qui n'est pas cité ne change pas ; le relais en cas de panne est recopié et montré, aucune option ne le règle encore. L'outil ne propose aucun nom.

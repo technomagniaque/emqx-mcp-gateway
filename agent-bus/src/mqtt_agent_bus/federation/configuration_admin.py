@@ -28,12 +28,13 @@ class Signes:
     corps: str | None = None                       # de la dernière
     revoquees: tuple[int, ...] = ()                # versions d'un signataire révoqué. Même remplacées depuis : ce qu'elles ont ajouté a pu être recopié sans être montré
     manquent: int = 0
+    mandat: int = 1                                # de la prochaine
 
 
-def signes(dossier: Path, passerelle: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
+def signes(dossier: Path, passerelle: str, organisation: str, confiance: Confiance, maintenant: datetime, zone: str = "") -> Signes:
     forme = re.compile(rf"configuration-{re.escape(passerelle)}-([1-9][0-9]*)\.json")
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("configuration-*.json") if (m := forme.fullmatch(p.name))}
-    corps, revoquees = None, list[int]()
+    corps, revoquees, mandat = None, list[int](), 1
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(cf.MAX_CONFIGURATION))
         c = cf.lire_configuration(brut)
@@ -42,14 +43,14 @@ def signes(dossier: Path, passerelle: str, organisation: str, confiance: Confian
             revoquees.append(version)              # sa signature ne prouve plus rien : ``--voir`` montrera tout, pas seulement les différences
         if (c.organisation, c.passerelle, c.version) != (organisation, passerelle, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {c.version} de {c.nom}")
-        corps = do.corps_de(brut)
-    return Signes(max(trouves, default=0), corps, tuple(revoquees), max(trouves, default=0) - len(trouves))
+        corps, mandat = do.corps_de(brut), c.mandat
+    return Signes(max(trouves, default=0), corps, tuple(revoquees), max(trouves, default=0) - len(trouves),
+                  vues.mandat(dossier, confiance, organisation, zone, mandat, maintenant))
 
 
 def nouvelle(deja: Signes, organisation: str, zone: str, passerelle: str, table: str, maintenant: datetime) -> str:
     voulu = l.lire_champs(l.lire_objet(table, cf.MAX_CONFIGURATION), {"membres": l.quelconque, "coupures": l.quelconque, "limites": l.quelconque}, "table")
-    mandat = l.lire_objet(deja.corps, cf.MAX_CONFIGURATION)["mandat"] if deja.corps else 1
-    corps = l.ecrire_json({"v": 1, "organisation": organisation, "passerelle": passerelle, "zone": zone, "mandat": mandat, "version": deja.version + 1,
+    corps = l.ecrire_json({"v": 1, "organisation": organisation, "passerelle": passerelle, "zone": zone, "mandat": deja.mandat, "version": deja.version + 1,
                            "emis": l.ecrire_date(maintenant), **voulu})
     neuve = cf.lire_corps(corps)
     try:
@@ -84,7 +85,7 @@ def _lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, str, Signes, 
     dossier, maintenant = args.dossier.expanduser().absolute(), maintenant_utc()
     confiance = vues.confiance_du_dossier(dossier, maintenant)
     organisation, passerelle = vues.organisation_de(confiance, args.zone), cf.nom_de_passerelle(args.passerelle, "passerelle")
-    return dossier, confiance, organisation, passerelle, signes(dossier, passerelle, organisation, confiance, maintenant), maintenant
+    return dossier, confiance, organisation, passerelle, signes(dossier, passerelle, organisation, confiance, maintenant, args.zone), maintenant
 
 
 def _voir(args: argparse.Namespace) -> None:

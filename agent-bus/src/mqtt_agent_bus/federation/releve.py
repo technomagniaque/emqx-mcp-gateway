@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography import x509
 from cryptography.x509.oid import NameOID
 
 from . import lecture as l
@@ -192,9 +193,22 @@ def _document(genre: str, brut: str | bytes) -> dict[str, Any]:
         **({"succession": l.chaine(MAX_DOCUMENT)} if genre == _VOL else {})}, genre)
 
 
+def certificats_de(brut: str) -> list[x509.Certificate]:
+    """Certificats joints à un document signé, quel que soit son genre, pas encore vérifiés."""
+    d = l.lire_objet(brut, len(brut.encode("utf-8")))
+    return [lire_certificat(s["cert_pem"]) for s in (d["signatures"] if "signatures" in d else [d])]
+
+
+def signataires(brut: str) -> tuple[Machine, ...]:
+    return _noms(certificats_de(brut))
+
+
 def _signataires(document: dict[str, Any]) -> tuple[Machine, ...]:
+    return _noms([lire_certificat(s["cert_pem"]) for s in document["signatures"]])
+
+
+def _noms(certs: list[x509.Certificate]) -> tuple[Machine, ...]:
     """Noms annoncés, pas encore vérifiés."""
-    certs = [lire_certificat(s["cert_pem"]) for s in document["signatures"]]
     try:
         return tuple((str(c.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value), empreinte(c)) for c in certs)
     except (*ILLISIBLE, LookupError) as exc:             # sans nom, ou nom mal codé
@@ -327,7 +341,22 @@ def releves(vols: Iterable[tuple[str, Vol]], retours: Iterable[Retour], tombe: C
     zone l'est dans toutes celles de son organisation.
 
     ``tombe`` (organisation, nom d'origine) : ce sous-contrôleur est-il révoqué par une liste qui compte ?"""
-    tous = list(vols)
+    tous, retours = list(vols), list(retours)
+    return [_droits_perdus(r, _calculer([x for x in tous if (x[1].organisation, x[1].accuse) != (r.organisation, r.accuse)], retours, tombe)) if r.gardes else r
+            for r in _calculer(tous, retours, tombe)]
+
+
+def _droits_perdus(r: Releve, sans: Sequence[Releve]) -> Releve:
+    """``sans`` : la même chose sans aucune déclaration contre cet accusé. L'ordre d'arrivée ne compte donc pas."""
+    ici = [x for x in sans if (x.organisation, x.zone) == (r.organisation, r.zone) and x.du_principal]
+    deja = frozenset[str]().union(*(x.gardes | x.gardes_du_retour for x in ici))
+    if r.du_principal:
+        return replace(r, tenait=not ici, rendus=frozenset(x.rendu for x in ici if x.rendu), deja=deja)
+    nom = l.separer_numero(lire_cn(r.accuse[0]).nom)[0]
+    return replace(r, tenait=any(x.rendu is None and x.complet and x.titulaire == nom for x in ici), deja=deja)
+
+
+def _calculer(tous: Sequence[tuple[str, Vol]], retours: Iterable[Retour], tombe: Callable[[str, str], bool]) -> list[Releve]:
     par_retour = {(x.organisation, x.zone): x for x in retours}
 
     def leve(v: Vol, niveau: str) -> bool:
@@ -342,7 +371,7 @@ def releves(vols: Iterable[tuple[str, Vol]], retours: Iterable[Retour], tombe: C
     finals = list[Releve]()
     for organisation in sorted({o for o, _, _ in meilleurs}):
         vols_o = [(NIVEAUX[n], v) for (o, _, _), (n, v) in meilleurs.items() if o == organisation]
-        bruts = [Releve(v.organisation, v.zone, v.accuse, _secours(n, v), v.gardes, v.du_principal) for n, v in vols_o]
+        bruts = [Releve(v.organisation, v.zone, v.accuse, _secours(n, v), v.gardes, v.du_principal, limite=n == PRIMAIRE_LIMITE) for n, v in vols_o]
         for zone in sorted({v.zone for _, v in vols_o}):
             finals += _d_une_zone([(n, v) for n, v in vols_o if v.zone == zone], [b for b in bruts if b.zone == zone], bruts,
                                   par_retour.get((organisation, zone)), tombe)

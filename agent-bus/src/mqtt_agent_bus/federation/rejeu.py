@@ -1,0 +1,65 @@
+"""Rejoue les documents d'un dossier de zone dans une passerelle en mémoire (contrat § 15) : l'outil ne réinvente aucune règle, le juge est ``Etat``, le même qu'en service."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
+
+from . import documents as do
+from . import lecture as l
+from .confiance import Confiance
+from .erreurs import ErreurFederation
+from .etat import Etat
+from .releve import MAX_DOCUMENT, lire_vol
+
+RECEVOIR = {"reglages": Etat.recevoir_reglages, "nominations": Etat.recevoir_nominations, "succession": Etat.recevoir_succession, "revocations": Etat.recevoir_revocations,
+            "identifiants": Etat.recevoir_identifiants, "droits": Etat.recevoir_droits, "configuration": Etat.recevoir_configuration, "vol": Etat.recevoir_vol,
+            "retour": Etat.recevoir_retour}
+DE_CONFIANCE = ("revocations", "vol", "retour")            # ceux-là changent la confiance : jugés avec celle du fichier
+
+
+class Rejeu:
+    """``dossiers`` : celui de la zone d'abord, puis ceux des autres zones de l'organisation. Un texte refusé est réessayé tant qu'un autre entre : ceux du successeur
+    n'entrent qu'après la déclaration de vol."""
+
+    def __init__(self, dossiers: Sequence[Path], maintenant: datetime):
+        self.maintenant, self.etat = maintenant, Etat(":memory:")
+        self.locale = Confiance.charger(dossiers[0] / "confiance.json")
+        self.textes = {p: do.lire_fichier(p, 2 * MAX_DOCUMENT) for d in dossiers for p in sorted((d / "documents").glob("*.json")) if p.name.partition("-")[0] in RECEVOIR}
+        emis = {p: l.date_utc(l.lire_objet(do.corps_de(b), MAX_DOCUMENT).get("emis"), str(p)) for p, b in self.textes.items()}
+        self.refus: dict[Path, ErreurFederation] = {}
+        rang = list(RECEVOIR)                          # à la même seconde, les réglages et la succession d'abord
+        restent = sorted(self.textes, key=lambda p: (emis[p], rang.index(p.name.partition("-")[0]), p.name))
+        while restent:
+            self.refus = {}
+            for p in restent:
+                try:
+                    self.recevoir(p.name.partition("-")[0], self.textes[p], min(maintenant, emis[p]))
+                except ErreurFederation as exc:
+                    self.refus[p] = exc
+            if len(self.refus) == len(restent):
+                break
+            restent = [p for p in restent if p in self.refus]
+        self.confiance = self.etat.confiance(self.locale, maintenant)
+
+    def recevoir(self, genre: str, brut: str, quand: datetime) -> None:
+        RECEVOIR[genre](self.etat, brut, self.locale if genre in DE_CONFIANCE else self.etat.confiance(self.locale, quand), quand)
+
+    def fermer(self) -> None:
+        self.etat.fermer()
+
+
+def confiance_apres_vol(dossier: Path, maintenant: datetime) -> Confiance:
+    """Un vol non admis est dit, jamais compté ; de même pour une liste ou un retour."""
+    r = Rejeu([dossier], maintenant)
+    r.fermer()
+    for p, exc in r.refus.items():
+        if p.name.partition("-")[0] in DE_CONFIANCE and exc.code != "document_ancien":
+            print(f"ATTENTION : {p.name} n'est pas admis, donc pas compté ici : {exc}")
+    return r.confiance
+
+
+def vols_du_principal(dossier: Path, zone: str) -> list[tuple[int, str]]:
+    """(seconde de la déclaration, certificat accusé), pour les vols du principal de ``zone`` écrits dans ce dossier."""
+    vols = [lire_vol(do.lire_fichier(p, 2 * MAX_DOCUMENT)) for p in sorted((dossier / "documents").glob("vol-*.json"))]
+    return [(int(v.emis.timestamp()), v.accuse[1]) for v in vols if v.du_principal and v.zone == zone]

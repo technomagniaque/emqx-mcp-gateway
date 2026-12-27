@@ -75,17 +75,25 @@ def comptent(r: Reglages) -> frozenset[str]:
 
 def en_vigueur(dossier: Path, zone: str, confiance: Confiance, maintenant: datetime, avant: int | None = None) -> tuple[Reglages, str] | None:
     """(réglages, texte du document) de la dernière version complète. Un fichier faux est une erreur, jamais ignoré."""
-    place = None
+    place, vole = None, None
     for version, chemin in sorted(versions(dossier).items()):
         if avant is not None and version >= avant:
             break
         brut = lire_fichier(chemin)
         # Jugé à sa date : son signataire a pu expirer depuis, et la suite doit pouvoir en repartir.
-        r = verifier_reglages(brut, confiance, min(maintenant, lire_reglages(brut).emis))
+        try:
+            r = verifier_reglages(brut, confiance, min(maintenant, lire_reglages(brut).emis))
+        except ErreurFederation as exc:
+            if not (exc.code == "certificat_revoque" and place is None and confiance.releves):
+                raise
+            vole = exc                             # signés par un secours volé : la déclaration ne garde que les derniers, comme une passerelle neuve
+            continue
         if (r.zone, r.version) != (zone, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {r.version} de la zone {r.zone}")
         if place is None or _complet(r, place[0]):
             place = r, brut
+    if place is None and vole:
+        raise vole
     return place
 
 
@@ -185,10 +193,19 @@ def demander_oui(question: str) -> None:
         raise ErreurFederation("refuse", "rien n'est signé")
 
 
+def confiance_de(dossier: Path, maintenant: datetime) -> Confiance:
+    """Un secours déclaré volé ne règle plus rien."""
+    if any((dossier / "documents").glob("vol-*.json")):
+        from .rejeu import confiance_apres_vol     # lui se sert déjà de ce module
+
+        return confiance_apres_vol(dossier, maintenant)
+    return Confiance.charger(dossier / "confiance.json")
+
+
 def _reglages(args: argparse.Namespace) -> None:
     ad.exiger_terminal()
     dossier, maintenant = args.dossier.expanduser().absolute(), maintenant_utc()
-    confiance = Confiance.charger(dossier / "confiance.json")
+    confiance = confiance_de(dossier, maintenant)
     organisations = confiance.zone(args.zone).organisations
     if len(organisations) != 1:
         raise ErreurFederation("pas_encore_code", "zone gérée à plusieurs : l'outil ne sait pas encore choisir l'organisation")
@@ -224,6 +241,12 @@ def _dire_etat(chemin: Path, complet: bool) -> None:
 def _accorder(args: argparse.Namespace) -> None:
     ad.exiger_terminal()
     dossier, chemin, maintenant = args.dossier.expanduser().absolute(), args.document.expanduser().absolute(), maintenant_utc()
+    if chemin.name.startswith("vol-"):
+        from .voler import accorder_vol
+
+        return accorder_vol(chemin, dossier, args)
+    if args.identite or args.autre_zone or args.certificat:
+        raise ErreurFederation("champ_invalide", "--identite, --autre-zone et --certificat ne servent qu'à une déclaration de vol")
     if chemin.name.startswith("droits-"):
         from .droits_admin import accorder_regles  # lui se sert déjà de ce module
 
@@ -236,7 +259,7 @@ def _accorder(args: argparse.Namespace) -> None:
         from .nommer import accorder_succession
 
         return accorder_succession(chemin, dossier, args.cle)
-    confiance, brut = Confiance.charger(dossier / "confiance.json"), lire_fichier(chemin)
+    confiance, brut = confiance_de(dossier, maintenant), lire_fichier(chemin)
     r, corps = verifier_reglages(brut, confiance, maintenant), corps_de(brut)
     if (derniers := en_vigueur(dossier, r.zone, confiance, maintenant)) and derniers[0].version > r.version:
         raise ErreurFederation("document_depasse", f"{chemin} : la version {derniers[0].version} est déjà en vigueur")
@@ -277,4 +300,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     qui = c.add_mutually_exclusive_group(required=True)
     qui.add_argument("--cle", type=Path, help="clé administrateur-….cle")
     qui.add_argument("--secours", type=Path, help="dossier d'un autre secours")
+    qui.add_argument("--identite", type=Path, help="déclaration de vol seulement : dossier d'identité du primaire")
+    c.add_argument("--autre-zone", type=Path, action="append", default=[], metavar="DOSSIER", help="déclaration de vol qui vise un secours : dossier d'une autre zone de l'organisation")
+    c.add_argument("--certificat", type=Path, help="déclaration de vol seulement : certificat accusé, s'il n'a rien signé dans le dossier")
     c.set_defaults(faire=_accorder)

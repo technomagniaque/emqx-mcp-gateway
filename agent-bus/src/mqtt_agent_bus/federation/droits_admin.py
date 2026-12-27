@@ -91,6 +91,7 @@ class Signes:
     manquent: int = 0                              # versions absentes du dossier
     revoquees: tuple[int, ...] = ()                # versions d'un signataire révoqué depuis
     perdue: bool = False                           # la dernière en est une : une passerelle neuve la refuse
+    mandat: int = 1                                # du prochain document
 
     @property
     def base(self) -> str | None:
@@ -102,21 +103,24 @@ def signes(dossier: Path, zone: str, avec: str, confiance: Confiance, maintenant
     il demande alors un accord de trop, jamais un de moins."""
     motif = re.compile(rf"droits-{re.escape(avec)}-([1-9]\d{{0,9}})\.json")
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("droits-*.json") if (m := motif.fullmatch(p.name))}
-    place, vus, morts, revoquees = None, set[str](), set[str](), list[int]()
+    organisation = vues.organisation_de(confiance, zone)
+    place, vus, morts, revoquees, perdue = None, set[str](), set[str](), list[int](), False
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, MAX_VUE)
         corps = lire_document(brut, MAX_VUE, "document de droits")[0]
         emis = min(maintenant, lire_corps_droits(corps).emis)
         d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_droits(brut, c, emis), confiance)
-        if revoquee:
+        if revoquee or vues.du_voleur(brut, confiance):          # gardé par la déclaration de vol, il compte, mais personne d'honnête ne l'a relu
             revoquees.append(version)
+        perdue = revoquee
         if (d.zone, d.avec, d.version) != (zone, avec, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {d.version} des droits de {d.zone} avec {d.avec}")
         presents = {o.empreinte for o in d.ouvertures}
         morts |= vus - presents
         vus |= presents
         place = d, corps
-    return Signes(place, frozenset(morts), max(trouves, default=0) - len(trouves), tuple(revoquees), bool(place and place[0].version in revoquees))
+    return Signes(place, frozenset(morts), max(trouves, default=0) - len(trouves), tuple(revoquees), perdue,
+                  vues.mandat(dossier, confiance, organisation, zone, place[0].mandats[organisation] if place else 1, maintenant))
 
 
 def _attente(corps: str, morts: frozenset[str], dossier: Path, confiance: Confiance, organisation: str, maintenant: datetime) -> list[Ligne]:
@@ -131,8 +135,8 @@ def nouveaux_droits(deja: Signes, organisation: str, zone: str, avec: str, regle
     """(corps suivant, ce qui change)."""
     place = deja.place
     voulu = l.lire_champs(l.lire_objet(regles, MAX_DROITS), {SORTIE: l.quelconque, ENTREE: l.quelconque}, "règles")
-    ancien = l.lire_objet(place[1], MAX_DROITS) if place else {SORTIE: [], ENTREE: [], "ouvertures": [], "mandats": {organisation: 1}}
-    corps = {"v": 1, "zone": zone, "avec": avec, "mandats": ancien["mandats"], "version": place[0].version + 1 if place else 1, "emis": l.ecrire_date(maintenant), **voulu,
+    ancien = l.lire_objet(place[1], MAX_DROITS) if place else {SORTIE: [], ENTREE: [], "ouvertures": []}
+    corps = {"v": 1, "zone": zone, "avec": avec, "mandats": {organisation: deja.mandat}, "version": place[0].version + 1 if place else 1, "emis": l.ecrire_date(maintenant), **voulu,
              "ouvertures": []}
     lire_corps_droits(l.ecrire_json(corps))        # refuse une règle mal écrite avant de s'en servir
     avant = _lignes({**corps, SORTIE: ancien[SORTIE], ENTREE: ancien[ENTREE]}, organisation)

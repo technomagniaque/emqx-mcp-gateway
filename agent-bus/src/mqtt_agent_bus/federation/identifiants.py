@@ -106,7 +106,7 @@ def signer_identifiants(corps: str, signataire: Signataire) -> str:
 
 
 def _exiger_signataire(d: Document, cert: CertificatVerifie, confiance: Confiance) -> None:
-    if not confiance.signe_pour_groupe(cert, d.zone, d.groupe, d.mandat):
+    if not confiance.signe_pour_groupe(cert, d.zone, d.groupe, d.mandat, blocages=d.groupe is None):
         raise ErreurFederation("identifiants_non_signes", "ce signataire ne décide pas pour ces machines")
 
 
