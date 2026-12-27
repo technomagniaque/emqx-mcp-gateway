@@ -1079,7 +1079,10 @@ retour     : {"certificat": "<empreinte du nouveau principal>", "documents_garde
 - Une fois acceptée, elle compte même si le certificat de son signataire est écarté ensuite.
 
 *Déclaration de vol* — porte aussi, dans `succession`, le texte complet de la succession qu'elle cite : un partenaire peut ne l'avoir jamais vue.
-Une succession plus récente en vigueur la fait refuser (`succession_depassee`).
+Une succession plus récente en vigueur la fait refuser (`succession_depassee`), sauf comme
+histoire : contre le principal, si un vol du principal citant une succession plus récente est déjà admis, et si des juges la prouvent (jamais le
+primaire seul). Elle dit alors seulement qui a tenu le rôle : ni le titulaire, ni la succession en place, ni les réglages ne changent. Ce refus n'est
+donc pas définitif : le texte se représente quand un autre entre.
 
 | Accusé | Qui le prouve (sinon `vol_non_prouve`) |
 |---|---|
@@ -1295,14 +1298,17 @@ dossier dans une passerelle en mémoire, et n'a aucune règle à lui. Sinon, il 
 
 - *Montré* : l'accusé et les zones où il est écarté ; qui prend sa place, ou `PERSONNE` ; si la succession citée n'a été signée que par le principal ; ce qui reste et ce qui tombe de ce
   qu'il a signé, avec l'effet ; ses textes que les passerelles refusent ; les blocages disparus et les suspensions levées, administrateurs en tête, à vérifier un par un.
-- *Gardés d'office* : la dernière version **admise** des blocages, et les réglages signés par un secours visé. Si ces blocages touchent un administrateur ou un successeur, `--blocages` est
-  obligatoire (`choix_requis`) : tous restent, ou tous tombent. Les droits tombent sauf `--garder` ; l'outil dit quelles règles portent un accord encore bon, que le successeur recopie.
+- *Gardés d'office* : la dernière version **admise** des blocages, les réglages signés par un secours visé, et les retraits laissés par un signataire que personne n'accuse. Si l'un de ces textes
+  touche un administrateur ou un successeur, ou écarte un certificat inconnu du dossier, `--blocages` est obligatoire (`choix_requis`) : tous restent, ou tous tombent, sauf ceux que `--garder` nomme. Les droits tombent sauf `--garder` ; l'outil dit quelles règles portent un accord encore bon, que le successeur recopie.
 - *Ce qu'une garde peut garder* : un texte cité par son empreinte, selon les règles *Retrait* et *Ouverture* de la partie sur le retour. Pour chaque texte, l'outil
   dit quel certificat l'a signé et si c'est l'accusé. Prouvée par le primaire seul en mode 2, une déclaration garde ce qu'a signé le certificat accusé et, d'un autre certificat, les blocages de la zone
   seulement, qui n'ouvrent rien ; l'outil dit ce qui tomberait.
 - *Ce qu'une garde ne fait pas* : elle ne lève ni une révocation par une liste, ni une autre déclaration, et ne prolonge jamais un certificat expiré. Des blocages gardés s'ajoutent à ceux que
   le successeur a déjà signés, sans rien en effacer. Une liste de révocation de l'accusé tombe, sauf `--garder` : relire d'abord qui elle écarte. La table d'une passerelle reste toujours en place : à relire.
 - *Retrait qui reste sans être cité* : l'outil le dit (`NON CITÉ`), avec le nom des successeurs sur lesquels il est sans effet et les documents qu'une liste ne garde plus.
+- *Blocage d'un juge par un ancien titulaire* : repris par le titulaire dans son premier texte, il devient le sien, et l'administrateur bloqué ne peut plus accuser celui qui l'avait voulu ; il ne
+  resterait que deux secours. `bloquer` et `remplacer` refusent donc (`choix_requis`) tant qu'un blocage non cité vise un administrateur ou un successeur : accuser d'abord son auteur, ou
+  `--reprendre-les-blocages`. Si le dossier contient un vol du principal qui n'est pas admis, l'outil s'arrête (`vol_non_prouve`).
 - *Limite des droits gardés* : cette protection ne couvre pas des droits cités par `--garder`. Si le successeur a signé les siens sans avoir dans son dossier ce texte cité, et que celui-ci porte un mandat plus
   grand, ou le même mandat et une version plus grande, une passerelle qui le reçoit ensuite le met à la place des droits du successeur, qui en signe alors de nouveaux.
 - *Ce que l'accordant ne peut pas signer sans le voir* : `accorder` refuse, avant d'ouvrir la clé, une garde (`garde_inconnue`) ou un secours (`secours_inconnu`) absent du dossier, et un certificat accusé

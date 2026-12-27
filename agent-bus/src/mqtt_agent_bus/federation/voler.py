@@ -153,6 +153,15 @@ def _juges_bloques(c: Cas, brut: str) -> list[str]:
     return [*sorted(touches & administrateurs), *sorted(touches & successeurs - administrateurs)]
 
 
+def _successeurs_revoques(c: Cas, brut: str) -> list[str]:
+    """Successeurs que cette liste écarterait une fois citée. Un certificat que ce dossier ne connaît pas en est peut-être un : il se montre aussi."""
+    d = l.lire_objet(do.corps_de(brut), MAX_CONFIGURATION)
+    connus = {e: l.separer_numero(cn.removeprefix("souscontroleur-"))[0] for b in c.rejeu.textes.values() for cn, e in rv.signataires(b) if cn.startswith("souscontroleur-")}
+    vus = {e for b in c.rejeu.textes.values() for _, e in rv.signataires(b)}
+    return [*sorted({x.nom for x in (c.succession.primaire, c.succession.secondaire) if x} & {*d["groupes"], *(connus.get(e) for e in d["revoques"])}),
+            *(f"le certificat {e}, inconnu de ce dossier" for e in d["revoques"] if e not in vus)]
+
+
 def _corps(c: Cas, cn: str, a: argparse.Namespace) -> str:
     certificat = _certificat(c, cn, a.certificat)
     c.exiger_neuf(certificat)
@@ -165,13 +174,15 @@ def _corps(c: Cas, cn: str, a: argparse.Namespace) -> str:
     if inconnus := sorted(set(a.garder) - signes.keys()):
         raise ErreurFederation("document_inconnu", f"{inconnus[0]} n'est pas l'empreinte d'un document que cette déclaration fait tomber : elle les montre tous")
     gardes = set(a.garder) | {e for e, (genre, _) in signes.items() if genre == "reglages"}
+    apres = c.apres(rv.lire_vol(rv.signer_vol(l.ecrire_json(corps), c.texte)))
     for e, (genre, brut) in signes.items():
-        if genre != "identifiants":
-            continue
-        juges = _juges_bloques(c, brut)
-        if juges and a.blocages is None:
-            raise ErreurFederation("choix_requis", f"l'accusé a bloqué ou suspendu {', '.join(juges)}, qui peut juger ou succéder. Choisir : --blocages laisser, tous ses blocages tombent, "
-                                                   "les vrais aussi, et le successeur les refait ; ou --blocages garder, ils restent tous, et ces noms-là avec")
+        if genre != "identifiants" and not (genre == "revocations" and c.vaut(apres, genre, brut) and c.laisse(apres, genre, brut)):
+            continue                                   # une liste de l'accusé ne se garde que par --garder
+        juges = _juges_bloques(c, brut) if genre == "identifiants" else _successeurs_revoques(c, brut)
+        if juges and a.blocages is None and e not in a.garder:
+            raise ErreurFederation("choix_requis", f"un texte signé par {' et '.join(cn for cn, _ in rv.signataires(brut))} a bloqué, suspendu ou révoqué {', '.join(juges)}, qui peut juger ou succéder. Texte {e}. "
+                                                   "Choisir : --blocages laisser, rien n'est cité, tous les blocages de l'accusé tombent, les vrais aussi, et le successeur les refait ; ou "
+                                                   "--blocages garder, ils restent tous, et ces noms-là avec")
         if a.blocages != LAISSER:
             gardes.add(e)
     for e in sorted(gardes):                       # une garde sans effet serait une promesse fausse

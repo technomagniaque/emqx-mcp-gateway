@@ -19,7 +19,9 @@ from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .identifiants import MAX_IDENTIFIANTS, lire_identifiants, signer_identifiants, verifier_identifiants
 from .membres import PRINCIPAL
+from .nominations import MAX_NOMINATIONS
 from .numeros import Identifiants
+from .rejeu import vols_du_principal
 from .reseau import maintenant_utc
 
 _FICHIER = re.compile(r"identifiants-([1-9]\d{0,9})\.json")
@@ -102,7 +104,39 @@ def lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, Signes, dateti
     dossier, maintenant = args.dossier.expanduser().absolute(), maintenant_utc()
     confiance = vues.confiance_du_dossier(dossier, maintenant)
     organisation = vues.organisation_de(confiance, args.zone)
+    if confiance.histoire(organisation, args.zone) is None and vols_du_principal(dossier, args.zone):
+        raise ErreurFederation("vol_non_prouve", "ce dossier contient un vol du contrôleur principal, mais il n'est pas admis : continuer ferait comme si le voleur tenait encore le rôle. "
+                               "Si un autre certificat du principal a bloqué l'administrateur qui l'avait signé : mettre ce fichier identifiants-… hors du dossier, accuser ce certificat "
+                               "(« declarer-vol » avec --certificat), puis remettre le fichier")
+    if not getattr(args, "reprendre_les_blocages", False):
+        _exiger_choix(dossier, args.zone, organisation, confiance, maintenant)
     return dossier, confiance, organisation, signes(dossier, args.zone, organisation, confiance, maintenant), maintenant
+
+
+def _exiger_choix(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> None:
+    """Refus si le prochain texte reprenait à son compte le blocage d'un juge ou d'un successeur fait par quelqu'un qui n'a plus le rôle : signé par le
+    titulaire, honnête, ce blocage ferait taire l'administrateur même contre celui qui l'a voulu."""
+    reglages, histoire, textes = do.en_vigueur(dossier, zone, confiance, maintenant), confiance.histoire(organisation, zone), dossier / "documents"
+    if histoire is None:
+        return
+    proteges = {l.separer_numero(n)[0] for n in (reglages[0].administrateurs if reglages else ())} | histoire.nommes
+    proteges |= {l.separer_numero(x["nom"])[0] for p in textes.glob("nominations-*.json") for x in l.lire_objet(do.corps_de(do.lire_fichier(p, MAX_NOMINATIONS)), MAX_NOMINATIONS)["nominations"]}
+    vises = dict[str, str]()
+    for _, chemin in sorted((int(m[1]), p) for p in textes.glob("identifiants-*.json") if (m := _FICHIER.fullmatch(p.name))):
+        brut = do.lire_fichier(chemin, vues.taille(MAX_IDENTIFIANTS))
+        try:
+            d = verifier_identifiants(brut, confiance, maintenant)
+        except ErreurFederation:
+            continue
+        if not d.laisse:
+            vises = {}                              # le titulaire a déjà signé la suite, en connaissance de cause
+        elif d.empreinte not in confiance.cites(organisation, zone):
+            nu = lire_identifiants(brut)
+            vises |= dict.fromkeys(proteges & {*nu.brules, *nu.suspendus}, f"{d.signataire}, dans {chemin.name}")
+    if vises:
+        raise ErreurFederation("choix_requis", "; ".join(f"{m} est bloqué ou suspendu par {qui}" for m, qui in sorted(vises.items())) + ". Ce signataire n'a plus le rôle, et ce nom peut "
+                               "juger ou succéder. Si sa clé a pu être volée, l'accuser D'ABORD : « declarer-vol » avec --certificat. Signer la suite avant ferait taire cet "
+                               "administrateur contre lui ; il ne resterait que deux secours. Si le blocage est voulu : --reprendre-les-blocages")
 
 
 def jugement(corps: str | None, dossier: Path, zone: str, confiance: Confiance, maintenant: datetime) -> Identifiants | None:
@@ -202,6 +236,7 @@ def arguments(c: argparse.ArgumentParser, machines: str) -> None:
     c.add_argument("machines", nargs="*", help=machines)
     c.add_argument("--dossier", type=Path, required=True, help="dossier de la zone, avec confiance.json")
     c.add_argument("--identite", type=Path, help="dossier d'identité du contrôleur")
+    c.add_argument("--reprendre-les-blocages", action="store_true", help="reprendre aussi ceux qu'un ancien titulaire a faits contre un administrateur ou un successeur")
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")

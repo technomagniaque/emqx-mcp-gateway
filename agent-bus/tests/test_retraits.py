@@ -10,7 +10,8 @@ from test_demandes import lieu, modele  # noqa: F401
 from test_documents_admin import zone  # noqa: F401
 from test_droits_admin import z  # noqa: F401
 from test_gardes import bloques, poser
-from test_voler import lire, neuf, renouveler, v, voler  # noqa: F401
+from test_documents_admin import admin  # noqa: F401
+from test_voler import attente, declarer, lire, neuf, prouver, renouveler, v, voler  # noqa: F401
 
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import releve as rv
@@ -50,7 +51,6 @@ def rendre(v, *gardes, version=1, a=None):  # noqa: F811
 
 def accuser(v, *gardes, version=2):  # noqa: F811
     """Vol du successeur, prouvé par un secours et un administrateur."""
-    from test_voler import attente, declarer, prouver
     crt = v.racine / "g" / "souscontroleur-serveur-g.crt"
     assert declarer(v, "--certificat", crt, "--blocages", "laisser", accuse="serveur-g") == 0
     p = attente(v)
@@ -413,7 +413,6 @@ def test_le_secondaire_qui_a_tenu_le_role_le_reste_dans_la_table():
 
 
 def test_l_outil_garde_une_liste_du_principal_vole(v, capsys):  # noqa: F811
-    from test_voler import attente, declarer, prouver
     e = liste(v, "p", "c", "h", mandat=1)
     capsys.readouterr()
     assert declarer(v) == 0
@@ -422,6 +421,181 @@ def test_l_outil_garde_une_liste_du_principal_vole(v, capsys):  # noqa: F811
     assert declarer(v, "--garder", e) == 0
     assert e in capsys.readouterr().out.split("Ce qui TOMBE")[0]
     p = next(p for p in (v.z / "a-confirmer").glob("vol-*.json") if e in p.read_text())
-    assert prouver(v, "--cle", v.cle[0], fichier=p) == 0 and attente
+    assert prouver(v, "--cle", v.cle[0], fichier=p) == 0
     c = neuf(v, "reglages-1", "revocations-p", "vol-1")[1]
     assert revoque(v, c)
+
+
+# --- le premier vol reçu après le second ----------------------------------------------------------------------------------------
+def deux_vols(**reglages):
+    """Textes d'une zone au complet, faits dans l'ordre, puis une passerelle neuve qui a les seuls réglages."""
+    m = Monde(secondaire=False, **reglages)
+    vol_1 = m.texte_vol(admin=ADMIN)
+    m.conf = m.etat.recevoir_vol(vol_1, m.locale, MAINTENANT)
+    textes = {"vol-1": vol_1, "liste": exclusion(m, CERTS[PRIMAIRE], AUTRE), "bloc": bloc(m, CERTS[PRIMAIRE], "agent-x")}
+    recevoir(m, textes["liste"], textes["bloc"])
+    m.rendre([PRIMAIRE])
+    textes["retour"] = m.etat.documents("retours")[0]
+    textes["succession-2"] = m.succeder(qui=NEUF, primaire="machine-c", secondaire=None)
+    textes["vol-2"] = m.texte_vol(admin=ADMIN, accuse=(MAITRE, NEUF), succession=textes["succession-2"],
+                                  gardes=[m.reglages, *(rv.empreinte_du_corps(textes[x]) for x in ("liste", "bloc", "retour"))])
+    textes["premier"] = exclusion(m, CERTS[SECONDAIRE], mandat=BORNE + 1)
+    return m, textes
+
+
+def donner(m, nom, texte):
+    if nom.startswith("vol"):
+        m.conf = m.etat.recevoir_vol(texte, m.locale, MAINTENANT)
+    elif nom == "retour":
+        m.conf = m.etat.recevoir_retour(texte, m.locale, MAINTENANT)
+    elif nom.startswith("succession"):
+        m.etat.recevoir_succession(texte, m.conf, MAINTENANT)
+    else:
+        recevoir(m, texte)
+
+
+def passerelle_neuve(m):
+    from mqtt_agent_bus.federation.etat import Etat
+    n = Monde.__new__(Monde)
+    n.locale = n.conf = m.locale
+    n.etat, n.n = Etat(":memory:"), 10_000
+    n.etat.recevoir_reglages(m.etat.documents("reglages")[0], n.conf, MAINTENANT)
+    return n
+
+
+def test_tous_les_ordres_de_deux_vols():
+    m, textes = deux_vols()
+    for ordre in itertools.permutations(["vol-1", "liste", "bloc", "retour", "vol-2", "premier"]):
+        n, attente = passerelle_neuve(m), []
+        for nom in ordre:
+            attente.append(nom)
+            while True:
+                avant = len(attente)
+                for x in list(attente):
+                    try:
+                        donner(n, x, textes[x])
+                        attente.remove(x)
+                    except ErreurFederation:
+                        pass
+                if len(attente) == avant:
+                    break
+        assert set(attente) <= {"retour"}, (ordre, attente)
+        assert not n.vivant("souscontroleur-machine-d") and brule(n, "agent-x") == [True] and n.role(SECONDAIRE) == "complet", ordre
+
+
+def test_un_vol_ancien_ne_change_que_l_histoire():
+    m, textes = deux_vols()
+    n = passerelle_neuve(m)
+    donner(n, "succession-2", textes["succession-2"])
+    assert code_de(lambda: donner(n, "vol-1", textes["vol-1"])) == "succession_depassee"          # aucun vol plus récent
+    donner(n, "vol-2", textes["vol-2"])
+    avant = n.conf.histoire("organisation-a", ZONE), n.etat.documents("successions"), n.etat.documents("reglages")
+    donner(n, "vol-1", textes["vol-1"])
+    v = n.conf.histoire("organisation-a", ZONE)
+    assert (v.titulaire, v.nommes, n.etat.documents("successions"), n.etat.documents("reglages")) == (avant[0].titulaire, avant[0].nommes, *avant[1:])
+    assert set(v.tenus) == {"machine-b", "machine-c"} and n.role(SECONDAIRE) == "complet"
+
+
+@pytest.mark.parametrize("mode", [2, 3])
+def test_un_ancien_titulaire_ne_se_fabrique_pas(mode):
+    """Une vieille succession faite par un voleur : son complice, seul, ne se dit pas ancien titulaire ; un administrateur ne prouve que ce qu'il signe."""
+    m, textes = deux_vols(vol=mode, successeur="principal")
+    n = passerelle_neuve(m)
+    donner(n, "vol-2", textes["vol-2"])
+    faux = Monde(vol=mode, successeur="principal")
+    faux.n = 0
+    vieille = faux.texte_succession(qui=ENCORE, primaire="machine-d", secondaire=None, accord=False)
+    seul = faux.texte_vol(qui=["souscontroleur-machine-d"], accuse=(MAITRE, ENCORE), succession=vieille, gardes=[])
+    assert code_de(lambda: donner(n, "vol", seul)) == "succession_depassee"
+    assert set(n.conf.histoire("organisation-a", ZONE).tenus) == {"machine-c"}
+
+
+# --- l'outil : ce qu'un ancien certificat du principal laisse derrière lui -------------------------------------------------------
+def nom_admin(v):  # noqa: F811
+    return next(iter(json.loads(json.loads(lire(v, "reglages-1"))["corps"])["administrateurs"])).split(".")[0]
+
+
+def _complice(v, *noms, version=1):  # noqa: F811
+    """Le principal « c2 » est volé ; « c », un autre certificat du principal que personne n'accuse encore, bloque ces noms."""
+    crt = renouveler(v)
+    voler(v, "--certificat", crt, qui=("--certificat", crt, "--cle", v.cle[0]))
+    return poser(v, version, "c", *noms)
+
+
+@pytest.mark.parametrize("commande", ["bloquer", "remplacer"])
+@pytest.mark.parametrize("vise", ["ADMIN", "serveur-h"])
+def test_un_juge_bloque_par_un_ancien_titulaire_demande_un_choix(v, capsys, commande, vise):  # noqa: F811
+    nom = nom_admin(v) if vise == "ADMIN" else vise
+    _complice(v, nom, "mobile-k")
+    capsys.readouterr()
+    mots = ("mobile-m",) if commande == "bloquer" else ("mobile-k",)
+    assert admin(commande, "zone-a", *mots, "--voir", "--dossier", v.z) != 0
+    dit = capsys.readouterr()
+    dit = dit.out + dit.err
+    assert "choix_requis" in dit and nom in dit and "--certificat" in dit and "mobile-k est" not in dit
+
+
+def test_un_blocage_ordinaire_ne_demande_rien(v, capsys):  # noqa: F811
+    _complice(v, "mobile-k")
+    assert admin("bloquer", "zone-a", "mobile-m", "--voir", "--dossier", v.z) == 0
+
+
+def test_on_peut_reprendre_ces_blocages_en_connaissance_de_cause(v, capsys):  # noqa: F811
+    _complice(v, "serveur-h")
+    base = ("zone-a", "--reprendre-les-blocages", "--dossier", v.z)
+    capsys.readouterr()
+    assert admin("bloquer", *base, "mobile-m", "--voir") == 0
+    e = capsys.readouterr().out.rsplit("--confirmer ", 1)[1].split()[0]
+    assert admin("bloquer", "zone-a", "--confirmer", e, "--identite", v.racine / "g", "--dossier", v.z) != 0       # l'option se redit en signant
+    assert admin("bloquer", *base, "--confirmer", e, "--identite", v.racine / "g") == 0
+    assert admin("bloquer", "zone-a", "mobile-n", "--voir", "--dossier", v.z) == 0                                 # le titulaire a signé la suite
+
+
+def test_accuser_d_abord_libere_l_administrateur(v, capsys):  # noqa: F811
+    _complice(v, nom_admin(v))
+    voler(v, "--certificat", v.racine / "c" / "controleur-zone-a.crt", "--blocages", "laisser")
+    capsys.readouterr()
+    assert admin("bloquer", "zone-a", "mobile-m", "--voir", "--dossier", v.z) == 0
+
+
+def test_la_declaration_cite_d_office_les_retraits_d_un_autre(v, capsys):  # noqa: F811
+    crt = renouveler(v)
+    autre = liste(v, "p", "c", "h", mandat=1)
+    capsys.readouterr()
+    assert declarer(v, "--certificat", crt) != 0                             # elle écarterait le secondaire
+    dit = capsys.readouterr()
+    assert "choix_requis" in dit.out + dit.err and marque(v, "h") in dit.out + dit.err       # inconnu de ce dossier : montré, jamais supposé sans danger
+    assert declarer(v, "--certificat", crt, "--blocages", "garder") == 0
+    assert json.loads(json.loads(attente(v).read_text())["corps"])["documents_gardes"].count(autre) == 1
+    capsys.readouterr()
+    assert declarer(v, "--certificat", crt, "--blocages", "laisser") == 0
+    assert autre not in json.loads(json.loads(attente(v).read_text())["corps"])["documents_gardes"]
+    assert "NON CITÉ" in capsys.readouterr().out
+
+
+def test_une_liste_de_l_accuse_n_est_jamais_citee_d_office(v, capsys):  # noqa: F811
+    e = liste(v, "p", "c", "h", mandat=1)
+    assert declarer(v) == 0
+    assert e not in json.loads(json.loads(attente(v).read_text())["corps"])["documents_gardes"]
+
+
+def test_citer_nommement_une_liste_est_deja_un_choix(v):  # noqa: F811
+    crt = renouveler(v)
+    assert declarer(v, "--certificat", crt, "--garder", liste(v, "p", "c", "h", mandat=1)) == 0
+
+
+def test_un_blocage_lu_avant_le_vol_ne_fait_pas_oublier_le_vol(v, capsys):  # noqa: F811
+    """Antidaté, il fait taire l'administrateur avant sa déclaration : l'outil s'arrête, puis accuser son auteur remet tout en place."""
+    _complice(v, nom_admin(v))
+    p = v.z / "documents" / "identifiants-1.json"
+    corps = {**json.loads(json.loads(p.read_text())["corps"]), "emis": l.ecrire_date(maintenant_utc() - timedelta(seconds=90))}
+    p.write_text(idf.signer_identifiants(l.ecrire_json(corps), vues.controleur(v.racine / "c", "zone-a")))
+    capsys.readouterr()
+    for option in ((), ("--reprendre-les-blocages",)):
+        assert admin("bloquer", "zone-a", "mobile-m", "--voir", *option, "--dossier", v.z) != 0
+        assert "vol_non_prouve" in capsys.readouterr().err
+    cote, crt = v.racine / "de-cote.json", v.racine / "c" / "controleur-zone-a.crt"
+    p.rename(cote)
+    voler(v, "--certificat", crt, qui=("--certificat", crt, "--cle", v.cle[0]))
+    cote.rename(p)
+    assert admin("bloquer", "zone-a", "mobile-m", "--voir", "--dossier", v.z) == 0

@@ -727,11 +727,17 @@ class Etat:
         v = lire_vol(brut)
         conf, vigueur, juges, ailleurs = self._juges(v, locale, maintenant)
         en_place = [lire_succession(b) for b in self.documents(f"successions/{v.organisation}/{v.zone}")]
-        if en_place and en_place[0].version > v.succession.version:
-            raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
         r = vigueur.reglages.get((v.organisation, v.zone))
-        niveau = juger_vol(brut, conf, maintenant, r, juges, ailleurs)
-        self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
+        if en_place and en_place[0].version > v.succession.version:
+            # Reçu après le vol d'un principal suivant, celui-ci ne dit plus que qui a tenu le rôle : la dernière succession désigne le titulaire. Le
+            # primaire seul ne le prouve pas : un voleur le nommerait dans une vieille succession faite exprès.
+            if not (v.du_principal and any(x.du_principal and (x.organisation, x.zone) == (v.organisation, v.zone) and x.succession.version > v.succession.version
+                                           for _, x in self._vols())) or (niveau := juger_vol(brut, conf, maintenant, r, juges, ailleurs)) != JUGES:
+                raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
+            verifier_succession(v.texte, locale.avec_releves(x for x in conf.releves if not x.du_principal), maintenant, r, vigueur.juges(v.organisation, v.zone))
+        else:
+            niveau = juger_vol(brut, conf, maintenant, r, juges, ailleurs)
+            self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
         document = f"vols/{v.organisation}/{v.zone}/{v.accuse[1]}/{niveau}"
         reglages = self.documents(f"reglages/{v.organisation}")
         if any(signe_par(b, v.secours) and empreinte_document(b) not in v.gardes for b in reglages):
