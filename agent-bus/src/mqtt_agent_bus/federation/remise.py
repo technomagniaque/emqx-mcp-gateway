@@ -35,7 +35,7 @@ _GENRES = {"reglages": ("reglages", "recevoir_reglages", False), "succession": (
 _ORDRE = {genre: n for n, genre in enumerate(_GENRES)}
 _GENRE_DE = {lieu: genre for genre, (lieu, _, _) in _GENRES.items()}
 # Aucune pièce manquante n'y changera rien. Les autres refus se représentent.
-_DEFINITIFS = frozenset({"signature_invalide", "json_invalide", "cle_en_double", "version_inconnue", "trop_gros", "document_ancien", "succession_depassee",
+_DEFINITIFS = frozenset({"signature_invalide", "json_invalide", "cle_en_double", "version_inconnue", "trop_gros", "document_ancien",
                          "relais_termine", "version_excessive", "revocations_hors_relais", "trop_de_listes"})
 
 

@@ -133,7 +133,7 @@ class Sortie:
 
 class Etat:
     def __init__(self, chemin: str | Path):
-        self._verrou, self.verrou = threading.Lock(), None         # ``verrou`` : fichier tenu par ``lancement.py``
+        self._verrou, self.verrou = threading.RLock(), None         # ``verrou`` : fichier tenu par ``lancement.py``
         if str(chemin) != ":memory:":
             os.close(os.open(chemin, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600))
         self._base = sqlite3.connect(str(chemin), check_same_thread=False, timeout=5, isolation_level=None)
@@ -291,6 +291,11 @@ class Etat:
                 ("INSERT OR REPLACE INTO documents (document, mandats, version, empreinte, brut) VALUES (?, ?, ?, ?, ?)",
                  [(document, json.dumps(dict(mandats)), version, empreinte, brut)])], avec)
 
+    def _ranger(self, document: str) -> None:
+        """Copie à côté un texte cité, avant qu'un autre du même auteur, non cité, prenne sa place."""
+        with self._verrou:
+            self._ecrire([("INSERT OR IGNORE INTO documents SELECT document || ':' || empreinte, '{}', version, empreinte, brut FROM documents WHERE document = ?", [(document,)])])
+
     def _ecrire(self, ordres: Iterable[tuple[str, Iterable[tuple]]], avec: Callable[[], None] | None = None) -> None:
         """Tout, ou rien. Le verrou est déjà pris."""
         self._base.execute("BEGIN IMMEDIATE")
@@ -386,7 +391,7 @@ class Etat:
                        a.empreinte, brut, revoque, a.garde)
 
     def accepter_revocations(self, liste: Revocations, brut: str, revoque: Callable[[str], bool] | None = None,
-                            avec: Callable[[], None] | None = None) -> None:
+                            avec: Callable[[], None] | None = None, cite: bool = False) -> None:
         """Une liste publiée au nom d'une zone suit le mandat de cette zone. En son propre nom, un signataire n'en exerce
         aucun : sa liste n'est comparée qu'à elle-même. Ce sont deux documents distincts."""
         document = f"revocations/{liste.organisation}/{liste.signataire}/{liste.pour_zone or ''}"
@@ -400,6 +405,9 @@ class Etat:
                 raise ErreurFederation("trop_de_listes", "trop de listes reçues après la fin de cet acte")
             self._accepter(document, {document: 1}, liste.version, liste.empreinte, brut, avec=avec)
             return
+        if cite:
+            self._accepter(f"{document}:{liste.empreinte}", {}, liste.version, liste.empreinte, brut)
+            return
         titulaire = f"{liste.pour_zone}/{liste.organisation}" if liste.pour_zone else document
         self._accepter(document, {titulaire: liste.mandat}, liste.version, liste.empreinte, brut,
                        revoque, liste.garde)
@@ -409,40 +417,29 @@ class Etat:
         par zone ; un sous-contrôleur a la sienne, sous le nom de son certificat."""
         d = verifier_identifiants(brut, confiance, maintenant)
         ecarte = _si_revoque(lambda b: verifier_identifiants(b, confiance, maintenant))
-        cites = frozenset[str]().union(*(v.gardes for v in confiance.releves))
-        laisses = frozenset[str]().union(*(v.gardes_du_retour for v in confiance.releves))
+        lieu = f"identifiants/{d.organisation}/{d.zone}"
+        document = f"{lieu}/{d.signataire if d.groupe else ''}"
+        cites = confiance.cites(d.organisation, d.zone)
+        if d.laisse and d.empreinte in cites:
+            # À côté : les blocages de tous les textes gardés s'ajoutent, il n'a donc rien à remplacer.
+            self._accepter(f"{document}:{d.empreinte}", {}, d.version, d.empreinte, brut)
+            return self.identifiants(confiance, maintenant)
 
-        def refuse(ancien: str) -> bool:
-            """Vrai aussi pour un texte plus ancien, tombé avec le rôle de son signataire, dont le texte cité n'oublie aucun blocage."""
-            if ecarte(ancien):
-                return True
-            place = lire_identifiants(ancien)
-            if not d.garde or d.empreinte not in cites or place.version >= d.version:
-                return False
-            try:
-                verifier_identifiants(ancien, confiance, maintenant)
-                return False
-            except ErreurFederation:
-                pass
-            exiger_suite(d, place)
-            return True
-
-        def suite(ancien: str) -> None:
-            if ecarte(ancien):               # d'un signataire volé, rien n'est à respecter
-                return
-            place = lire_identifiants(ancien)
-            exiger_suite(d, place)
-            if d.garde and d.empreinte in cites and place.empreinte not in cites | laisses:
+        def suite(_: str = "") -> None:
+            for nom, ancien in self._sous(lieu):
+                if nom != document and (d.groupe or ":" not in nom) or ecarte(ancien):       # d'un signataire volé, rien n'est à respecter
+                    continue
                 try:
-                    vivant = verifier_identifiants(ancien, confiance, maintenant)
+                    x = verifier_identifiants(ancien, confiance, maintenant)
                 except ErreurFederation:
-                    return
-                if not est_secours(vivant.signataire, vivant.organisation):
-                    raise ErreurFederation("document_ancien", "un texte gardé par une déclaration de vol ne remplace pas celui du successeur")
-
-        document = f"identifiants/{d.organisation}/{d.zone}/{d.signataire if d.groupe else ''}"
+                    x = lire_identifiants(ancien)
+                exiger_suite(lire_identifiants(brut), x)
+                if x.laisse and x.empreinte in cites:
+                    self._ranger(document)
+        if not self.documents(document):
+            suite()
         titulaire = document if d.groupe else f"{d.zone}/{d.organisation}"
-        self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, refuse, d.garde, suite)
+        self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, ecarte, d.garde, suite)
         if est_secours(d.signataire, d.organisation):
             # Gardé à part : un contrôleur volé ne le fait pas oublier en publiant ensuite (``_pour_juger``).
             with self._verrou:
@@ -608,7 +605,12 @@ class Etat:
             liste = verifier_revocations(brut, conf, maintenant)
             if lire_cn(liste.signataire).type is not Type.ADMIN:
                 raise j.ecartees[brut]
-        self.accepter_revocations(liste, brut, lambda b: b in j.ecartees and j.ecartees[b].code in _ECARTE, avec)
+        cites = conf.cites(liste.organisation, liste.pour_zone)
+        for ancienne in j.retenues.values():
+            if ancienne.laissee and ancienne.empreinte in cites and ancienne.signataire == liste.signataire:
+                self._ranger(f"revocations/{ancienne.organisation}/{ancienne.signataire}/{ancienne.pour_zone}")
+        self.accepter_revocations(liste, brut, lambda b: b in j.ecartees and j.ecartees[b].code in _ECARTE, avec,
+                                  liste.laissee and liste.empreinte in cites)
         return self.confiance(locale, maintenant)
 
     def confiance(self, locale: Confiance, maintenant: datetime, sans: Callable[[str], bool] = lambda _: False,
@@ -626,8 +628,8 @@ class Etat:
         while True:
             conf = appliquer(locale.avec_releves(releves(vols, retours, lambda o, nom: (o, nom) in tombes)).avec_relais(finis),
                              listes, maintenant)[0]
-            # Un titulaire révoqué laisse la place au suivant ; il y en a deux au plus par zone, donc la boucle finit.
-            neufs = {(v.organisation, v.titulaire) for v in conf.releves if v.titulaire and conf.groupe_exclu(v.organisation, v.titulaire)}
+            # Un titulaire révoqué laisse la place au suivant ; il y en a deux au plus par vol, donc la boucle finit.
+            neufs = {(v.organisation, nom) for v in conf.releves for nom in v.tenus if conf.groupe_exclu(v.organisation, nom, laissees=False)}
             if neufs <= tombes:
                 break
             tombes |= neufs
@@ -725,11 +727,17 @@ class Etat:
         v = lire_vol(brut)
         conf, vigueur, juges, ailleurs = self._juges(v, locale, maintenant)
         en_place = [lire_succession(b) for b in self.documents(f"successions/{v.organisation}/{v.zone}")]
-        if en_place and en_place[0].version > v.succession.version:
-            raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
         r = vigueur.reglages.get((v.organisation, v.zone))
-        niveau = juger_vol(brut, conf, maintenant, r, juges, ailleurs)
-        self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
+        if en_place and en_place[0].version > v.succession.version:
+            # Reçu après le vol d'un principal suivant, celui-ci ne dit plus que qui a tenu le rôle : la dernière succession désigne le titulaire. Le
+            # primaire seul ne le prouve pas : un voleur le nommerait dans une vieille succession faite exprès.
+            if not (v.du_principal and any(x.du_principal and (x.organisation, x.zone) == (v.organisation, v.zone) and x.succession.version > v.succession.version
+                                           for _, x in self._vols())) or (niveau := juger_vol(brut, conf, maintenant, r, juges, ailleurs)) != JUGES:
+                raise ErreurFederation("succession_depassee", "une succession plus récente est en vigueur")
+            verifier_succession(v.texte, locale.avec_releves(x for x in conf.releves if not x.du_principal), maintenant, r, vigueur.juges(v.organisation, v.zone))
+        else:
+            niveau = juger_vol(brut, conf, maintenant, r, juges, ailleurs)
+            self._succession(v.texte, locale.avec_releves(conf.releves), vigueur, maintenant)
         document = f"vols/{v.organisation}/{v.zone}/{v.accuse[1]}/{niveau}"
         reglages = self.documents(f"reglages/{v.organisation}")
         if any(signe_par(b, v.secours) and empreinte_document(b) not in v.gardes for b in reglages):

@@ -28,7 +28,7 @@ class Rejeu:
         self.textes = {p: do.lire_fichier(p, 2 * MAX_DOCUMENT) for d in dossiers for p in sorted((d / "documents").glob("*.json")) if p.name.partition("-")[0] in RECEVOIR}
         emis = {p: l.date_utc(l.lire_objet(do.corps_de(b), MAX_DOCUMENT).get("emis"), str(p)) for p, b in self.textes.items()}
         self.refus: dict[Path, ErreurFederation] = {}
-        rang = list(RECEVOIR)                          # à la même seconde, les réglages et la succession d'abord
+        rang = sorted(RECEVOIR, key=lambda g: g not in ("reglages", "nominations", "succession", "vol"))      # à la même seconde, ce qui désigne qui juge et qui tient le rôle d'abord
         restent = sorted(self.textes, key=lambda p: (emis[p], rang.index(p.name.partition("-")[0]), p.name))
         while restent:
             self.refus = {}

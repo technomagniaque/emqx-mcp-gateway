@@ -44,13 +44,8 @@ class Exclusions:
     gardes: frozenset[str] = frozenset()     # documents qui survivent à la révocation de leur signataire
     agit: bool = True              # faux pour un secours révoqué : sa liste ne compte plus que pour juger un secours
     limitee: bool = False          # intérim limité : téléphones et agents seulement
-    de_panne: bool = False         # intérim pour panne : ni un contrôleur, ni un secours
-
-
-def _origine(cn: str) -> str:
-    """Le même membre, quel que soit son certificat ou son numéro de remplaçant."""
-    genre, _, nom = cn.partition("-")
-    return f"{genre}-{l.separer_numero(nom)[0]}"
+    de_panne: bool = False         # intérim fini ou pour panne : ni un contrôleur, ni un secours
+    epargnes: frozenset[str] | None = None    # laissée sans être citée : elle n'écarte pas ces successeurs, et ne dit pas qui a tenu le rôle
 
 
 @dataclass(frozen=True)
@@ -69,20 +64,10 @@ class Releve:
     rendu: str | None = None       # empreinte du nouveau principal, une fois le rôle rendu
     gardes_du_retour: frozenset[str] = frozenset()
     limite: bool = False           # prouvé par le primaire seul, en mode 2
-    # Ce que l'accusé pouvait signer **sans** cette déclaration, quel que soit son certificat :
-    tenait: bool = False           # il tenait le rôle en entier
-    rendus: frozenset[str] = frozenset()      # ou seulement avec ces certificats, à qui le rôle avait été rendu
-    deja: frozenset[str] = frozenset()        # ou ces textes-là étaient déjà gardés
-
-    def cite(self, cert: CertificatVerifie, blocages: bool = False) -> bool:
-        """La déclaration garde ce texte, et son signataire est l'accusé, qui avait le droit de le signer. Un autre certificat que celui qu'elle
-        accuse compte aussi ; sur la foi du primaire seul en mode 2, pour des ``blocages`` seulement, qui n'ouvrent rien."""
-        if cert.organisation != self.organisation or cert.document not in self.gardes:
-            return False
-        if self.du_principal and self.ecarte(cert) and cert.cn == self.accuse[0]:
-            return True
-        return (blocages or not self.limite) and _origine(cert.cn) == _origine(self.accuse[0]) and (
-            self.tenait or cert.empreinte in self.rendus or cert.document in self.deja)
+    # Histoire de la zone, la même pour chacun de ses principaux volés :
+    tenus: Mapping[str, str] = field(default_factory=dict)    # successeur qui a tenu le rôle un moment -> son niveau
+    nommes: frozenset[str] = frozenset()      # successeurs de la dernière succession
+    moments: tuple[int, ...] = ()  # secondes Unix où le rôle a changé de mains, dans l'ordre
 
     def ecarte(self, cert: CertificatVerifie) -> bool:
         return cert.organisation == self.organisation and (cert.cn, cert.empreinte) in {self.accuse, *self.secours}
@@ -178,6 +163,8 @@ def _ecarte(cert: CertificatVerifie, signataire: str, pour_zone: str | None, lis
     auteur = lire_cn(signataire)
     if liste.de_panne and cert.membre.type in (Type.CONTROLEUR, Type.ADMIN):
         return False
+    if cert.membre.type is Type.SOUSCONTROLEUR and l.separer_numero(cert.membre.nom)[0] in (liste.epargnes or ()):
+        return False
     if liste.limitee:
         return cert.membre.type in DE_GROUPE and cert.empreinte in liste.revoques
     if auteur.type is Type.SOUSCONTROLEUR and pour_zone is None:
@@ -200,12 +187,12 @@ class Confiance:
 
     def avec_revocations(self, organisation: str, signataire: str, revoques: Iterable[str],
                          groupes: Iterable[str] = (), *, gardes: Iterable[str] = (), pour_zone: str | None = None,
-                         agit: bool = True, limitee: bool = False, de_panne: bool = False) -> Confiance:
+                         agit: bool = True, limitee: bool = False, de_panne: bool = False, epargnes: frozenset[str] | None = None) -> Confiance:
         """Copie qui tient compte d'une liste **déjà vérifiée**. Elle n'agit que sur les certificats de
         ``organisation`` : une organisation ne peut pas exclure les membres d'une autre."""
         return Confiance(self.organisations, self.zones, self.revoques,
                          {**self.listes, (organisation, signataire, pour_zone): Exclusions(
-                             frozenset(revoques), frozenset(groupes), frozenset(gardes), agit, limitee, de_panne)}, self.releves, self.relais)
+                             frozenset(revoques), frozenset(groupes), frozenset(gardes), agit, limitee, de_panne, epargnes)}, self.releves, self.relais)
 
     def avec_releves(self, releves: Iterable[Releve]) -> Confiance:
         """Copie qui tient compte de vols **déjà jugés**. À faire avant d'appliquer les listes de révocation."""
@@ -297,7 +284,7 @@ class Confiance:
         cert = verifier_feuille(cert_pem, organisation, o.ancres, o.ancres_appareils, self.revoques, maintenant)
         ecarte = self._garde(cert, document)
         cert = replace(cert, document=document, vu=maintenant)
-        return replace(cert, garde=ecarte or any(v.cite(cert, True) for v in self.releves))
+        return replace(cert, garde=ecarte or document in self.cites(organisation))
 
     def verifier_serveur(self, cert_pem: str, organisation: str, maintenant: datetime) -> str:
         """Nom qualifié de la passerelle qui présente ce certificat TLS : c'est lui que porte le dernier saut des messages qu'elle
@@ -371,18 +358,44 @@ class Confiance:
         tenu = tenus or [r for r in [self.relais_de(cert, zone, mandat)] if r]
         return (COMPLET if any(x.complet for x in tenu) else LIMITE) if tenu else None
 
-    def _garde_du_retour(self, cert: CertificatVerifie, zone: str) -> bool:
-        """Document signé pendant l'intérim, que le texte de retour laisse en vigueur."""
-        return cert.document is not None and any(
-            v.rendu and (v.organisation, v.zone) == (cert.organisation, zone) and cert.document in v.gardes_du_retour
-            and (v.est_titulaire(cert) or cert.cn == f"controleur-{zone}") for v in self.releves)
+    def histoire(self, organisation: str, zone: str) -> Releve | None:
+        return next((v for v in self.releves if v.du_principal and (v.organisation, v.zone) == (organisation, zone)), None)
 
-    def garde_du_vol(self, cert: CertificatVerifie, zone: str, blocages: bool = False) -> bool:
-        """Document signé au nom de la zone par un accusé qui en tenait le rôle, que la déclaration laisse en vigueur."""
-        return any(v.zone == zone and v.cite(cert, blocages) for v in self.releves)
+    def epargnes(self, organisation: str, zone: str) -> frozenset[str]:
+        """Successeurs qu'un retrait laissé et non cité n'arrête pas, tant que le rôle n'est pas rendu : un ancien titulaire prendrait sinon leur place."""
+        v = self.histoire(organisation, zone)
+        return v.nommes if v and v.rendu is None else frozenset()
 
-    def groupe_exclu(self, organisation: str, groupe: str) -> bool:
-        return any(o == organisation and x.agit and groupe in x.groupes for (o, _, _), x in self.listes.items())
+    def cites(self, organisation: str, zone: str | None = None) -> frozenset[str]:
+        """Empreintes de ce que gardent les déclarations de vol et le texte de retour."""
+        return frozenset[str]().union(*(v.gardes | v.gardes_du_retour for v in self.releves if v.organisation == organisation and zone in (None, v.zone)))
+
+    def a_tenu(self, cert: CertificatVerifie, zone: str) -> str | None:
+        """Niveau auquel ce membre a tenu un jour le rôle du principal, dans une zone où ce rôle a changé de mains."""
+        v = self.histoire(cert.organisation, zone)
+        if v is None or cert.cn == f"controleur-{zone}":
+            return v and COMPLET
+        return v.tenus.get(l.separer_numero(cert.membre.nom)[0]) if cert.membre.type is Type.SOUSCONTROLEUR else None
+
+    def laisse(self, cert: CertificatVerifie, zone: str, mandat: int) -> str | None:
+        """**Seul endroit** qui dit si un retrait (révocation, blocage) compte encore quand son signataire n'a plus le rôle, et à quel niveau. Il l'a
+        tenu, et le texte est cité ou son mandat ne dépasse pas le dernier changement de mains. Accusé, il lui faut la citation (``_garde``)."""
+        niveau = self.a_tenu(cert, zone)
+        return niveau if niveau and (mandat <= self.histoire(cert.organisation, zone).moments[-1] or cert.document in self.cites(cert.organisation, zone)) else None
+
+    def ouvre(self, cert: CertificatVerifie, zone: str, mandat: int) -> bool:
+        """**Seul endroit** qui dit si une ouverture (droits, nominations…) compte encore quand son signataire n'a plus le rôle : il l'a tenu en entier et
+        le texte est cité. Le nom du principal ne suffit pas : ce certificat-là a eu le rôle. Le primaire seul, en mode 2, ne garde que les textes de l'accusé."""
+        if self.a_tenu(cert, zone) != COMPLET:
+            return False
+        vols = [v for v in self.releves if (v.organisation, v.zone) == (cert.organisation, zone)]
+        if any(cert.document in v.gardes_du_retour for v in vols):
+            return True
+        return any(cert.document in v.gardes and (not v.limite or v.ecarte(cert)) for v in vols) and (
+            cert.cn != f"controleur-{zone}" or any(v.ecarte(cert) or v.rendu == cert.empreinte or v.du_principal and mandat <= v.moments[0] for v in vols))
+
+    def groupe_exclu(self, organisation: str, groupe: str, laissees: bool = True) -> bool:
+        return any(o == organisation and x.agit and groupe in x.groupes and groupe not in (x.epargnes or ()) and (laissees or x.epargnes is None) for (o, _, _), x in self.listes.items())
 
     def signe_pour(self, cert: CertificatVerifie, zone: str, mandat: int, blocages: bool = False) -> bool:
         """**Seul endroit** qui dit qui signe au nom de ``zone`` sous ce mandat : son contrôleur, ou le certificat
@@ -391,7 +404,7 @@ class Confiance:
         ``blocages`` : ce texte est le document d'identifiants de toute la zone. Qui ne le dit pas reste au plus strict."""
         return cert.organisation in self.zone(zone).organisations and (
             est_secours(cert.cn, cert.organisation) or self.role(cert, zone, mandat) == COMPLET
-            or self.garde_du_vol(cert, zone, blocages) or self._garde_du_retour(cert, zone))
+            or (self.laisse(cert, zone, mandat) == COMPLET if blocages else self.ouvre(cert, zone, mandat)))
 
     def revoque_pour(self, cert: CertificatVerifie, pour_zone: str | None, mandat: int) -> bool:
         """**Seul endroit** qui dit qui publie une liste de révocation : au nom d'une zone, son contrôleur, ou le successeur qui
@@ -399,7 +412,8 @@ class Confiance:
         if pour_zone is None:
             return est_secours(cert.cn, cert.organisation) or cert.membre.type is Type.SOUSCONTROLEUR
         zone = self.zones.get(pour_zone)
-        return zone is not None and cert.organisation in zone.organisations and self.role(cert, pour_zone, mandat) is not None
+        return zone is not None and cert.organisation in zone.organisations and (
+            self.role(cert, pour_zone, mandat) or self.laisse(cert, pour_zone, mandat)) is not None
 
     def garde_des_documents(self, cert: CertificatVerifie, pour_zone: str | None, mandat: int) -> bool:
         """**Seul endroit** qui dit qui peut garder les documents d'un signataire révoqué : le secours, et un contrôleur

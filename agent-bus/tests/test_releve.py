@@ -561,8 +561,8 @@ def test_documents_de_l_interim_apres_le_retour():
         m.bloquer(PRIMAIRE, {"agent-machine-x": 1})
         texte = m.etat.documents("identifiants")[0]
         m.rendre([PRIMAIRE], gardes=[rl.empreinte_du_corps(texte)] if garder else [])
-        assert bool(m.etat.identifiants(m.conf, MAINTENANT).documents) is garder
-        assert code_de(lambda: m.bloquer(PRIMAIRE)) == "identifiants_non_signes"
+        assert m.etat.identifiants(m.conf, MAINTENANT).documents            # un blocage reste, cité ou non
+        assert code_de(lambda: m.bloquer(PRIMAIRE)) == "identifiant_oublie"
 
 
 def test_adresse_de_l_interimaire():
