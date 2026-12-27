@@ -1133,6 +1133,8 @@ donc pas définitif : le texte se représente quand un autre entre.
   un secours, ou publier une succession sans lui.
 - La voix d'un administrateur retiré (§ 3) est notée par la passerelle qui a vu sa nomination **avant** le retrait. Une passerelle qui n'a jamais reçu
   cette nomination refuse sa déclaration. Un administrateur nommé par le secours n'a pas cette limite.
+- Cette voix ne vaut que contre le certificat qui a signé le retrait, pas contre un autre certificat du même rôle : un administrateur renvoyé honnêtement ne juge pas les
+  principaux suivants. Recours : un administrateur inscrit dans les réglages, signés par un secours, ou deux secours.
 - Un administrateur volé et bloqué par le seul principal peut encore l'accuser, même après un changement de certificat du principal. Il ne prend pas la zone, mais il la dérange : l'outil propose de
   faire signer aussi ce blocage par un secours.
 - Déclaration tombée : un certificat `controleur-<zone>` émis entre-temps par l'AC redevient valable par son nom seul ; l'outil le révoque.
