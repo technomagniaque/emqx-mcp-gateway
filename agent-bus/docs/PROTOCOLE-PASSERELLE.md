@@ -1103,7 +1103,8 @@ donc pas définitif : le texte se représente quand un autre entre.
   premier successeur ni déclaré volé, ni exclu par une liste qui compte. Sans successeur valable, personne ne le tient.
 - Le titulaire a les droits, l'adresse et le rang du principal. En mode `2` et sans preuve, l'intérim est `limite` : il révoque des téléphones et
   des agents, rien d'autre.
-- **Règle de l'accusé** : ce qu'il a signé seul ne compte ni pour écarter un juge, ni pour en ajouter un (blocages, listes, déclarations). Le
+- **Règle de l'accusé** : ce que son **rôle** a signé seul, sous n'importe quel certificat (`controleur-<zone>`, ou le successeur et ses remplaçants), ne compte ni pour écarter un juge, ni
+  pour en ajouter un (blocages, listes, déclarations). Qui a volé une machine peut en tenir plusieurs. L'ordre d'arrivée et la date annoncée n'y changent rien. Le
   dernier blocage signé par un secours compte toujours, même si l'accusé a publié ensuite. Exception : la succession en vigueur.
 - Déclaration faite par un primaire seul, lui-même déclaré volé ensuite : elle **tombe**, et le principal revient avec son secours. Prouvée par
   d'autres, elle reste, et le secondaire prend la suite.
@@ -1132,7 +1133,7 @@ donc pas définitif : le texte se représente quand un autre entre.
   un secours, ou publier une succession sans lui.
 - La voix d'un administrateur retiré (§ 3) est notée par la passerelle qui a vu sa nomination **avant** le retrait. Une passerelle qui n'a jamais reçu
   cette nomination refuse sa déclaration. Un administrateur nommé par le secours n'a pas cette limite.
-- Un administrateur volé et bloqué par le seul principal peut encore l'accuser. Il ne prend pas la zone, mais il la dérange : l'outil propose de
+- Un administrateur volé et bloqué par le seul principal peut encore l'accuser, même après un changement de certificat du principal. Il ne prend pas la zone, mais il la dérange : l'outil propose de
   faire signer aussi ce blocage par un secours.
 - Déclaration tombée : un certificat `controleur-<zone>` émis entre-temps par l'AC redevient valable par son nom seul ; l'outil le révoque.
 

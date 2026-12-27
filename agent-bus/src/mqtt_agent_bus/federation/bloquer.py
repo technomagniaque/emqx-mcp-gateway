@@ -107,8 +107,7 @@ def lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, Signes, dateti
     organisation = vues.organisation_de(confiance, args.zone)
     if confiance.histoire(organisation, args.zone) is None and vols_du_principal(dossier, args.zone):
         raise ErreurFederation("vol_non_prouve", "ce dossier contient un vol du contrôleur principal, mais il n'est pas admis : continuer ferait comme si le voleur tenait encore le rôle. "
-                               "Si un autre certificat du principal a bloqué l'administrateur qui l'avait signé : mettre ce fichier identifiants-… hors du dossier, accuser ce certificat "
-                               "(« declarer-vol » avec --certificat), puis remettre le fichier")
+                               "Voir pourquoi avec « declarer-vol », ou recopier du dossier d'une passerelle ce qui manque ici")
     if not getattr(args, "reprendre_les_blocages", False):
         _exiger_choix(dossier, args.zone, organisation, confiance, maintenant)
     return dossier, confiance, organisation, signes(dossier, args.zone, organisation, confiance, maintenant), maintenant

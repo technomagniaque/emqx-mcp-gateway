@@ -329,6 +329,20 @@ def origine(cert: CertificatVerifie) -> str | None:
     return l.separer_numero(cert.membre.nom)[0] if cert.membre.type is Type.SOUSCONTROLEUR else None
 
 
+def role_de(cn: str) -> str:
+    """``souscontroleur-machine-b.r2`` -> ``souscontroleur-machine-b`` : tous les certificats d'un même rôle, renouvelés ou remplacés."""
+    return l.separer_numero(cn)[0]
+
+
+def signe_par_role(brut: str, organisation: str, role: str, machines: Collection[str] = ()) -> bool:
+    """Vrai si **toutes** les signatures de ce texte viennent de ce rôle, sous n'importe quel certificat, ou de ``machines`` (empreintes). Qui a volé une
+    machine peut tenir plusieurs certificats de son rôle : aucun ne doit pouvoir faire taire ceux qui jugent l'autre."""
+    d = l.lire_objet(brut, len(brut.encode("utf-8")))
+    du_role = l.lire_objet(d["corps"], len(brut.encode("utf-8")))["organisation"] == organisation
+    auteurs = _noms(certificats_de(brut))
+    return bool(auteurs) and all(e in machines or du_role and role_de(cn) == role for cn, e in auteurs)
+
+
 def signe_par(brut: str, machines: Collection[str]) -> bool:
     """Vrai si **toutes** les signatures de ce texte viennent de ces certificats (empreintes)."""
     d = l.lire_objet(brut, len(brut.encode("utf-8")))

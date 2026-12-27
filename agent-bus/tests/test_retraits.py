@@ -211,7 +211,7 @@ def test_tous_les_ordres_sans_rien_perdre(interim):
 
 # --- plusieurs vols, plusieurs titulaires (banc ``Monde``) ---------------------------------------------------------------------
 from test_releve import COMPLICE as ENCORE  # noqa: E402
-from test_releve import ADMIN, CERTS, DATE, MAINTENANT, MAITRE, NEUF, PRIMAIRE, SECONDAIRE, Monde, code_de  # noqa: E402
+from test_releve import ADMIN, CERTS, DATE, MAINTENANT, MAITRE, NEUF, PRIMAIRE, S1, SECONDAIRE, Monde, code_de  # noqa: E402
 from test_releve import Z as ZONE  # noqa: E402
 
 from mqtt_agent_bus.federation import identifiants as idf  # noqa: E402
@@ -584,18 +584,87 @@ def test_citer_nommement_une_liste_est_deja_un_choix(v):  # noqa: F811
     assert declarer(v, "--certificat", crt, "--garder", liste(v, "p", "c", "h", mandat=1)) == 0
 
 
-def test_un_blocage_lu_avant_le_vol_ne_fait_pas_oublier_le_vol(v, capsys):  # noqa: F811
-    """Antidaté, il fait taire l'administrateur avant sa déclaration : l'outil s'arrête, puis accuser son auteur remet tout en place."""
+def test_un_blocage_antidate_ne_fait_pas_oublier_le_vol(v, capsys):  # noqa: F811
+    """Daté d'avant la déclaration et la succession : l'outil voit toujours le vol, et demande encore un choix."""
     _complice(v, nom_admin(v))
     p = v.z / "documents" / "identifiants-1.json"
     corps = {**json.loads(json.loads(p.read_text())["corps"]), "emis": l.ecrire_date(maintenant_utc() - timedelta(seconds=90))}
     p.write_text(idf.signer_identifiants(l.ecrire_json(corps), vues.controleur(v.racine / "c", "zone-a")))
     capsys.readouterr()
-    for option in ((), ("--reprendre-les-blocages",)):
-        assert admin("bloquer", "zone-a", "mobile-m", "--voir", *option, "--dossier", v.z) != 0
-        assert "vol_non_prouve" in capsys.readouterr().err
-    cote, crt = v.racine / "de-cote.json", v.racine / "c" / "controleur-zone-a.crt"
-    p.rename(cote)
-    voler(v, "--certificat", crt, qui=("--certificat", crt, "--cle", v.cle[0]))
-    cote.rename(p)
+    assert admin("bloquer", "zone-a", "mobile-m", "--voir", "--dossier", v.z) != 0 and "choix_requis" in capsys.readouterr().err
+    crt = v.racine / "c" / "controleur-zone-a.crt"
+    voler(v, "--certificat", crt, "--blocages", "laisser", qui=("--cle", v.cle[0]))
     assert admin("bloquer", "zone-a", "mobile-m", "--voir", "--dossier", v.z) == 0
+
+
+def test_un_vol_illisible_ici_arrete_l_outil(v, capsys):  # noqa: F811
+    _complice(v, "mobile-k")
+    (v.z / "documents" / "succession-1.json").unlink()
+    (v.z / "documents" / "reglages-1.json").rename(v.racine / "reglages-1.json")
+    capsys.readouterr()
+    for option in ((), ("--reprendre-les-blocages",)):
+        assert admin("bloquer", "zone-a", "mobile-m", "--voir", *option, "--dossier", v.z) != 0 and "vol_non_prouve" in capsys.readouterr().err
+
+
+# --- un autre certificat du même rôle ne fait taire personne ----------------------------------------------------------------------
+def _pas_a_pas(m, gestes):
+    """Essaie chaque geste, puis de nouveau ceux qui ont été refusés, tant qu'un autre passe. Rend ceux qui restent."""
+    attente = []
+    for nom in gestes:
+        attente.append(nom)
+        while [x for x in list(attente) if _passe(m, x, gestes[x]) and not attente.remove(x)]:
+            pass
+    return attente
+
+
+def _passe(m, nom, texte):
+    try:
+        donner(m, nom, texte)
+    except ErreurFederation:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("vise", ["mobile-a1", "mobile-x"])
+def test_le_blocage_d_un_autre_certificat_du_principal_n_empeche_pas_la_declaration(vise):
+    """Dans tous les ordres avec le premier texte du successeur. « mobile-a1 » est l'administrateur."""
+    m = Monde()
+    textes = {"bloc": bloc(m, ENCORE, vise), "vol": m.texte_vol(admin=ADMIN), "premier": bloc(m, CERTS[PRIMAIRE], vise, "agent-x", mandat=BORNE + 1)}
+    for ordre in itertools.permutations(textes):
+        n = passerelle_neuve(m)
+        n.etat.recevoir_succession(m.succession, n.conf, MAINTENANT)
+        assert set(_pas_a_pas(n, {x: textes[x] for x in ordre})) <= {"bloc"}, ordre
+        assert n.role(PRIMAIRE) == "complet" and brule(n, vise, "agent-x") == [True, True], ordre
+
+
+def test_une_liste_d_un_autre_certificat_n_ecarte_pas_le_primaire_qui_declare():
+    m = Monde(vol=3)
+    recevoir(m, exclusion(m, ENCORE, CERTS[PRIMAIRE]))
+    m.voler([PRIMAIRE])
+    assert m.role(PRIMAIRE) == "complet"
+
+
+def test_le_blocage_du_successeur_compte_contre_le_principal_et_l_inverse():
+    """Seul le rôle accusé est mis de côté : un blocage fait par un autre compte toujours."""
+    m = Monde()
+    recevoir(m, bloc(m, ENCORE, "mobile-a1"))
+    assert code_de(lambda: m.voler([S1], admin=ADMIN, accuse=(PRIMAIRE, CERTS[PRIMAIRE]))) == "vol_non_prouve"
+
+
+def test_par_la_vraie_remise_la_declaration_passe_dans_tous_les_ordres():
+    from mqtt_agent_bus.federation.remise import Registre, inventaire
+    m = Monde()
+    vol, blocage, cotes = m.texte_vol(admin=ADMIN), bloc(m, ENCORE, "mobile-a1"), []
+    for nom, texte in (("vol", vol), ("bloc", blocage)):                  # deux passerelles, chacune n'a vu que l'un des deux
+        n = passerelle_neuve(m)
+        n.etat.recevoir_succession(m.succession, n.conf, MAINTENANT)
+        donner(n, nom, texte)
+        cotes += [(p.genre, p.texte) for p in inventaire(n.etat, MAINTENANT).values()]
+    pieces = cotes
+    for ordre in itertools.permutations(dict.fromkeys(pieces)):
+        n = passerelle_neuve(m)
+        registre = Registre(n.etat, n.locale)
+        for d in ordre:
+            registre.recevoir("membre", [d], MAINTENANT)
+        n.conf = n.etat.confiance(n.locale, MAINTENANT)
+        assert n.role(PRIMAIRE) == "complet" and brule(n, "mobile-a1") == [True], [g for g, _ in ordre]
