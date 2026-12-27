@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -668,3 +669,55 @@ def test_par_la_vraie_remise_la_declaration_passe_dans_tous_les_ordres():
             registre.recevoir("membre", [d], MAINTENANT)
         n.conf = n.etat.confiance(n.locale, MAINTENANT)
         assert n.role(PRIMAIRE) == "complet" and brule(n, "mobile-a1") == [True], [g for g, _ in ordre]
+
+
+# --- les trois fonctions qui décident, une condition à la fois ----------------------------------------------------------------------
+TEXTE = "e" * 64
+
+
+def _ouvre(m, qui, mandat=1, texte=TEXTE):
+    cert = m.conf.sans_revocation().verifier(qui.cert_pem, "organisation-a", MAINTENANT)
+    return m.conf.ouvre(replace(cert, document=texte), ZONE, mandat)
+
+
+def test_une_ouverture_citee_du_premier_successeur_reste_apres_un_second_vol():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    m.rendre([PRIMAIRE])
+    m.succession = m.succeder(qui=NEUF, primaire="machine-c", secondaire=None)
+    m.voler(admin=ADMIN, accuse=(MAITRE, NEUF), gardes=[m.reglages, TEXTE])
+    assert _ouvre(m, CERTS[PRIMAIRE], BORNE + 5) and not _ouvre(m, CERTS[PRIMAIRE], BORNE + 5, "f" * 64)
+    assert _ouvre(m, NEUF, BORNE + 5)                                 # l'accusé, cité par sa propre déclaration, même après le premier vol
+    assert not _ouvre(m, ENCORE, BORNE + 5) and _ouvre(m, ENCORE)      # un autre certificat du principal : d'avant le premier vol seulement
+
+
+def test_le_primaire_seul_ne_garde_que_les_ouvertures_de_l_accuse():
+    m = Monde(vol=2)
+    m.voler([PRIMAIRE], gardes=[m.reglages, TEXTE])
+    assert m.role(PRIMAIRE) == "limite"
+    assert _ouvre(m, CERTS[MAITRE]) and not _ouvre(m, ENCORE)
+
+
+def test_un_groupe_n_est_exclu_que_par_une_liste_de_son_organisation_qui_agit():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    recevoir(m, exclusion(m, ENCORE, groupes=["machine-b", "machine-z"]))
+    c = m.conf
+    exclu = lambda nom, org="organisation-a", conf=c, **k: conf.groupe_exclu(org, nom, **k)  # noqa: E731
+    assert exclu("machine-z") and not exclu("machine-z", laissees=False) and not exclu("machine-z", "organisation-b")
+    assert not exclu("machine-b")                                      # il succède : un ancien titulaire ne l'arrête pas
+    muettes = Confiance(c.organisations, c.zones, c.revoques, {k: replace(x, agit=False) for k, x in c.listes.items()}, c.releves, c.relais)
+    assert not exclu("machine-z", conf=muettes)
+
+
+def test_qui_garde_les_documents_d_un_revoque():
+    m = Monde()
+    garde = lambda qui, zone=ZONE: m.conf.garde_des_documents(m.conf.verifier(CERTS[qui].cert_pem, "organisation-a", MAINTENANT), zone, 1)  # noqa: E731
+    assert garde(S1) and garde(S1, None) and garde(MAITRE) and not garde(MAITRE, None) and not garde(PRIMAIRE)
+
+
+def test_le_vol_d_un_successeur_ne_date_pas_celui_du_principal():
+    m = Monde()
+    m.voler(admin=ADMIN, gardes=[m.reglages, TEXTE])
+    m.voler([S1], admin=ADMIN, accuse=(PRIMAIRE, CERTS[PRIMAIRE]), gardes=[TEXTE])
+    assert _ouvre(m, ENCORE) and not _ouvre(m, ENCORE, BORNE + 5)
