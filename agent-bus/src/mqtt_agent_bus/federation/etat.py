@@ -34,6 +34,7 @@ from .panne import Acte, decider, lire_acte, lire_vie, verifier_acte, verifier_v
 from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
 from .releve import (
     JUGES,
+    Retour,
     Succession,
     Vol,
     juger_vol,
@@ -614,13 +615,13 @@ class Etat:
         return self.confiance(locale, maintenant)
 
     def confiance(self, locale: Confiance, maintenant: datetime, sans: Callable[[str], bool] = lambda _: False,
-                  sans_vol: Callable[[str, Vol], bool] = lambda _n, _v: False, plus: Iterable[tuple[str, Vol]] = ()) -> Confiance:
+                  sans_vol: Callable[[str, Vol], bool] = lambda _n, _v: False, plus: Iterable[tuple[str, Vol]] = (), rendus: Iterable[Retour] = ()) -> Confiance:
         """Confiance à utiliser : les vols d'abord, puis les listes de révocation. À refaire au démarrage.
 
         ``sans``, ``sans_vol`` : listes et déclarations à ignorer, pour juger un accusé sans ce qu'il a signé seul.
-        ``plus`` : déclarations supposées admises, pour montrer leur effet avant de les signer."""
+        ``plus``, ``rendus`` : déclarations et retours supposés admis, pour montrer leur effet avant de les signer."""
         vols = [*((n, v) for n, v in self._vols() if not sans_vol(n, v)), *plus]
-        retours = [lire_retour(b) for b in self.documents("retours")]
+        retours = [*(lire_retour(b) for b in self.documents("retours")), *rendus]
         listes, actes = [b for b in self.documents("revocations") if not sans(b)], self._actes()
         relais = self._relais(actes)
         finis = [replace(r, actif=False) for r in relais]          # ce qu'ils ont laissé compte, avant de savoir s'ils agissent encore

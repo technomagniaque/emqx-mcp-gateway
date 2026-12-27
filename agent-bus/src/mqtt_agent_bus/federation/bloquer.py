@@ -42,7 +42,8 @@ class Signes:
     reactives: tuple[str, ...] = ()                # suspendus dans une version, plus dans la dernière
 
 
-def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
+def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime, suite: bool = True) -> Signes:
+    """``suite`` : calculer aussi le mandat du prochain document, ce qui peut demander d'attendre."""
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("identifiants-*.json") if (m := _FICHIER.fullmatch(p.name))}
     corps, brules, revoquees, suspendus, dernier, ecarte = None, dict[str, int](), list[int](), set[str](), None, False
     for version, chemin in sorted(trouves.items()):
@@ -59,7 +60,7 @@ def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, ma
         suspendus |= d.suspendus
         corps, dernier = do.corps_de(brut), d
     return Signes(max(trouves, default=0), corps, brules, max(trouves, default=0) - len(trouves), tuple(revoquees), ecarte,
-                  vues.mandat(dossier, confiance, organisation, zone, dernier.mandat if dernier else 1, maintenant), tuple(sorted(suspendus - dernier.suspendus)) if dernier else ())
+                  vues.mandat(dossier, confiance, organisation, zone, dernier.mandat if dernier else 1, maintenant) if suite else 1, tuple(sorted(suspendus - dernier.suspendus)) if dernier else ())
 
 
 def numero_a_bloquer(nom: str, bloque: int, leve: bool) -> int | None:

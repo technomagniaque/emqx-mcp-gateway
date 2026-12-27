@@ -52,7 +52,7 @@ def rendre(v, *gardes, version=1, a=None):  # noqa: F811
 def accuser(v, *gardes, version=2):  # noqa: F811
     """Vol du successeur, prouvé par un secours et un administrateur."""
     crt = v.racine / "g" / "souscontroleur-serveur-g.crt"
-    assert declarer(v, "--certificat", crt, "--blocages", "laisser", accuse="serveur-g") == 0
+    assert declarer(v, "--certificat", crt, "--blocages", "laisser", "--retour", "laisser", accuse="serveur-g") == 0
     p = attente(v)
     d = json.loads(p.read_text())
     corps = l.ecrire_json({**json.loads(d["corps"]), "documents_gardes": sorted(gardes)})

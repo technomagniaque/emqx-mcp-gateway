@@ -77,15 +77,21 @@ def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, ac
             depasse = max(depasse, vu + 1)
         elif vu:
             honnete = max(honnete, vu)
+    present, declare = int(maintenant.timestamp()), max(s for s, _ in vols)
+    if (h := confiance.histoire(organisation, zone)) and h.rendu:
+        # Le premier texte du principal rendu ferme la porte à ce que celui d'avant n'a pas fait citer : son mandat passe la seconde du retour.
+        declare = max(declare, h.moments[-1])
+        depasse = max(depasse, declare + 1)
+        if honnete < depasse and present <= declare:
+            raise ErreurFederation("horloge_en_avance", f"le retour du principal vient d'être signé : attendre {declare + 1 - present} s, puis refaire --voir")
     if honnete >= depasse:
         return honnete
-    present, declare = int(maintenant.timestamp()), max(s for s, _ in vols)
     if present < depasse:
         raise ErreurFederation("horloge_en_avance", f"un texte de l'accusé est daté en avance : attendre {depasse - present} s, puis refaire --voir. Avant, les passerelles qui "
                                                     "l'ont reçu refuseraient le nouveau (mandat_depasse)")
     if reste := max(0, declare + int(TOLERANCE_HORLOGE.total_seconds()) - present):
-        print(f"ATTENTION : si l'horloge du voleur était en avance, une passerelle peut refuser ce texte (mandat_depasse). Dans {reste} s, ce risque n'existe plus pour ce qu'il a "
-              "publié avant la déclaration : attendre et refaire --voir, sauf si l'urgence est plus grande.")
+        print(f"ATTENTION : si l'horloge de celui qui signait avant était en avance, une passerelle peut refuser ce texte (mandat_depasse). Dans {reste} s, ce risque n'existe plus pour ce qu'il a "
+              "publié avant : attendre et refaire --voir, sauf si l'urgence est plus grande.")
     return present
 
 

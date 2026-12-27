@@ -245,8 +245,12 @@ def _accorder(args: argparse.Namespace) -> None:
         from .voler import accorder_vol
 
         return accorder_vol(chemin, dossier, args)
+    if chemin.name.startswith("retour-") and not args.autre_zone:
+        from .rendre import accorder_retour
+
+        return accorder_retour(chemin, dossier, args)
     if args.identite or args.autre_zone or args.certificat:
-        raise ErreurFederation("champ_invalide", "--identite, --autre-zone et --certificat ne servent qu'à une déclaration de vol")
+        raise ErreurFederation("champ_invalide", "--identite, --autre-zone et --certificat ne servent qu'à une déclaration de vol ou à un retour")
     if chemin.name.startswith("droits-"):
         from .droits_admin import accorder_regles  # lui se sert déjà de ce module
 

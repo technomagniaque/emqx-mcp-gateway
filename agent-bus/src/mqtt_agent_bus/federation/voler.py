@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import argparse
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -95,7 +95,8 @@ class Cas:
         if genre == "configuration":
             return True
         if genre == "retour":
-            return not rv.signe_par(brut, {e for r in confiance.releves for _, e in (r.accuse, *r.secours)})
+            h = confiance.histoire(self.organisation, self.zone)
+            return not rv.signe_par(brut, {e for r in confiance.releves for _, e in (r.accuse, *r.secours)}) or bool(h and h.rendu == rv.lire_retour(brut).certificat)
         try:
             VERIFIER[genre](brut, confiance, self.maintenant)
         except ErreurFederation:
@@ -144,7 +145,7 @@ def _secours(c: Cas) -> list[str]:
     return trouves
 
 
-def _juges_bloques(c: Cas, brut: str) -> list[str]:
+def juges_bloques(c: Cas, brut: str) -> list[str]:
     """Administrateurs, puis successeurs, que ce document bloque ou suspend."""
     d = l.lire_objet(do.corps_de(brut), MAX_IDENTIFIANTS)
     touches = {*d["brules"], *d["suspendus"]}
@@ -162,6 +163,25 @@ def _successeurs_revoques(c: Cas, brut: str) -> list[str]:
             *(f"le certificat {e}, inconnu de ce dossier" for e in d["revoques"] if e not in vus)]
 
 
+def gardables(gardes: Iterable[str], demandes: Collection[str], textes: Mapping[str, tuple[str, str]], vaut: Callable[[str, str, str], bool]) -> list[str]:
+    """Celles qui auront un effet : une garde sans effet serait une promesse fausse, donc une erreur si elle a été demandée."""
+    gardes = sorted(gardes)
+    utiles = [e for e in gardes if vaut(e, *textes[e])]
+    if perdues := [e for e in gardes if e in demandes and e not in utiles]:
+        raise ErreurFederation("document_non_gardable", f"{perdues[0]} : aucune passerelle ne garderait ce document ({textes[perdues[0]][0]}) ; celui qui tient le rôle doit le signer de nouveau")
+    return utiles
+
+
+def _dire_retour(c: Cas, brut: str, corps: dict, e: str) -> str:
+    """Qui avait rendu le rôle, et qui le tiendrait selon le choix."""
+    def tenu(gardes: list[str]) -> str:
+        r = c.apres(rv.lire_vol(rv.signer_vol(l.ecrire_json({**corps, "documents_gardes": gardes}), c.texte))).histoire(c.organisation, c.zone)
+        return "PERSONNE" if r is None else f"le principal rendu, certificat {r.rendu[:24]}" if r.rendu else r.titulaire or "PERSONNE"
+    x, seul = rv.lire_retour(brut), len(rv.signataires(brut)) == 1 and not l.lire_objet(brut, rv.MAX_DOCUMENT)["accords"]
+    return (f"l'accusé a signé {'SEUL' if seul else 'avec un administrateur'} le retour du principal, version {x.version}, du {x.emis:%Y-%m-%d %H:%M}. Choisir : --retour garder, si ce retour était honnête : "
+            f"{tenu([e])} tient le rôle ; ou --retour laisser, si l'accusé a pu y nommer un complice : {tenu([])} le tient")
+
+
 def _corps(c: Cas, cn: str, a: argparse.Namespace) -> str:
     certificat = _certificat(c, cn, a.certificat)
     c.exiger_neuf(certificat)
@@ -176,26 +196,26 @@ def _corps(c: Cas, cn: str, a: argparse.Namespace) -> str:
     gardes = set(a.garder) | {e for e, (genre, _) in signes.items() if genre == "reglages"}
     apres = c.apres(rv.lire_vol(rv.signer_vol(l.ecrire_json(corps), c.texte)))
     for e, (genre, brut) in signes.items():
+        if genre == "retour" and e not in gardes:
+            if a.retour is None:
+                raise ErreurFederation("choix_requis", _dire_retour(c, brut, corps, e))
+            if a.retour == GARDER:
+                gardes.add(e)
         if genre != "identifiants" and not (genre == "revocations" and c.vaut(apres, genre, brut) and c.laisse(apres, genre, brut)):
             continue                                   # une liste de l'accusé ne se garde que par --garder
-        juges = _juges_bloques(c, brut) if genre == "identifiants" else _successeurs_revoques(c, brut)
+        juges = juges_bloques(c, brut) if genre == "identifiants" else _successeurs_revoques(c, brut)
         if juges and a.blocages is None and e not in a.garder:
             raise ErreurFederation("choix_requis", f"un texte signé par {' et '.join(cn for cn, _ in rv.signataires(brut))} a bloqué, suspendu ou révoqué {', '.join(juges)}, qui peut juger ou succéder. Texte {e}. "
                                                    "Choisir : --blocages laisser, rien n'est cité, tous les blocages de l'accusé tombent, les vrais aussi, et le successeur les refait ; ou "
                                                    "--blocages garder, ils restent tous, et ces noms-là avec")
         if a.blocages != LAISSER:
             gardes.add(e)
-    for e in sorted(gardes):                       # une garde sans effet serait une promesse fausse
-        genre, brut = signes[e]
-        essai = rv.lire_vol(rv.signer_vol(l.ecrire_json({**corps, "documents_gardes": [e]}), c.texte))
-        if c.vaut(c.apres(essai), genre, brut):
-            corps["documents_gardes"].append(e)
-        elif e in a.garder:
-            raise ErreurFederation("document_non_gardable", f"{e} : aucune passerelle ne garderait ce document ({genre}) ; le successeur doit le signer de nouveau")
+    seule = lambda e: rv.lire_vol(rv.signer_vol(l.ecrire_json({**corps, "documents_gardes": [e]}), c.texte))  # noqa: E731
+    corps["documents_gardes"] = gardables(gardes, a.garder, signes, lambda e, genre, brut: c.vaut(c.apres(seule(e)), genre, brut))
     return l.ecrire_json(corps)
 
 
-def _droits(c: Cas, brut: str) -> list[str]:
+def dire_droits(c: Cas, brut: str) -> list[str]:
     corps = do.corps_de(brut)
     d = l.lire_objet(corps, MAX_DROITS)
     morts = da.signes(c.dossier, c.zone, d["avec"], c.confiance, c.maintenant).morts
@@ -208,7 +228,7 @@ def _droits(c: Cas, brut: str) -> list[str]:
 def _tombe(c: Cas, genre: str, brut: str) -> list[str]:
     d = l.lire_objet(do.corps_de(brut), MAX_CONFIGURATION)
     if genre == "droits":
-        return [f"droits avec {d['avec']} : échanges COUPÉS jusqu'à ce que le successeur les signe de nouveau. Règles :", *_droits(c, brut)]
+        return [f"droits avec {d['avec']} : échanges COUPÉS jusqu'à ce que le successeur les signe de nouveau. Règles :", *dire_droits(c, brut)]
     if genre == "identifiants":
         return [f"blocages : {m} ne sera plus bloqué" for m in sorted({*d["brules"], *d["suspendus"]})] or ["blocages : aucun n'était en cours"]
     if genre == "revocations":
@@ -217,7 +237,7 @@ def _tombe(c: Cas, genre: str, brut: str) -> list[str]:
     return [f"{genre} : ne compte plus, à signer de nouveau"]
 
 
-def _garde(c: Cas, genre: str, brut: str) -> list[str]:
+def dire_garde(c: Cas, genre: str, brut: str) -> list[str]:
     d = l.lire_objet(do.corps_de(brut), MAX_CONFIGURATION)
     if genre == "identifiants":
         noms = sorted({*d["brules"], *d["suspendus"]})
@@ -283,7 +303,7 @@ def _montrer(c: Cas, v: rv.Vol, origine: str) -> None:
               "   secours : aucun n'est écarté. Si la clé du sien a pu être volée avec lui, refaire avec --viser-le-secours")
     en_place = c.touches(v)
     tiennent = {e: x for e, x in en_place.items() if c.vaut(apres, *x)}
-    for titre, dire, choisis in (("Ce qui RESTE, et qui serait tombé sans cette déclaration ou reste à relire :", _garde, tiennent), ("Ce qui TOMBE :", _tombe, {e: x for e, x in en_place.items() if e not in tiennent})):
+    for titre, dire, choisis in (("Ce qui RESTE, et qui serait tombé sans cette déclaration ou reste à relire :", dire_garde, tiennent), ("Ce qui TOMBE :", _tombe, {e: x for e, x in en_place.items() if e not in tiennent})):
         print(titre + ("" if choisis else " rien"))
         for e, (genre, brut) in sorted(choisis.items(), key=lambda x: x[1][0]):
             auteurs = [f"{cn}, certificat {x[:24]}" + (" (L'ACCUSÉ)" if x == v.accuse[1] else " (secours visé)" if x in v.secours else " (PAS le certificat accusé)")
@@ -309,7 +329,7 @@ def _dire_effaces(c: Cas, v: rv.Vol) -> None:
     """Noms qu'il a pu rendre au voleur : ils ne reviennent pas tout seuls."""
     if not v.du_principal:
         return
-    deja = bl.signes(c.dossier, c.zone, c.organisation, c.confiance, c.maintenant)
+    deja = bl.signes(c.dossier, c.zone, c.organisation, c.confiance, c.maintenant, suite=False)          # déclarer un vol n'attend jamais
     derniers = l.lire_objet(deja.corps, MAX_IDENTIFIANTS)["brules"] if deja.corps else {}
     administrateurs = {l.separer_numero(n)[0] for n in c.reglages.administrateurs}
     lignes = [(m not in administrateurs, m, f"bloqué jusqu'au numéro {n} dans une version, disparu depuis. Le prochain « bloquer » du successeur le reprend tout seul")
@@ -419,4 +439,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--autre-zone", type=Path, action="append", default=[], metavar="DOSSIER", help="dossier d'une autre zone de l'organisation")
     c.add_argument("--garder", action="append", default=[], metavar="EMPREINTE", help="document de l'accusé à laisser en vigueur")
     c.add_argument("--blocages", choices=(GARDER, LAISSER), help="obligatoire si l'accusé a bloqué un administrateur ou un successeur")
+    c.add_argument("--retour", choices=(GARDER, LAISSER), help="obligatoire si le successeur accusé avait rendu le rôle au principal")
     c.set_defaults(faire=lambda a: bl.faire(_declarer, a))
