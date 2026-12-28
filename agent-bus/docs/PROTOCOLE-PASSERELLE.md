@@ -1428,6 +1428,15 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - *Limites*, la première dite en tête et à la fin : il ne connaît que ce dossier, une version plus récente peut exister ailleurs. Un relais en cours pour une panne ne s'écrit pas dans un dossier : il
   ne s'y voit pas. Un secours déclaré volé par une autre zone ne se voit qu'avec `--autre-zone`.
 
+**Déposer** : `deposer <document>… [--attendre 30] [--socket <chemin>]`, sur une machine de la zone dont le hub tourne avec un certificat. Il ne signe rien et ne demande ni clé ni terminal.
+
+- Le genre vient du nom du fichier et le contenu doit lui correspondre ; si un seul fichier ne va pas, rien ne part. Le hub publie dans `documents/<cn>` et n'écoute `refus/<cn>` que le temps du
+  dépôt, un seul à la fois. Une réponse ne vaut que pour le genre et l'empreinte qu'elle nomme ; un code hors de la liste du contrat s'affiche `code_inconnu`.
+- C'est la zone qui juge la version, pas le dossier local. Code 0 : tous acceptés par le connecteur. Code 3 : au moins un refus `document_ancien`, `mandat_depasse` ou `document_contradictoire` ; rien
+  n'a changé avec ce document, il faut récupérer la version en place, refaire `--voir` et signer de nouveau. Code 1 : autre refus, ou pas de réponse, et il dit alors « on ne sait pas ».
+- *Limites* : accepté veut dire par le connecteur ; la passerelle et les autres zones suivent, sans que la commande le vérifie. Une version dépassée se voit ici, donc après la signature. Tout
+  programme du même utilisateur peut déposer : cela ne donne aucun droit, seules les signatures comptent, et le débit du connecteur borne l'abus.
+
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
 **Règles**
