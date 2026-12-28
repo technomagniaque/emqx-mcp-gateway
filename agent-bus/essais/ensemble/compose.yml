@@ -33,6 +33,7 @@ volumes:
   mosquitto-a:
   connecteur-a:
   hub-a:
+  hub-a-run:
   hub-a2:
   hub-a2-rempl:
   mosquitto-b:
@@ -67,6 +68,7 @@ services:
       - mosquitto-a:/volumes/mosquitto-a
       - connecteur-a:/volumes/connecteur-a
       - hub-a:/volumes/hub-a
+      - hub-a-run:/run/hub
       - hub-a2:/volumes/hub-a2
       - hub-a2-rempl:/volumes/hub-a2-rempl
       - mosquitto-b:/volumes/mosquitto-b
@@ -151,15 +153,16 @@ services:
       - zone-a
     volumes:
       - hub-a:/srv:ro
+      - hub-a-run:/run/hub
     environment:
       MQTT_AGENT_BUS_CONFIG: /srv/hub.env
-      MQTT_AGENT_BUS_SOCKET: /tmp/hub/hub.sock
+      MQTT_AGENT_BUS_SOCKET: /run/hub/hub.sock
     depends_on:
       mosquitto-a:
         condition: service_healthy
-    command: ["mqtt-agent-bus", "hub", "--socket", "/tmp/hub/hub.sock"]
+    command: ["mqtt-agent-bus", "hub", "--socket", "/run/hub/hub.sock"]
     healthcheck:
-      test: ["CMD", "mqtt-agent-bus", "check", "--socket", "/tmp/hub/hub.sock"]
+      test: ["CMD", "mqtt-agent-bus", "check", "--socket", "/run/hub/hub.sock"]
       interval: 1s
       timeout: 3s
       retries: 20

@@ -56,12 +56,25 @@ def _deposer_reglages_et_configuration() -> None:
     )
 
 
-def _signer_et_deposer_droits(zone: str, avec: str, sens: str, *, auteurs: str = "*", destinataires: str = "*") -> None:
-    chemin = _exec_admin_py(
+def _signer_droits_sans_deposer(zone: str, avec: str, sens: str, *, auteurs: str = "*", destinataires: str = "*", sujet: str = "questions/*") -> str:
+    return _exec_admin_py(
         "/app/essais/droits_admin_essai.py", zone, avec,
-        "--sens", sens, "--auteurs", auteurs, "--destinataires", destinataires,
+        "--sens", sens, "--auteurs", auteurs, "--destinataires", destinataires, "--sujet", sujet,
     ).splitlines()[-1]
+
+
+def _signer_et_deposer_droits(zone: str, avec: str, sens: str, *, auteurs: str = "*", destinataires: str = "*", sujet: str = "questions/*") -> str:
+    chemin = _signer_droits_sans_deposer(zone, avec, sens, auteurs=auteurs, destinataires=destinataires, sujet=sujet)
     _exec_admin_py("/app/essais/depot_temp.py", zone, f"droits={chemin}")
+    return chemin
+
+
+def _admin_deposer(chemin_doc: str, attendre: int = 15) -> subprocess.CompletedProcess[str]:
+    return _dc(
+        "--profile", "outils", "run", "--rm", "-T", "admin",
+        "-m", "mqtt_agent_bus", "admin", "deposer", chemin_doc,
+        "--attendre", str(attendre), "--socket", "/run/hub/hub.sock",
+    )
 
 
 def _purger_boites(*clients: ClientMcpServe) -> None:
@@ -294,6 +307,40 @@ def main() -> int:
             "Scénario 6", "Arrêt/relance passerelle puis mosquitto-b", "5+5 messages livrés sans perte ni doublon",
             f"Passerelle: {len(recus_p)}/5 (doublons={doublons_p}) ; mosquitto-b: {len(recus_srv)}/5 (doublons={doublons_srv})",
             time.monotonic() - t0, ok6,
+        ))
+
+        # --- Scénario 11 : ``admin deposer`` depuis zone-a avec le vrai Mosquitto ---
+        t0 = time.monotonic()
+        doc_prec = _signer_droits_sans_deposer("zone-a", "zone-b", "sortie", sujet="deposer-v1/*")
+        rep_v1 = _admin_deposer(doc_prec, attendre=15)
+        doc_neuf = _signer_droits_sans_deposer("zone-a", "zone-b", "sortie", sujet="deposer-v2/*")
+        rep_neuf = _admin_deposer(doc_neuf, attendre=15)
+        rep_ancien = _admin_deposer(doc_prec, attendre=15)
+
+        assert _dc("stop", "connecteur-a").returncode == 0
+        rep_sans_conn = _admin_deposer(doc_neuf, attendre=2)
+        assert _dc("start", "connecteur-a").returncode == 0
+        attendre_condition(lambda: "healthy" in _dc("ps", "connecteur-a").stdout.lower(), delai=25, etiquette="connecteur-a healthy")
+
+        for c in (a1, a2):
+            c.fermer()
+        assert _dc("stop", "hub-a").returncode == 0
+        rep_sans_hub = _admin_deposer(doc_neuf, attendre=2)
+
+        ok_neuf = rep_v1.returncode == 0 and rep_neuf.returncode == 0 and "accepté par le connecteur" in rep_neuf.stdout
+        ok_ancien = rep_ancien.returncode == 3 and "rien n'a changé" in rep_ancien.stdout
+        ok_sans_conn = rep_sans_conn.returncode == 1 and "ON NE SAIT PAS" in rep_sans_conn.stdout
+        ok_sans_hub = rep_sans_hub.returncode in (1, 78) and (
+            "hub_indisponible" in rep_sans_hub.stderr or "ON NE SAIT PAS" in rep_sans_hub.stdout
+        )
+        ok11 = ok_neuf and ok_ancien and ok_sans_conn and ok_sans_hub
+        resultats.append(Resultat(
+            "Scénario 11",
+            "admin deposer (neuf, ancien, pannes)",
+            "neuf=0, ancien=3, sans connecteur=1 (ON NE SAIT PAS), sans hub=hub_indisponible",
+            f"neuf={rep_neuf.returncode}, ancien={rep_ancien.returncode}, sans_conn={rep_sans_conn.returncode}, sans_hub={rep_sans_hub.returncode}",
+            time.monotonic() - t0,
+            ok11,
         ))
     finally:
         for c in clients:

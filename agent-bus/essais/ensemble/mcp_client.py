@@ -21,7 +21,7 @@ class ClientMcpServe:
                 "-e", f"AGENT_KIND={kind}",
                 "-e", f"AGENT_INSTANCE={instance}",
                 conteneur,
-                "mqtt-agent-bus", "serve", "--no-autostart", "--socket", "/tmp/hub/hub.sock",
+                "mqtt-agent-bus", "serve", "--no-autostart",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
