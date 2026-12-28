@@ -1,4 +1,4 @@
-"""Point d'entrée : ``mqtt-agent-bus [hub|serve|gateway|check|passerelle|connecteur]``."""
+"""Point d'entrée : ``mqtt-agent-bus [hub|serve|gateway|check|passerelle|connecteur|inscription]``."""
 
 from __future__ import annotations
 
@@ -136,12 +136,15 @@ def cmd_check(args) -> int:
 
 
 def cmd_federation(args) -> int:
-    """Passerelle entre zones, ou connecteur d'une zone : un programme par rôle, jusqu'à SIGTERM."""
+    """Passerelle entre zones, connecteur d'une zone, ou inscription des appareils : un programme par rôle, jusqu'à SIGTERM."""
+    from .federation import lancement
     from .federation.erreurs import ErreurFederation
-    from .federation.lancement import preparer
+    from .inscription import lancement as inscription
 
+    fichier = Path(args.fichier).expanduser()
     try:
-        service = preparer(args.command, Path(args.fichier).expanduser(), essai=args.verifier)
+        service = (inscription.preparer(fichier, essai=args.verifier) if args.command == "inscription" else
+                   lancement.preparer(args.command, fichier, essai=args.verifier))
     except ErreurFederation as exc:
         log.error("configuration : %s : %s", exc.code, exc.message)
         return 0 if args.launchd else 78
@@ -196,7 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     chk.add_argument("--socket", default=None)
     chk.add_argument("--direct", action="store_true", help="ouvre une connexion directe au broker sans passer par le hub")
 
-    for role, aide in (("passerelle", "relie les zones entre elles"), ("connecteur", "relie le serveur MQTT de cette zone à ses passerelles")):
+    for role, aide in (("passerelle", "relie les zones entre elles"), ("connecteur", "relie le serveur MQTT de cette zone à ses passerelles"),
+                       ("inscription", "donne leurs certificats aux appareils invités, en HTTPS")):
         p_fed = sub.add_parser(role, help=aide)
         p_fed.add_argument("--fichier", required=True, help="configuration locale (JSON)")
         p_fed.add_argument("--verifier", action="store_true", help="juge le fichier, les clés et les certificats, puis s'arrête sans rien ouvrir")
@@ -205,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
                            help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
     from .federation import administration, bloquer, configuration_admin, demandes, documents, droits_admin, liens_admin, montrer, nommer, preparer, rendre, remplacer, verifier, voler, zones
+    from .inscription import preparation
 
     commandes = administration.ajouter_commandes(sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau"))
     demandes.ajouter_commandes(commandes)
@@ -215,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     voler.ajouter_commandes(commandes)
     rendre.ajouter_commandes(commandes)
     preparer.ajouter_commandes(commandes)
+    preparation.ajouter_commandes(commandes)
     verifier.ajouter_commandes(commandes)
     montrer.ajouter_commandes(commandes)
     liens_admin.ajouter_commandes(commandes)
@@ -236,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         "check": cmd_check,
         "passerelle": cmd_federation,
         "connecteur": cmd_federation,
+        "inscription": cmd_federation,
         "admin": cmd_admin,
         None: cmd_serve,
     }

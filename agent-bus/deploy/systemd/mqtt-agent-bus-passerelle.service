@@ -17,6 +17,9 @@ RestartPreventExitStatus=78
 UMask=0077
 StateDirectory=mqtt-agent-bus
 StateDirectoryMode=0700
+# Seulement avec le service d'inscription : dossier où déposer les documents signés, au groupe de ce service.
+#   install -d -o mqtt-agent-bus -g mqtt-agent-bus-inscription -m 2750 /var/lib/mqtt-agent-bus-partage
+ReadWritePaths=-/var/lib/mqtt-agent-bus-partage
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

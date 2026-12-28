@@ -34,6 +34,10 @@ _LONGUEUR_RE = re.compile(r"[0-9]{1,9}")
 _REPIT_S = 1.0                    # pour que l'appareil lise la réponse avant la fermeture
 
 
+class Indisponible(Exception):
+    """Il manque au service de quoi juger. Rien n'est refusé pour de bon : la même demande passera plus tard."""
+
+
 def contexte_tls(cert: str | Path, cle: str | Path, ac_appareils_pem: str) -> ssl.SSLContext:
     """TLS 1.3 seulement. Le certificat client est facultatif, mais s'il est présenté, il vient d'une des autorités
     d'appareils de l'organisation (``Confiance.pem_des_appareils`` : celle du moment et la suivante).
@@ -129,7 +133,7 @@ class Places:
 
 class Serveur(ThreadingHTTPServer):
     """``delai`` : durée totale d'une connexion, négociation TLS comprise. ``connexions`` : nombre en même temps.
-    ``limite_membres`` : réservée aux appareils qui présentent un certificat de notre autorité. Une attaque sur les
+    ``exiger_pret`` lève ``Indisponible`` quand le service ne peut rien juger. ``limite_membres`` : réservée aux appareils qui présentent un certificat de notre autorité. Une attaque sur les
     invitations ne les empêche donc pas de renouveler."""
 
     daemon_threads = True
@@ -138,12 +142,18 @@ class Serveur(ThreadingHTTPServer):
 
     def __init__(self, adresse: tuple[str, int], service: Inscription, tls: ssl.SSLContext, *,
                  horloge: Callable[[], datetime] = lambda: datetime.now(timezone.utc), limite: Limite | None = None,
-                 limite_membres: Limite | None = None, delai: float = 20.0, connexions: int = 64):
+                 limite_membres: Limite | None = None, delai: float = 20.0, connexions: int = 64,
+                 exiger_pret: Callable[[], None] = lambda: None):
         self.service, self.horloge, self.limite = service, horloge, Limite() if limite is None else limite
         self.limite_membres = Limite() if limite_membres is None else limite_membres
+        self.exiger_pret = exiger_pret
         self._tls, self._delai, self._places = tls, delai, Places(connexions)
         self.address_family = socket.AF_INET6 if ":" in adresse[0] else socket.AF_INET
         super().__init__(adresse, _Requete)
+
+    def changer_tls(self, tls: ssl.SSLContext) -> None:
+        """Pour les connexions suivantes ; celles en cours finissent avec l'ancien."""
+        self._tls = tls
 
     def server_bind(self) -> None:
         if self.address_family == socket.AF_INET6:
@@ -220,7 +230,11 @@ class _Requete(BaseHTTPRequestHandler):
         if corps is None:
             return
         try:
+            self.server.exiger_pret()
             self._repondre(200, route(corps))
+        except Indisponible as exc:
+            _journal.warning("%s remis à plus tard : %s", self.path, exc)
+            self._refuser(500, "erreur_interne", "le service n'est pas prêt ; réessayer plus tard")
         except ErreurFederation as exc:
             publique = erreur_publique(exc)
             # Une preuve fausse est peut-être quelqu'un qui essaie des codes.

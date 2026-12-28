@@ -579,8 +579,8 @@ hors ligne. Réponse sur `refus/<cn>`, dans l'ordre du lot :
   16 Kio aussi. 8 Mio au plus par lot.
 - *Limite* : `null` ne dit pas que les passerelles l'ont accepté. Pour une configuration (§ 5), l'alerte `configuration_acceptee` le dit.
 
-**Lancer** (`lancement.py`, essais `test_lancement.py`) : `mqtt-agent-bus passerelle --fichier F` et `mqtt-agent-bus connecteur --fichier F`, un programme par rôle.
-Forme du fichier : en tête de `lancement.py`. Tout y est obligatoire, donc aucun réglage n'est supposé en silence.
+**Lancer** (`lancement.py`, essais `test_lancement.py`) : `mqtt-agent-bus passerelle --fichier F`, `connecteur --fichier F` et `inscription --fichier F`, un programme par rôle.
+Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` pour le troisième. Tout y est obligatoire, donc aucun réglage n'est supposé en silence.
 
 - `--verifier` juge tout (champs, clés, certificats, noms des liens) sans ouvrir la base ni le réseau. Code de sortie : 0 juste, 78 à corriger.
   systemd ne relance pas sur 78 ; launchd ne sait pas l'excepter, d'où l'option `--launchd` : l'erreur est écrite, puis le programme sort en 0.
@@ -589,6 +589,19 @@ Forme du fichier : en tête de `lancement.py`. Tout y est obligatoire, donc aucu
 - Réglages prévus mais pas codés, refusés (`reglage_pas_encore_code`) : `presence` = `personne` ; et dans le fichier des signes de vie, `retour_du_principal` = `manuel`.
 - SIGTERM ou SIGINT : arrêt propre, code 0. Tué net, le programme reprend où il en était.
 - `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` (essayés avec systemd 257 dans un conteneur Debian 13, montage `tests/essai_systemd.py`) et `deploy/launchd/`. *Non essayé* : macOS et launchd.
+
+**Service d'inscription** (`inscription/lancement.py`, essais `test_inscription_lancement.py`), sur la machine de la passerelle mais sous **son propre compte** : il parle à des inconnus et
+tient la clé en ligne des appareils ; il ne lit ni la clé de la passerelle, ni sa base, ni un message.
+
+- **Documents** (`partage.py`) : la passerelle dépose dans un fichier, au plus tard chaque minute et dès qu'un document change, les documents signés des zones de son organisation, sans les droits
+  ni la configuration : `{"v":1,"emis":"…","lots":["<lot de la remise, § 4>",…]}`, 64 Mio au plus, remplacé d'un coup, 0640. Le service les juge avec sa propre `confiance.json` et garde ses numéros
+  de version sur son disque : ce fichier peut retenir un document, jamais en inventer un ni en ramener un ancien. Champ `inscription` de `passerelle.json`, `null` sans ce service.
+- **Fraîcheur** : dépôt absent, daté dans le futur ou de plus de **10 minutes** à l'horloge du service : toute demande reçoit `erreur_interne` (500), rien n'est brûlé, et la même demande passe ensuite.
+- **Certificat HTTPS** : émis par l'autorité des appareils pour tous les `noms` du fichier, clé neuve à chaque démarrage, refait à mi-vie sans arrêt.
+- **Attestation Android** : racines dans un fichier fourni ; liste des clés révoquées relue chaque jour chez Google, la dernière bonne gardée sur le disque. Absente ou de plus de 7 jours :
+  un téléphone reçoit `erreur_interne` et réessaie ; un agent s'inscrit quand même.
+- Chaque minute, il libère les identifiants des appareils révoqués, annule les invitations tombées, et écrit au journal les empreintes qu'il reste à publier dans une liste signée.
+- `confier-appareils` et `preparer inscription` (§ 15) écrivent son dossier. Modèles : `deploy/systemd/` et `deploy/launchd/`, non essayés sur une vraie machine.
 
 `mosquitto.py` écrit les réglages et les règles d'accès des deux serveurs : TLS 1.3 seulement, certificat exigé, et le nom d'un client est toujours celui de son
 certificat, tout comme son identifiant MQTT (`use_username_as_clientid`, essais `test_identifiant_mqtt.py`) : un membre ne peut ni couper un autre membre, ni vider sa file. Il
@@ -1233,8 +1246,7 @@ Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un
 
 ## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
 
-`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il ne se connecte à rien : il lit et écrit des fichiers. Seule `deposer` parle au hub de la
-machine. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
+`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seule `deposer` parle au hub de la machine. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
 
 **Où sont les clés**
 
@@ -1272,6 +1284,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `declarer-vol`, `rendre` | poste d'un administrateur, du primaire ou du secours | selon `vol` (§ 12) |
 | `montrer`, `verifier` | partout | personne : documents en vigueur, certificats qui expirent bientôt, ce qui manque ; `verifier` redit que la clé du contrôleur se vole avec sa machine |
 | `preparer` | la machine concernée | personne : fichiers de la passerelle, du connecteur, du hub et de Mosquitto (0600) |
+| `confier-appareils --vers <dossier>` | hors ligne | personne au terminal : sort la seule clé des appareils, sous une phrase neuve, pour le service d'inscription |
 | `deposer <document>` | une machine de la zone | personne : le document est déjà signé |
 
 **Demandes et certificats** : `demander` écrit la clé (0600) dans le dossier d'identité de la machine, et la demande dans `a-certifier/`, seul dossier qui voyage. Une passerelle
@@ -1410,6 +1423,12 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   pas d'un programme déjà installé là avec la clé de l'une d'elles.
 - **Zone qui a déjà son serveur et son autorité** : `preparer connecteur` prend `--zone-ac`, et `--zone-certificat` avec `--zone-cle` pour la paire présentée à cette zone, au nom du connecteur.
   Cette paire signe aussi les messages remis sur le bus : les hubs de la zone doivent reconnaître son autorité. Sans ces options, tout vient de l'organisation.
+- **Service d'inscription** (essais `test_inscription_preparation.py`) : `preparer inscription <passerelle>`, sur la machine de celle-ci, avec `--autorite` (dossier rendu par `confier-appareils`), chaque nom du
+  service (`--nom-serveur`), les adresses de la passerelle (`--acces`), l'application admise (`--application <paquet>=<empreinte>`) et les racines de Google (`--racines`). `--inscription` donne le
+  même fichier de dépôt à la passerelle et à ce service.
+  - La clé des appareils naît sous la phrase de l'organisation, qui ouvre aussi toutes les autres : cette phrase ne se tape **jamais** sur la passerelle. `confier-appareils` tire une phrase pour ce seul
+    voyage ; le dossier et le papier se détruisent ensuite.
+  - Passerelle volée : révoquer cette autorité par son empreinte, que l'outil a montrée, puis `confier-appareils --rang 2`. Les appareils sont à réinviter (§ 7).
 - Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
 
 **Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.

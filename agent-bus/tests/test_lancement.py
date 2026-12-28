@@ -52,7 +52,7 @@ class Programmes(Reseau):
         return self.ecrire("passerelle.json", json.dumps({
             "v": 1, "organisation": A, "confiance": "confiance.json", "base": "passerelle.db", "identite": self.paire("identite-p", self.identite_p),
             "serveur": self.lien_vers("lien-p", P + "+service"), "membres": membres, "gestion": ["zone-a"],
-            "voisines": [], **change}))
+            "voisines": [], "inscription": None, **change}))
 
     def fichier_connecteur(self, x, **change):
         o, cn, ac = A if x == "a" else B, f"connecteur-zone-{x}", self.zones_ac[f"zone-{x}"]
@@ -166,13 +166,21 @@ def test_launchd_ne_relance_pas_un_fichier_a_corriger(r):
     assert (r.tmp / f"{f}.journal").read_text().count("configuration :") == 2
 
 
-@pytest.mark.parametrize("role", ["passerelle", "connecteur"])
+@pytest.mark.parametrize("role", ["passerelle", "connecteur", "inscription"])
 def test_modeles_de_service(role):
     deploy = Path(__file__).parent.parent / "deploy"
     unite = (deploy / "systemd" / f"mqtt-agent-bus-{role}.service").read_text()
     assert "RestartPreventExitStatus=78" in unite and "\nExecStartPre=" not in unite      # le 78 d'une étape préalable relancerait sans fin
     plist = plistlib.loads((deploy / "launchd" / f"mqtt-agent-bus.{role}.plist").read_bytes())
     assert plist["ProgramArguments"][1:3] == [role, "--fichier"] and "--launchd" in plist["ProgramArguments"]
+
+
+def test_documents_deposes_pour_l_inscription(r):
+    """Chaque minute au plus tard, et dès qu'un document arrive : la date suffit à dire que la passerelle vit."""
+    r.lancer("passerelle", r.fichier_passerelle(inscription="documents.json"))
+    assert attendre(lambda: (r.tmp / "documents.json").exists(), 20), (r.tmp / "passerelle.json.journal").read_text()
+    lu = l.lire_objet((r.tmp / "documents.json").read_text(), 1 << 20)
+    assert abs(l.date_utc(lu["emis"], "emis") - la.maintenant_utc()) < timedelta(minutes=2) and lu["lots"] == []
 
 
 def test_certificats_qui_ne_vont_pas(r):

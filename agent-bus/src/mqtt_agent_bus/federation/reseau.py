@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import paho.mqtt.client as mqtt
@@ -34,6 +35,7 @@ from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
 from .membres import Type, lire_cn
 from .mosquitto import nom_de_service
+from .partage import deposer
 from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
@@ -256,11 +258,12 @@ class ServicePasserelle(_Service):
     """La passerelle, cliente de son propre serveur MQTT."""
 
     def __init__(self, passerelle: Passerelle, etat: Etat, adresse: Adresse, tls: ssl.SSLContext, horloge: Callable[[], datetime] = maintenant_utc,
-                 locale: Confiance | None = None, voisines: Mapping[str, tuple[Adresse, ssl.SSLContext]] | None = None):
-        """``voisines`` : par nom qualifié, celles chez qui cette passerelle se connecte, comme un membre ordinaire. Il suffit que l'une des deux
+                 locale: Confiance | None = None, voisines: Mapping[str, tuple[Adresse, ssl.SSLContext]] | None = None, partage: Path | None = None):
+        """``partage`` : fichier où déposer les documents signés pour le service d'inscription. ``voisines`` : par nom qualifié, celles chez qui cette passerelle se connecte, comme un membre ordinaire. Il suffit que l'une des deux
         appelle l'autre : le lien sert dans les deux sens. ``locale`` : pour juger leurs certificats."""
         super().__init__(etat, horloge)
         self._p, self._presents = passerelle, dict[str, bool]()           # présent -> dit ``pris``
+        self._partage, self._deposee = partage, None                      # ``Vigueur`` du dernier dépôt
         cn = passerelle.nom.partition("/")[2]
         self._lien = _Lien(self, passerelle.nom, nom_de_service(cn), adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"])
         self._cn, self._vers = cn, dict[str, _Lien]()
@@ -307,6 +310,15 @@ class ServicePasserelle(_Service):
             self._annonces.clear()
             self._presents.clear()                 # les présences retenues reviennent avec l'abonnement
         self._partis(perdus)
+
+    def _battement(self, maintenant: datetime) -> None:
+        """Dépose à chaque document accepté, et chaque minute : ``vigueur`` est relue dans les deux cas."""
+        if self._partage and self._deposee is not self._p.vigueur:
+            self._deposee = self._p.vigueur
+            try:
+                deposer(self._partage, self._etat, self._p.nom.partition("/")[0], self._p.vigueur.confiance, maintenant)
+            except OSError as exc:
+                journal.error("%s : dépôt impossible (%s) ; le service d'inscription va se fermer", self._partage, exc.strerror)
 
     def _arrive(self, cn: str) -> None:
         self._p.presences.arrive(self._p.table.membre(cn))
