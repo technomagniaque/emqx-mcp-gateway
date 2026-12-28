@@ -95,6 +95,7 @@ class ConfianceLocale(
             "1.3.6.1.5.5.7.1.1", // AuthorityInfoAccess
         )
         private const val OID_CLIENT_AUTH = "1.3.6.1.5.5.7.3.2"
+        private const val OID_SERVER_AUTH = "1.3.6.1.5.5.7.3.1"
 
         fun depuisJson(brut: String): ConfianceLocale {
             val obj = LectureStricteProtocole.lireObjetJsonStrict(brut, MAX_CONFIANCE)
@@ -251,7 +252,7 @@ class ConfianceLocale(
             }
         }
 
-        private fun controlerFeuille(cert: X509Certificate): String {
+        private fun controlerFeuille(cert: X509Certificate, serveur: Boolean = false): String {
             controlerExtensionsCritiques(cert)
             if (courbeEcdsa(cert) != "P-256") {
                 LectureStricteProtocole.refus("clé ECDSA P-256 obligatoire", "cle_refusee")
@@ -260,7 +261,11 @@ class ConfianceLocale(
                 LectureStricteProtocole.refus("une autorité ne signe pas de message", "certificat_invalide")
             }
             val eku = try { cert.extendedKeyUsage } catch (_: Exception) { null }
-            if (eku == null || OID_CLIENT_AUTH !in eku) {
+            if (serveur) {
+                if (eku == null || eku != listOf(OID_SERVER_AUTH)) {
+                    LectureStricteProtocole.refus("usage serverAuth seul attendu", "certificat_invalide")
+                }
+            } else if (eku == null || OID_CLIENT_AUTH !in eku) {
                 LectureStricteProtocole.refus("usage clientAuth absent", "certificat_invalide")
             }
             val ku = cert.keyUsage
@@ -339,19 +344,21 @@ class ConfianceLocale(
         return if (o.ancresAppareils.any { empreinte(it) == marque }) true else null
     }
 
-    fun verifierCertificat(pem: String, organisation: String, maintenant: Instant): CertificatMembreVerifie {
-        val org = organisations[organisation]
-            ?: LectureStricteProtocole.refus("organisation inconnue : $organisation", "organisation_inconnue")
-        if (org.revoquee) {
-            LectureStricteProtocole.refus("organisation révoquée : $organisation", "organisation_revoquee")
-        }
+    private fun verifierFeuille(
+        pem: String,
+        organisation: String,
+        ancres: List<X509Certificate>,
+        ancresAppareils: List<X509Certificate>,
+        maintenant: Instant,
+        serveur: Boolean,
+    ): CertificatMembreVerifie {
         val cert = lireCertificatUnique(pem)
-        val horsLigne = org.ancres.filter { emisPar(cert, it) }
-        val emetteurs = horsLigne.ifEmpty { org.ancresAppareils.filter { emisPar(cert, it) } }
+        val horsLigne = ancres.filter { emisPar(cert, it) }
+        val emetteurs = horsLigne.ifEmpty { ancresAppareils.filter { emisPar(cert, it) } }
         if (emetteurs.isEmpty()) {
             LectureStricteProtocole.refus("certificat d'une autre autorité", "certificat_non_reconnu")
         }
-        val cn = controlerFeuille(cert)
+        val cn = controlerFeuille(cert, serveur)
         val membre = LectureStricteProtocole.lireCnMembre(cn)
         if (horsLigne.isEmpty() && membre.type !in TypeMembre.DE_GROUPE) {
             LectureStricteProtocole.refus("l'autorité des appareils n'émet que des agents et des téléphones", "autorite_non_permise")
@@ -373,5 +380,32 @@ class ConfianceLocale(
             ou = lireGroupeOu(cert, cn),
             acAppareils = if (horsLigne.isEmpty()) marquesAc else emptySet(),
         )
+    }
+
+    private fun exigerOrganisationActive(organisation: String): OrganisationConfiance {
+        val org = organisations[organisation]
+            ?: LectureStricteProtocole.refus("organisation inconnue : $organisation", "organisation_inconnue")
+        if (org.revoquee) {
+            LectureStricteProtocole.refus("organisation révoquée : $organisation", "organisation_revoquee")
+        }
+        return org
+    }
+
+    fun verifierCertificat(pem: String, organisation: String, maintenant: Instant): CertificatMembreVerifie {
+        val org = exigerOrganisationActive(organisation)
+        return verifierFeuille(pem, organisation, org.ancres, org.ancresAppareils, maintenant, serveur = false)
+    }
+
+    /**
+     * Nom qualifié de la passerelle présentant [pem] en TLS : émis hors ligne (`ac_pem`),
+     * usage `serverAuth` seul, CN `passerelle-*`, non révoqué (`confiance.py:verifier_serveur`).
+     */
+    fun verifierServeur(pem: String, organisation: String, maintenant: Instant): String {
+        val org = exigerOrganisationActive(organisation)
+        val cert = verifierFeuille(pem, organisation, org.ancres, emptyList(), maintenant, serveur = true)
+        if (cert.membre.type != TypeMembre.PASSERELLE) {
+            LectureStricteProtocole.refus("ce serveur n'est pas une passerelle", "type_refuse")
+        }
+        return cert.nom
     }
 }

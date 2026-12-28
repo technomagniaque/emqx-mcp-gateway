@@ -25,20 +25,25 @@ class InternetAccess(
 /** Construction d'un client HiveMQ MQTT 5 en mTLS post-quantique pour une passerelle de zone. */
 object MqttClients {
 
-    /** Ne fait confiance qu'à l'AC de la zone, avec le fournisseur JSSE par défaut. */
-    fun trustOnly(ca: X509Certificate): TrustManagerFactory {
+    /** Ne fait confiance qu'aux ancres fournies, avec le fournisseur JSSE par défaut. */
+    fun trustOnly(cas: List<X509Certificate>): TrustManagerFactory {
+        require(cas.isNotEmpty()) { "au moins une ancre de confiance est requise" }
         val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null, null)
-            setCertificateEntry("zone-ca", ca)
+            cas.forEachIndexed { idx, ca -> setCertificateEntry("zone-ca-$idx", ca) }
         }
         return TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(ks) }
     }
+
+    fun trustOnly(ca: X509Certificate): TrustManagerFactory = trustOnly(listOf(ca))
 
     /**
      * Connexion mTLS post-quantique (`X25519MLKEM768` seul) injectée dans HiveMQ.
      *
      * Si [targetAddress] est fourni (résolution double pile), HiveMQ ouvre la socket vers ces
-     * octets IPv6 ou IPv4 tout en conservant `endpoint.host` pour le SNI et la vérification HTTPS.
+     * octets IPv6 ou IPv4 tout en conservant `endpoint.host` pour le SNI.
+     * Pour une passerelle de zone (§ 4), [trustAnchors] porte les ancres hors ligne (`ac_pem`),
+     * [verifierHote] vaut `false` et [verifierServeur] contrôle le certificat avant CONNECT.
      */
     fun internet(
         endpoint: Endpoint,
@@ -50,10 +55,13 @@ object MqttClients {
         onRejected: (String) -> Unit,
         targetAddress: InetAddress? = null,
         onChannel: (Channel) -> Unit = {},
+        trustAnchors: List<X509Certificate> = listOf(ca),
+        verifierHote: Boolean = true,
+        verifierServeur: ((X509Certificate) -> String)? = null,
     ): Mqtt5AsyncClient {
         val provider = PostQuantumTls.jsseProvider(access.alternateSigner)
         val keyManager = ClientIdentityKeyManager(access.identity, ca.subjectX500Principal)
-        val ssl = PostQuantumTls.sslContext(ca, keyManager, provider)
+        val ssl = PostQuantumTls.sslContext(trustAnchors, keyManager, provider)
         val transport = base(clientId, onDisconnected).transportConfig()
         val addressed = if (targetAddress != null) {
             transport.serverAddress(DualStackResolver.targetSocketAddress(endpoint, targetAddress))
@@ -62,7 +70,7 @@ object MqttClients {
         }
         val client = addressed
             .sslConfig()
-                .trustManagerFactory(trustOnly(ca))
+                .trustManagerFactory(trustOnly(trustAnchors))
                 .hostnameVerifier(PostQuantumTls.CONFIRMED_SESSION_VERIFIER)
                 .protocols(listOf(PostQuantumTls.PROTOCOL))
                 .applySslConfig()
@@ -70,7 +78,17 @@ object MqttClients {
             .mqttConnectTimeout(DualStackResolver.MQTT_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
             .applyTransportConfig()
             .buildAsync()
-        HiveMqTls.inject(client, PostQuantumTls.nettyContext(ssl, onHandshake, onRejected, onChannel))
+        HiveMqTls.inject(
+            client,
+            PostQuantumTls.nettyContext(
+                sslContext = ssl,
+                onHandshake = onHandshake,
+                onRejected = onRejected,
+                onChannel = onChannel,
+                verifierHote = verifierHote,
+                verifierServeur = verifierServeur,
+            ),
+        )
         return client
     }
 

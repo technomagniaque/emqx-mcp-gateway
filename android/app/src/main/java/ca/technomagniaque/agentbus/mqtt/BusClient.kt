@@ -28,6 +28,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** État observable de la connexion au bus. */
 data class BusState(
@@ -92,7 +93,6 @@ class BusClient(
     private val monteeTopic = zone?.let { "federation/v1/montee/${it.cnCertificat}" }
     private val inboxFilters = zone?.let { listOf("federation/v1/descente/${it.cnCertificat}") }
         ?: Addressing.inboxTopics(prefix, me)
-    @Volatile private var peerPasserelleCn: String? = null
 
     private class PendingClose(
         val client: Mqtt5AsyncClient,
@@ -251,17 +251,35 @@ class BusClient(
                 }
             }
         }
+        val peerPasserelleNom = AtomicReference<String?>(null)
+        val z = zone
+        val conf = confiance
+        val ancresServeur = if (z != null && conf != null) {
+            conf.organisations[z.organisationId]?.ancres
+                ?: return null to "organisation absente de la confiance locale"
+        } else {
+            listOf(ca)
+        }
+        val verifServeur: ((X509Certificate) -> String)? = if (z != null && conf != null) {
+            { cert -> conf.verifierServeur(EnveloppeMessage.certPem(cert), z.organisationId, Instant.now()) }
+        } else {
+            null
+        }
         val client = try {
             MqttClients.internet(
                 endpoint, clientId, ca, access, onDisconnected,
                 onHandshake = { info ->
                     tlsInfo = info
+                    peerPasserelleNom.set(info.peerNomQualifie)
                     val fam = targetAddress?.let { " [${DualStackResolver.familyLabel(it)}]" } ?: ""
-                    log("TLS ${info.host}:${info.port}$fam — ${info.protocol}, ${info.cipherSuite}, groupe ${info.group}, serveur ${info.peerSubject}")
+                    log("TLS ${info.host}:${info.port}$fam — ${info.protocol}, ${info.cipherSuite}, groupe ${info.group}, serveur ${info.peerNomQualifie ?: info.peerSubject}")
                 },
                 onRejected = { reason -> log("TLS ${endpoint.label} : $reason") },
                 targetAddress = targetAddress,
                 onChannel = { ch -> registerCancel { ch.close() } },
+                trustAnchors = ancresServeur,
+                verifierHote = (z == null),
+                verifierServeur = verifServeur,
             )
         } catch (e: Exception) {
             return null to "préparation : ${e.javaClass.simpleName}: ${e.message}"
@@ -272,7 +290,7 @@ class BusClient(
             client.disconnect()
             return null to "annulé"
         }
-        client.publishes(MqttGlobalPublishFilter.ALL) { onPublish(it) }
+        client.publishes(MqttGlobalPublishFilter.ALL) { onPublish(it, peerPasserelleNom.get()) }
         val future = client.connectWith()
             .cleanStart(false)
             .sessionExpiryInterval(SESSION_EXPIRY_S)
@@ -320,7 +338,6 @@ class BusClient(
             closeCurrent(graceful = false, disconnectWaitMs = 200L)
             return
         }
-        peerPasserelleCn = tls?.peerCn
         val family = targetAddress?.let { " (${DualStackResolver.familyLabel(it)})" } ?: ""
         val tlsText = (tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS") + "$family, certificat client"
         updateIfRunning { it.copy(connection = "connecté", endpoint = endpoint.label, tls = tlsText, lastError = null) }
@@ -569,7 +586,8 @@ class BusClient(
 
     internal fun enregistrerMessageEnvoyePourTest(id: String) = enregistrerMessageEnvoye(id)
 
-    internal fun traiterPublicationPourTest(p: Mqtt5Publish) = onPublish(p)
+    internal fun traiterPublicationPourTest(p: Mqtt5Publish, deposantConnexion: String? = null) =
+        onPublish(p, deposantConnexion)
 
     private fun enregistrerMessageEnvoye(id: String) {
         synchronized(recentSentIds) {
@@ -591,7 +609,7 @@ class BusClient(
         return runCatching { CanonicalJson.parseStrictObject(corps)["id"] as? String }.getOrNull()
     }
 
-    private fun onPublish(p: Mqtt5Publish) {
+    private fun onPublish(p: Mqtt5Publish, deposantConnexion: String?) {
         try {
             val topic = p.topic.toString()
             val bytes = p.payloadAsBytes
@@ -603,7 +621,6 @@ class BusClient(
                 return
             }
             if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return
-            val deposant = peerPasserelleCn?.let { cn -> zone?.let { "${it.organisationId}/$cn" } }
             var rejetErreur: String? = null
             val msg = BusProtocol.parseIncoming(
                 me = me,
@@ -611,7 +628,7 @@ class BusClient(
                 payload = bytes,
                 zone = zone,
                 confiance = confiance,
-                deposantMtls = deposant,
+                deposantMtls = deposantConnexion,
                 antiRejeu = antiRejeu,
                 onRejetEnveloppe = { e -> rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}" },
                 estMessageEnvoyeRecemment = { id -> estMessageEnvoyeRecemment(id) },

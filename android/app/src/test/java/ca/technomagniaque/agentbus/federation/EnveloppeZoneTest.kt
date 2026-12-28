@@ -448,8 +448,14 @@ class EnveloppeZoneTest {
             suivant = "org-a/telephone-mobile-a",
             horodatage = now,
         )
-        clientSansDisqueBloquant.traiterPublicationPourTest(Mqtt5Publish.builder().topic(topic).payload(envA.toByteArray(Charsets.UTF_8)).build())
-        clientSansDisqueBloquant.traiterPublicationPourTest(Mqtt5Publish.builder().topic(topic).payload(envB.toByteArray(Charsets.UTF_8)).build())
+        clientSansDisqueBloquant.traiterPublicationPourTest(
+            Mqtt5Publish.builder().topic(topic).payload(envA.toByteArray(Charsets.UTF_8)).build(),
+            deposantConnexion = "org-a/passerelle-1",
+        )
+        clientSansDisqueBloquant.traiterPublicationPourTest(
+            Mqtt5Publish.builder().topic(topic).payload(envB.toByteArray(Charsets.UTF_8)).build(),
+            deposantConnexion = "org-a/passerelle-1",
+        )
         assertEquals("A45 : seen doit distinguer deux zones d'origine ayant le même id (err=${dernierEtat.lastError})", 2, dernierEtat.inbox.size)
     }
 }

@@ -492,12 +492,15 @@ object EnveloppeMessage {
         if (sauts.last().suivant != moi) {
             LectureStricteProtocole.refus("ce message est destiné à un autre membre", "mauvais_destinataire")
         }
-        if (deposant != null && sauts.last().nom != deposant) {
+        if (deposant.isNullOrBlank()) {
+            LectureStricteProtocole.refus("déposant TLS absent", "deposant_incoherent")
+        }
+        if (sauts.last().nom != deposant) {
             LectureStricteProtocole.refus("déposé par un autre membre que le dernier saut", "deposant_incoherent")
         }
     }
 
-    private fun certPem(cert: X509Certificate): String {
+    internal fun certPem(cert: X509Certificate): String {
         val b64 = Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(cert.encoded)
         return "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
     }

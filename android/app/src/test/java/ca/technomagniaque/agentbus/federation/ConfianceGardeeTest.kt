@@ -171,7 +171,7 @@ class ConfianceGardeeTest {
             .topic("federation/v1/descente/${zone.cnCertificat}")
             .payload(envHl.toByteArray(Charsets.UTF_8))
             .build()
-        client.traiterPublicationPourTest(pubHl)
+        client.traiterPublicationPourTest(pubHl, deposantConnexion = "organisation-a/passerelle-1")
         assertEquals(
             "message relayé par passerelle hors ligne doit être accepté (erreur : ${etat.lastError})",
             1,
@@ -184,7 +184,7 @@ class ConfianceGardeeTest {
             .topic("federation/v1/descente/${zone.cnCertificat}")
             .payload(envEnLigne.toByteArray(Charsets.UTF_8))
             .build()
-        client.traiterPublicationPourTest(pubEnLigne)
+        client.traiterPublicationPourTest(pubEnLigne, deposantConnexion = "organisation-a/passerelle-1")
         assertEquals("message relayé par autorité en ligne doit être refusé", 1, etat.inbox.size)
         assertNotNull(etat.lastError)
         assertTrue(

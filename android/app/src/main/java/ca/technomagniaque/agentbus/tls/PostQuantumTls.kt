@@ -40,6 +40,7 @@ data class TlsHandshakeInfo(
     val group: String,
     val peerSubject: String,
     val peerCn: String? = null,
+    val peerNomQualifie: String? = null,
 )
 
 /**
@@ -59,15 +60,16 @@ object PostQuantumTls {
         return BouncyCastleJsseProvider(false, crypto)
     }
 
-    /** [SSLContext] TLS client BC : confiance sur [trustAnchor] seule, identité client [keyManager]. */
+    /** [SSLContext] TLS client BC : confiance sur [trustAnchors] seules, identité client [keyManager]. */
     fun sslContext(
-        trustAnchor: X509Certificate,
+        trustAnchors: List<X509Certificate>,
         keyManager: X509ExtendedKeyManager?,
         provider: BouncyCastleJsseProvider,
     ): SSLContext {
+        require(trustAnchors.isNotEmpty()) { "au moins une ancre de confiance est requise" }
         val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null, null)
-            setCertificateEntry("zone-ca", trustAnchor)
+            trustAnchors.forEachIndexed { idx, ca -> setCertificateEntry("zone-ca-$idx", ca) }
         }
         val tmf = TrustManagerFactory.getInstance("PKIX", provider).apply { init(trustStore) }
         return SSLContext.getInstance("TLS", provider).apply {
@@ -75,25 +77,33 @@ object PostQuantumTls {
         }
     }
 
+    fun sslContext(
+        trustAnchor: X509Certificate,
+        keyManager: X509ExtendedKeyManager?,
+        provider: BouncyCastleJsseProvider,
+    ): SSLContext = sslContext(listOf(trustAnchor), keyManager, provider)
+
     fun nettyContext(
         sslContext: SSLContext,
         onHandshake: (TlsHandshakeInfo) -> Unit = {},
         onRejected: (String) -> Unit = {},
         onChannel: (Channel) -> Unit = {},
+        verifierHote: Boolean = true,
+        verifierServeur: ((X509Certificate) -> String)? = null,
     ): SslContext {
         val jdk = JdkSslContext(
             sslContext, true, CIPHER_SUITES, IdentityCipherSuiteFilter.INSTANCE,
             ApplicationProtocolConfig.DISABLED, ClientAuth.NONE, arrayOf(PROTOCOL), false,
         )
-        return PqSslContext(jdk, onHandshake, onRejected, onChannel)
+        return PqSslContext(jdk, onHandshake, onRejected, onChannel, verifierHote, verifierServeur)
     }
 
-    /** Vérificateur fermé : refuse toute session qui n'a pas négocié [GROUP]. */
+    /** Vérificateur fermé : refuse toute session qui n'a pas négocié [GROUP] et validé le serveur. */
     val CONFIRMED_SESSION_VERIFIER = HostnameVerifier { _, session ->
         (session?.getValue(SESSION_MARK) as? TlsHandshakeInfo)?.group == GROUP
     }
 
-    fun restrict(engine: SSLEngine) {
+    fun restrict(engine: SSLEngine, verifierHote: Boolean = true) {
         val bc = engine as? BCSSLEngine
             ?: throw IllegalStateException("moteur TLS ${engine.javaClass.name} : Bouncy Castle JSSE attendu")
         bc.parameters = bc.parameters.apply {
@@ -101,7 +111,7 @@ object PostQuantumTls {
             earlyKeyShares = arrayOf(GROUP)
             protocols = arrayOf(PROTOCOL)
             cipherSuites = CIPHER_SUITES.toTypedArray()
-            endpointIdentificationAlgorithm = "HTTPS"
+            endpointIdentificationAlgorithm = if (verifierHote) "HTTPS" else null
         }
     }
 
@@ -146,6 +156,8 @@ object PostQuantumTls {
         private val onHandshake: (TlsHandshakeInfo) -> Unit,
         private val onRejected: (String) -> Unit,
         private val onChannel: (Channel) -> Unit,
+        private val verifierHote: Boolean,
+        private val verifierServeur: ((X509Certificate) -> String)?,
     ) : SslContext() {
 
         override fun isClient(): Boolean = delegate.isClient
@@ -154,10 +166,10 @@ object PostQuantumTls {
         override fun sessionContext(): SSLSessionContext = delegate.sessionContext()
 
         override fun newEngine(alloc: ByteBufAllocator): SSLEngine =
-            delegate.newEngine(alloc).also(::restrict)
+            delegate.newEngine(alloc).also { restrict(it, verifierHote) }
 
         override fun newEngine(alloc: ByteBufAllocator, peerHost: String, peerPort: Int): SSLEngine =
-            delegate.newEngine(alloc, peerHost, peerPort).also(::restrict)
+            delegate.newEngine(alloc, peerHost, peerPort).also { restrict(it, verifierHote) }
 
         override fun newHandler(alloc: ByteBufAllocator, startTls: Boolean): SslHandler =
             buildHandler(newEngine(alloc), startTls, null)
@@ -189,6 +201,22 @@ object PostQuantumTls {
                     return@addListener
                 }
                 val peerCert = session.peerCertificates.firstOrNull() as? X509Certificate
+                val peerNomQualifie = if (verifierServeur != null) {
+                    if (peerCert == null) {
+                        channel.close()
+                        onRejected("certificat serveur absent")
+                        return@addListener
+                    }
+                    try {
+                        verifierServeur.invoke(peerCert)
+                    } catch (e: Exception) {
+                        channel.close()
+                        onRejected("serveur MQTT refusé : ${e.message}")
+                        return@addListener
+                    }
+                } else {
+                    null
+                }
                 val peer = peerCert?.subjectX500Principal?.name ?: "?"
                 val peerCn = peerCert?.let {
                     runCatching {
@@ -197,7 +225,7 @@ object PostQuantumTls {
                             .firstOrNull()?.first?.value?.toString()
                     }.getOrNull()
                 }
-                val info = TlsHandshakeInfo(engine.peerHost ?: "?", engine.peerPort, session.protocol, session.cipherSuite, group, peer, peerCn)
+                val info = TlsHandshakeInfo(engine.peerHost ?: "?", engine.peerPort, session.protocol, session.cipherSuite, group, peer, peerCn, peerNomQualifie)
                 session.putValue(SESSION_MARK, info)
                 onHandshake(info)
             }
