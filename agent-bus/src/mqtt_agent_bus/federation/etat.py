@@ -20,7 +20,7 @@ from typing import Any
 from .attributions import Attribution, Attributions, verifier_attribution
 from . import lecture as l
 from .certificats import empreinte, lire_certificat
-from .cles_ordres import verifier_cles_ordres
+from .cles_ordres import MAX_CLES_ORDRES, verifier_cles_ordres
 from .confiance import Confiance, Relais
 from .configuration import Configuration, changements, lire_configuration, verifier_configuration
 from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
@@ -336,21 +336,21 @@ class Etat:
         return [confirmer(d, vigueur, confiance, morts) for d in self._droits_verifies(confiance, maintenant)]
 
     # --- accords retirés : un accord vu, puis absent d'un document suivant, est mort --------------------
-    def _noter_accords(self, document: str, droits: Droits, brut: str, revoques: Callable[[str, str], bool]) -> None:
+    def _noter_accords(self, document: str, presents: Set[str], signataires: Iterable[tuple[str, str]], empreinte: str, revoques: Callable[[str, str], bool]) -> None:
         """Chaque document redit, au nom de ses signataires, le retrait de **tous** les accords qu'il ne contient plus. Le
         successeur d'un contrôleur révoqué reprend donc ses retraits honnêtes avec son premier document."""
-        ident, certificats = _certificats((s["organisation"], s["cert_pem"]) for s in lire_document(brut, MAX_DROITS, "droits")[1])
+        ident, certificats = _certificats(signataires)
         lignes = self._base.execute("SELECT accord, certificats, retrait FROM accords JOIN signataires ON id = signataires "
                                     "WHERE document = ?", (document,)).fetchall()
-        presents, connus = {o.empreinte for o in droits.ouvertures}, {a for a, _, _ in lignes}
+        connus = {a for a, _, _ in lignes}
         neufs = presents - connus
         if neufs and len(neufs) + len({a for a, c, retrait in lignes if not revoques(c, retrait)}) > MAX_ACCORDS:
-            raise ErreurFederation("trop_d_accords", "trop d'accords différents pour ce couple de zones")
+            raise ErreurFederation("trop_d_accords", "trop d'accords différents pour ce couple de zones, ou ce document de clés")
         self._base.execute("INSERT OR IGNORE INTO signataires (id, certificats) VALUES (?, ?)", (ident, certificats))
         self._base.executemany("INSERT INTO accords (document, accord, signataires, retrait) VALUES (?, ?, ?, '')",
                                [(document, a, ident) for a in neufs])
         self._base.executemany("INSERT OR REPLACE INTO accords (document, accord, signataires, retrait) VALUES (?, ?, ?, ?)",
-                               [(document, a, ident, droits.empreinte) for a in connus - presents])
+                               [(document, a, ident, empreinte) for a in connus - presents])
 
     def accords_morts(self, confiance: Confiance, maintenant: datetime) -> set[str]:
         """La révocation d'un signataire annule ses retraits : volé, il aurait pu tuer des accords honnêtes."""
@@ -389,7 +389,8 @@ class Etat:
         """(mandat, version) ne fait que croître ; deux textes pour un même numéro sont refusés."""
         document = f"droits/{droits.zone}/{droits.avec}"
         self._accepter(document, _titulaires(droits.zone, droits.mandats), droits.version, droits.empreinte, brut,
-                       revoque, droits.garde, avec=lambda: self._noter_accords(document, droits, brut, revoques))
+                       revoque, droits.garde, avec=lambda: self._noter_accords(document, {o.empreinte for o in droits.ouvertures},
+                                                                            ((s["organisation"], s["cert_pem"]) for s in lire_document(brut, MAX_DROITS, "droits")[1]), droits.empreinte, revoques))
 
     def accepter_attribution(self, a: Attribution, brut: str, revoque: Callable[[str], bool] | None = None) -> None:
         self._accepter(f"attributions/{a.zone}/{a.souscontroleur}", _titulaires(a.zone, a.mandats), a.version,
@@ -528,7 +529,9 @@ class Etat:
         document = f"cles-ordres/{k.organisation}/{k.zone}/{k.signataire if k.groupe else ''}"
         titulaire = document if k.groupe else f"{k.zone}/{k.organisation}"
         self._accepter(document, {titulaire: k.mandat}, k.version, k.empreinte, brut,
-                       _si_revoque(lambda b: verifier_cles_ordres(b, confiance, maintenant)), k.garde)
+                       _si_revoque(lambda b: verifier_cles_ordres(b, confiance, maintenant)), k.garde,
+                       avec=lambda: self._noter_accords(document, {a.empreinte for x in k.accords.values() for a in x}, [(k.organisation, l.lire_objet(brut, MAX_CLES_ORDRES)["cert_pem"])],
+                                                        k.empreinte, _signataires_revoques(confiance, maintenant)))
         return self.identifiants(confiance, maintenant)
 
     def identifiants(self, confiance: Confiance, maintenant: datetime) -> Identifiants:
@@ -539,7 +542,7 @@ class Etat:
                                          "JOIN reglages_vus ON empreinte = reglages").fetchall()
             vus = self._base.execute("SELECT nomination, certificats, document FROM nommes JOIN signataires ON id = signataires"
                                      ).fetchall()
-        reglages = self.documents("reglages")
+        reglages, morts = self.documents("reglages"), self.accords_morts(confiance, maintenant)
         revoques = _signataires_revoques(confiance, maintenant)
         # Une nomination vaut tant qu'un document qui la portait n'est pas tombé avec son signataire. Celle du document en place
         # n'est pas encore dans la table si on la voit pour la première fois : ce qu'elle permet se juge alors sans mémoire.
@@ -548,7 +551,7 @@ class Etat:
         def juger_ici() -> Identifiants:
             return en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant,
                               [(p, portee, brut) for p, portee, n, brut in memoire if n in tenues], self.documents("nominations"),
-                              self.documents("cles-ordres"), self.documents("attributions"))[0]
+                              self.documents("cles-ordres"), self.documents("attributions"), morts)[0]
         vigueur = juger_ici()
         nommes = [(n, *_certificats([(d.organisation, d.cert_pem)]), d.empreinte) for n, d in vigueur.nommes()]
         if not tenues.issuperset(n for n, *_ in nommes):

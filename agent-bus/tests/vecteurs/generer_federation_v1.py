@@ -1151,13 +1151,25 @@ def documents_cles_ordres(at: Atelier) -> list[tuple]:
     def cle(qui, depuis=-7200):
         return {"cle": administrateur(at, qui)["cle"], "depuis": quand(depuis)}
 
+    def accords(machine_, x, par=("yubikey", "telephone_a_ordres"), octets=co.octets_accord_cle, emis=-5400, **change):
+        """Signés par des administrateurs des réglages « complets », sauf ``change``."""
+        lieu = {"organisation": A, "zone": "zone-a", "groupe": None, "machine": machine_, "cle": x["cle"], **change}
+        return [prouver(at, l.ecrire_json({"v": 1, **lieu, "emis": quand(emis)}), qui, octets) for qui in par]
+
     def doc(cles, qui="controleur_a", organisation=A, zone="zone-a", groupe=None, version=1, mandat=1, octets=co.octets_cles_ordres,
-            **plus) -> str:
+            accordees=True, **plus) -> str:
+        if accordees and isinstance(cles, dict):
+            cles = {m: {**x, "accords": accords(m, x, organisation=organisation, zone=zone, groupe=groupe)} if isinstance(x, dict) and "accords" not in x else x for m, x in cles.items()}
         texte = l.ecrire_json({"v": 1, "organisation": organisation, "zone": zone, "groupe": groupe, "mandat": mandat, "version": version,
                                "emis": quand(-3600), "cles": cles, **plus})
         return l.ecrire_json({"corps": texte, "cert_pem": at.s(qui).cert_pem, "sig": b64(at.s(qui).signer(octets(texte)))})
     a, g = {"mobile-a": cle("telephone_a_ordres")}, {"mobile-g": cle("telephone_g_ordres")}
     mal, non = refus("champ_invalide"), refus("cles_ordres_non_signees")
+    x = a["mobile-a"]
+    preuve_nue = {**accords("mobile-a", x)[0], "cle": None, "sig": None}
+
+    def avec(signes) -> str:
+        return doc({"mobile-a": {**x, "accords": signes}})
     return [
         ("zone_a", doc(a), OK), ("groupe_g", doc({**g, "mobile-g.r2": cle("telephone_g_r2_ordres")}, "souscontroleur_g", groupe="serveur-g"), OK),
         ("zone_ab", doc(a, "controleur_ab_de_a", zone="zone-ab"), OK), ("vide", doc({}), OK),
@@ -1180,7 +1192,31 @@ def documents_cles_ordres(at: Atelier) -> list[tuple]:
         ("version_plus_grande_que_la_date", doc(a, version=2**62), refus("version_excessive")),
         ("signees_comme_des_identifiants", doc(a, octets=idf.octets_identifiants), refus("signature_invalide")),
         ("modifiees", doc(a).replace('version\\":1', 'version\\":2'), refus("signature_invalide")),
+        # Admis, mais sans effet sur les ordres : voir ``cles_accordees``.
+        ("en_attente", avec([]), OK), ("accord_du_controleur", avec(accords("mobile-a", x, ("controleur_a",))), OK),
+        ("accord_d_un_inconnu", avec(accords("mobile-a", x, ("telephone_b_ordres",))), OK), ("accord_d_un_seul", avec(accords("mobile-a", x, ("yubikey",))), OK),
+        ("accord_du_secours", avec([preuve_nue]), OK),
+        # Refusés en entier.
+        ("ancienne_forme", doc(a, accordees=False), mal), ("cinq_accords", avec(accords("mobile-a", x) * 3), mal),
+        *((f"accord_pour_{nom}", avec(accords("mobile-a", x, **change)), mal) for nom, change in {
+            "une_autre_machine": {"machine": "mobile-b"}, "une_autre_cle": {"cle": g["mobile-g"]["cle"]}, "une_autre_zone": {"zone": "zone-ab"},
+            "une_autre_organisation": {"organisation": B}, "un_autre_groupe": {"groupe": "serveur-g"}}.items()),
+        ("accord_date_apres_le_document", avec(accords("mobile-a", x, emis=-3600 + 121)), refus("dates_incoherentes")),
+        ("accord_signe_comme_un_droit", avec(accords("mobile-a", x, octets=d.octets_ouverture)), refus("signature_invalide")),
+        ("accord_au_texte_change", avec([{**accords("mobile-a", x)[0], "texte": accords("mobile-a", x, emis=-5000)[0]["texte"]}]), refus("signature_invalide")),
     ]
+
+
+def cles_accordees(at: Atelier) -> list[dict]:
+    """La clé d'ordres de mobile-a compte-t-elle, avec ces réglages et ces blocages en vigueur ?"""
+    cle, tous = administrateur(at, "telephone_a_ordres")["cle"], ["complets"]
+    cas = [("deux_accords", "zone_a", tous, [], True), ("un_accord", "accord_d_un_seul", tous, [], True), ("sans_accord", "en_attente", tous, [], False),
+           ("sans_reglages", "zone_a", [], [], False), ("accord_du_controleur", "accord_du_controleur", tous, [], False),
+           ("controleur_nomme_administrateur", "accord_du_controleur", ["controleur_nomme_administrateur"], [], False),
+           ("accord_d_un_inconnu", "accord_d_un_inconnu", tous, [], False), ("administrateur_au_genre_refuse", "accord_d_un_seul", ["telephones_seulement"], [], False),
+           ("administrateur_plus_nomme", "accord_d_un_seul", ["decision_de_levee"], [], False), ("administrateur_bloque", "accord_d_un_seul", tous, ["bureau_bloque"], False),
+           ("texte_sans_signature", "accord_du_secours", tous, [], False), ("decision_du_secours", "accord_du_secours", ["decision_de_cle_d_ordres"], [], True)]
+    return [{"nom": n, "document": x, "reglages": r, "identifiants": i, "machine": "mobile-a", "groupe": f"{A}/principal", "cle": cle, "compte": oui} for n, x, r, i, oui in cas]
 
 
 def documents_reglages(at: Atelier) -> list[tuple]:
@@ -1213,6 +1249,9 @@ def documents_reglages(at: Atelier) -> list[tuple]:
         ("administrateur_remplace", doc(administrateurs={"mobile-a.r2": mobile["mobile-a"]}), OK),
         ("b", doc("admin_b", organisation=B, zone="zone-b", administrateurs={}, decisions=[hashlib.sha256(
             autorisation("serveur-b", organisation=B, zone="zone-b").encode()).hexdigest()]), OK),
+        ("decision_de_cle_d_ordres", doc(administrateurs={}, decisions=[hashlib.sha256(l.ecrire_json({
+            "v": 1, "organisation": A, "zone": "zone-a", "groupe": None, "machine": "mobile-a", "cle": empreinte_de("telephone_a_ordres"), "emis": quand(-5400)}).encode()).hexdigest()]), OK),
+        ("controleur_nomme_administrateur", doc(administrateurs={"cle-maitre": admin("controleur_a", "cle_materielle")}), OK),
         ("deux_secours", doc("admin_a", "admin_a_2"), OK), ("zone_a_deux", doc(zone="zone-ab"), OK),
         ("phrase_acceptee", doc(genres=["phrase"], administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
         ("phrase_non_acceptee", doc(administrateurs={"phrase-bureau": admin("yubikey", "phrase")}), OK),
@@ -1301,6 +1340,7 @@ def documents_identifiants(at: Atelier) -> list[tuple]:
         ("groupe_h_bloque_un_responsable", doc("souscontroleur_h", groupe="serveur-h", brules={"cle-chef": 1}), OK),
         ("serveur_a_remplace_par_yubikey", doc(brules={"serveur-a": 1}, preuves=[p("serveur-a", par="yubikey")]), OK),
         ("mobile_g_leve_par_yubikey", doc(**vole, preuves=[p(valable=1, par="yubikey")]), OK),
+        ("bureau_bloque", doc(brules={"cle-bureau": 1}), OK),
         ("mobile_g_remplace_par_yubikey_bloquee", doc(brules={"mobile-g": 1, "cle-c": 1}, preuves=[p(par="yubikey")]), OK),
         ("mobile_g_remplace_par_yubikey_administrateur_bloque",
          doc(brules={"mobile-g": 1, "mobile-a": 1}, preuves=[p(par="yubikey")]), OK),
@@ -1615,14 +1655,16 @@ def confiances_d_appareil(at: Atelier) -> dict:
     entiere = l.ecrire_json(at.confiance())
     simple, a_deux = ca.reduire(entiere, "zone-a"), ca.reduire(entiere, "zone-ab")
 
-    def rep(texte=simple, sceau=None, pour=A, **plus) -> str:
+    chef, scelle = "claude@serveur-g", i.sceau_confiance
+
+    def rep(texte=simple, sceau=None, pour=A, scelle_pour=None, **plus) -> str:
         c = {"id": "ABCD", "nonce": b64(b"n" * 32), "defi": b64(b"d" * 32), "expire": quand(3600), "type": "telephone",
              "machine": "mobile-a", "ca_pem": at.appareils_a.pem, "zone": "zone-a", "nom_zone": "Zone A", "organisation": A,
-             "nom_organisation": "Organisation A", "criticite": "standard", "controleur": "claude@serveur-a",
+             "nom_organisation": "Organisation A", "criticite": "standard", "controleur": "claude@serveur-a", "controleur_groupe": scelle_pour,
              "acces": [{"hote": "passerelle.exemple.org", "port": 8883, "chemin": "WAN_SANS_VPN", "priorite": 1}],
              "attestations": ["android"], "roles": ["tls", "ordres"], "confiance": texte,
-             "sceau": sceau or b64(i.sceau_confiance(k2, pour, texte)), **plus}
-        return l.ecrire_json({n: v for n, v in c.items() if v is not None})
+             "sceau": sceau or b64(scelle(k2, pour, scelle_pour, texte)), **plus}
+        return l.ecrire_json({n: v for n, v in c.items() if v is not None or n == "controleur_groupe"})
 
     def modifiee(organisation=A, **champs) -> str:
         c = json.loads(simple)
@@ -1636,12 +1678,12 @@ def confiances_d_appareil(at: Atelier) -> dict:
         ("zone_a_deux", rep(**ab), OK), ("sans_confiance", rep(confiance=None), refus("champ_invalide")),
         ("sans_sceau", rep(sceau=b64(bytes(32))).replace('"sceau"', '"sceaux"'), refus("champ_invalide")),
         ("sceau_trop_court", rep(sceau=b64(bytes(31))), refus("champ_invalide")),
-        ("confiance_changee", rep(volee, b64(i.sceau_confiance(k2, A, simple))), sceau),
-        ("sceau_fait_avec_k", rep(volee, b64(i.sceau_confiance(k, A, volee))), sceau),
+        ("confiance_changee", rep(volee, b64(scelle(k2, A, None, simple))), sceau),
+        ("sceau_fait_avec_k", rep(volee, b64(scelle(k, A, None, volee))), sceau),
         ("preuve_du_serveur_comme_sceau", rep(volee, b64(i.preuve_serveur(k, volee))), sceau),
         ("temoin_comme_sceau", rep(sceau=b64(i.temoin_appareil(k2, simple))), sceau),
-        ("sceau_sans_organisation", rep(sceau=b64(i._preuve(k2, b"agentbus-confiance-v1\n", simple))), sceau),
-        ("autre_organisation_de_la_zone", rep(**ab, organisation=B, sceau=b64(i.sceau_confiance(k2, A, a_deux))), sceau),
+        ("sceau_sans_organisation", rep(sceau=b64(i._preuve(k2, b"agentbus-confiance-v2\n", simple))), sceau),
+        ("autre_organisation_de_la_zone", rep(**ab, organisation=B, sceau=b64(scelle(k2, A, None, a_deux))), sceau),
         ("organisation_etrangere_scellee", rep(pour=B, organisation=B), refus("organisation_hors_zone")),
         ("autre_zone_annoncee", rep(zone="zone-b"), incoherente), ("autre_criticite_annoncee", rep(criticite="critique"), incoherente),
         ("autre_controleur_annonce", rep(controleur="claude@serveur-x"), incoherente),
@@ -1649,9 +1691,23 @@ def confiances_d_appareil(at: Atelier) -> dict:
         ("autorite_inconnue_annoncee", rep(ca_pem=at.ac[C].pem), incoherente),
         ("deux_zones", rep(entiere), refus("champ_invalide")),
         ("organisation_en_trop", rep(l.ecrire_json({**json.loads(simple), "organisations": at.confiance()["organisations"]})),
-         refus("champ_invalide"))]
-    return {"cle_temoin_hex": k2.hex(), "cle_hex": k.hex(), "organisation": A, "confiance": simple,
-            "octets_scelles_b64": b64(f"agentbus-confiance-v1\n{A}\n{simple}".encode()), "sceau": b64(i.sceau_confiance(k2, A, simple)),
+         refus("champ_invalide")),
+        ("groupe_d_un_sous_controleur", rep(scelle_pour=chef), OK),
+        ("controleur_de_groupe_change", rep(scelle_pour=chef, controleur_groupe="claude@serveur-h"), sceau),
+        ("controleur_de_groupe_efface", rep(scelle_pour=chef, controleur_groupe=None), sceau),
+        ("controleur_de_groupe_ajoute", rep(controleur_groupe=chef), sceau),
+        ("controleur_de_groupe_absent", rep().replace('"controleur_groupe":null,', ""), refus("champ_invalide")),
+        ("controleur_de_groupe_vide", rep(controleur_groupe=""), refus("champ_invalide")),
+        ("controleur_de_groupe_avec_saut_de_ligne", rep(controleur_groupe=chef + "\n"), refus("champ_invalide")),
+        ("controleur_de_groupe_avec_joker", rep(controleur_groupe="claude@*"), refus("destinataire_joker")),
+        ("controleur_de_groupe_numerote", rep(controleur_groupe=chef + ".r2"), refus("champ_invalide")),
+        ("sceau_de_la_version_1", rep(sceau=b64(i._preuve(k2, b"agentbus-confiance-v1\n", f"{A}\n{simple}"))), sceau)]
+    recus = [("telephone_du_groupe", "telephone_g", chef, OK), ("telephone_du_groupe_principal", "telephone_a", None, OK),
+             ("autre_sous_controleur", "telephone_g", "claude@serveur-h", incoherente), ("groupe_tu", "telephone_g", None, incoherente),
+             ("groupe_principal_avec_sous_controleur", "telephone_a", chef, incoherente)]
+    return {"cle_temoin_hex": k2.hex(), "cle_hex": k.hex(), "organisation": A, "controleur_groupe": chef, "confiance": simple,
+            "octets_scelles_b64": b64(f"agentbus-confiance-v2\n{A}\n{chef}\n{simple}".encode()), "sceau": b64(scelle(k2, A, chef, simple)),
+            "certificats": [{"nom": n, "organisation": A, "controleur_groupe": c, "cert_pem": at.s(s).cert_pem, "attendu": x} for n, s, c, x in recus],
             "reponses": [{"nom": n, "corps": c, "attendu": x} for n, c, x in cas]}
 
 
@@ -1968,7 +2024,7 @@ def construire(publies: dict) -> dict:
         "reglages": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_reglages(at)],
         "nominations": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_nominations(at)],
         "cles_ordres": [{"nom": n, "document": x, "attendu": a} for n, x, a in documents_cles_ordres(at)],
-        "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
+        "cles_accordees": cles_accordees(at), "identifiants": identifies, "numeros": numeros(at), "revocations": listes_revocation(at), "enveloppes": v.cas,
         "invitation": invitations(at), "confiance_appareil": confiances_d_appareil(at), "serveurs_mqtt": serveurs_mqtt(at),
         "vols": vols(at, publies), "pannes": pannes(at)}
 

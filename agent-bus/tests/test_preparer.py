@@ -224,9 +224,58 @@ def test_paire_de_zone_refusee(ailleurs, capsys):
     assert not (ailleurs.racine / "s-x").exists() and not restes(ailleurs)
 
 
+def test_ecoute_des_telephones(pret, capsys):
+    """À part, avec les seules autorités des appareils ; sans l'option, aucune."""
+    partage = pret.racine / "partage"
+    assert passerelle(pret, "s-p1", "--port-telephones", 8884) == 78 and "--inscription" in capsys.readouterr().err        # sans liste, aucun n'entrerait
+    assert passerelle(pret, "s-p1", "--port-telephones", 8884, "--inscription", partage / "documents.json") == 0
+    dit = capsys.readouterr().out
+    assert "port 8884" in dit and "mqtt-agent-bus entree --fichier" in dit and f"la pose dans {partage}" in dit
+    d = pret.racine / "s-p1" / "mosquitto"
+    liens, telephones = (d / "mosquitto.conf").read_text().split("listener 8884")
+    assert "ac-appareils.pem" in telephones and "/ac.pem" not in telephones and "use_subject_as_username true" in telephones
+    assert "ac-appareils.pem" not in liens and "use_subject_as_username" not in liens
+    du_support = [(pret.org / "ac" / f"appareils-{n}.crt").read_text() for n in (1, 2)]
+    assert json.loads((d / "entree.json").read_text()) == {"v": 1, "depot": str(partage), "port": 8883, "telephones": 8884, "final": str(d)}
+    assert "crlfile" in telephones and (d / "ac-appareils.origine.pem").read_text() == "".join(du_support)
+    assert (d / "ac-appareils.pem").read_text() == "".join(du_support) and (d / "ac.pem").read_text() not in du_support
+    assert passerelle(pret, "s-p2") == 0 and "ils n'entreront pas" in capsys.readouterr().out
+    assert "listener 888" in (pret.racine / "s-p2" / "mosquitto" / "mosquitto.conf").read_text() and not (pret.racine / "s-p2" / "mosquitto" / "ac-appareils.pem").exists()
+    assert not (pret.racine / "s-p2" / "mosquitto" / "entree.json").exists()
+    assert passerelle(pret, "s-p3", "--port-telephones", 8883, "--listes", partage) == 78 and "champ_invalide" in capsys.readouterr().err
+    assert passerelle(pret, "s-p4", "--listes", partage) == 0
+    assert json.loads((pret.racine / "s-p4" / "mosquitto" / "entree.json").read_text())["telephones"] is None
+
+
 def test_le_hub_d_une_remplacante_lit_son_courrier():
     """Son certificat est « agent-poste-a.r2 » : le serveur de zone doit pouvoir nommer cette machine-là."""
     from mqtt_agent_bus.federation import lecture as l
     from mqtt_agent_bus.federation import mosquitto
     acl = mosquitto.acl_zone("connecteur-zone-a", [l.machine("poste-a.r2", "machine")])
     assert "user agent-poste-a.r2\n" in acl and "/msg/poste-a.r2/#" in acl
+
+
+def test_blocage_a_l_entree_de_la_zone(pret, capsys):
+    """Le connecteur et le serveur de zone nomment le même dépôt ; sans lui, l'outil prévient."""
+    f = pret.racine / "partage-zone" / "documents.json"
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", 8884, "--machine", "serveur-a", "--entree", f) == 0
+    assert "mqtt-agent-bus entree --fichier" in capsys.readouterr().out
+    d = pret.racine / "s-z" / "mosquitto"
+    assert json.loads((d / "entree.json").read_text())["depot"] == str(f) and (d / "acl").read_text() == (d / "acl.origine").read_text()
+    assert connecteur(pret, "s-c", "--entree", f) == 0
+    assert json.loads((pret.racine / "s-c" / "connecteur" / "connecteur.json").read_text())["entree"] == str(f)
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-y", "--port", 8884) == 0 and "ATTENTION : sans --entree" in capsys.readouterr().out
+
+
+def test_machines_invitees_a_part(pret, capsys):
+    """Deux autorités, deux écoutes ; une machine n'est que d'un côté."""
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", 8884, "--machine", "serveur-a", "--machine-invitee", "ia-1", "--machine-invitee", "ia-2=serveur-g", "--port-appareils", 8885) == 0
+    assert "invitées, par le port 8885 : ia-1, ia-2=serveur-g" in capsys.readouterr().out
+    d = pret.racine / "s-z" / "mosquitto"
+    liens, appareils = (d / "mosquitto.conf").read_text().split("listener 8885")
+    assert "ac-appareils.pem" in appareils and "ac-appareils.pem" not in liens and "\ncrlfile" not in liens + appareils
+    regles, hors_ligne = (d / "acl").read_text(), (pret.org / "ac" / "organisation.crt").read_text()
+    assert "user OU=serveur-g,CN=agent-ia-2\n" in regles and "user agent-ia-1\n" not in regles and (d / "ac.pem").read_text() == hors_ligne
+    for mots in (["--machine-invitee", "ia-1"], ["--port-appareils", 8885], ["--machine-invitee", "ia-1", "--port-appareils", 8884],
+                 ["--machine", "ia-1", "--machine-invitee", "ia-1", "--port-appareils", 8885]):
+        assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-x", "--port", 8884, *mots) == 78

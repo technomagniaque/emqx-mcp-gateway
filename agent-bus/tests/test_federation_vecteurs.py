@@ -26,6 +26,7 @@ from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.numeros import Identifiants
+from mqtt_agent_bus.federation.reglages import verifier_reglages
 from mqtt_agent_bus.federation.revocations import appliquer, verifier_revocations
 
 V = json.loads((Path(__file__).parent / "vecteurs" / "federation-v1.json").read_text(encoding="utf-8"))
@@ -75,7 +76,9 @@ def test_liste_de_revocation(c):
 # Clés d'ordres que les contrôleurs des vecteurs ont retenues : celles des téléphones a et g.
 CLES_ORDRES = [c["document"] for c in V["cles_ordres"] if c["nom"] in ("zone_a", "zone_ab", "groupe_g")]
 TELEPHONES_ATTRIBUES = [("zone-a", "organisation-a/serveur-g", "mobile-g")]
-AVEC_CLES = Identifiants(cles_ordres=[co.verifier_cles_ordres(x, confiance(), MAINTENANT) for x in CLES_ORDRES],
+# Une clé ne compte qu'accordée : les administrateurs de ces réglages l'ont fait.
+REGLAGES = [verifier_reglages(c["document"], confiance(), MAINTENANT) for c in V["reglages"] if c["nom"] in ("complets", "zone_a_deux")]
+AVEC_CLES = Identifiants(reglages=REGLAGES, cles_ordres=[co.verifier_cles_ordres(x, confiance(), MAINTENANT) for x in CLES_ORDRES],
                          telephones_attribues=TELEPHONES_ATTRIBUES)
 GROUPE_G = [c["document"] for c in V["attributions"] if c["nom"] == "groupe_g"]
 
@@ -220,6 +223,15 @@ def test_ouverture_d_un_droit(c):
             assert {r for s, r in apres.en_attente if s == sens} == {r for r, oui in zip(regles, compte, strict=True) if not oui}
 
 
+@cas(V["cles_accordees"])
+def test_cle_d_ordres_accordee(c):
+    [document] = [x["document"] for x in V["cles_ordres"] if x["nom"] == c["document"]]
+    vigueur, ecartes = idf.en_vigueur([x["document"] for x in V["identifiants"] if x["nom"] in c["identifiants"]], [x["document"] for x in V["reglages"] if x["nom"] in c["reglages"]],
+                                      confiance(), MAINTENANT, cles_ordres=[document])
+    assert ecartes == {} and len(vigueur.reglages) == len(c["reglages"]) and len(vigueur.documents) == len(c["identifiants"])
+    juger({"valide": c["compte"], "code": "cle_ordres_inconnue"}, lambda: vigueur.exiger_cle_ordres("zone-a", c["machine"], c["groupe"], c["cle"]))
+
+
 @cas(V["numeros"])
 def test_numero(c):
     conf = confiance()
@@ -286,13 +298,19 @@ def test_sceau_de_confiance():
     c = V["confiance_appareil"]
     k2 = bytes.fromhex(c["cle_temoin_hex"])
     assert c["cle_temoin_hex"] == V["invitation"]["cle_temoin_hex"] and c["cle_hex"] == V["invitation"]["cle_hex"]
-    assert i.sceau_confiance(k2, c["organisation"], c["confiance"]) == base64.b64decode(c["sceau"])
+    assert i.sceau_confiance(k2, c["organisation"], c["controleur_groupe"], c["confiance"]) == base64.b64decode(c["sceau"])
     assert hmac.digest(k2, base64.b64decode(c["octets_scelles_b64"]), "sha256") == base64.b64decode(c["sceau"])
 
 
 @cas(V["confiance_appareil"]["reponses"])
 def test_confiance_remise_a_un_appareil(c):
     juger(c["attendu"], lambda: ca.verifier_ouverture(c["corps"], bytes.fromhex(V["confiance_appareil"]["cle_temoin_hex"])))
+
+
+@cas(V["confiance_appareil"]["certificats"])
+def test_certificat_remis_a_un_appareil(c):
+    conf = Confiance.lire(V["confiance_appareil"]["confiance"])
+    juger(c["attendu"], lambda: ca.verifier_certificat(c["cert_pem"], conf, c["organisation"], c["controleur_groupe"], MAINTENANT))
 
 
 @cas(V["serveurs_mqtt"])

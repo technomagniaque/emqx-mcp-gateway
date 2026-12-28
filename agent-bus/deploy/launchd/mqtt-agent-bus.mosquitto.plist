@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Modèle : adapter le compte et les chemins. Aucun « ~ » ni variable : launchd ne les remplace pas. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>mqtt-agent-bus.mosquitto</string>
+  <key>UserName</key><string>_mosquitto</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/sbin/mosquitto</string>
+    <string>-c</string>
+    <string>/usr/local/var/lib/mqtt-agent-bus-mosquitto/mosquitto.conf</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <!-- Toujours : mqtt-agent-bus.entree l'arrête proprement pour couper les connexions d'un membre révoqué. -->
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardErrorPath</key><string>/usr/local/var/log/mqtt-agent-bus-mosquitto.log</string>
+</dict>
+</plist>

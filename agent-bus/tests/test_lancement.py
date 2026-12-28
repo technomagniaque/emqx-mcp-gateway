@@ -52,7 +52,7 @@ class Programmes(Reseau):
         return self.ecrire("passerelle.json", json.dumps({
             "v": 1, "organisation": A, "confiance": "confiance.json", "base": "passerelle.db", "identite": self.paire("identite-p", self.identite_p),
             "serveur": self.lien_vers("lien-p", P + "+service"), "membres": membres, "gestion": ["zone-a"],
-            "voisines": [], **change}))
+            "voisines": [], "inscription": None, "listes": None, **change}))
 
     def fichier_connecteur(self, x, **change):
         o, cn, ac = A if x == "a" else B, f"connecteur-zone-{x}", self.zones_ac[f"zone-{x}"]
@@ -61,7 +61,7 @@ class Programmes(Reseau):
             "zone": self.liaison(f"lien-{x}", self.serveurs[x].port, ac, ac, cn),
             "passerelles": [{"nom": P, **self.lien_vers(f"lien-{x}-p", f"{o}/{cn}")}],
             "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"],
-            "presence": "accords", **change}))
+            "presence": "accords", "entree": None, **change}))
 
     def lancer(self, role, fichier, *options):
         self.processus[fichier] = subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(self.tmp / fichier), *options],
@@ -166,13 +166,32 @@ def test_launchd_ne_relance_pas_un_fichier_a_corriger(r):
     assert (r.tmp / f"{f}.journal").read_text().count("configuration :") == 2
 
 
-@pytest.mark.parametrize("role", ["passerelle", "connecteur"])
+@pytest.mark.parametrize("role", ["passerelle", "connecteur", "inscription", "entree"])
 def test_modeles_de_service(role):
     deploy = Path(__file__).parent.parent / "deploy"
     unite = (deploy / "systemd" / f"mqtt-agent-bus-{role}.service").read_text()
     assert "RestartPreventExitStatus=78" in unite and "\nExecStartPre=" not in unite      # le 78 d'une étape préalable relancerait sans fin
     plist = plistlib.loads((deploy / "launchd" / f"mqtt-agent-bus.{role}.plist").read_bytes())
     assert plist["ProgramArguments"][1:3] == [role, "--fichier"] and "--launchd" in plist["ProgramArguments"]
+
+
+def test_modeles_du_mosquitto_de_la_passerelle():
+    """``entree`` l'arrête proprement pour couper une connexion : relancé seulement sur erreur, il resterait arrêté. Même compte et même dossier qu'elle."""
+    deploy = Path(__file__).parent.parent / "deploy"
+    unites = {x: (deploy / "systemd" / f"mqtt-agent-bus-{x}.service").read_text() for x in ("mosquitto", "entree")}
+    assert "\nRestart=always\n" in unites["mosquitto"] and all("\nUser=mosquitto\n" in u and "\nStateDirectory=mqtt-agent-bus-mosquitto\n" in u for u in unites.values())
+    plists = {x: plistlib.loads((deploy / "launchd" / f"mqtt-agent-bus.{x}.plist").read_bytes()) for x in ("mosquitto", "entree")}
+    assert plists["mosquitto"]["KeepAlive"] is True and plists["mosquitto"]["UserName"] == plists["entree"]["UserName"]
+    dossiers = {Path(p["ProgramArguments"][n]).parent for p, n in ((plists["mosquitto"], 2), (plists["entree"], 3))}
+    assert len(dossiers) == 1
+
+
+def test_documents_deposes_pour_l_inscription(r):
+    """Chaque minute au plus tard, et dès qu'un document arrive : la date suffit à dire que la passerelle vit."""
+    r.lancer("passerelle", r.fichier_passerelle(inscription="documents.json"))
+    assert attendre(lambda: (r.tmp / "documents.json").exists(), 20), (r.tmp / "passerelle.json.journal").read_text()
+    lu = l.lire_objet((r.tmp / "documents.json").read_text(), 1 << 20)
+    assert abs(l.date_utc(lu["emis"], "emis") - la.maintenant_utc()) < timedelta(minutes=2) and lu["lots"] == []
 
 
 def test_certificats_qui_ne_vont_pas(r):

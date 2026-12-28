@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from cryptography import x509
+
 from . import configuration as cf
 from . import documents as do
 from . import lecture as l
@@ -49,8 +51,13 @@ def signes(dossier: Path, passerelle: str, organisation: str, confiance: Confian
                   vues.mandat(dossier, confiance, organisation, zone, mandat, maintenant))
 
 
-def nouvelle(deja: Signes, organisation: str, zone: str, passerelle: str, table: str, maintenant: datetime) -> str:
-    voulu = l.lire_champs(l.lire_objet(table, cf.MAX_CONFIGURATION), {"membres": l.quelconque, "coupures": l.quelconque, "limites": l.quelconque}, "table")
+def nouvelle(deja: Signes, organisation: str, zone: str, passerelle: str, table: str | None, maintenant: datetime, liste: str | None = None) -> str:
+    """``table`` ou ``liste`` absente : celle de la dernière version."""
+    ancien = l.lire_objet(deja.corps, cf.MAX_CONFIGURATION) if deja.corps else {}
+    if table is None and not ancien:
+        raise ErreurFederation("champ_invalide", "première configuration de cette passerelle : --voir demande --table")
+    voulu = l.lire_champs(l.lire_objet(table, cf.MAX_CONFIGURATION) if table is not None else {n: ancien[n] for n in _TABLE}, dict.fromkeys(_TABLE, l.quelconque), "table")
+    voulu["liste_des_liens"] = ancien.get("liste_des_liens") if liste is None else liste
     corps = l.ecrire_json({"v": 1, "organisation": organisation, "passerelle": passerelle, "zone": zone, "mandat": deja.mandat, "version": deja.version + 1,
                            "emis": l.ecrire_date(maintenant), **voulu})
     neuve = cf.lire_corps(corps)
@@ -59,6 +66,14 @@ def nouvelle(deja: Signes, organisation: str, zone: str, passerelle: str, table:
     except ErreurFederation as exc:
         raise ErreurFederation(exc.code, f"il faut garder en service connecteur-{zone} : sans lui, {zone} ne pourrait plus rien changer à cette passerelle") from exc
     return corps
+
+
+_TABLE = ("membres", "coupures", "limites")
+
+
+def _date_de(liste: str) -> str:
+    crl = x509.load_pem_x509_crl(liste.encode("ascii"))
+    return f"{sum(1 for _ in crl)} lien(s) révoqué(s), signée le {crl.last_update_utc:%Y-%m-%d à %H:%M} UTC par {l.propre(crl.issuer.rfc4514_string()[3:])}"
 
 
 def membre_en_clair(i: Inscrit) -> str:
@@ -79,6 +94,8 @@ def differences(avant: cf.Configuration | None, apres: cf.Configuration) -> list
     if avant is None or limites != (avant.reserve, avant.par_seconde):
         lignes.append(f"LIMITES par membre : {apres.reserve} messages d'avance, puis {apres.par_seconde} par seconde"
                       + (f" (avant : {avant.reserve} et {avant.par_seconde})" if avant else ""))
+    if apres.liste_des_liens and apres.liste_des_liens != (avant.liste_des_liens if avant else None):
+        lignes.append(f"LISTE DES LIENS : {_date_de(apres.liste_des_liens)}. « entree » ne la met en service que si elle vient bien de l'autorité des liens, et qu'elle est plus récente")
     return lignes
 
 
@@ -90,10 +107,11 @@ def _lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, str, Signes, 
 
 
 def _voir(args: argparse.Namespace) -> None:
-    if args.table is None:
-        raise ErreurFederation("champ_invalide", "--voir demande --table")
+    if args.table is None and args.liste is None:
+        raise ErreurFederation("champ_invalide", "--voir demande --table, --liste, ou les deux")
     dossier, _, organisation, passerelle, deja, maintenant = _lire(args)
-    corps = nouvelle(deja, organisation, args.zone, passerelle, do.lire_fichier(args.table.expanduser(), cf.MAX_CONFIGURATION), maintenant)
+    corps = nouvelle(deja, organisation, args.zone, passerelle, args.table and do.lire_fichier(args.table.expanduser(), cf.MAX_CONFIGURATION), maintenant,
+                     args.liste and do.lire_fichier(args.liste.expanduser(), cf.MAX_LISTE_DES_LIENS))
     avant, apres = cf.lire_corps(deja.corps) if deja.corps else None, cf.lire_corps(corps)
     lignes = differences(avant, apres)
     if not lignes and not deja.revoquees:
@@ -112,8 +130,8 @@ def _voir(args: argparse.Namespace) -> None:
 
 
 def _confirmer(args: argparse.Namespace) -> None:
-    if args.identite is None or args.table is not None:
-        raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans --table : il signe ce que --voir a montré")
+    if args.identite is None or args.table is not None or args.liste is not None:
+        raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans --table ni --liste : il signe ce que --voir a montré")
     dossier, confiance, organisation, passerelle, deja, maintenant = _lire(args)
     base, corps = vues.lire_montree(dossier / "a-confirmer" / f"configuration-{passerelle}.json", cf.MAX_CONFIGURATION, args.confirmer)
     c = cf.lire_corps(corps)
@@ -134,6 +152,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("passerelle", help="nom entier, par exemple passerelle-1")
     c.add_argument("--dossier", type=Path, required=True, help="dossier de la zone, avec confiance.json")
     c.add_argument("--table", type=Path, help='{"membres": […], "coupures": […], "limites": {…}} : l\'état voulu, en entier')
+    c.add_argument("--liste", type=Path, help="liste rendue par « revoquer-lien », à mettre en service sur cette passerelle ; seule, le reste ne change pas")
     c.add_argument("--identite", type=Path, help="dossier d'identité du contrôleur")
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")

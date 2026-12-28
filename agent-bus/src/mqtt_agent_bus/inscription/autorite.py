@@ -81,6 +81,14 @@ class AutoriteAppareils:
         return cert, cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()).decode("ascii")
 
+    def signer_liste(self, numeros: Iterable[int], maintenant: datetime) -> str:
+        """Liste pour Mosquitto. Elle vit plus longtemps que tout certificat déjà émis : après un passage à l'autorité suivante, la dernière sert encore jusqu'à leur fin."""
+        c = (x509.CertificateRevocationListBuilder().issuer_name(self.cert.subject).last_update(maintenant)
+             .next_update(min(maintenant + DUREE + timedelta(days=1), self.cert.not_valid_after_utc)))
+        for n in sorted(numeros):
+            c = c.add_revoked_certificate(x509.RevokedCertificateBuilder().serial_number(n).revocation_date(maintenant).build())
+        return c.sign(self._cle, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
+
     def _signer(self, cle: ec.EllipticCurvePublicKey, nom: x509.Name, usage: x509.ObjectIdentifier, maintenant: datetime,
                 noms_serveur: x509.SubjectAlternativeName | None = None) -> str:
         return signer_feuille(self.cert, self._cle, cle, nom, usage, maintenant, DUREE, noms_serveur)
