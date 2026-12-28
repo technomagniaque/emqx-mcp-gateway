@@ -58,7 +58,7 @@ def restes(x):
 def test_les_vrais_programmes_sur_les_seuls_dossiers_de_l_outil(pret, capsys):
     """La passerelle répond au connecteur. Service révoqué et liste donnée à ``--liste`` : elle n'entre plus, le connecteur si."""
     d, (a, b) = pret.racine, (port_libre(), port_libre())
-    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", b, "--machine", "serveur-a") == 0
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", b, "--machine", "serveur-a", "--machine", "poste-a.r2") == 0
     assert passerelle(pret, port=a) == 0 and connecteur(pret, zone=b, port=a) == 0
     dit = capsys.readouterr().out
     assert "rien n'est démarré" in dit and "Aucune liste de révocation" in dit and "serveur-a" in dit
@@ -222,3 +222,11 @@ def test_paire_de_zone_refusee(ailleurs, capsys):
     cle.write_text(pem_cle(k))
     assert connecteur(ailleurs, "s-x", *ailleurs.paire_zone) == 78 and "certificat_du_lien" in capsys.readouterr().err
     assert not (ailleurs.racine / "s-x").exists() and not restes(ailleurs)
+
+
+def test_le_hub_d_une_remplacante_lit_son_courrier():
+    """Son certificat est « agent-poste-a.r2 » : le serveur de zone doit pouvoir nommer cette machine-là."""
+    from mqtt_agent_bus.federation import lecture as l
+    from mqtt_agent_bus.federation import mosquitto
+    acl = mosquitto.acl_zone("connecteur-zone-a", [l.machine("poste-a.r2", "machine")])
+    assert "user agent-poste-a.r2\n" in acl and "/msg/poste-a.r2/#" in acl

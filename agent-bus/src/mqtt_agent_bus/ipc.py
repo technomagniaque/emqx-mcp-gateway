@@ -253,6 +253,12 @@ class HubIpcServer:
                 }
                 send_frame({"ok": True, "report": report})
                 return
+            if op == "deposer":
+                from .federation.deposer import MAX_TRAME, traiter
+
+                send_frame({"ok": True})                               # un ancien hub refuse ici, avant de recevoir les documents
+                send_frame(traiter(self._hub, rfile.readline(MAX_TRAME + 1)))
+                return
             if op != "hello":
                 send_frame({"ok": False, "error": f"opération initiale attendue 'hello', reçu {op!r}"})
                 return
@@ -372,6 +378,28 @@ def _connect_socket(path: Path, autostart: bool = True, wait_sec: float = 5.0) -
         f"hub mqtt-agent-bus injoignable sur {path}. "
         "Démarre-le avec 'systemctl --user start mqtt-agent-bus-hub.service' ou 'mqtt-agent-bus hub'."
     )
+
+
+def demander_depot(socket_path: Path | str | None, trame: str, delai: float) -> dict[str, Any]:
+    """Confie des documents signés au hub, et rend son rapport."""
+    conn = _connect_socket(default_socket_path(socket_path), autostart=False)
+    try:
+        conn.settimeout(delai)
+        rfile = conn.makefile("r", encoding="utf-8", errors="replace")
+        reponse: dict[str, Any] = {}
+        for envoi in ('{"op":"deposer"}', trame):
+            conn.sendall((envoi + "\n").encode("utf-8"))
+            line = rfile.readline(MAX_IPC_LINE)
+            if not line:
+                raise HubUnavailableError("le hub a fermé la connexion sans répondre")
+            reponse = json.loads(line)
+            if not reponse.get("ok"):
+                raise HubUnavailableError(str(reponse.get("error") or "erreur du hub"))
+        return reponse["rapport"]
+    except (OSError, ValueError) as exc:
+        raise HubUnavailableError(f"dépôt interrompu, on ne sait pas s'il a été reçu : {exc}") from exc
+    finally:
+        conn.close()
 
 
 def query_hub_check(socket_path: Path | str | None = None, autostart: bool = False) -> dict[str, Any]:

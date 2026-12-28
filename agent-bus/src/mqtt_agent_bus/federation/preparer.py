@@ -178,7 +178,7 @@ def _serveur_de_zone(a: argparse.Namespace, identite: Path, confiance: Path, fin
     c, sienne = Confiance.charger(confiance), dm._organisation(lire_certificat(do.lire_fichier(identite / dm.AC, MAX_CERT_PEM)))
     if vues.organisation_de(c, a.nom) != sienne:
         raise ErreurFederation("organisation_hors_zone", f"{sienne} ne gère pas {a.nom}")
-    machines = [l.machine_origine(m, "machine") for m in dict.fromkeys(a.machine)]
+    machines = [l.machine(m, "machine") for m in dict.fromkeys(a.machine)]
     acl = mosquitto.acl_zone(dm.ROLES["connecteur"] + a.nom, machines, a.prefixe)
     return {"mosquitto": _serveur(identite / (dm.ROLES["serveur-de-zone"] + a.nom), mosquitto.autorites_zone(c.organisations[sienne]), acl, a.port, final / "mosquitto", None, maintenant)}
 
@@ -255,6 +255,6 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--zone-certificat", type=Path, help="connecteur : certificat présenté à la zone, si elle a sa propre autorité ; même nom que le connecteur")
     c.add_argument("--zone-cle", type=Path, help="connecteur : clé de ce certificat")
     c.add_argument("--passerelle", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="connecteur : par ordre de préférence")
-    c.add_argument("--machine", action="append", default=[], help="serveur de zone : machine qui a un hub")
+    c.add_argument("--machine", action="append", default=[], help="serveur de zone : machine qui a un hub, au nom de son certificat en vigueur (poste-a.r2 pour une remplaçante)")
     c.add_argument("--prefixe", default=DEFAULT_PREFIX, help="préfixe des sujets de la zone")
     c.set_defaults(faire=lambda a: faire(_preparer, a))

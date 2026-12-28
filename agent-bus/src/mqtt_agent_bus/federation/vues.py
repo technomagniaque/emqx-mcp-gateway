@@ -35,13 +35,30 @@ def confiance_du_dossier(dossier: Path, maintenant: datetime) -> Confiance:
     return confiance
 
 
-def relire(verifier: Callable[[Confiance], T], confiance: Confiance) -> tuple[T, bool]:
-    """(document, signataire révoqué depuis). Révoqué ou non, la signature et tout le reste sont vérifiés : seul le motif « révoqué » est mis de côté.
+def admission(dossier: Path, maintenant: datetime) -> Callable[[str], bool]:
+    """Dit si un texte de ce dossier a été admis à sa date. Le dossier n'est rejoué que si la question se pose."""
+    admis: set[str] | None = None
+
+    def un(brut: str) -> bool:
+        nonlocal admis
+        if admis is None:
+            from .rejeu import Rejeu
+
+            r = Rejeu([dossier], maintenant, tolerant=True)
+            r.fermer()
+            admis = set(r.admis.values())
+        return brut in admis
+    return un
+
+
+def relire(verifier: Callable[[Confiance], T], confiance: Confiance, admis: Callable[[], bool] = lambda: False) -> tuple[T, bool]:
+    """(document, ne compte plus). Révoqué ou non, la signature et tout le reste sont vérifiés : seul est mis de côté le motif « révoqué », ou le rôle rendu depuis par le
+    signataire si ``admis`` dit que ce texte avait été accepté à sa date. Un texte jamais admis arrête tout.
     Vrai : une passerelle neuve refuse ce document. Il sert de base à recopier et à relire, jamais de preuve."""
     try:
         return verifier(confiance), False
     except ErreurFederation as refus:
-        if refus.code not in REVOQUE:
+        if refus.code not in REVOQUE and not admis():
             raise
     premier = None
     for ancienne in confiance.sous_chaque_interim():
@@ -64,10 +81,11 @@ def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, ac
     est signé, à la tolérance des horloges près, donc elle dépasse ce que le voleur a publié avant, connu d'ici ou non."""
     if not any(v.du_principal and (v.organisation, v.zone) == (organisation, zone) for v in confiance.releves):
         return actuel
-    from .rejeu import vols_du_principal
+    from .rejeu import Rejeu, vols_du_principal
     from .releve import signe_par
 
-    vols = vols_du_principal(dossier, zone)
+    vols, rejeu = vols_du_principal(dossier, zone), Rejeu([dossier], maintenant, tolerant=True)
+    rejeu.fermer()
     voleurs, honnete, depasse = {e for _, e in vols}, 0, max(s for s, _ in vols)
     for p in sorted((dossier / "documents").glob("*.json")):
         brut = do.lire_fichier(p, 1 << 20)
@@ -75,7 +93,7 @@ def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, ac
         vu = c.get("mandat") or c.get("mandats", {}).get(organisation) if zone in (c.get("zone"), c.get("pour_zone")) else None
         if vu and signe_par(brut, voleurs):
             depasse = max(depasse, vu + 1)
-        elif vu:
+        elif vu and p in rejeu.admis:               # un texte refusé ne fixe pas le mandat de la suite
             honnete = max(honnete, vu)
     present, declare = int(maintenant.timestamp()), max(s for s, _ in vols)
     if (h := confiance.histoire(organisation, zone)) and h.rendu:
@@ -103,7 +121,7 @@ def base(corps: str | None, revoquees: Sequence[int]) -> str | None:
 def dire_a_relire(revoquees: Sequence[int], perdue: bool, lignes: Sequence[str]) -> None:
     if not revoquees:
         return
-    print(f"À RELIRE EN ENTIER : signataire révoqué depuis, version(s) {', '.join(map(str, revoquees))}. Il a pu y mettre n'importe quoi, et la suite l'a recopié."
+    print(f"À RELIRE EN ENTIER : signataire révoqué depuis, ou qui a rendu le rôle, version(s) {', '.join(map(str, revoquees))}. Il a pu y mettre n'importe quoi, et la suite l'a recopié."
           + (" Une passerelle neuve refuse la dernière : rien de ce qu'elle dit n'y vaut tant que ceci n'est pas signé et déposé." if perdue else "")
           + " Voici tout ce qui sera signé :\n   " + "\n   ".join(lignes or ["rien"]))
 

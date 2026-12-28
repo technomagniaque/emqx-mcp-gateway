@@ -60,6 +60,7 @@ from .bus import (
 )
 from .auth import AuthError, AuthProvider, E8eClientAuth, E8eClientLease
 from .federation.certificats import Signataire
+from .federation.deposer import Attendus
 from .federation.depots import Depots, Nouvelle
 from .federation.erreurs import ErreurFederation
 from .federation.lancement import preparer_signes
@@ -1298,6 +1299,8 @@ class MachineHub:
         self._en_panne = set[str]()                # tâches d'entretien
         self._depots = self._ouvrir_depots(config)
         self._signes = self._ouvrir_signes(config)
+        self._attendus: Attendus | None = None     # documents signés qu'une commande vient de déposer
+        self._un_depot = threading.Lock()
         # Messages d'autres zones : id -> connecteur, clé, déjà lu par un agent. En mémoire : après un arrêt, le connecteur les renvoie.
         self._d_ailleurs: dict[str, dict[str, Any]] = {}
         self._ordres_proprietaire: dict[str, tuple[dict[str, Any], float]] = {}
@@ -1717,6 +1720,8 @@ class MachineHub:
         if topic.startswith(msg_prefix):
             self._on_agent_message(msg)
             return
+        if (attendus := self._attendus) is not None and topic == f"federation/v1/refus/{self._compte_federation}":
+            attendus.reponse(msg.payload.decode("utf-8", "replace"))
         if self._depots is not None and topic == f"federation/v1/refus/{self._depots.cn}":
             nouvelle = self._depots.reponse(msg.payload.decode("utf-8", "replace"))
             if nouvelle:
@@ -1945,6 +1950,28 @@ class MachineHub:
 
     def _deposer(self, enveloppe: str) -> None:
         self._raw_publish(f"federation/v1/depot/{self._compte_federation}", enveloppe.encode(), 1, False, [])
+
+    def deposer_documents(self, documents: list[tuple[str, str]], attendre: float) -> dict[str, Any]:
+        """Remet des documents signés au connecteur et attend sa réponse. L'écoute ne dure que le temps du dépôt."""
+        if self._signataire is None:
+            raise BusError("cette machine n'a pas de certificat de zone (MQTT_CERT_FILE, MQTT_KEY_FILE)")
+        if not self._connected.is_set():
+            raise BusError(f"hub {self.hub_id} non connecté au broker ({self._last_error or 'hors ligne'})")
+        if not self._un_depot.acquire(blocking=False):
+            raise BusError("un autre dépôt est en cours sur cette machine")
+        refus = f"federation/v1/refus/{self._compte_federation}"
+        try:
+            self._attendus = attendus = Attendus(documents, self._signes is None)
+            self._subscribe_many([(refus, False)])
+            try:
+                for lot in attendus.lots:
+                    self._raw_publish(f"federation/v1/documents/{self._compte_federation}", lot.encode(), 1, False, [])
+                return attendus.attendre(attendre)
+            finally:
+                self._attendus = None
+                self._unsubscribe_many([refus])
+        finally:
+            self._un_depot.release()
 
     def _suivre_depots(self, tous: bool = False) -> None:
         if self._depots is None:

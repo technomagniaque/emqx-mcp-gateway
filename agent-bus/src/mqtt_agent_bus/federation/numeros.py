@@ -231,6 +231,20 @@ class Identifiants:
                 and (x.empreinte in r.decisions or self._nomme(r, x)
                      or (r.organisation, r.zone, x.empreinte) in self._deja_admises)}
 
+    def administrateurs(self, organisation: str, zone: str) -> list[tuple[str, Administrateur, bool]]:
+        """(nom, administrateur, compte aujourd'hui) : ceux du secours, puis ceux nommés à deux."""
+        r, cles = self.reglages[organisation, zone], self._cles.get((organisation, zone), {})
+        tous = [*r.administrateurs.items(), *((nom, x.administrateur) for nom, x in self._nommes(r).items())]
+        return [(nom, a, a.cle in cles) for nom, a in tous]
+
+    def blocages(self, organisation: str, zone: str) -> list[tuple[str, str | None, int, int | None]]:
+        """(nom d'origine, groupe, dernier numéro bloqué, numéro autorisé à sa place)."""
+        return [(m, g, n, self._valables.get((place, n))) for place, n in sorted(self._brules.items(), key=lambda x: (x[0][3], x[0][2] or ""))
+                for o, z, g, m in [place] if (o, z) == (organisation, zone)]
+
+    def suspendus(self, organisation: str, zone: str) -> list[tuple[str, str | None]]:
+        return sorted(((m, g) for o, z, g, m in self._suspendus if (o, z) == (organisation, zone)), key=str)
+
     def administrateurs_du_secours(self, r: Reglages) -> frozenset[str]:
         """Clés en règle nommées par le secours pour toute la zone : elles seules nomment, ou complètent un secours."""
         return frozenset(c for c, portee in self._cles_en_regle(r, r.administrateurs).items() if portee is None)
