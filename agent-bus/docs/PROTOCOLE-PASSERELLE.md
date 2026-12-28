@@ -606,8 +606,8 @@ hors ligne. Réponse sur `refus/<cn>`, dans l'ordre du lot :
   16 Kio aussi. 8 Mio au plus par lot.
 - *Limite* : `null` ne dit pas que les passerelles l'ont accepté. Pour une configuration (§ 5), l'alerte `configuration_acceptee` le dit.
 
-**Lancer** (`lancement.py`, essais `test_lancement.py`) : `mqtt-agent-bus passerelle --fichier F`, `connecteur --fichier F` et `inscription --fichier F`, un programme par rôle.
-Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` pour le troisième. Tout y est obligatoire, donc aucun réglage n'est supposé en silence.
+**Lancer** (`lancement.py`, essais `test_lancement.py`) : `mqtt-agent-bus passerelle --fichier F`, `connecteur --fichier F`, `inscription --fichier F` et `entree --fichier F`, un programme par rôle.
+Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` pour le troisième ; `preparer` écrit les quatre. Tout y est obligatoire, donc aucun réglage n'est supposé en silence.
 
 - `--verifier` juge tout (champs, clés, certificats, noms des liens) sans ouvrir la base ni le réseau. Code de sortie : 0 juste, 78 à corriger.
   systemd ne relance pas sur 78 ; launchd ne sait pas l'excepter, d'où l'option `--launchd` : l'erreur est écrite, puis le programme sort en 0.
@@ -615,7 +615,18 @@ Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` 
   partage réseau ou un montage FUSE, base déjà utilisée par un autre programme.
 - Réglages prévus mais pas codés, refusés (`reglage_pas_encore_code`) : `presence` = `personne` ; et dans le fichier des signes de vie, `retour_du_principal` = `manuel`.
 - SIGTERM ou SIGINT : arrêt propre, code 0. Tué net, le programme reprend où il en était.
-- `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` (essayés avec systemd 257 dans un conteneur Debian 13, montage `tests/essai_systemd.py`) et `deploy/launchd/`. *Non essayé* : macOS et launchd.
+- `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` et `deploy/launchd/`. Passerelle et connecteur essayés avec systemd 257 dans un conteneur Debian 13 (montage
+  `tests/essai_systemd.py`). *Non essayés* : `inscription`, `entree` et `mosquitto` sous systemd ; macOS et launchd.
+
+| Service | Compte (Linux ; Mac) | Relancé | Groupe du dossier commun |
+|---|---|---|---|
+| `passerelle`, `connecteur` | `mqtt-agent-bus` ; `_mqttagentbus` | sur erreur, sauf 78 | la passerelle |
+| `inscription` | `mqtt-agent-bus-inscription` ; `_mqttinscription` | de même | oui |
+| `mosquitto`, celui de la passerelle | `mosquitto` ; `_mosquitto` | **toujours** : `entree` l'arrête pour couper une connexion | non |
+| `entree` | celui de `mosquitto` | sur erreur, sauf 78 | oui |
+
+  Dossier commun : à root, groupe `mqtt-agent-bus-partage`, mode 3770. Chaque compte n'y remplace que ses propres fichiers. Il peut être en mémoire (`/run`) : tout s'y refait seul en une minute, sauf une
+  liste `revoques.crl` déposée à la main, déjà reprise par `entree`. **Sur Mac, `--launchd` va dans les arguments de chaque programme de ce tableau, sauf `mosquitto`.**
 
 **Service d'inscription** (`inscription/lancement.py`, essais `test_inscription_lancement.py`), sur la machine de la passerelle mais sous **son propre compte** : il parle à des inconnus et
 tient la clé en ligne des appareils ; il ne lit ni la clé de la passerelle, ni sa base, ni un message.
@@ -1267,13 +1278,13 @@ Relevé dans le code, rien n'est essayé sur un Mac.
 |---|---|---|
 | Socket local (`ipc.py`) | `$XDG_RUNTIME_DIR`, sinon `/run/user/<uid>` | se replie sur `/tmp/mqtt-agent-bus-<uid>`, que le système nettoie ; à placer dans le dossier de l'utilisateur, chemin de 103 octets au plus |
 | **Contrôle de l'utilisateur au bout du socket** | `SO_PEERCRED` | **aucun contrôle** : la fonction rend « inconnu », accepté. Il ne reste que les droits du dossier. À corriger avec `LOCAL_PEERCRED` avant tout usage |
-| Service | unités systemd, `systemctl --user` | rien ; à écrire pour launchd |
+| Service du hub | unités systemd, `systemctl --user` | rien ; à écrire pour launchd |
 | `install.sh` | Bash, `cp -a`, `install`, `systemctl` | à revoir : bash **et** zsh, sans outils GNU |
 | Docker (`mcp_docker.py`) | `/var/run/docker.sock` | dépend du logiciel installé |
 
 Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un autre shell, arrêt immédiat avec un message clair.
 
-## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
+## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, `accorder`, `confier-appareils`, `inviter`, `annuler-invitation`, `retenir` et celles qui ont leur paragraphe plus bas avec un fichier d'essais sont codées ; le reste est la conception
 
 `mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seules `deposer`, qui parle au hub de la machine, `inviter`,
 `annuler-invitation` et `retenir`, qui parlent au service d'inscription, se connectent à quelque chose. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
@@ -1465,7 +1476,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   - La clé des appareils naît sous la phrase de l'organisation, qui ouvre aussi toutes les autres : cette phrase ne se tape **jamais** sur la passerelle. `confier-appareils` tire une phrase pour ce seul
     voyage ; le dossier et le papier se détruisent ensuite.
   - Passerelle volée : révoquer cette autorité par son empreinte, que l'outil a montrée, puis `confier-appareils --rang 2`. Les appareils sont à réinviter (§ 7).
-- Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
+- Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, écrire les unités (modèles dans `deploy/`), et poser les dossiers à leur place.
 
 **Inviter** (`inscription/inviter.py`, essais `test_inviter.py`) : `inviter <zone> --machine <nom> --serveur https://<hôte>:8443 --dossier <zone> --identite <dossier>`.
 
@@ -1566,7 +1577,9 @@ programme, sous Linux et sous Mac, et la lecture de l'attestation. Jusque-là, `
 créée dedans ne se copie pas, donc la perdre oblige à tout recommencer.
 
 **Première zone, sans téléphone** : `creer-organisation` ; `demander`, `certifier`, `installer` pour le contrôleur, le connecteur, la passerelle et les secours ; `creer-cle` pour
-l'administrateur ; `reglages` ; `droits` ; `preparer` sur chaque machine ; `verifier`. Une commande `nouvelle-zone` enchaîne ces étapes et reprend là où elle s'est arrêtée ; elle regroupe
+l'administrateur ; `reglages` ; `droits` ; `preparer` sur chaque machine ; `verifier`.
+Avec des téléphones, ensuite : `confier-appareils` hors ligne ; `preparer inscription`, et `preparer passerelle` avec `--port-telephones` et `--inscription` ; puis, pour chacun, `inviter`,
+`configuration` et `retenir`. Une commande `nouvelle-zone` enchaîne ces étapes et reprend là où elle s'est arrêtée ; elle regroupe
 les demandes, pour un seul voyage hors ligne.
 
 **Ordre de codage** : autorités et certificats ; phrase ; documents et accords ; `preparer` ; `nouvelle-zone` ; clé matérielle ; invitations par QR.

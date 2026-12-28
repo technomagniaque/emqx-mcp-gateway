@@ -175,6 +175,17 @@ def test_modeles_de_service(role):
     assert plist["ProgramArguments"][1:3] == [role, "--fichier"] and "--launchd" in plist["ProgramArguments"]
 
 
+def test_modeles_du_mosquitto_de_la_passerelle():
+    """``entree`` l'arrête proprement pour couper une connexion : relancé seulement sur erreur, il resterait arrêté. Même compte et même dossier qu'elle."""
+    deploy = Path(__file__).parent.parent / "deploy"
+    unites = {x: (deploy / "systemd" / f"mqtt-agent-bus-{x}.service").read_text() for x in ("mosquitto", "entree")}
+    assert "\nRestart=always\n" in unites["mosquitto"] and all("\nUser=mosquitto\n" in u and "\nStateDirectory=mqtt-agent-bus-mosquitto\n" in u for u in unites.values())
+    plists = {x: plistlib.loads((deploy / "launchd" / f"mqtt-agent-bus.{x}.plist").read_bytes()) for x in ("mosquitto", "entree")}
+    assert plists["mosquitto"]["KeepAlive"] is True and plists["mosquitto"]["UserName"] == plists["entree"]["UserName"]
+    dossiers = {Path(p["ProgramArguments"][n]).parent for p, n in ((plists["mosquitto"], 2), (plists["entree"], 3))}
+    assert len(dossiers) == 1
+
+
 def test_documents_deposes_pour_l_inscription(r):
     """Chaque minute au plus tard, et dès qu'un document arrive : la date suffit à dire que la passerelle vit."""
     r.lancer("passerelle", r.fichier_passerelle(inscription="documents.json"))
