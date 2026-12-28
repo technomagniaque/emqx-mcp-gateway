@@ -345,10 +345,20 @@ nominations au plus, signé par le contrôleur ou un secours (`nominations_non_s
 - *Limite* : contrôleur **et** administrateur volés ensemble nomment un complice. Révoquer le contrôleur le retire, avec tout
   ce qu'il a signé. L'outil ne reprend donc un nommé qu'après avoir demandé qui il est.
 
-**Clés d'ordres des téléphones** : `{"corps","cert_pem","sig"}`, préfixe `agentbus-cles-ordres-v1\n`, 1 Mio et 5 000 téléphones au plus.
-`corps` = `{"v":1,"organisation","zone","groupe":null,"mandat","version","emis","cles":{"<nom exact>":{"cle":"<SHA-256 de la clé publique DER>","depuis"}}}`.
+**Clés d'ordres des téléphones** : `{"corps","cert_pem","sig"}`, préfixe `agentbus-cles-ordres-v1\n`, 1 Mio et 1 000 téléphones au plus.
+`corps` = `{"v":1,"organisation","zone","groupe":null,"mandat","version","emis","cles":{"<nom exact>":{"cle":"<SHA-256 de la clé publique DER>","depuis","accords":[accord…]}}}`.
 `groupe` : `null`, signé par le contrôleur ou un secours ; sinon le groupe du **sous-contrôleur** qui signe (`cles_ordres_non_signees`).
 
+- **Une clé ne compte qu'avec l'accord d'un administrateur**, vérifié par chaque passerelle **et** par le destinataire de l'ordre (vecteurs `cles_accordees`). Le contrôleur seul pourrait sinon inscrire la sienne et
+  donner des ordres présentés comme ceux d'une personne. Accord : `{"texte","cle","sig"}`, comme une preuve, préfixe `agentbus-cle-ordres-accord-v1\n`, `texte` =
+  `{"v":1,"organisation","zone","groupe","machine","cle","emis"}`, 4 par clé au plus.
+  - Qui accorde : la même règle que pour ouvrir un droit (plus haut) : un administrateur de **toute** la zone, ou le secours par `decisions`. Sans réglages en vigueur, aucune clé ne compte. **Toujours exigé**, même si
+    `ouverture` vaut `jamais`, et même dans un document signé par un secours.
+  - Un accord signé avec la clé qui signe le document ne vaut rien, même si cette clé est aussi nommée administrateur.
+  - Une clé sans accord valable reste dans le document, sans effet (`cle_ordres_inconnue`) ; les autres comptent. Un accord pour une autre clé, machine, zone, organisation ou un autre groupe fait refuser le
+    document (`champ_invalide`), une signature fausse aussi (`signature_invalide`).
+  - **Retirer une clé n'attend personne.** Un accord absent d'une version suivante est mort, comme pour un droit : remettre la clé demande un nouvel accord. Un accord vu avant la perte de son
+    administrateur compte encore.
 - L'autorité des appareils est en ligne : son certificat ne suffit pas pour un ordre. Un ordre signé par un téléphone dont la clé n'est pas ici est
   refusé (`cle_ordres_inconnue`). Le **destinataire** le vérifie toujours lui-même ; la passerelle aussi, sans que cela le remplace.
 - Le contrôleur n'inscrit qu'une clé dont il a vérifié le témoin (§ 7). Pour un téléphone certifié hors ligne, l'outil d'administration l'ajoute.
@@ -1508,6 +1518,8 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 **Retenir sa clé d'ordres** (`inscription/retenir.py`, essais `test_retenir.py`) : `retenir <zone> <4 caractères>… --voir`, puis `--confirmer <empreinte>`. Avant, un téléphone inscrit envoie des
 messages, mais aucun ordre n'est accepté de lui (§ 3).
 
+- **Accord** : `--voir` écrit d'abord une demande dans `a-confirmer/cles-….json`. Un administrateur fait `accorder <ce fichier> --cle <clé>`, au terminal : l'outil lui montre la machine, le propriétaire que dit
+  le contrôleur et l'empreinte courte. Puis `retenir <zone> --voir --accord <fichier rendu>`, et `--confirmer`. Une clé sans accord n'entre pas dans le document ; `--oublier` n'attend rien.
 - L'outil redemande au service ce que l'appareil a envoyé (§ 7, point 5) et le juge lui-même : témoin, machine, clés, attestation. Il lui faut donc aussi `--application`, `--racines`, et la liste de Google
   (téléchargée, ou `--liste-google`). Témoin faux : **alerte**, avec la commande pour bloquer ce nom ; rien n'est écrit.
 - **`--confirmer` se fait par une personne, au terminal** : la clé prouvera ensuite qu'un humain commande. L'outil montre la machine, le propriétaire et l'empreinte courte de chaque clé, puis attend « oui ».

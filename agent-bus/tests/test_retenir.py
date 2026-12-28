@@ -6,16 +6,21 @@ import json
 import re
 
 import pytest
+from cryptography.hazmat.primitives import serialization as se
 
 import attestation_outils as o
 from inscription_outils import ORG, ZONE, android
-from test_demandes import admin
+from test_demandes import PHRASE, admin
 from test_inscription_lancement import ICI
 from test_inscription_serveur import horloge_reelle  # noqa: F401
 from test_inviter import annuler, b, inviter, lu, notes  # noqa: F401
 
+from mqtt_agent_bus.federation import administration as ad
 from mqtt_agent_bus.federation import cles_ordres as co
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import phrase as ph
+from mqtt_agent_bus.federation import reglages as rg
+from mqtt_agent_bus.federation.documents import DEPART
 from mqtt_agent_bus.federation.preuves import empreinte_cle
 from mqtt_agent_bus.inscription import google as go
 from mqtt_agent_bus.inscription import inviter as iv
@@ -28,9 +33,35 @@ def r(b, monkeypatch):  # noqa: F811
     """Un contrôleur, le vrai service, et la liste de Google donnée sans réseau."""
     b.google_dit = b'{"entries":{}}'
     monkeypatch.setattr(go, "telecharger", lambda: b.google_dit)
-    b.docs, b.oui = b.tmp / "zone" / "documents", "oui"
+    b.docs, b.oui, b.phrase = b.tmp / "zone" / "documents", "oui", PHRASE
+    b.docs.mkdir()
+    b.admin = o.ec.generate_private_key(o.ec.SECP256R1())
+    b.ecrire("bureau.cle", ph.fermer(b.admin, PHRASE))
+    b.reglages = regler(b, {"cle-bureau": b.admin})
+    monkeypatch.setattr(ad.getpass, "getpass", lambda invite: b.phrase)
     monkeypatch.setattr("builtins.input", lambda invite: b.oui if "oui" in invite else "")
     return b
+
+
+def regler(b, administrateurs, version=1):  # noqa: F811
+    corps = l.ecrire_json({**DEPART, "v": 1, "organisation": ORG, "zone": ZONE, "version": version, "emis": l.ecrire_date(ICI()), "genres": ["phrase"], "administrateurs": {
+        n: {"genre": "phrase", "cle": empreinte_cle(c.public_key()), "groupe": None} for n, c in administrateurs.items()}})
+    texte = rg.signer_reglages(corps, [b.e.secours])
+    (b.docs / f"reglages-{version}.json").write_text(texte)
+    return texte
+
+
+def ecrits(r):
+    return sorted(p.name for p in r.docs.glob("cles_ordres-*"))
+
+
+def accorder(r, dit, cle="bureau.cle"):
+    """Fichier rendu par l'administrateur, d'après ce que « --voir » a écrit."""
+    demande = re.search(r"accorder (\S+) --cle", dit)[1]
+    avant = {*(r.tmp / "zone" / "a-confirmer").glob("accord-*")}
+    assert admin("accorder", demande, "--cle", r.tmp / cle, "--dossier", r.tmp / "zone") == 0
+    [neuf] = {*(r.tmp / "zone" / "a-confirmer").glob("accord-*")} - avant
+    return neuf
 
 
 def inscrire(r, capsys, *mots, agent=False, **change):
@@ -52,6 +83,12 @@ def signer(r, capsys, *mots, qui="principal"):
     capsys.readouterr()
     assert retenir(r, *mots, "--voir", qui=qui) == 0
     dit = capsys.readouterr().out
+    if "Attendent l'accord" in dit:
+        assert "--confirmer" not in dit
+        rendu = accorder(r, dit)
+        capsys.readouterr()
+        assert retenir(r, "--voir", "--accord", rendu, qui=qui) == 0
+        dit = capsys.readouterr().out
     assert retenir(r, "--confirmer", re.search(r"--confirmer (\w{64})", dit)[1], qui=qui, jugement=False) == 0
     return dit
 
@@ -64,6 +101,7 @@ def test_de_l_invitation_au_document_que_la_zone_accepte(r, capsys):
     public, cle = inscrire(r, capsys)
     dit = signer(r, capsys, public)
     assert "RETENUE mobile-a1" in dit and cles(r) == {"mobile-a1": cle} and not notes(r)
+    r.passerelle.recevoir_reglages(r.reglages, r.e.confiance, ICI())
     identifiants = r.passerelle.recevoir_cles_ordres((r.docs / "cles_ordres-1.json").read_text(), r.e.confiance, ICI())
     identifiants.exiger_cle_ordres(ZONE, "mobile-a1", f"{ORG}/principal", cle)
     # Le suivant garde les autres, et une clé ne se retient qu'une fois.
@@ -80,13 +118,19 @@ def test_une_personne_confirme_devant_l_empreinte(r, capsys):
     public, cle = inscrire(r, capsys, "--proprietaire", "téléphone du salon")
     r.terminal = False
     assert retenir(r, public, "--voir") == 0
+    dit = capsys.readouterr().out
+    r.terminal = True
+    rendu = accorder(r, dit)
+    assert "mobile-a1, téléphone du salon (dit le contrôleur) : clé d'ordres " + " ".join(cle[i:i + 4] for i in range(0, 24, 4)) in capsys.readouterr().out
+    r.terminal = False
+    assert retenir(r, "--voir", "--accord", rendu, jugement=False) == 0
     vu = re.search(r"--confirmer (\w{64})", capsys.readouterr().out)[1]
     assert retenir(r, "--confirmer", vu, jugement=False) == 78 and "terminal_requis" in capsys.readouterr().err
     r.terminal, r.oui = True, "o"
     assert retenir(r, "--confirmer", vu, jugement=False) == 78
     sortie = capsys.readouterr()
     assert f"RETENUE mobile-a1, téléphone du salon : clé d'ordres {' '.join(cle[i:i + 4] for i in range(0, 24, 4))}" in sortie.out and "refuse" in sortie.err
-    assert not r.docs.exists() and notes(r)
+    assert not ecrits(r) and notes(r)
     r.oui = "oui"
     assert retenir(r, "--confirmer", vu, jugement=False) == 0 and cles(r) == {"mobile-a1": cle}
 
@@ -95,7 +139,6 @@ def test_sous_controleur_dans_son_groupe(r, capsys):
     """La machine choisie par le service doit être de sa liste, connue ici par le document d'attribution."""
     public, cle = inscrire(r, capsys, "--genre", "claude", qui="chef", machine=None)
     assert retenir(r, public, "--voir", qui="chef") == 78 and "machine_inattendue" in capsys.readouterr().err          # liste absente du dossier
-    r.docs.mkdir(exist_ok=True)
     (r.docs / "attributions-serveur-g-1.json").write_text(r.passerelle.documents("attributions")[0])
     signer(r, capsys, public, qui="chef")
     assert cles(r, "cles_ordres-serveur-g-1.json") == {"mobile-g1": cle}
@@ -105,7 +148,7 @@ def test_sous_controleur_dans_son_groupe(r, capsys):
 def test_agent_reconnu_rien_a_retenir(r, capsys):
     public, _ = inscrire(r, capsys, "--type", "agent", agent=True, machine="ia-a1")
     assert retenir(r, public, "--voir", jugement=False) == 0 and "Il n'a pas de clé d'ordres" in capsys.readouterr().out
-    assert not notes(r) and not r.docs.exists()
+    assert not notes(r) and not ecrits(r)
 
 
 def test_pas_encore_inscrit(r, capsys):
@@ -142,7 +185,7 @@ def test_passerelle_volee(r, capsys, monkeypatch):
         dit = capsys.readouterr().err
         assert "temoin_invalide" in dit and "ALERTE" in dit and "bloquer zone-a mobile-a1" in dit
         r.s._inscription.__dict__.pop("recuperer")
-    assert not r.docs.exists()
+    assert not ecrits(r)
 
 
 def test_le_controleur_juge_lui_meme_l_attestation(r, capsys):
@@ -182,9 +225,56 @@ def test_cle_changee_montree(r, capsys):
     assert "REMPLACÉE mobile-a1" in dit and "avant :" in dit and cles(r, "cles_ordres-2.json") == {"mobile-a1": cle2} != {"mobile-a1": cle}
 
 
-def test_ce_qui_est_signe_est_ce_qui_a_ete_montre(r, capsys):
-    public, _ = inscrire(r, capsys)
+def voir_accordee(r, capsys):
+    public, cle = inscrire(r, capsys)
     assert retenir(r, public, "--voir") == 0
+    rendu = accorder(r, capsys.readouterr().out)
+    capsys.readouterr()
+    return public, cle, rendu
+
+
+def test_accord_qui_ne_vaut_rien(r, capsys):
+    """Le contrôleur avec sa propre clé, même nommé administrateur ; un inconnu ; un autre téléphone ; un administrateur bloqué, ou un accord déjà retiré."""
+    public, cle, rendu = voir_accordee(r, capsys)
+    r.ecrire("maitre.cle", ph.fermer(se.load_pem_private_key(r.e.controleur.cle_pem.encode(), None), PHRASE))
+    demande = next((r.tmp / "zone" / "a-confirmer").glob("cles-*.json"))
+    commun = ("accorder", demande, "--dossier", r.tmp / "zone", "--cle")
+    assert admin(*commun, r.tmp / "maitre.cle") == 78 and "administrateur_inconnu" in capsys.readouterr().err
+    maitre = se.load_pem_private_key(r.e.controleur.cle_pem.encode(), None)
+    regler(r, {"cle-bureau": r.admin, "cle-maitre": maitre}, 2)
+    du_maitre = accorder(r, f"accorder {demande} --cle", "maitre.cle")
+    capsys.readouterr()
+    assert retenir(r, "--voir", "--accord", du_maitre, jugement=False) == 0
+    assert "Attendent l'accord" in (dit := capsys.readouterr().out) and "--confirmer" not in dit
+    # Un accord recopié sous un autre nom ou une autre clé n'est plus signé.
+    objet = json.loads(rendu.read_text())
+    objet["accords"][0]["texte"] = objet["accords"][0]["texte"].replace("mobile-a1", "mobile-a2")
+    (r.tmp / "faux.json").write_text(json.dumps(objet))
+    assert retenir(r, "--voir", "--accord", r.tmp / "faux.json", jugement=False) == 78 and "signature_invalide" in capsys.readouterr().err
+    signer(r, capsys, "--accord", rendu)
+    assert cles(r) == {"mobile-a1": cle}
+    signer(r, capsys, "--oublier", "mobile-a1")
+    r.s._inscription._registre._base.execute("UPDATE membres SET etat = 'expire'")
+    assert retenir(r, "--voir", "--accord", rendu, jugement=False) == 78 and "accord_sans_cle" in capsys.readouterr().err
+
+
+def test_retirer_n_attend_pas_les_autres(r, capsys):
+    """L'administrateur n'est plus nommé : ses clés ne comptent plus chez une passerelle neuve, mais en retirer une reste possible."""
+    a, cle_a = inscrire(r, capsys)
+    signer(r, capsys, a)
+    b2, cle_b = inscrire(r, capsys, machine="mobile-a2")
+    signer(r, capsys, b2)
+    regler(r, {"cle-neuve": o.ec.generate_private_key(o.ec.SECP256R1())}, 2)
+    capsys.readouterr()
+    assert retenir(r, "--oublier", "mobile-a1", "--voir", jugement=False) == 0
+    dit = capsys.readouterr().out
+    assert "Attendent l'accord" in dit and "mobile-a2" in dit and "OUBLIÉE mobile-a1" in dit
+    assert retenir(r, "--confirmer", re.search(r"--confirmer (\w{64})", dit)[1], jugement=False) == 0 and cles(r, "cles_ordres-3.json") == {"mobile-a2": cle_b}
+
+
+def test_ce_qui_est_signe_est_ce_qui_a_ete_montre(r, capsys):
+    public, _, rendu = voir_accordee(r, capsys)
+    assert retenir(r, "--voir", "--accord", rendu, jugement=False) == 0
     vu = re.search(r"--confirmer (\w{64})", capsys.readouterr().out)[1]
     assert retenir(r, "--confirmer", "0" * 64, jugement=False) == 78 and "empreinte_differente" in capsys.readouterr().err
     assert retenir(r, public, "--confirmer", vu) == 78 and "champ_invalide" in capsys.readouterr().err

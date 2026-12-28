@@ -79,6 +79,11 @@ def _groupe_de(a: argparse.Namespace, zone: str) -> str | None:
     return l.separer_numero(membre.nom)[0] if membre.type is Type.SOUSCONTROLEUR else None
 
 
+def _certificat(a: argparse.Namespace, zone: str) -> str:
+    """De qui signera, sans ouvrir sa clé si c'est un secours."""
+    return do._secours(dm._chemin(a.secours))[1] if a.secours else vues.controleur(a.identite, zone).cert_pem
+
+
 def _signataire(a: argparse.Namespace, zone: str) -> tuple[Signataire, Path]:
     if a.secours:
         dossier = dm._chemin(a.secours)
