@@ -217,7 +217,7 @@ def test_tous_les_ordres_sans_rien_perdre(interim):
 
 # --- plusieurs vols, plusieurs titulaires (banc ``Monde``) ---------------------------------------------------------------------
 from test_releve import COMPLICE as ENCORE  # noqa: E402
-from federation_outils import DEBUT  # noqa: E402
+from federation_outils import DEBUT as NAISSANCE
 from test_releve import AC, ADMIN, CERTS, DATE, MAINTENANT, MAITRE, NEUF, PRIMAIRE, S1, SECONDAIRE, Monde, code_de  # noqa: E402
 from test_releve import Z as ZONE  # noqa: E402
 
@@ -915,7 +915,7 @@ def test_une_liste_complete_remplace_les_anciennes_et_passe_toujours(monkeypatch
 
 def test_une_revocation_dure_plus_que_le_certificat_qui_l_a_signee():
     m, jour = Monde(), timedelta(days=1)
-    bref = AC.signataire(S1, duree=MAINTENANT - DEBUT + jour)
+    bref = AC.signataire(S1, duree=MAINTENANT - NAISSANCE + jour)
     recevoir(m, exclusion(m, bref, *APPAREILS, pour_zone=None, groupes=["machine-c"], documents_gardes=["cd" * 32]))
     assert m.conf.listes["organisation-a", S1, None].gardes
     apres = m.etat.confiance(m.locale, MAINTENANT + 2 * jour)
@@ -943,7 +943,7 @@ def test_revoquer_un_certificat_expire_arrete_ses_listes_antidatees(genre):
     """Sa clé retrouvée plus tard peut encore écarter, jamais ouvrir ; le révoquer y met fin."""
     m, jour = Monde(), timedelta(days=1)
     cn, zone_ = {"secours": (S1, None), "principal": (MAITRE, ZONE), "sous-controleur": ("souscontroleur-machine-d", None)}[genre]
-    vieux, tard = AC.signataire(cn, duree=MAINTENANT - DEBUT + jour), MAINTENANT + 2 * jour
+    vieux, tard = AC.signataire(cn, duree=MAINTENANT - NAISSANCE + jour), MAINTENANT + 2 * jour
     conf = m.etat.recevoir_revocations(exclusion(m, vieux, APPAREILS[0], pour_zone=zone_), m.locale, tard)
     assert _coupes(conf, APPAREILS[0], quand=tard) == ["certificat_revoque"]
     for juge in ("admin-organisation-a-2", "admin-organisation-a-3"):               # deux secours en valent un
