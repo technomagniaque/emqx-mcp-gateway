@@ -1,14 +1,22 @@
 """Comptes séparés par service, pose des droits par descripteurs et nettoyage sur « oui »."""
 from __future__ import annotations
 
+import grp
 import os
 import pwd
 import shutil
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .fs_sur import ErreurFsSur, ouvrir_dossier_sur, ouvrir_fichier_sur, uids_services_admis
+from .fs_sur import (
+    ErreurFsSur,
+    ouvrir_dossier_sur,
+    ouvrir_fichier_sur,
+    ouvrir_sous_dossier_sur,
+    uids_services_admis,
+)
 
 
 class ErreurSecuriteFs(Exception):
@@ -53,12 +61,53 @@ def resoudre_compte_reel(nom: str) -> tuple[int, int]:
     return ent.pw_uid, ent.pw_gid
 
 
+def resoudre_groupe_reel(nom: str) -> int:
+    """Résout le gid d'un groupe système ; échoue clairement s'il manque."""
+    try:
+        return grp.getgrnam(nom).gr_gid
+    except KeyError as exc:
+        raise ErreurSecuriteFs(f"Groupe système manquant : {nom}. Créez-le avant de poser les droits.") from exc
+
+
 def fchown_reel(fd: int, uid: int, gid: int) -> None:
     """Change le propriétaire par descripteur ; exige root si la cible diffère du compte courant."""
     if os.geteuid() == 0:
         os.fchown(fd, uid, gid)
     elif (uid, gid) != (os.geteuid(), os.getegid()):
         raise ErreurSecuriteFs("Droits administrateur (root) requis pour attribuer les fichiers aux comptes des services.")
+
+
+def _parcourir_fd(
+    dfd: int,
+    *,
+    uid: int,
+    gid: int,
+    uids_admis: frozenset[int],
+    fchown_fn: Callable[[int, int, int], None],
+) -> None:
+    os.fchmod(dfd, 0o700)
+    fchown_fn(dfd, uid, gid)
+    for nom in sorted(os.listdir(dfd)):
+        try:
+            st = os.lstat(nom, dir_fd=dfd)
+        except OSError as exc:
+            raise ErreurSecuriteFs(f"Accès impossible à {nom} : {exc.strerror}") from exc
+        if stat.S_ISLNK(st.st_mode):
+            raise ErreurSecuriteFs(f"Lien symbolique refusé dans le dossier de service : {nom}")
+        if stat.S_ISDIR(st.st_mode):
+            sous_fd = ouvrir_sous_dossier_sur(dfd, nom, uids_admis=uids_admis)
+            try:
+                _parcourir_fd(sous_fd, uid=uid, gid=gid, uids_admis=uids_admis, fchown_fn=fchown_fn)
+            finally:
+                os.close(sous_fd)
+        else:
+            ffd, _ = ouvrir_fichier_sur(dfd, nom, uids_admis=uids_admis)
+            try:
+                mode = 0o600 if Path(nom).suffix in (".cle", ".key", ".json", ".db") else 0o644
+                os.fchmod(ffd, mode)
+                fchown_fn(ffd, uid, gid)
+            finally:
+                os.close(ffd)
 
 
 def _appliquer_sur_dossier(
@@ -79,16 +128,7 @@ def _appliquer_sur_dossier(
         fchown_fn=fchown_fn,
     )
     try:
-        os.fchmod(dfd, 0o700)
-        fchown_fn(dfd, uid, gid)
-        for nom in sorted(os.listdir(dfd)):
-            ffd, _ = ouvrir_fichier_sur(dfd, nom, uids_admis=uids_admis)
-            try:
-                mode = 0o600 if Path(nom).suffix in (".cle", ".key", ".json", ".db") else 0o644
-                os.fchmod(ffd, mode)
-                fchown_fn(ffd, uid, gid)
-            finally:
-                os.close(ffd)
+        _parcourir_fd(dfd, uid=uid, gid=gid, uids_admis=uids_admis, fchown_fn=fchown_fn)
     finally:
         os.close(dfd)
 
@@ -100,10 +140,11 @@ def appliquer_droits_services(
     partage_dir: Path | None,
     comptes: PlanComptes,
     resoudre_compte: Callable[[str], tuple[int, int]] = resoudre_compte_reel,
+    resoudre_groupe: Callable[[str], int] = resoudre_groupe_reel,
     fchown_fn: Callable[[int, int, int], None] = fchown_reel,
     uids_admis: frozenset[int] | None = None,
 ) -> None:
-    """Pose 0700/0600 et propriétaire dédié sur chaque service via descripteurs O_NOFOLLOW."""
+    """Pose 0700/0600 (récursif sans symlink) et le dossier commun 3770 par descripteurs."""
     ids_roles = {
         "passerelle": resoudre_compte(comptes.passerelle),
         "connecteur": resoudre_compte(comptes.connecteur),
@@ -154,19 +195,29 @@ def appliquer_droits_services(
             )
 
         if partage_dir is not None and os.path.lexists(partage_dir):
+            gid_partage = resoudre_groupe(comptes.groupe_partage)
             uid_p, _ = ids_roles["passerelle"]
-            _, gid_i = ids_roles["inscription"]
-            pfd = ouvrir_dossier_sur(partage_dir, uids_admis=admis)
+            uid_i, _ = ids_roles["inscription"]
+            uid_m, _ = ids_roles["mosquitto"]
+            auteurs_partage = {
+                "documents.json": uid_p,
+                "ac-appareils.pem": uid_p,
+                "telephones.crl": uid_i,
+                "telephones.posee.crl": uid_m,
+                "revoques.crl": uid_m,
+            }
+            pfd = ouvrir_dossier_sur(partage_dir, uids_admis=admis, autoriser_groupe_ecriture=True)
             try:
-                os.fchmod(pfd, 0o750)
-                fchown_fn(pfd, uid_p, gid_i)
-                if "documents.json" in os.listdir(pfd):
-                    dfd, _ = ouvrir_fichier_sur(pfd, "documents.json", uids_admis=admis)
+                os.fchmod(pfd, 0o3770)
+                uid_root = 0 if fchown_fn is not fchown_reel or os.geteuid() == 0 else os.geteuid()
+                fchown_fn(pfd, uid_root, gid_partage)
+                for nom in sorted(os.listdir(pfd)):
+                    ffd, _ = ouvrir_fichier_sur(pfd, nom, uids_admis=admis)
                     try:
-                        os.fchmod(dfd, 0o640)
-                        fchown_fn(dfd, uid_p, gid_i)
+                        os.fchmod(ffd, 0o640)
+                        fchown_fn(ffd, auteurs_partage.get(nom, uid_p), gid_partage)
                     finally:
-                        os.close(dfd)
+                        os.close(ffd)
             finally:
                 os.close(pfd)
     except ErreurFsSur as exc:

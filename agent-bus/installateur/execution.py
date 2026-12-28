@@ -14,7 +14,13 @@ from typing import Callable
 from .detection import verifier_supports_distincts
 from .fs_sur import copier_arbre_sur, uids_services_admis
 from .garde import verifier_absence_cles_hors_ligne
-from .securite_fs import appliquer_droits_services, comptes_pour_os, fchown_reel, resoudre_compte_reel
+from .securite_fs import (
+    appliquer_droits_services,
+    comptes_pour_os,
+    fchown_reel,
+    resoudre_compte_reel,
+    resoudre_groupe_reel,
+)
 from .unites import InstanceMosquitto, generer_plists_launchd, generer_unites_systemd
 
 _APP_RE = re.compile(r"^[A-Za-z0-9._-]+=[0-9a-fA-F]{64}$")
@@ -171,6 +177,7 @@ def executer_installation_zone(
     verifier_supports_hors_ligne: bool = True,
     executer_interactif: Callable[[list[str]], int] | None = None,
     resoudre_compte: Callable[[str], tuple[int, int]] = resoudre_compte_reel,
+    resoudre_groupe: Callable[[str], int] = resoudre_groupe_reel,
     fchown_fn: Callable[[int, int, int], None] = fchown_reel,
 ) -> ResultatInstallation:
     """Exécute la mise en place complète ; les commandes à phrase héritent du terminal utilisateur."""
@@ -278,7 +285,7 @@ def executer_installation_zone(
     _deplacer_arbre_propre(prep / "passerelle" / "mosquitto", etc_dir / "mosquitto-passerelle")
 
     a_verifier = [etc_dir / "passerelle", etc_dir / "mosquitto-passerelle"]
-    instances_mosq = [InstanceMosquitto("passerelle", etc_dir / "mosquitto-passerelle" / "mosquitto.conf")]
+    instances_mosq = [InstanceMosquitto("passerelle", etc_dir / "mosquitto-passerelle" / "mosquitto.conf", avec_entree=params.avec_telephones)]
     roles: list[str] = ["passerelle"]
 
     if params.profil != "vps":
@@ -342,9 +349,10 @@ def executer_installation_zone(
     appliquer_droits_services(
         etc_base=etc_dir,
         var_base=var_dir,
-        partage_dir=partage_dir,
+        partage_dir=partage_dir if params.avec_telephones else None,
         comptes=comptes,
         resoudre_compte=resoudre_compte,
+        resoudre_groupe=resoudre_groupe,
         fchown_fn=fchown_fn,
     )
 

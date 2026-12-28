@@ -85,7 +85,7 @@ def construire_plan(
         liste_srv = ["mosquitto-passerelle", "passerelle"]
         liste_ports = [8883]
         if reponse.avec_telephones:
-            liste_srv.append("inscription")
+            liste_srv.extend(["entree-passerelle", "inscription"])
             liste_ports.extend([8884, 8443])
         services = tuple(liste_srv)
         ports = tuple(liste_ports)
@@ -93,7 +93,7 @@ def construire_plan(
         liste_srv = ["mosquitto-passerelle", "passerelle", "mosquitto-zone", "connecteur"]
         liste_ports = [8883, 8885]
         if reponse.avec_telephones:
-            liste_srv.append("inscription")
+            liste_srv.extend(["entree-passerelle", "inscription"])
             liste_ports.extend([8884, 8443])
         services = tuple(liste_srv)
         ports = tuple(liste_ports)
@@ -126,15 +126,20 @@ def formater_plan(plan: PlanInstallation) -> list[str]:
             liste.append(plan.comptes.inscription)
         comptes_txt = ", ".join(liste)
 
-    ports_txt = ", ".join(str(p) for p in plan.ports) if plan.ports else "aucun port ouvert"
-    return [
+    lignes = [
         "PLAN D'INSTALLATION",
         f"  Système : {plan.profil.value} (services : {plan.init})",
         f"  Comptes utilisés : {comptes_txt}",
         f"  Dossiers : {plan.etc_dir}, {plan.var_dir}, {plan.venv_dir}",
         f"  Services : {', '.join(plan.services)}",
-        f"  Ports : {ports_txt}",
+        f"  Ports : {', '.join(str(p) for p in plan.ports) if plan.ports else 'aucun port ouvert'}",
     ]
+    if plan.reponse.avec_telephones:
+        lignes.append(
+            f"  Partage sécurisé : groupe {plan.comptes.groupe_partage} (accès restreint 3770 pour "
+            f"{plan.comptes.passerelle}, {plan.comptes.inscription} et {plan.comptes.mosquitto})"
+        )
+    return lignes
 
 
 def _cmd_creation_compte(profil: Profil, compte: str) -> list[str]:
@@ -184,6 +189,21 @@ def _executer_etape_comptes(plan: PlanInstallation, executer_systeme: Callable[[
         res = executer_systeme(_cmd_creation_compte(plan.profil, compte))
         if res.returncode not in (0, 9):
             raise ErreurParcours("creation_compte", f"Impossible de créer le compte {compte} : {res.stderr.strip()}")
+    if plan.reponse.avec_telephones:
+        grp = plan.comptes.groupe_partage
+        cmd_grp = ["dseditgroup", "-o", "create", grp] if plan.profil is Profil.MAC else ["groupadd", "--system", grp]
+        res_grp = executer_systeme(cmd_grp)
+        if res_grp.returncode not in (0, 9):
+            raise ErreurParcours("creation_groupe", f"Impossible de créer le groupe {grp} : {res_grp.stderr.strip()}")
+        for membre in (plan.comptes.passerelle, plan.comptes.inscription, plan.comptes.mosquitto):
+            cmd_mem = (
+                ["dseditgroup", "-o", "edit", "-a", membre, "-t", "user", grp]
+                if plan.profil is Profil.MAC
+                else ["usermod", "-aG", grp, membre]
+            )
+            res_mem = executer_systeme(cmd_mem)
+            if res_mem.returncode != 0:
+                raise ErreurParcours("creation_groupe", f"Impossible d'ajouter {membre} à {grp} : {res_mem.stderr.strip()}")
 
 
 def _services_a_activer(plan: PlanInstallation, resultat: ResultatInstallation) -> list[ServiceAActiver]:

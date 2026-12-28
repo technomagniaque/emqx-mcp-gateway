@@ -46,12 +46,19 @@ def _fchown_reel(fd: int, uid: int, gid: int) -> None:
         os.fchown(fd, uid, gid)
 
 
-def _verifier_stat_dir(st: os.stat_result, etiquette: object, admis: frozenset[int]) -> None:
+def _verifier_stat_dir(
+    st: os.stat_result,
+    etiquette: object,
+    admis: frozenset[int],
+    *,
+    autoriser_groupe_ecriture: bool = False,
+) -> None:
     if not stat.S_ISDIR(st.st_mode):
         raise ErreurFsSur(f"Un dossier était attendu : {etiquette}")
     if st.st_uid not in admis:
         raise ErreurFsSur(f"Dossier détenu par un compte non admis : {etiquette}")
-    if st.st_mode & 0o022:
+    masque = 0o002 if autoriser_groupe_ecriture else 0o022
+    if st.st_mode & masque:
         raise ErreurFsSur(f"Dossier modifiable par d'autres comptes : {etiquette}")
 
 
@@ -80,6 +87,7 @@ def ouvrir_dossier_sur(
     mode_creation: int = 0o700,
     proprietaire: tuple[int, int] | None = None,
     fchown_fn: Callable[[int, int, int], None] = _fchown_reel,
+    autoriser_groupe_ecriture: bool = False,
 ) -> int:
     """Ouvre un dossier de proche en proche avec O_NOFOLLOW et contrôle fstat."""
     admis = _defaut_uids(uids_admis)
@@ -108,10 +116,32 @@ def ouvrir_dossier_sur(
             os.close(courant_fd)
             courant_fd = suivant_fd
             if est_dernier:
-                _verifier_stat_dir(os.fstat(courant_fd), abs_chemin, admis)
+                _verifier_stat_dir(
+                    os.fstat(courant_fd),
+                    abs_chemin,
+                    admis,
+                    autoriser_groupe_ecriture=autoriser_groupe_ecriture,
+                )
         return courant_fd
     except BaseException:
         os.close(courant_fd)
+        raise
+
+
+def ouvrir_sous_dossier_sur(
+    parent_fd: int,
+    nom: str,
+    *,
+    uids_admis: frozenset[int] | None = None,
+) -> int:
+    """Ouvre un sous-dossier direct via parent_fd avec O_NOFOLLOW et contrôle fstat."""
+    admis = _defaut_uids(uids_admis)
+    fd = _ouvrir_dir_segment(parent_fd, nom, etiquette=nom)
+    try:
+        _verifier_stat_dir(os.fstat(fd), nom, admis)
+        return fd
+    except BaseException:
+        os.close(fd)
         raise
 
 

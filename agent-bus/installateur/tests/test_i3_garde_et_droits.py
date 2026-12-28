@@ -154,13 +154,14 @@ def test_comptes_separes_et_pose_droits_par_role(tmp_path: Path) -> None:
         partage_dir=partage,
         comptes=comptes,
         resoudre_compte=lambda nom: (uids[nom], uids[nom]),
-        fchown_fn=lambda fd, u, g: appels_chown.append((fd, noms_par_uid[u], noms_par_uid[g])),
+        resoudre_groupe=lambda _g: 2999,
+        fchown_fn=lambda fd, u, g: appels_chown.append((fd, noms_par_uid.get(u, str(u)), str(g))),
     )
     assert (etc / "passerelle").stat().st_mode & 0o777 == 0o700
     assert (etc / "passerelle" / "cle.cle").stat().st_mode & 0o777 == 0o600
-    assert partage.stat().st_mode & 0o777 == 0o750
+    assert (partage.stat().st_mode & 0o7777) == 0o3770
     assert (partage / "documents.json").stat().st_mode & 0o777 == 0o640
-    assert any(u == comptes.inscription for _, u, _ in appels_chown)
+    assert any(u == comptes.passerelle and g == "2999" for _, u, g in appels_chown)
     assert any(u == comptes.connecteur for _, u, _ in appels_chown)
 
 
