@@ -29,7 +29,7 @@ _journal = logging.getLogger(__name__)
 SANS_CERTIFICAT = "le renouvellement demande le certificat actuel de l'appareil"
 STATUTS = {"invitation_inconnue": 404, "preuve_invalide": 403, "attestation_refusee": 403, "appareil_revoque": 403,
            "demande_refusee": 403, "identifiant_suspendu": 403, "aucun_identifiant_libre": 409, "code_deja_pris": 409,
-           "pas_encore_inscrit": 409, "trop_de_demandes": 429}
+           "pas_encore_inscrit": 409, "nom_a_liberer": 409, "trop_de_demandes": 429}
 _LONGUEUR_RE = re.compile(r"[0-9]{1,9}")
 _REPIT_S = 1.0                    # pour que l'appareil lise la réponse avant la fermeture
 

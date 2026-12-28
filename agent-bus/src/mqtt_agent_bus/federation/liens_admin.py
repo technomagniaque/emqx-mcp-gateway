@@ -375,8 +375,8 @@ def _revoquer(args: argparse.Namespace) -> None:
     dm.ecrire_tous({sortie: li.liste(ac, cle_ac, registre, maintenant)})
     print(f"\nListe signée dans {sortie}. Rien n'est encore fermé : sur chaque passerelle de {li.organisation_des_liens(ac)},\n"
           "   1. retirez ce membre de la table des membres, si plus aucun lien ne doit lui servir ;\n"
-          "   2. mettez cette liste à la place de l'ancienne (crlfile de Mosquitto) ;\n"
-          "   3. redémarrez Mosquitto : un simple rechargement laisse ouverte une connexion déjà établie.")
+          "   2. copiez cette liste sous le nom revoques.crl dans le dossier des listes : « mqtt-agent-bus entree » la met en service et coupe ce membre ;\n"
+          "   3. sans ce programme : mettez-la à la place de l'ancienne (crlfile de Mosquitto), puis redémarrez Mosquitto. Un simple rechargement laisse ouverte une connexion déjà établie.")
 
 
 def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:

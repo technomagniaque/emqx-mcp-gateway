@@ -461,9 +461,22 @@ def test_identifiant_libere_par_une_revocation(e):
     assert code_de(e.inviter) == "aucun_identifiant_libre"
     e.revoquer(marque(e, r["tls"]))
     e.service.suivre_revocations(MAINTENANT)
+    numeros = {lire_certificat(p).serial_number for p in r.values()}
+    for e.fermes in (set(), set([*numeros][:1])):                 # il peut encore se connecter, au moins avec un de ses certificats
+        assert code_de(e.inviter) == "nom_a_liberer"
+    e.fermes = numeros
     n = e.inscrire(e.inviter()["code"])["certificats"]
     assert code_de(lambda: e.renouveler(r["tls"])) == "appareil_revoque"
     assert e.renouveler(n["tls"])["machine"] == "mobile-a1"
+
+
+def test_nom_a_liberer_saute_ou_attendu(e):
+    """Sans nom demandé, le suivant de la liste ; et tout se libère à la fin des certificats, même si aucune liste n'est jamais posée."""
+    r = e.inscrire(e.inviter_g()["code"])["certificats"]
+    e.revoquer(marque(e, r["tls"]))
+    e.service.suivre_revocations(MAINTENANT)
+    assert e.inviter_g()["machine"] == "mobile-g2" and code_de(e.inviter_g) == "aucun_identifiant_libre"
+    assert e.inviter_g(quand=MAINTENANT + 91 * JOUR)["machine"] == "mobile-g1"
 
 
 def test_la_reponse_gardee_disparait_avec_la_revocation(e):

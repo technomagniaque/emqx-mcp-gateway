@@ -166,7 +166,7 @@ def test_launchd_ne_relance_pas_un_fichier_a_corriger(r):
     assert (r.tmp / f"{f}.journal").read_text().count("configuration :") == 2
 
 
-@pytest.mark.parametrize("role", ["passerelle", "connecteur", "inscription"])
+@pytest.mark.parametrize("role", ["passerelle", "connecteur", "inscription", "entree"])
 def test_modeles_de_service(role):
     deploy = Path(__file__).parent.parent / "deploy"
     unite = (deploy / "systemd" / f"mqtt-agent-bus-{role}.service").read_text()

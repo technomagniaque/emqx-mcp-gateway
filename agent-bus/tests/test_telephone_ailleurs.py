@@ -9,6 +9,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from federation_outils import Autorite, pem_cle
+from test_entree import liste
 from test_reseau import A, B, REGLE, Fil, Hub, Reseau, Serveur, attendre, de_serveur, port_libre
 
 from mqtt_agent_bus.federation import enveloppe as e
@@ -31,7 +32,7 @@ class Monde(Reseau):
         self.port_telephones = port_libre()
         s = self.serveur_p2
         s.eteindre()
-        for nom, texte in (("ac-appareils.pem", self.appareils.pem), ("mosquitto.conf", mosquitto.configuration(s.port, s.dossier, telephones=self.port_telephones) + "log_type all\n")):
+        for nom, texte in (("ac-appareils.pem", self.appareils.pem), ("telephones.crl", liste(self.appareils)), ("mosquitto.conf", mosquitto.configuration(s.port, s.dossier, telephones=self.port_telephones) + "log_type all\n")):
             (s.dossier / nom).write_text(texte)
         s.allumer()
 

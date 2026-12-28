@@ -96,6 +96,11 @@ class Registre:
             "SELECT identifiant FROM invitations WHERE zone = ? AND etat = 'active' UNION "
             "SELECT identifiant FROM membres WHERE zone = ? AND etat = 'actif'", (zone, zone))}
 
+    def revoques_en_cours(self, maintenant: datetime, zone: str | None = None) -> list[sqlite3.Row]:
+        """(zone, identifiant, type, pem) de chaque certificat d'un appareil révoqué, pas encore expiré : il ouvre encore ce qui ne connaît pas sa révocation."""
+        return self._base.execute("SELECT m.zone, m.identifiant, m.type, c.pem FROM certificats c JOIN membres m ON m.num = c.membre WHERE m.etat = 'revoque' AND c.fin > ? "
+                                  "AND (? IS NULL OR m.zone = ?)", (int(maintenant.timestamp()), zone, zone)).fetchall()
+
     def reserves(self, zone: str) -> set[str]:
         """Noms des membres dont les certificats ont expiré pendant une suspension : à eux, donc jamais donnés d'office."""
         return {r[0] for r in self._base.execute(

@@ -12,8 +12,7 @@ from .remise import MAX_REMISE
 
 _TELEPHONE_RE = re.compile(r"OU=([a-z0-9._-]+),CN=(telephone-[a-z0-9._-]+)")
 
-
-AC_APPAREILS = "ac-appareils.pem"
+CONF, PID, AC_APPAREILS, REVOQUES, TELEPHONES = "mosquitto.conf", "mosquitto.pid", "ac-appareils.pem", "revoques.crl", "telephones.crl"
 
 
 def configuration(port: int, dossier: str, revocations: bool = False, telephones: int | None = None) -> str:
@@ -23,11 +22,12 @@ def configuration(port: int, dossier: str, revocations: bool = False, telephones
     ``use_username_as_clientid`` : l'identifiant MQTT est celui du certificat, lui aussi. Choisi par le client, il permettrait à un membre de prendre celui d'un autre, de le
     couper et de vider sa file. Un membre n'a donc qu'une connexion par serveur : la seconde remplace la première.
 
-    ``telephones`` : port de l'écoute à part des téléphones, qui n'admet que ``ac-appareils.pem`` (``nom_de_telephone``)."""
+    ``telephones`` : port de l'écoute à part des téléphones, qui n'admet que ``ac-appareils.pem`` (``nom_de_telephone``) et
+    exige ``telephones.crl`` : ``entree.py`` tient les deux à jour, et lit ``mosquitto.pid``."""
     return f"""per_listener_settings false
 listener {port}
 cafile {dossier}/ac.pem
-{f"crlfile {dossier}/revoques.crl" if revocations else "# aucune liste de révocation"}
+{f"crlfile {dossier}/{REVOQUES}" if revocations else "# aucune liste de révocation"}
 certfile {dossier}/serveur.pem
 keyfile {dossier}/serveur.key
 tls_version tlsv1.3
@@ -43,6 +43,7 @@ persistent_client_expiration 1d
 persistence true
 persistence_location {dossier}/
 autosave_interval 30
+pid_file {dossier}/{PID}
 {"" if telephones is None else _ecoute_des_telephones(telephones, dossier)}"""
 
 
@@ -52,6 +53,7 @@ def _ecoute_des_telephones(port: int, dossier: str) -> str:
     return f"""
 listener {port}
 cafile {dossier}/{AC_APPAREILS}
+crlfile {dossier}/{TELEPHONES}
 certfile {dossier}/serveur.pem
 keyfile {dossier}/serveur.key
 tls_version tlsv1.3

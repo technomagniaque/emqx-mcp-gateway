@@ -18,6 +18,9 @@ RestartPreventExitStatus=78
 UMask=0077
 StateDirectory=mqtt-agent-bus-inscription
 StateDirectoryMode=0700
+# Voir mqtt-agent-bus-passerelle.service.
+SupplementaryGroups=mqtt-agent-bus-partage
+ReadWritePaths=-/var/lib/mqtt-agent-bus-partage
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

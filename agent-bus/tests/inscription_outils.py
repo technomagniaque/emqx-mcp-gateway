@@ -62,7 +62,7 @@ class Essai:
         self.identifiants = Identifiants()
         self.telephone = o.Telephone()
         self.statut = {"entries": {}}
-        self.registre = Registre(chemin)
+        self.registre, self.fermes = Registre(chemin), set[int]()       # numéros que le serveur MQTT refuse déjà
         self.service = self.demarrer()
         self.n = 0
 
@@ -72,7 +72,7 @@ class Essai:
                             aa.Politique({o.PAQUET: frozenset({o.EMPREINTE})}, frozenset({aa.TEE, aa.STRONGBOX})))
         return Inscription(kw.get("registre", self.registre), kw.get("autorite") or
                            AutoriteAppareils(self.appareils.pem, pem_cle(self.appareils.cle)), reglages,
-                           lambda: (self.confiance, self.attributions, self.identifiants), lambda: ([self.telephone.racine], self.statut))
+                           lambda: (self.confiance, self.attributions, self.identifiants), lambda: ([self.telephone.racine], self.statut), lambda: self.fermes)
 
     def attribuer(self, chef, *, telephones, agents, version=1):
         texte = l.ecrire_json({"v": 1, "zone": ZONE, "souscontroleur": f"{ORG}/{chef}", "mandats": {ORG: 1}, "version": version,

@@ -23,10 +23,13 @@ from mqtt_agent_bus.federation import attributions as at
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import partage
 from mqtt_agent_bus.federation.certificats import empreinte, lire_certificat
+from mqtt_agent_bus.federation.entree import POSEE, lire_listes, series
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
+from mqtt_agent_bus.federation.mosquitto import AC_APPAREILS, TELEPHONES
 from mqtt_agent_bus.federation.revocations import signer_revocations
 from mqtt_agent_bus.inscription import google as go
+from mqtt_agent_bus.inscription.autorite import AutoriteAppareils
 from mqtt_agent_bus.inscription import lancement as la
 from mqtt_agent_bus.inscription.serveur import Indisponible
 
@@ -292,6 +295,59 @@ def test_une_revocation_deposee_annule_l_invitation_de_son_signataire(b):
     s.actualiser()
     assert b.appeler(OUVRIR, corps_ouvrir(i["code"]))[1]["erreur"] == "invitation_inconnue"
     assert [x for x, _ in s._registre.journal()] == ["invitation", "invitation_annulee"]
+
+
+def test_un_nom_revoque_ne_se_redonne_qu_une_fois_la_porte_fermee(b):
+    """L'ancien téléphone a encore un certificat valable : sous le même nom, il lirait le courrier du nouveau."""
+    s = b.service()
+    vide = (b.tmp / TELEPHONES).read_text()
+    assert lire_listes(vide, [b.e.appareils.cert], ICI()) and not series(vide)
+    i = b.e.inviter(quand=ICI())
+    pems = b.e.inscrire(i["code"], b.e.corps_telephone(b.e.ouvrir(i["code"], ICI())), ICI())["certificats"]
+    numeros = {lire_certificat(p).serial_number for p in pems.values()}
+    agent = b.e.inviter(type="agent", identifiant="ia-a1", quand=ICI())
+    a = b.e.inscrire(agent["code"], b.e.corps_agent(b.e.ouvrir(agent["code"], ICI())), ICI())["certificats"]["tls"]
+    b.revoquer(empreinte(lire_certificat(pems["tls"])), empreinte(lire_certificat(a)))
+    s.actualiser()
+    deposee = (b.tmp / TELEPHONES).read_text()
+    assert series(deposee) == numeros and (b.tmp / TELEPHONES).stat().st_mode & 0o777 == 0o640
+
+    def redonner(**plus):
+        return b.e.inviter(quand=ICI(), **plus)["machine"]
+    fausse = AutoriteAppareils(b.e.autre.pem, pem_cle(b.e.autre.cle)).signer_liste(numeros, ICI())
+    for posee in (None, vide, fausse, "abîmée"):                                # pas encore, ancienne, ou pas de notre autorité
+        if posee is not None:
+            b.ecrire(POSEE, posee)
+        assert code_de(redonner) == "nom_a_liberer"
+    assert redonner(identifiant="mobile-a2") == "mobile-a2"
+    b.ecrire(POSEE, deposee)
+    assert redonner() == "mobile-a1"
+    assert code_de(lambda: redonner(type="agent", identifiant="ia-a1")) == "nom_a_liberer"      # le serveur de la zone ne connaît pas cette liste
+
+
+def test_la_liste_se_refait_chaque_jour(b):
+    s, f = b.service(), b.tmp / TELEPHONES
+    def date():
+        return next(iter(lire_listes(f.read_text(), [b.e.appareils.cert], b.horloge()).values()))[0].last_update_utc
+    premiere = date()
+    b.heure.plus = timedelta(hours=23)
+    s.actualiser(tout=True)
+    assert date() == premiere
+    b.heure.plus = timedelta(hours=25)
+    s.actualiser(tout=True)
+    assert date() == premiere + timedelta(hours=25)
+    f.rename(b.tmp / "perdue")
+    s.actualiser(tout=True)
+    assert f.exists()
+
+
+def test_une_autorite_revoquee_n_est_plus_deposee(b):
+    une = (b.tmp / AC_APPAREILS).read_text()
+    b.revoquer(empreinte(b.e.appareils.cert))
+    assert une == b.e.appareils.pem and (b.tmp / AC_APPAREILS).read_text() == b.e.appareils.pem       # la confiance donnée au dépôt est celle d'avant
+    confiance = b.passerelle.confiance(b.e.confiance, ICI())
+    partage.deposer(b.tmp / "documents.json", b.passerelle, ORG, confiance, ICI())
+    assert (b.tmp / AC_APPAREILS).read_text() == ""
 
 
 def test_ce_qui_est_depose(b):

@@ -25,7 +25,7 @@ from . import documents as do
 from . import lecture as l
 from . import liens as li
 from . import liens_admin as la
-from . import mosquitto, vues
+from . import entree, mosquitto, vues
 from .bloquer import faire
 from .certificats import MAX_CERT_PEM, lire_certificat, valide_a
 from .confiance import Confiance
@@ -92,7 +92,8 @@ def _serveur(base: Path, ac: str, acl: str, port: int, final: Path, liste: str |
     """Dossier du Mosquitto. ``final`` : là où il vivra, car il lui faut des chemins entiers. ``telephones`` : port de leur écoute, et leurs autorités."""
     fichiers: Fichiers = {"ac.pem": ac, "acl": acl, "mosquitto.conf": mosquitto.configuration(port, str(final), liste is not None, telephones and telephones[0])}
     if telephones:
-        fichiers[mosquitto.AC_APPAREILS] = telephones[1]
+        fichiers[mosquitto.AC_APPAREILS] = fichiers[entree.ORIGINE] = telephones[1]
+        fichiers[entree.FERMEE], fichiers[mosquitto.TELEPHONES] = entree.porte_fermee()
     _paire(base, "serveur", fichiers, "key", "pem")
     if not valide_a(lire_certificat(fichiers["serveur.pem"]), maintenant):
         raise ErreurFederation("certificat_expire", f"{base}.crt : certificat du serveur hors de ses dates")
@@ -136,15 +137,19 @@ def _passerelle(a: argparse.Namespace, identite: Path, confiance: Path, final: P
              "gestion": list(dict.fromkeys(a.gestion)), "voisines": _nommees(identite, moi, a.voisine, fichiers),
              "inscription": str(a.inscription) if a.inscription else None}
     liste = do.lire_fichier(a.liste.expanduser(), MAX_LISTE) if a.liste else None
-    telephones = None
+    telephones, depot = None, a.listes or (a.inscription.parent if a.inscription else None)
     if a.port_telephones is not None:
         if a.port_telephones == a.port:
             raise ErreurFederation("champ_invalide", "--port-telephones : un autre port que --port, car les deux écoutes n'admettent pas les mêmes autorités")
         if not (autorites := Confiance.charger(confiance).pem_des_appareils(organisation)):
             raise ErreurFederation("autorite_non_permise", f"--port-telephones : confiance.json ne donne aucune autorité des appareils à {organisation}")
+        if depot is None:
+            raise ErreurFederation("champ_invalide", "--port-telephones demande --inscription : sans la liste que ce service y dépose, aucun téléphone n'entrerait")
         telephones = a.port_telephones, autorites
-    return {"passerelle": {**fichiers, "passerelle.json": l.ecrire_json(corps)},
-            "mosquitto": _serveur(serveur, do.lire_fichier(ac, MAX_CERT_PEM), mosquitto.acl_passerelle(cn), a.port, final / "mosquitto", liste, maintenant, telephones)}
+    entrant = _serveur(serveur, do.lire_fichier(ac, MAX_CERT_PEM), mosquitto.acl_passerelle(cn), a.port, final / "mosquitto", liste, maintenant, telephones)
+    if depot:
+        entrant["entree.json"] = l.ecrire_json({"v": 1, "depot": str(depot), "port": a.port, "telephones": a.port_telephones, "final": str(final / "mosquitto")})
+    return {"passerelle": {**fichiers, "passerelle.json": l.ecrire_json(corps)}, "mosquitto": entrant}
 
 
 def _hote(voulu: str | None, pem: str) -> str:
@@ -218,6 +223,8 @@ def _juger(dossier: Path, services: dict[str, Fichiers]) -> None:
                 raise ErreurFederation("cle_refusee", f"certificat présenté à la zone : {exc}") from exc
             continue
         try:
+            if (dossier / role / "entree.json").exists():
+                entree.preparer(dossier / role / "entree.json", essai=True)
             ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(dossier / role / "serveur.pem", dossier / role / "serveur.key")
         except (ssl.SSLError, ValueError) as exc:
             raise ErreurFederation("cle_refusee", "la clé du serveur n'est pas celle de son certificat") from exc
@@ -226,8 +233,8 @@ def _juger(dossier: Path, services: dict[str, Fichiers]) -> None:
 def _preparer(a: argparse.Namespace) -> None:
     sortie, identite, confiance = (dm._chemin(x) for x in (a.sortie, a.dossier, a.confiance))
     final = a.final or sortie
-    if not all(x is None or x.is_absolute() for x in (final, a.base, a.inscription)):
-        raise ErreurFederation("champ_invalide", "--base, --final et --inscription : des chemins entiers, qui commencent par « / »")
+    if not all(x is None or x.is_absolute() for x in (final, a.base, a.inscription, a.listes)):
+        raise ErreurFederation("champ_invalide", "--base, --final, --inscription et --listes : des chemins entiers, qui commencent par « / »")
     if sortie.exists() or sortie.is_symlink():
         raise ErreurFederation("deja_present", f"{sortie} existe déjà : rien n'est écrasé, donner un dossier neuf")
     services = FAIRE[a.role](a, identite, confiance, final, maintenant_utc())
@@ -249,7 +256,10 @@ def _preparer(a: argparse.Namespace) -> None:
         print(f"Téléphones : écoute à part, port {a.port_telephones}, à ouvrir vers l'extérieur comme le port {a.port}." if a.port_telephones else
               "Téléphones : aucune écoute, ils n'entreront pas (--port-telephones).")
         if a.liste is None:
-            print("Aucune liste de révocation : un lien révoqué entrerait encore. Après « revoquer-lien », préparer de nouveau avec --liste.")
+            print("Aucune liste de révocation : un lien révoqué entrerait encore. Après « revoquer-lien », " + (
+                f"copier la liste sous le nom revoques.crl dans {a.listes or a.inscription.parent} : « entree » la met en service." if a.listes or a.inscription else "préparer de nouveau avec --liste."))
+        if a.listes or a.inscription:
+            print(f"À lancer aussi, sous le compte de Mosquitto : mqtt-agent-bus entree --fichier {final / 'mosquitto' / 'entree.json'}. Il pose les listes de révocation, puis redémarre ce serveur.")
     if a.role == "inscription":
         from ..inscription import preparation
 
@@ -278,6 +288,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--gestion", action="append", default=[], metavar="ZONE", help="passerelle : zone dont le contrôleur la configure")
     c.add_argument("--voisine", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="passerelle qu'elle appelle")
     c.add_argument("--inscription", type=Path, metavar="FICHIER", help="passerelle et inscription : où la première dépose ses documents signés pour le service d'inscription")
+    c.add_argument("--listes", type=Path, metavar="DOSSIER", help="passerelle : où se déposent les listes de révocation (sans lui, le dossier de --inscription)")
     c.add_argument("--liste", type=Path, help="passerelle : liste rendue par « revoquer-lien »")
     c.add_argument("--serveur", metavar="HOTE:PORT", help="connecteur : serveur MQTT de sa zone")
     c.add_argument("--zone-ac", type=Path, help="connecteur : autorité du serveur de la zone, si ce n'est pas l'organisation")

@@ -18,7 +18,7 @@ import ssl
 import tempfile
 import threading
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +32,11 @@ from ..federation.confiance import Confiance
 from ..federation.configuration import MAX_CONFIGURATION, MAX_ZONES
 from ..federation.erreurs import ErreurFederation
 from ..federation.etat import Etat
+from ..federation.entree import MAX_LISTE, POSEE, lire_listes
+from ..federation.membres import Type
+from ..federation.mosquitto import TELEPHONES
 from ..federation.numeros import Identifiants
-from ..federation.partage import Depot
+from ..federation.partage import Depot, ecrire, lire
 from ..federation.reseau import maintenant_utc
 from . import attestation as aa
 from .autorite import AutoriteAppareils, nom_de_serveur
@@ -89,16 +92,38 @@ class ServiceInscription:
         self._locale, self._autorite, self._etat, self._registre, self._google, self._horloge = locale, autorite, etat, registre, google, horloge
         self._organisation, self._noms, self._ecoute = c["organisation"], c["noms"], (c["ecoute"]["hote"], c["ecoute"]["port"])
         self._depot, self._panne, self._non_publiees = Depot(depot, etat, locale), "", list[str]()
+        self._partage, self._listes, self._liste_fin = depot.parent, set[int](), horloge()
         self._vigueur = self._juger()
         reglages = Reglages(c["organisation"], c["nom_organisation"], c["noms_zones"], c["acces"], politique)
         try:
-            self._inscription = Inscription(registre, autorite, reglages, lambda: self._vigueur, google)
+            self._inscription = Inscription(registre, autorite, reglages, lambda: self._vigueur, google, self._fermes)
         except ValueError as exc:
             raise ErreurFederation("autorite_non_permise", str(exc)) from exc
         self._tls, self._tls_fin = self._contexte_tls()
         self.serveur: Serveur | None = None
         self._arret = threading.Event()
         self._fils = [threading.Thread(target=self._suivre, name="documents", daemon=True)]
+
+    def _fermes(self) -> frozenset[int]:
+        """Lus dans la liste que ``entree`` dit en service. Signée par notre autorité : au pire, une ancienne garde un nom fermé trop longtemps."""
+        try:
+            texte = lire(self._partage / POSEE, MAX_LISTE).decode("ascii")
+        except (OSError, ErreurFederation, UnicodeDecodeError):
+            return frozenset()
+        return frozenset(r.serial_number for crl, _ in lire_listes(texte, [self._autorite.cert], self._horloge()).values() for r in crl)
+
+    def _refaire_liste(self, maintenant: datetime) -> None:
+        """Pour l'écoute des téléphones, dès qu'un numéro s'ajoute, et chaque jour. Déposée à côté des documents de la passerelle."""
+        with self._registre.transaction(maintenant) as r:
+            numeros = {lire_certificat(m["pem"]).serial_number for m in r.revoques_en_cours(maintenant) if m["type"] == Type.TELEPHONE.value}
+        if numeros == self._listes and maintenant < self._liste_fin and (self._partage / TELEPHONES).exists():
+            return
+        try:
+            ecrire(self._partage / TELEPHONES, self._autorite.signer_liste(numeros, maintenant))
+        except OSError as exc:
+            journal.error("%s : liste des appareils révoqués non déposée (%s)", self._partage / TELEPHONES, exc.strerror)
+            return
+        self._listes, self._liste_fin = numeros, maintenant + timedelta(days=1)
 
     def _juger(self) -> tuple[Confiance, Attributions, Identifiants]:
         maintenant = self._horloge()
@@ -136,6 +161,7 @@ class ServiceInscription:
             if reste and reste != self._non_publiees:
                 journal.warning("certificats d'appareils révoqués à écrire dans une liste signée (admin revoquer) : %s", " ".join(reste))
             self._non_publiees = reste
+            self._refaire_liste(maintenant)
         if maintenant >= self._tls_fin:
             self._tls, self._tls_fin = self._contexte_tls()
             if self.serveur:

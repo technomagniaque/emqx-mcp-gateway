@@ -74,7 +74,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
   - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
     le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
-  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : rien ne porte encore une nouvelle liste sur la passerelle tout seul, et `verifier`
+  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : `entree` (§ 5) met en service une liste copiée sur la passerelle, mais rien ne l'y copie encore tout seul, et `verifier`
     prévient avant qu'elle expire.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part (§ 5), qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
@@ -525,6 +525,24 @@ révocations (§ 7).
 - La passerelle n'écoute un téléphone que sous ce nom, avec le groupe inscrit dans sa table et dans sa propre organisation. Un nom nu `telephone-…` est ignoré.
 - L'identifiant MQTT est imposé, comme pour tous : celui que l'application propose ne compte pas.
 
+**Révocation à l'entrée** (`entree.py`, essais `test_entree.py` sur un vrai Mosquitto) : `mqtt-agent-bus entree --fichier entree.json`, sous le compte du Mosquitto de la passerelle, met en service ce qui est
+déposé dans le dossier commun, regardé toutes les 5 secondes.
+
+| Fichier déposé | Écrit par | Vaut par |
+|---|---|---|
+| `telephones.crl` | service d'inscription, à chaque appareil révoqué et chaque jour | signature de l'autorité des appareils |
+| `revoques.crl` | une personne, après `revoquer-lien` | signature de l'autorité `liens` |
+| `ac-appareils.pem` | passerelle, sans une autorité des appareils révoquée | ne peut que **retirer** des autorités données par `preparer` |
+
+- Une liste fausse, expirée, datée dans le futur ou plus ancienne que celle en place ne change rien. Qui écrit dans ce dossier peut au pire fermer une porte.
+- La porte se ferme tout de suite (rechargement). Pour couper une connexion déjà ouverte, ce Mosquitto **redémarre** : tous les membres se relient de nouveau en quelques secondes. Seulement pour un numéro
+  révoqué de plus ou une autorité retirée, et une fois par minute au plus. systemd ou launchd doit donc le relancer toujours (modèles `mqtt-agent-bus-mosquitto`).
+- Sans aucune liste encore, l'écoute des téléphones reste **fermée** ; celle des liens est ouverte. Une liste vit 91 jours, plus que tout certificat d'appareil. *Limite* : 91 jours sans service d'inscription, et
+  plus aucun téléphone n'entre ; il aurait déjà fallu renouveler leurs certificats.
+- **`telephones.posee.crl`** : rendu au dossier une fois la liste en service et les anciennes connexions coupées. **Un nom de téléphone révoqué ne se redonne qu'ensuite** (`nom_a_liberer`, § 7), sinon l'ancien
+  lirait le courrier du nouveau. Sans ce programme, il attend la fin des certificats.
+- *Limites* : le serveur MQTT d'une **zone** ne reçoit aucune de ces listes ; un nom d'agent révoqué attend donc toujours la fin de son certificat. `revoques.crl` se copie encore à la main sur la machine.
+
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
 
@@ -758,7 +776,8 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    - Groupe d'un sous-contrôleur : l'identifiant vient de **sa** liste d'attribution, type compris. `null` : le premier libre. Groupe
      `principal` : identifiant obligatoire, absent des listes d'attribution. La machine d'un contrôleur (`controleurs` de
      `confiance.json`) n'est jamais donnée à un téléphone, ni à un membre d'un autre groupe que `principal`.
-   - Choix et réservation dans la même transaction. L'invitation expirée ou annulée, ou la révocation de l'appareil, libère l'identifiant.
+   - Choix et réservation dans la même transaction. L'invitation expirée ou annulée libère l'identifiant ; la révocation de l'appareil aussi, mais seulement quand le serveur MQTT ne le laisse
+     plus entrer (§ 5) : d'ici là, `nom_a_liberer` si ce nom est demandé, sinon le suivant de la liste.
    - Durée de 5 minutes à 7 jours. Demande de plus de 10 minutes, ou déjà reçue : refusée. Tout est journalisé.
    - Le droit d'inviter est revérifié à l'inscription : groupe révoqué ou identifiant retiré entre-temps, aucun certificat.
    - Une invitation tombe avec le **certificat** qui l'a signée, dès sa révocation : sinon un voleur préparerait des invitations pour
@@ -849,8 +868,8 @@ l'organisation : jamais dans le certificat, jamais transmise aux autres zones.
 Erreurs : `{"erreur":"<code>","message":"<français simple>"}` ; codes `invitation_inconnue` (aussi pour expirée,
 utilisée ou brûlée : on ne distingue pas), `preuve_invalide`, `attestation_refusee`, `cle_refusee`, `trop_de_demandes`,
 `appareil_revoque`, `requete_invalide`, `aucun_identifiant_libre`, `demande_refusee`, `identifiant_suspendu` (réversible : l'appareil
-garde ses clés et réessaie), `attestation_non_prise_en_charge`, `code_deja_pris`, `pas_encore_inscrit`, `erreur_interne`. HTTP : 404 `invitation_inconnue`, 409 `aucun_identifiant_libre`,
-`code_deja_pris` et `pas_encore_inscrit`, 429 `trop_de_demandes`,
+garde ses clés et réessaie), `attestation_non_prise_en_charge`, `code_deja_pris`, `pas_encore_inscrit`, `nom_a_liberer`, `erreur_interne`. HTTP : 404 `invitation_inconnue`, 409 `aucun_identifiant_libre`,
+`code_deja_pris`, `pas_encore_inscrit` et `nom_a_liberer`, 429 `trop_de_demandes`,
 500 `erreur_interne`, 403 pour preuve, attestation, révocation, suspension et `demande_refusee`, 400 sinon. Tout autre refus devient `requete_invalide` ;
 le détail reste au journal de la passerelle.
 
@@ -1432,7 +1451,8 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
 - **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
 - L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
-- **Téléphones** : `--port-telephones <port>` ajoute leur écoute (§ 5), avec les autorités des appareils de `confiance.json`. Sans elle, aucun n'entre. Ce port s'ouvre vers l'extérieur comme
+- **Téléphones** : `--port-telephones <port>` ajoute leur écoute (§ 5), avec les autorités des appareils de `confiance.json`. Sans elle, aucun n'entre. Elle demande `--inscription`, dont le dossier est
+  aussi celui des listes de révocation (`--listes` pour un autre, ou sans téléphones) ; `mosquitto/entree.json` règle le programme `entree` (§ 5). Ce port s'ouvre vers l'extérieur comme
   l'autre, et c'est celui à donner à `preparer inscription --acces`.
 - **La passerelle joint son propre serveur par `localhost`**, que `demander passerelle` ajoute toujours à son certificat : beaucoup de routeurs ne renvoient pas vers l'intérieur une connexion
   qui en part. `--hote` en choisit un autre, parmi les noms de ce certificat seulement. *Limite* : sur une même machine, `localhost` ne distingue pas deux passerelles de l'organisation ; il ne protège

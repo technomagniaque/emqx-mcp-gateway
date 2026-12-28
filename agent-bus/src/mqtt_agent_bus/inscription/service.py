@@ -5,7 +5,7 @@ import base64
 import hashlib
 import secrets
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -41,7 +41,7 @@ _REVOQUE = {"certificat_revoque", "groupe_revoque", "organisation_revoquee", "id
 # Seuls ces codes sortent du service ; tout autre refus devient « requete_invalide ».
 CODES_PUBLICS = {"invitation_inconnue", "preuve_invalide", "attestation_refusee", "cle_refusee", "trop_de_demandes",
                  "appareil_revoque", "requete_invalide", "aucun_identifiant_libre", "demande_refusee",
-                 "identifiant_suspendu", "attestation_non_prise_en_charge", "code_deja_pris", "pas_encore_inscrit"}
+                 "identifiant_suspendu", "attestation_non_prise_en_charge", "code_deja_pris", "pas_encore_inscrit", "nom_a_liberer"}
 
 
 @dataclass(frozen=True)
@@ -148,7 +148,9 @@ class Inscription:
 
     def __init__(self, registre: Registre, autorite: AutoriteAppareils, reglages: Reglages,
                  contexte: Callable[[], tuple[Confiance, Attributions, Identifiants]],
-                 google: Google):
+                 google: Google, fermes: Callable[[], Container[int]] = frozenset):
+        """``fermes`` : numéros des certificats que le serveur MQTT des téléphones refuse déjà, connexions d'avant coupées."""
+        self._fermes = fermes
         rang = contexte()[0].ancre_des_appareils(reglages.organisation, empreinte(autorite.cert))
         if rang is None:
             raise ValueError("l'autorité des appareils n'est pas épinglée pour cette organisation (ac_appareils_pem)")
@@ -177,7 +179,7 @@ class Inscription:
         with self._registre.transaction(maintenant) as r:
             if not r.demande_nouvelle(f"{cert.nom}/{c['id']}", c["emis"] + VALIDITE_DEMANDE):
                 raise ErreurFederation("demande_refusee", "demande déjà reçue")
-            machine = self._choisir(c, confiance, attributions, identifiants, r)
+            machine = self._choisir(c, confiance, attributions, identifiants, r, maintenant)
             if r.invitation_connue(c["invitation"]):
                 raise ErreurFederation("code_deja_pris", "ce code sert déjà : en tirer un autre, en entier")
             r.ajouter_invitation(id=c["invitation"], cle=c["cle"], controleur_groupe=c["controleur_groupe"], confiance=c["confiance"], sceau=c["sceau"], defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
@@ -245,7 +247,7 @@ class Inscription:
         return identifiants.exiger(zone, cert.membre.nom, f"{cert.organisation}/{PRINCIPAL}")
 
     def _choisir(self, c: dict[str, Any], confiance: Confiance, attributions: Attributions, identifiants: Identifiants,
-                 r: Registre) -> str:
+                 r: Registre, maintenant: datetime) -> str:
         """Choisit un nom d'origine, puis rend le nom à inscrire : celui de son remplaçant s'il a été volé."""
         demande = c["identifiant"] and exiger_nom_creable(c["identifiant"], c["type"], "identifiant")
         groupe = f"{self._reglages.organisation}/{c['groupe']}"
@@ -268,11 +270,22 @@ class Inscription:
         noms = {x: identifiants.nom_en_vigueur(zone, groupe, x) for x in candidats
                 if x not in reservees and not identifiants.suspendu(zone, groupe, x)
                 and not identifiants.est_une_cle(zone, groupe, x)}
+        encore = self._noms_ouverts(r, zone, maintenant)
+        if demande is not None and noms.get(demande) in encore:
+            raise ErreurFederation("nom_a_liberer", "ce nom est celui d'un appareil révoqué, qui peut encore se connecter ; attendre que la liste soit en place, ou choisir un autre nom")
+        pris |= encore
         libre, nom = next(((x, nom) for x, nom in noms.items() if nom and nom not in pris), ("", ""))
         if not nom:
             raise ErreurFederation("aucun_identifiant_libre", "aucun identifiant libre pour ce groupe et ce type")
         attributions.exiger(zone, libre, c["type"], groupe)
         return nom
+
+    def _noms_ouverts(self, r: Registre, zone: str, maintenant: datetime) -> set[str]:
+        """Noms d'appareils révoqués dont un certificat ouvre encore une connexion : leur suivant partagerait son courrier. Le serveur MQTT d'une zone, où entrent les agents,
+        ne reçoit pas ces listes : un nom d'agent attend la fin de ses certificats."""
+        fermes = self._fermes()
+        return {m["identifiant"] for m in r.revoques_en_cours(maintenant, zone)
+                if m["type"] != Type.TELEPHONE.value or lire_certificat(m["pem"]).serial_number not in fermes}
 
     def _exiger_membre(self, attributions: Attributions, identifiants: Identifiants, m: sqlite3.Row) -> None:
         """Le numéro d'abord, puis l'attribution du nom d'origine. ``m`` : ligne d'une invitation ou d'un membre."""

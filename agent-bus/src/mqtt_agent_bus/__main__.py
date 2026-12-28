@@ -137,14 +137,14 @@ def cmd_check(args) -> int:
 
 def cmd_federation(args) -> int:
     """Passerelle entre zones, connecteur d'une zone, ou inscription des appareils : un programme par rôle, jusqu'à SIGTERM."""
-    from .federation import lancement
+    from .federation import entree, lancement
     from .federation.erreurs import ErreurFederation
     from .inscription import lancement as inscription
 
     fichier = Path(args.fichier).expanduser()
     try:
-        service = (inscription.preparer(fichier, essai=args.verifier) if args.command == "inscription" else
-                   lancement.preparer(args.command, fichier, essai=args.verifier))
+        a_part = {"inscription": inscription.preparer, "entree": entree.preparer}.get(args.command)
+        service = a_part(fichier, essai=args.verifier) if a_part else lancement.preparer(args.command, fichier, essai=args.verifier)
     except ErreurFederation as exc:
         log.error("configuration : %s : %s", exc.code, exc.message)
         return 0 if args.launchd else 78
@@ -200,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     chk.add_argument("--direct", action="store_true", help="ouvre une connexion directe au broker sans passer par le hub")
 
     for role, aide in (("passerelle", "relie les zones entre elles"), ("connecteur", "relie le serveur MQTT de cette zone à ses passerelles"),
-                       ("inscription", "donne leurs certificats aux appareils invités, en HTTPS")):
+                       ("inscription", "donne leurs certificats aux appareils invités, en HTTPS"),
+                       ("entree", "met en service les listes de révocation du Mosquitto d'une passerelle")):
         p_fed = sub.add_parser(role, help=aide)
         p_fed.add_argument("--fichier", required=True, help="configuration locale (JSON)")
         p_fed.add_argument("--verifier", action="store_true", help="juge le fichier, les clés et les certificats, puis s'arrête sans rien ouvrir")
@@ -246,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         "passerelle": cmd_federation,
         "connecteur": cmd_federation,
         "inscription": cmd_federation,
+        "entree": cmd_federation,
         "admin": cmd_admin,
         None: cmd_serve,
     }
