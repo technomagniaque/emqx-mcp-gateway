@@ -125,7 +125,7 @@ def _certificat(c: Cas, cn: str, fichier: Path | None) -> str:
         if cert.cn != cn:
             raise ErreurFederation("certificat_inattendu", f"{fichier} est le certificat de {cert.cn}, pas de {cn}")
         return cert.empreinte
-    trouves = {e for b in c.rejeu.textes.values() for n, e in rv.signataires(b) if n == cn}
+    trouves = {e for b in c.rejeu.admis.values() for n, e in rv.signataires(b) if n == cn}
     if len(trouves) != 1:
         raise ErreurFederation("certificat_introuvable" if not trouves else "certificat_ambigu",
                                f"{len(trouves)} certificat(s) de {cn} dans les documents de ce dossier : donner celui qui a été volé, par --certificat (sa clé n'est pas utile)")
@@ -134,12 +134,12 @@ def _certificat(c: Cas, cn: str, fichier: Path | None) -> str:
 
 def _secours(c: Cas) -> list[str]:
     """Certificats du secours qui part avec le principal, d'après les réglages signés de toutes ses zones."""
-    connues = {l.lire_objet(do.corps_de(b), MAX_CONFIGURATION).get("zone") for p, b in c.rejeu.textes.items() if p.name.startswith("reglages-")}
+    connues = {l.lire_objet(do.corps_de(b), MAX_CONFIGURATION).get("zone") for p, b in c.rejeu.admis.items() if p.name.startswith("reglages-")}
     if manquent := sorted({n for n, z in c.confiance.zones.items() if c.organisation in z.organisations} - connues):
         raise ErreurFederation("zone_manquante", f"ce secours sert aussi à {', '.join(manquent)} : donner le dossier de chacune par --autre-zone, sinon elle perdrait ses réglages "
                                                  "et ses administrateurs")
     noms = (f"admin-{c.organisation}", f"admin-{c.organisation}-1")
-    trouves = sorted({e for p, b in c.rejeu.textes.items() if p.name.startswith("reglages-") for n, e in rv.signataires(b) if n in noms})
+    trouves = sorted({e for p, b in c.rejeu.admis.items() if p.name.startswith("reglages-") for n, e in rv.signataires(b) if n in noms})
     if not trouves:
         raise ErreurFederation("certificat_introuvable", f"aucun document de {' ou '.join(noms)} dans ces dossiers")
     return trouves

@@ -44,7 +44,7 @@ class Monde(Reseau):
         base.with_suffix(".key").write_text(pem_cle(cle))
         tls = reseau.contexte_client(self.ac[A].pem, str(base.with_suffix(".pem")), str(base.with_suffix(".key")))
         nom = f"OU={groupe},CN={cn}" if groupe else f"CN={cn}"
-        f = Fil(NS(port=port or self.port_telephones), tls, cn, [x + nom if x == DESCENTE else x for x in suite])
+        f = Fil(NS(port=port or self.port_telephones), tls, cn, [x + nom if x == DESCENTE else x for x in suite if x != DESCENTE or not {"+", "#"} & {*nom}])
         self.fils.append(f)
         return f
 

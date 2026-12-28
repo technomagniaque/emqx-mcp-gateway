@@ -58,7 +58,7 @@ def restes(x):
 def test_les_vrais_programmes_sur_les_seuls_dossiers_de_l_outil(pret, capsys):
     """La passerelle répond au connecteur. Service révoqué et liste donnée à ``--liste`` : elle n'entre plus, le connecteur si."""
     d, (a, b) = pret.racine, (port_libre(), port_libre())
-    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", b, "--machine", "serveur-a") == 0
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", b, "--machine", "serveur-a", "--machine", "poste-a.r2") == 0
     assert passerelle(pret, port=a) == 0 and connecteur(pret, zone=b, port=a) == 0
     dit = capsys.readouterr().out
     assert "rien n'est démarré" in dit and "Aucune liste de révocation" in dit and "serveur-a" in dit
@@ -236,3 +236,11 @@ def test_ecoute_des_telephones(pret, capsys):
     assert passerelle(pret, "s-p2") == 0 and "ils n'entreront pas" in capsys.readouterr().out
     assert "listener 888" in (pret.racine / "s-p2" / "mosquitto" / "mosquitto.conf").read_text() and not (pret.racine / "s-p2" / "mosquitto" / "ac-appareils.pem").exists()
     assert passerelle(pret, "s-p3", "--port-telephones", 8883) == 78 and "champ_invalide" in capsys.readouterr().err
+
+
+def test_le_hub_d_une_remplacante_lit_son_courrier():
+    """Son certificat est « agent-poste-a.r2 » : le serveur de zone doit pouvoir nommer cette machine-là."""
+    from mqtt_agent_bus.federation import lecture as l
+    from mqtt_agent_bus.federation import mosquitto
+    acl = mosquitto.acl_zone("connecteur-zone-a", [l.machine("poste-a.r2", "machine")])
+    assert "user agent-poste-a.r2\n" in acl and "/msg/poste-a.r2/#" in acl
