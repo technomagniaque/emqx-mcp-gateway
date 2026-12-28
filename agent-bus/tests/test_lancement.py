@@ -61,7 +61,7 @@ class Programmes(Reseau):
             "zone": self.liaison(f"lien-{x}", self.serveurs[x].port, ac, ac, cn),
             "passerelles": [{"nom": P, **self.lien_vers(f"lien-{x}-p", f"{o}/{cn}")}],
             "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"],
-            "presence": "accords", **change}))
+            "presence": "accords", "entree": None, **change}))
 
     def lancer(self, role, fichier, *options):
         self.processus[fichier] = subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(self.tmp / fichier), *options],

@@ -253,3 +253,15 @@ def test_le_hub_d_une_remplacante_lit_son_courrier():
     from mqtt_agent_bus.federation import mosquitto
     acl = mosquitto.acl_zone("connecteur-zone-a", [l.machine("poste-a.r2", "machine")])
     assert "user agent-poste-a.r2\n" in acl and "/msg/poste-a.r2/#" in acl
+
+
+def test_blocage_a_l_entree_de_la_zone(pret, capsys):
+    """Le connecteur et le serveur de zone nomment le même dépôt ; sans lui, l'outil prévient."""
+    f = pret.racine / "partage-zone" / "documents.json"
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", 8884, "--machine", "serveur-a", "--entree", f) == 0
+    assert "mqtt-agent-bus entree --fichier" in capsys.readouterr().out
+    d = pret.racine / "s-z" / "mosquitto"
+    assert json.loads((d / "entree.json").read_text())["depot"] == str(f) and (d / "acl").read_text() == (d / "acl.origine").read_text()
+    assert connecteur(pret, "s-c", "--entree", f) == 0
+    assert json.loads((pret.racine / "s-c" / "connecteur" / "connecteur.json").read_text())["entree"] == str(f)
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-y", "--port", 8884) == 0 and "ATTENTION : sans --entree" in capsys.readouterr().out

@@ -14,7 +14,7 @@ Passerelle :
 Connecteur : ``zone`` (serveur MQTT de la zone, même forme que ``serveur``) et ``passerelles`` (même forme que ``voisines``, par ordre de préférence)
 remplacent ``serveur``, ``membres``, ``gestion``, ``voisines`` et ``inscription`` ; s'y ajoutent ``prefixe`` et les réglages de la zone, avec leur départ le plus sûr :
 ``avis_non_lu`` (``true`` : aux zones qui ont un accord dans les deux sens), ``avis_de_relais`` (``["administrateurs", "controleurs"]``), ``presence``
-(``"accords"``).
+(``"accords"``). ``entree`` : où déposer ses documents signés pour le Mosquitto de la zone (``entree_zone.py``), ``null`` sans ce programme.
 
 Signes de vie, dans le hub du principal ou d'un successeur (``MQTT_AGENT_BUS_SIGNES``) : ``organisation``, ``zone``, ``confiance``, ``base``, ``identite``
 (certificat ``controleur-…`` ou ``souscontroleur-…``) et ``retour_du_principal`` (``"automatique"``).
@@ -95,7 +95,7 @@ _SCHEMAS = {
                    "voisines": _NOMMEES, "inscription": l.facultatif(_CHEMIN)},
     "connecteur": {**_COMMUN, "zone": _objet(_LIAISON), "passerelles": _NOMMEES, "prefixe": l.chaine(200), "avis_non_lu": l.booleen,
                    "avis_de_relais": l.liste(l.identifiant, len(CONTROLEURS)),
-                   "presence": _choix("accords", "personne")}}
+                   "presence": _choix("accords", "personne"), "entree": l.facultatif(_CHEMIN)}}
 _SIGNES = {"v": l.version_1, "organisation": l.identifiant, "zone": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN, "identite": _objet(_PAIRE),
            "retour_du_principal": _choix("automatique", "manuel")}
 
@@ -240,4 +240,4 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
     bus = SignataireMessages(str(d.chemin(c["zone"]["certificat"])), str(d.chemin(c["zone"]["cle"])))
     etat = base()
     connecteur = Connecteur(identite, organisation, etat, locale, passerelles, maintenant, c["avis_de_relais"], c["avis_non_lu"])
-    return ServiceConnecteur(connecteur, etat, locale, zone, passerelles, bus, c["prefixe"])
+    return ServiceConnecteur(connecteur, etat, locale, zone, passerelles, bus, c["prefixe"], partage=d.chemin(c["entree"]) if c["entree"] else None)

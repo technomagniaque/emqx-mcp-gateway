@@ -541,7 +541,19 @@ déposé dans le dossier commun, regardé toutes les 5 secondes.
   plus aucun téléphone n'entre ; il aurait déjà fallu renouveler leurs certificats.
 - **`telephones.posee.crl`** : rendu au dossier une fois la liste en service et les anciennes connexions coupées. **Un nom de téléphone révoqué ne se redonne qu'ensuite** (`nom_a_liberer`, § 7), sinon l'ancien
   lirait le courrier du nouveau. Sans ce programme, il attend la fin des certificats.
-- *Limites* : le serveur MQTT d'une **zone** ne reçoit aucune de ces listes ; un nom d'agent révoqué attend donc toujours la fin de son certificat. `revoques.crl` se copie encore à la main sur la machine.
+- *Limites* : un nom d'agent révoqué attend toujours la fin de son certificat, car le serveur d'une zone ne lit pas ces listes. `revoques.crl` se copie encore à la main sur la machine.
+
+**Serveur MQTT d'une zone** (`entree_zone.py`, essais `test_entree_zone.py` sur un vrai Mosquitto) : le même programme `entree`, avec le dossier écrit par `preparer serveur-de-zone --entree <fichier>`. Le
+connecteur, préparé avec le même `--entree`, y dépose ses documents signés, comme la passerelle pour l'inscription (§ 9).
+
+- Une machine **bloquée**, **suspendue**, ou d'un groupe révoqué perd tout droit de lire et d'écrire (`topic deny #`), en quelques secondes et **même déjà reliée**. Aucune autre n'est coupée. Cela vaut quelle que
+  soit l'autorité qui l'a certifiée. Un sous-contrôleur n'arrête ainsi que les agents de sa liste d'attribution. Une suspension levée rend l'accès.
+- **Un agent révoqué par l'empreinte de son certificat ne l'est pas ici** : ce serveur ne lit que des noms, et une liste ne dit que des empreintes. Il faut aussi `bloquer` son nom ; `revoquer` le rappelle.
+- Ces documents sont rejugés ici, avec leurs numéros : le dépôt ne rouvre rien. S'il vieillit de plus de 10 minutes, les refus restent et le journal le dit ; la zone n'est pas fermée.
+- Le connecteur et ce serveur doivent être sur la même machine, ou partager ce dossier.
+- **EMQX, ou tout autre serveur** : ce programme n'y peut rien. À **chaque** blocage, suspension ou révocation d'un agent, son administrateur doit : 1. refuser le nom `agent-<machine>` (dans EMQX, le bannir comme
+  *username*, sans date de fin, ou au moins jusqu'à la fin de son certificat) ; 2. couper sa connexion en cours ; 3. vérifier qu'il ne revient pas ; 4. lever le refus si la suspension l'est. Le
+  serveur doit prendre pour nom le CN du certificat, sinon ce refus ne vise rien. *D'après la documentation connue, non essayé ici.*
 
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
@@ -691,7 +703,8 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 - *Limites* : l'adresse et le certificat d'une voisine appelée restent dans le fichier local. Inscrire un téléphone demande une nouvelle configuration.
 
 **Le type se lie aussi à l'autorité sur les serveurs MQTT**. Une ACL par `%u` ne regarde que le nom, pas l'autorité qui l'a donné. Sur le serveur d'une passerelle, c'est **codé** : les
-téléphones y ont leur écoute et leur forme de nom (plus haut). Sur celui d'une zone, **prévu, non codé** :
+téléphones y ont leur écoute et leur forme de nom (plus haut). Sur celui d'une zone, une machine
+bloquée est refusée par son nom (plus haut) ; **le reste est prévu, non codé** :
 
 - un serveur MQTT de zone n'accepte jamais les deux autorités sur la même écoute avec les mêmes droits : une écoute par autorité, et celle des
   appareils n'admet que les CN `agent-*` et `telephone-*` ;
@@ -1460,6 +1473,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 - Un dossier par service, `passerelle/`, `connecteur/` ou `mosquitto/`, complet et à donner au compte de ce service : aucun n'a à lire la clé d'un autre. Tout y est en 0600.
 - Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
+- **`--entree <fichier>`**, le même pour `connecteur` et `serveur-de-zone` : une machine bloquée est aussi refusée par le serveur de la zone (§ 5). Sans lui, l'outil prévient.
 - **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
 - L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
 - **Téléphones** : `--port-telephones <port>` ajoute leur écoute (§ 5), avec les autorités des appareils de `confiance.json`. Sans elle, aucun n'entre. Elle demande `--inscription`, dont le dossier est

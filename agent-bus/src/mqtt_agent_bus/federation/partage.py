@@ -25,14 +25,14 @@ _MAX_LOTS = 1000
 journal = logging.getLogger(__name__)
 
 
-def deposer(chemin: Path, etat: Etat, organisation: str, confiance: Confiance, maintenant: datetime) -> None:
+def deposer(chemin: Path, etat: Etat, organisation: str, confiance: Confiance, maintenant: datetime, autorites: bool = True) -> None:
     """Seulement ce qui sert à juger un appareil des zones de cette organisation : ni droits, ni configuration (elle nomme tous les membres)."""
     zones = [nom for nom, z in confiance.zones.items() if organisation in z.organisations]
     vus = visibles(inventaire(etat, maintenant), zones, {organisation}, confiance, partenaires=False)
     lots = ecrire_documents(p for p in vus.values() if p.genre != "droits")
     ecrire(chemin, l.ecrire_json({"v": 1, "emis": l.ecrire_date(maintenant), "lots": lots}))
-    # Celles qu'une liste révoque quittent l'écoute des téléphones (``entree.py``).
-    ecrire(chemin.with_name(AC_APPAREILS), confiance.autorites_ouvertes(organisation, maintenant))
+    if autorites:                                  # celles qu'une liste révoque quittent l'écoute des téléphones (``entree.py``)
+        ecrire(chemin.with_name(AC_APPAREILS), confiance.autorites_ouvertes(organisation, maintenant))
 
 
 def ecrire(chemin: Path, texte: str) -> None:
