@@ -1329,7 +1329,8 @@ dossier dans une passerelle en mémoire, et n'a aucune règle à lui. Sinon, il 
   (`vol_non_prouve`). Les autres commandes lisent un seul dossier : y recopier les réglages de l'autre zone, sous un nom `reglages-….json` libre.
 - *Qui signe* : celui qui tient le rôle en entier, seul ; ou deux secours ; ou un administrateur avec un secours ou avec un intérimaire limité.
 - *Le certificat rendu* : `controleur-<zone>`, en règle, jamais déclaré volé (`certificat_revoque`), et dont la **clé** n'est celle d'aucun certificat volé, ni d'aucun autre certificat du principal, connu du
-  dossier (`cle_deja_volee`). *Limite* : une passerelle ne voit qu'une empreinte de certificat, donc elle ne fait pas ce contrôle. Un certificat volé absent du dossier ne peut pas être comparé : l'outil le dit.
+  dossier (`cle_deja_volee`). *Limites* : `certifier` ne garde aucune trace des clés certifiées, donc il ne refuse pas une clé déjà certifiée ou volée ; comparer l'empreinte et n'accepter
+  que la demande d'une clé qui vient de naître. Et une passerelle ne voit qu'une empreinte de certificat, donc elle ne fait pas ce contrôle. Un certificat volé absent du dossier ne peut pas être comparé : l'outil le dit.
 - *Cités d'office* : les blocages et les listes de l'intérim. Si ces blocages touchent un administrateur, un successeur ou la machine du principal, `--blocages` est obligatoire (`choix_requis`). Droits et
   nominations tombent, sauf `--garder`. La table d'une passerelle reste : à relire.
 - *Ensuite* : le premier texte du principal rendu a un mandat plus grand que la seconde du retour ; dans cette même seconde, l'outil demande d'attendre (`horloge_en_avance`). La succession en vigueur
