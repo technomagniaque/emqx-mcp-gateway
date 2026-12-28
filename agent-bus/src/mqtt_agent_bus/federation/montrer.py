@@ -16,6 +16,7 @@ from .configuration import lire_configuration
 from .documents import GENRES_CLAIRS
 from .droits import ENTREE, SORTIE
 from .erreurs import ErreurFederation
+from .membres import est_secours
 from .rejeu import Rejeu
 from .reseau import maintenant_utc
 from .verifier import JOURS, _propre
@@ -109,7 +110,7 @@ class _Vue:
         yield from (do._reglage_clair(c, corps[c], corps[c]) for c in do.REGLABLES)
 
     def _droits(self, o: str, z: str) -> Iterator[str]:
-        vus = [d for d in self.droits if d.zone == z and o in d.mandats]
+        vus = [d for d in self.droits if d.zone == z]                    # admis : signé par chaque organisation de la zone
         for d in vus:
             corps = {"zone": d.zone, "avec": d.avec}
             regles = [(s, r) for s, rs in ((SORTIE, d.sortie), (ENTREE, d.entree)) for r in rs]
@@ -134,12 +135,18 @@ class _Vue:
     def listes(self) -> Iterator[str]:
         for (o, signataire, _), x in sorted(self.confiance.listes.items(), key=str):
             dits = sorted(x.revoques) if len(x.revoques) <= DETAIL else sorted(e for e in x.revoques if e in self.noms)
-            quoi = [*(f"{self.noms.get(e, 'certificat inconnu ici')} {courte(bytes.fromhex(e))}" for e in dits),
+            quoi = [*(f"{self.noms.get(e, 'certificat inconnu ici')} {courte(bytes.fromhex(e))}{self._en_attente(o, e)}" for e in dits),
                     *([f"{n} autres certificats, inconnus ici"] if (n := len(x.revoques) - len(dits)) else []), *(f"tout le groupe {g}" for g in sorted(x.groupes))]
             yield f"{signataire} de {o} : {' ; '.join(quoi) or 'rien'}" + (f" ; garde {len(x.gardes)} document(s) d'un signataire révoqué" if x.gardes else "") + (
                 "" if x.agit else " — SIGNATAIRE RÉVOQUÉ, sa liste n'écarte plus personne")
         if ailleurs := self.confiance.revoques:
             yield f"écrits dans confiance.json : {' ; '.join(courte(bytes.fromhex(e)) for e in sorted(ailleurs))}"
+
+    def _en_attente(self, o: str, e: str) -> str:
+        """Il faut les listes de deux autres secours pour en révoquer un : une seule le nomme sans l'écarter."""
+        cn = self.noms.get(e, "")
+        contre = {s for (org, s, _), x in self.confiance.listes.items() if org == o and s != cn and est_secours(s, o) and e in x.revoques}
+        return " (PAS RÉVOQUÉ : il faut les listes de deux autres secours)" if est_secours(cn, o) and len(contre) < 2 else ""
 
     def passerelles(self) -> Iterator[str]:
         for p, brut in self.en_place.items():

@@ -146,6 +146,18 @@ def test_hub_indisponible_ou_deconnecte(h, capsys):
     assert h.deposer(h.docs / "reglages-1.json") == 78 and "hub_indisponible" in capsys.readouterr().err
 
 
+def test_un_lot_refuse_quand_ce_hub_signe_aussi_ses_signes_de_vie(h, capsys):
+    """Le refus d'un lot ne nomme rien : ici il peut viser un signe de vie. On attend donc la vraie réponse."""
+    h.hub._signes = SimpleNamespace()
+    h.repondre = lambda lot: (h.reponse("debit_depasse", []), time.sleep(0.5), h.juger(lot))
+    assert h.deposer(h.docs / "reglages-1.json") == 0 and "accepté par le connecteur" in capsys.readouterr().out
+
+
+def test_sans_certificat_de_zone(h, capsys):
+    h.hub._signataire = None
+    assert h.deposer(h.docs / "reglages-1.json") == 78 and "certificat de zone" in capsys.readouterr().err and h.lots == []
+
+
 def test_un_depot_a_la_fois(h):
     texte = (h.docs / "reglages-1.json").read_text()
     h.repondre = lambda lot: None

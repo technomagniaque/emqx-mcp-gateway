@@ -13,17 +13,19 @@ from test_bloquer import publier
 from test_bloquer import signer as bloquer
 from test_configuration_admin import CONNECTEUR
 from test_configuration_admin import signer as configurer
-from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
+from test_demandes import PHRASE, admin, lieu, modele, porter  # noqa: F401
 from test_documents_admin import PREMIER, regler, zone  # noqa: F401
 from test_droits_admin import accorder, accords, droits, regle, signer, z  # noqa: F401
 from test_retraits import interim, marque, rendre  # noqa: F401
-from test_voler import v, voler  # noqa: F401
+from test_voler import declarer, prouver, v, voler  # noqa: F401
 
 from mqtt_agent_bus.federation import documents as do
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import montrer as mo
+from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation import nominations as nm
 from mqtt_agent_bus.federation import phrase as ph
+from mqtt_agent_bus.federation import releve as rv
 from mqtt_agent_bus.federation import vues
 from mqtt_agent_bus.federation.preuves import preuve
 from mqtt_agent_bus.federation.reseau import maintenant_utc
@@ -109,6 +111,64 @@ def test_un_signataire_revoque_depuis(z, capsys):  # noqa: F811
     dit = voir(z, capsys, code=1)
     assert "identifiants-1.json : NE COMPTE PLUS, certificat_revoque" in dit and "mobile-m" not in dit
     assert "controleur-zone-a" in dit.partition("LISTES DE RÉVOCATION")[2].partition("CONFIGURATIONS")[0]
+    texte, _ = mo.lignes([z.z], maintenant_utc() + timedelta(days=700))
+    signes = "\n".join(texte).partition("EXPIRENT")[2].partition("DOCUMENTS QUI")[0]
+    assert "reglages-1.json" in signes and "identifiants-1.json" not in signes          # déjà tombé : son échéance n'apprend rien
+
+
+def test_liste_d_un_secours_revoque(z, capsys):  # noqa: F811
+    """Un seul autre secours le nomme sans l'écarter : le dire révoqué serait faux. À deux, sa propre liste n'écarte plus personne."""
+    z.terminal = True
+    assert admin("demander", "secours", "organisation-a", "--numero", "3", "--dossier", z.racine / "s3") == 0
+    porter(z, z.racine / "s3")
+    assert admin("certifier", z.usb, "--autorites", z.org) == 0 and admin("installer", z.usb, "--dossier", z.racine / "s3") == 0
+    (secours,) = rv.signataires(json.dumps({"cert_pem": do._signataire(z.racine / "s1").cert_pem}))
+    instant = maintenant_utc()
+
+    def publie(qui, vise, n):
+        texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": 1, "version": 1, "emis": l.ecrire_date(instant + timedelta(seconds=n)), "pour_zone": None,
+                               "revoques": [vise], "groupes": [], "documents_gardes": []})
+        (z.z / "documents" / f"revocations-{qui}-1.json").write_text(signer_revocations(texte, do._signataire(z.racine / qui)))
+
+    def listes():
+        dit = "\n".join(mo.lignes([z.z], instant + timedelta(seconds=5))[0]).partition("LISTES DE RÉVOCATION")[2].partition("CONFIGURATIONS")[0]
+        return {x.split()[0][-1]: x for x in dit.splitlines() if x.strip()}
+    publie("s1", marque(z, "c"), 0)
+    publie("s2", secours[1], 1)
+    dites = listes()
+    assert "PAS RÉVOQUÉ" in dites["2"] and "PAS RÉVOQUÉ" not in dites["1"] and "n'écarte plus" not in dites["1"]
+    publie("s3", secours[1], 2)
+    dites = listes()
+    assert "n'écarte plus personne" in dites["1"] and all("n'écarte plus" not in dites[n] and "PAS RÉVOQUÉ" not in dites[n] for n in "23")
+
+
+def test_ni_lui_meme_ni_un_controleur_ne_revoquent_un_secours(z, capsys):  # noqa: F811
+    z.terminal = True
+    (secours,) = rv.signataires(json.dumps({"cert_pem": do._signataire(z.racine / "s1").cert_pem}))
+    for qui, par, zone_ in (("s1", do._signataire(z.racine / "s1"), None), ("s2", do._signataire(z.racine / "s2"), None), ("c", vues.controleur(z.racine / "c", "zone-a"), "zone-a")):
+        texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": 1, "version": 1, "emis": l.ecrire_date(maintenant_utc()), "pour_zone": zone_,
+                               "revoques": [secours[1]], "groupes": [], "documents_gardes": []})
+        (z.z / "documents" / f"revocations-{qui}-1.json").write_text(signer_revocations(texte, par))
+    dit = voir(z, capsys).partition("LISTES DE RÉVOCATION")[2].partition("CONFIGURATIONS")[0]
+    assert dit.count("PAS RÉVOQUÉ") == 3 and "n'écarte plus" not in dit
+
+
+def test_primaire_aux_pouvoirs_limites(v, capsys):  # noqa: F811
+    v.terminal = True
+    assert regler(v, "--regler", "vol=2") == 0 and declarer(v) == 0 and prouver(v, "--identite", v.racine / "g") == 0
+    assert "serveur-g (claude@serveur-g), pouvoirs limités" in voir(v, capsys)
+
+
+def test_rien_ne_commande_le_terminal(v, capsys, monkeypatch):  # noqa: F811
+    """Même si une lecture laissait un jour passer un tel nom."""
+    monkeypatch.setattr(mo._Vue, "_role", lambda *_: iter([SALE]))
+    assert all(x.isprintable() for x in voir(v, capsys).splitlines())
+
+
+@pytest.mark.parametrize("corps", [7, [], {}, None, True])
+def test_corps_qui_n_est_pas_un_texte(corps):
+    with pytest.raises(ErreurFederation, match="champ_invalide"):
+        do.corps_de(json.dumps({"corps": corps}))
 
 
 def test_ce_qui_expire(v, capsys):  # noqa: F811
