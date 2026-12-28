@@ -430,9 +430,9 @@ class Etat:
                         self._ecrire([("INSERT INTO documents (document, mandats, version, empreinte, brut) VALUES (?, '{}', ?, ?, ?)",
                                        [(f"{prefixe}{liste.empreinte}", liste.version, liste.empreinte, brut)])])
                     return
-            nouveau, connue = contenu(liste), bool(place) and place[0] == liste.empreinte
+            nouveau = contenu(liste)
             reprises = [(n,) for n, (_, b) in gardees.items() if contenu(lire_revocations(b)) <= nouveau]
-            ancienne = [] if not derniere or connue or contenu(derniere) <= nouveau else [(f"{prefixe}{place[0]}", derniere.version, *place)]
+            ancienne = [] if not derniere or contenu(derniere) <= nouveau else [(f"{prefixe}{place[0]}", derniere.version, *place)]
             if len(gardees) - len(reprises) + len(ancienne) > MAX_ANCIENNES:
                 raise ErreurFederation("trop_de_listes", "cette liste doit redire tout ce que ce signataire a déjà révoqué")
 

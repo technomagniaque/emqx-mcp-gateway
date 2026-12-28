@@ -935,7 +935,9 @@ def test_les_anciennes_listes_voyagent_avec_leur_zone():
     m = Monde()
     recevoir(m, *(exclusion(m, CERTS[MAITRE], c) for c in APPAREILS[:2]), exclusion(m, CERTS[S1], APPAREILS[2], pour_zone=None), exclusion(m, CERTS[S1], pour_zone=None))
     pieces = inventaire(m.etat, MAINTENANT)
-    assert len(visibles(pieces, [ZONE], ["organisation-a"], m.conf)) >= 4 and not visibles(pieces, ["zone-z"], ["organisation-z"], m.conf)
+    listes = {x for x in pieces if x.startswith("revocations/")}
+    assert len(listes) == 4 and listes <= visibles(pieces, [ZONE], ["organisation-a"], m.conf).keys()
+    assert not visibles(pieces, ["zone-z"], ["organisation-z"], m.conf)
 
 
 @pytest.mark.parametrize("genre", ["secours", "principal", "sous-controleur"])
@@ -975,3 +977,67 @@ def test_le_certificat_revoque_d_un_signataire_reste_dans_la_liste_meme_expire(r
         for t in ordre:
             _code(lambda t=t: etat.recevoir_revocations(t, m.locale, tard))
         assert _coupes(etat.confiance(m.locale, tard), APPAREILS[0], quand=tard) == [None if redit else "certificat_revoque"]
+
+
+def _une(n, *revoques, qui=MAITRE, mandat=1, **champs):
+    return rvc.Revocations("organisation-a", mandat, n, MAINTENANT, revoques, (), ZONE, (f"garde-{n}",), f"e{n}", signataire=qui, **champs)
+
+
+def _rend(*listes, agit=lambda x: True):
+    return {x.empreinte: (sorted(x.revoques), x.documents_gardes, x.ancienne) for x in rvc._acquises(listes, agit)}
+
+
+def test_ce_qui_s_ajoute_a_la_derniere_liste():
+    assert _rend(_une(1, "a", "b"), _une(2, "b")) == {"e2": (["b"], ("garde-2",), False), "e1": (["a"], ("garde-2",), True)}
+    assert _rend(_une(9, "a"), _une(1, "b", mandat=2))["e1"] == (["b"], ("garde-1",), False)        # le mandat compte avant la version
+    assert _rend(_une(1, "a", laissee=True), _une(2, "b")) == {"e2": (["b"], ("garde-2",), False)}  # le principal rendu n'hérite pas de l'ancien
+
+
+@pytest.mark.parametrize("deux", [
+    [_une(1, "a", qui=PRIMAIRE, laissee=True), _une(2, "b", qui=PRIMAIRE, laissee=True)], [_une(1, "a", tardive=True), _une(2, "b", tardive=True)],
+    [_une(1, "a", mandat=2, de_panne=True), _une(2, "b", mandat=3, de_panne=True)], [_une(1, "a"), _une(2, "b")]],
+    ids=["laissées", "tardives", "deux relais", "l'une n'agit pas"])
+def test_des_listes_qui_ne_se_remplacent_pas(deux):
+    une_seule_agit = not (deux[0].laissee or deux[0].tardive or deux[0].de_panne)       # les autres se séparent sans cela
+    assert _rend(*deux, agit=lambda x: x.empreinte == "e2" or not une_seule_agit) == {"e1": (["a"], ("garde-1",), False), "e2": (["b"], ("garde-2",), False)}
+
+
+def _derniere(m):
+    (texte,) = [b for d, _, b in m.etat.pieces() if d == f"revocations/organisation-a/{MAITRE}/{ZONE}"]
+    return texte
+
+
+def test_un_mandat_plus_grand_passe_avant_une_version_plus_grande():
+    m = Monde()
+    recevoir(m, exclusion(m, CERTS[MAITRE], APPAREILS[0], version=9))
+    nouvelle = exclusion(m, CERTS[MAITRE], APPAREILS[1], mandat=2, version=1)
+    recevoir(m, nouvelle)
+    assert _derniere(m) == nouvelle and _coupes(m.conf, *APPAREILS[:2]) == ["certificat_revoque"] * 2
+
+
+def test_les_listes_en_retard_ont_aussi_une_borne(monkeypatch):
+    monkeypatch.setattr("mqtt_agent_bus.federation.etat.MAX_ANCIENNES", 2)
+    m = Monde()
+    a, b, c, vide = (exclusion(m, CERTS[MAITRE], *x) for x in ([APPAREILS[0]], [APPAREILS[1]], [APPAREILS[2]], []))
+    recevoir(m, vide, a, a, b)                                                      # la même deux fois : sans effet
+    assert len(_a_cote(m, "revocations/")) == 2
+    assert code_de(lambda: recevoir(m, c)) == "trop_de_listes" and len(_a_cote(m, "revocations/")) == 2
+    suivante = exclusion(m, CERTS[MAITRE], APPAREILS[0], APPAREILS[2])              # redit a : sa place se libère
+    recevoir(m, suivante)
+    assert _derniere(m) == suivante and len(_a_cote(m, "revocations/")) == 1
+    recevoir(m, exclusion(m, CERTS[MAITRE], APPAREILS[1]))                          # b s'efface, « suivante » passe à côté
+    assert len(_a_cote(m, "revocations/")) == 1 and _coupes(m.conf, *APPAREILS) == ["certificat_revoque"] * 3
+
+
+def test_une_place_liberee_sert_a_la_liste_remplacee(monkeypatch):
+    monkeypatch.setattr("mqtt_agent_bus.federation.etat.MAX_ANCIENNES", 1)
+    m = Monde()
+    recevoir(m, *(exclusion(m, CERTS[MAITRE], x) for x in (APPAREILS[0], APPAREILS[1], APPAREILS[0])))
+    assert len(_a_cote(m, "revocations/")) == 1 and _coupes(m.conf, *APPAREILS[:2]) == ["certificat_revoque"] * 2
+
+
+def test_un_certificat_pas_encore_valide_ne_revoque_rien():
+    m, bientot = Monde(), timedelta(minutes=1)
+    futur = AC.signataire(S1, debut=MAINTENANT + bientot)
+    liste_ = exclusion(m, futur, APPAREILS[0], pour_zone=None, emis=l.ecrire_date(MAINTENANT + bientot))
+    assert code_de(lambda: recevoir(m, liste_)) == "certificat_expire"

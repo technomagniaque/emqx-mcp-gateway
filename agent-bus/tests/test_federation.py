@@ -454,6 +454,7 @@ def test_liste_du_voleur_remplacee_par_la_liste_gardee(tmp_path):
     etat.recevoir_revocations(_secours_garde(bonne.empreinte), confiance(), MAINTENANT)
     conf = etat.recevoir_revocations(brut, confiance(), MAINTENANT)
     assert _refus_de(conf, "agent_revoque") == "certificat_revoque"
+    assert brut in etat.documents("revocations") and not any("ancienne" in x[0] for x in etat.pieces())
 
 
 def test_garde_seulement_si_tous_les_secours_le_disent(tmp_path):
