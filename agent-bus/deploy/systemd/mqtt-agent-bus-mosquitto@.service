@@ -1,0 +1,33 @@
+# Modèle générique pour N instances Mosquitto (passerelle, téléphones, zone...).
+[Unit]
+Description=mqtt-agent-bus : Mosquitto (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mosquitto
+ExecStart=/usr/sbin/mosquitto -c /etc/mqtt-agent-bus/mosquitto-%i/mosquitto.conf
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=mqtt-agent-bus-mosquitto-%i
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+ReadOnlyPaths=/etc/mqtt-agent-bus/mosquitto-%i
+
+[Install]
+WantedBy=multi-user.target

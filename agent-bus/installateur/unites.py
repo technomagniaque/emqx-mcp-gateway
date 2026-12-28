@@ -1,0 +1,268 @@
+"""Générateurs d'unités systemd et launchd (dont N instances Mosquitto) et activation sûre."""
+from __future__ import annotations
+
+import os
+import plistlib
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable
+
+from .securite_fs import PlanComptes
+
+
+class ErreurUnite(Exception):
+    """Échec de vérification ou d'activation d'un service."""
+
+
+@dataclass(frozen=True)
+class InstanceMosquitto:
+    """Description d'une instance Mosquitto quelconque (passerelle, téléphones, zone...)."""
+
+    nom: str
+    config: Path
+    binaire_mosquitto: Path | None = None
+
+
+@dataclass(frozen=True)
+class ServiceAActiver:
+    role: str
+    unite: str
+    fichier_config: Path
+    fichier_unite: Path
+    utilisateur_uniquement: bool = False
+
+
+_DESCRIPTIONS = {
+    "passerelle": "mqtt-agent-bus : passerelle entre zones",
+    "connecteur": "mqtt-agent-bus : connecteur de zone",
+    "inscription": "mqtt-agent-bus : inscription des appareils",
+}
+
+
+def _durcissement_systemd() -> str:
+    return (
+        "UMask=0077\n"
+        "StateDirectoryMode=0700\n"
+        "NoNewPrivileges=yes\n"
+        "CapabilityBoundingSet=\n"
+        "ProtectSystem=strict\n"
+        "ProtectHome=yes\n"
+        "PrivateTmp=yes\n"
+        "PrivateDevices=yes\n"
+        "ProtectKernelTunables=yes\n"
+        "ProtectKernelModules=yes\n"
+        "ProtectControlGroups=yes\n"
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n"
+        "RestrictNamespaces=yes\n"
+        "LockPersonality=yes\n"
+        "MemoryDenyWriteExecute=yes\n"
+        "SystemCallFilter=@system-service\n"
+    )
+
+
+def generer_systemd_service(
+    *,
+    role: str,
+    binaire: Path,
+    fichier_config: Path,
+    compte: str,
+    state_dir: str,
+    after: tuple[str, ...] = ("network-online.target",),
+    read_only_paths: tuple[Path, ...] = (),
+    read_write_paths: tuple[Path, ...] = (),
+) -> str:
+    """Produit une unité systemd durcie pour un service applicatif."""
+    lignes_chemins = "".join(f"ReadOnlyPaths={p}\n" for p in read_only_paths)
+    lignes_chemins += "".join(f"ReadWritePaths={p}\n" for p in read_write_paths)
+    return (
+        "[Unit]\n"
+        f"Description={_DESCRIPTIONS[role]}\n"
+        f"After={' '.join(after)}\n"
+        "Wants=network-online.target\n"
+        "StartLimitIntervalSec=0\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"User={compte}\n"
+        f"ExecStart={binaire} {role} --fichier {fichier_config}\n"
+        "Restart=on-failure\n"
+        "RestartSec=5\n"
+        "RestartPreventExitStatus=78\n"
+        f"StateDirectory={state_dir}\n"
+        + _durcissement_systemd()
+        + lignes_chemins
+        + "\n[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+
+
+def generer_systemd_mosquitto(instance: InstanceMosquitto, *, compte: str) -> str:
+    """Produit une unité systemd dédiée pour une instance Mosquitto donnée."""
+    bin_mosq = instance.binaire_mosquitto or Path("/usr/sbin/mosquitto")
+    return (
+        "[Unit]\n"
+        f"Description=mqtt-agent-bus : Mosquitto ({instance.nom})\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"User={compte}\n"
+        f"ExecStart={bin_mosq} -c {instance.config}\n"
+        "Restart=on-failure\n"
+        "RestartSec=5\n"
+        f"StateDirectory=mqtt-agent-bus-mosquitto-{instance.nom}\n"
+        + _durcissement_systemd()
+        + f"ReadOnlyPaths={instance.config.parent}\n"
+        "\n[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+
+
+def generer_unites_systemd(
+    *,
+    roles: Iterable[str],
+    instances_mosquitto: Iterable[InstanceMosquitto],
+    binaire: Path,
+    etc_base: Path,
+    partage_dir: Path | None,
+    comptes: PlanComptes,
+) -> dict[str, str]:
+    """Génère l'ensemble des unités systemd (services + N instances Mosquitto)."""
+    compte_par_role = {
+        "passerelle": comptes.passerelle,
+        "connecteur": comptes.connecteur,
+        "inscription": comptes.inscription,
+    }
+    etat_par_role = {
+        "passerelle": "mqtt-agent-bus",
+        "connecteur": "mqtt-connecteur",
+        "inscription": "mqtt-inscription",
+    }
+    sorties: dict[str, str] = {}
+    for role in roles:
+        after = ("network-online.target", "mqtt-agent-bus-passerelle.service") if role == "inscription" else ("network-online.target",)
+        ro = (partage_dir,) if role == "inscription" and partage_dir is not None else ()
+        rw = (partage_dir,) if role == "passerelle" and partage_dir is not None else ()
+        sorties[f"mqtt-agent-bus-{role}.service"] = generer_systemd_service(
+            role=role,
+            binaire=binaire,
+            fichier_config=etc_base / role / f"{role}.json",
+            compte=compte_par_role[role],
+            state_dir=etat_par_role[role],
+            after=after,
+            read_only_paths=ro,
+            read_write_paths=rw,
+        )
+    for inst in instances_mosquitto:
+        sorties[f"mqtt-agent-bus-mosquitto-{inst.nom}.service"] = generer_systemd_mosquitto(
+            inst,
+            compte=comptes.mosquitto,
+        )
+    return sorties
+
+
+def _plist_xml(donnees: dict[str, object]) -> str:
+    return plistlib.dumps(donnees, fmt=plistlib.FMT_XML, sort_keys=False).decode("utf-8")
+
+
+def generer_plists_launchd(
+    *,
+    roles: Iterable[str],
+    instances_mosquitto: Iterable[InstanceMosquitto],
+    binaire: Path,
+    etc_base: Path,
+    log_dir: Path,
+    comptes: PlanComptes,
+    inclure_hub_utilisateur: bool = False,
+    home_utilisateur: Path | None = None,
+) -> dict[str, str]:
+    """Génère les fichiers .plist launchd sans ~ ni variable d'environnement."""
+    compte_par_role = {
+        "passerelle": comptes.passerelle,
+        "connecteur": comptes.connecteur,
+        "inscription": comptes.inscription,
+    }
+    sorties: dict[str, str] = {}
+    for role in roles:
+        cfg = etc_base / role / f"{role}.json"
+        sorties[f"mqtt-agent-bus.{role}.plist"] = _plist_xml(
+            {
+                "Label": f"mqtt-agent-bus.{role}",
+                "UserName": compte_par_role[role],
+                "ProgramArguments": [str(binaire), role, "--fichier", str(cfg), "--launchd"],
+                "RunAtLoad": True,
+                "KeepAlive": {"SuccessfulExit": False},
+                "ThrottleInterval": 10,
+                "Umask": 63,
+                "StandardErrorPath": str(log_dir / f"mqtt-agent-bus-{role}.log"),
+            }
+        )
+    for inst in instances_mosquitto:
+        bin_mosq = inst.binaire_mosquitto or Path("/usr/local/sbin/mosquitto")
+        sorties[f"mqtt-agent-bus.mosquitto-{inst.nom}.plist"] = _plist_xml(
+            {
+                "Label": f"mqtt-agent-bus.mosquitto-{inst.nom}",
+                "UserName": comptes.mosquitto,
+                "ProgramArguments": [str(bin_mosq), "-c", str(inst.config)],
+                "RunAtLoad": True,
+                "KeepAlive": {"SuccessfulExit": False},
+                "ThrottleInterval": 10,
+                "Umask": 63,
+                "StandardErrorPath": str(log_dir / f"mqtt-agent-bus-mosquitto-{inst.nom}.log"),
+            }
+        )
+    if inclure_hub_utilisateur:
+        home = home_utilisateur or Path.home()
+        sorties["mqtt-agent-bus.hub.plist"] = _plist_xml(
+            {
+                "Label": "mqtt-agent-bus.hub",
+                "ProgramArguments": [str(binaire), "hub"],
+                "RunAtLoad": True,
+                "KeepAlive": True,
+                "ThrottleInterval": 5,
+                "Umask": 63,
+                "StandardErrorPath": str(home / "Library" / "Logs" / "mqtt-agent-bus-hub.log"),
+            }
+        )
+    return sorties
+
+
+def activer_services(
+    *,
+    init: str,
+    binaire: Path,
+    services: Iterable[ServiceAActiver],
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> None:
+    """Vérifie chaque configuration (--verifier) avant toute activation systemd/launchd."""
+    liste = list(services)
+    for srv in liste:
+        if srv.role in ("passerelle", "connecteur", "inscription"):
+            res = runner([str(binaire), srv.role, "--fichier", str(srv.fichier_config), "--verifier"], capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                raise ErreurUnite(f"Vérification refusée pour {srv.role} : {res.stderr.strip()}")
+
+    if init == "aucun":
+        return
+
+    if init == "systemd":
+        res_reload = runner(["systemctl", "daemon-reload"], capture_output=True, text=True, check=False)
+        if res_reload.returncode != 0:
+            raise ErreurUnite(f"systemctl daemon-reload a échoué : {res_reload.stderr.strip()}")
+        for srv in liste:
+            res_en = runner(["systemctl", "enable", "--now", srv.unite], capture_output=True, text=True, check=False)
+            if res_en.returncode != 0:
+                raise ErreurUnite(f"Activation impossible pour {srv.unite} : {res_en.stderr.strip()}")
+        return
+
+    if init == "launchd":
+        domaine_user = f"gui/{os.getuid()}"
+        for srv in liste:
+            domaine = domaine_user if srv.utilisateur_uniquement else "system"
+            runner(["launchctl", "bootout", domaine, str(srv.fichier_unite)], capture_output=True, text=True, check=False)
+            res_boot = runner(["launchctl", "bootstrap", domaine, str(srv.fichier_unite)], capture_output=True, text=True, check=False)
+            if res_boot.returncode != 0:
+                raise ErreurUnite(f"Activation launchd impossible pour {srv.unite} : {res_boot.stderr.strip()}")
+        return
+
+    raise ErreurUnite(f"Gestionnaire de services inconnu : {init}")

@@ -10,7 +10,7 @@
     <string>/usr/local/mqtt-agent-bus/venv/bin/mqtt-agent-bus</string>
     <string>passerelle</string>
     <string>--fichier</string>
-    <string>/usr/local/etc/mqtt-agent-bus/passerelle.json</string>
+    <string>/usr/local/etc/mqtt-agent-bus/passerelle/passerelle.json</string>
     <string>--launchd</string>
   </array>
   <key>RunAtLoad</key><true/>

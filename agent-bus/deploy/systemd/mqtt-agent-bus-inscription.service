@@ -1,0 +1,35 @@
+# Modèle : adapter le compte, le chemin du programme et celui du fichier.
+[Unit]
+Description=mqtt-agent-bus : inscription des appareils
+After=network-online.target mqtt-agent-bus-passerelle.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=mqtt-inscription
+ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus inscription --fichier /etc/mqtt-agent-bus/inscription/inscription.json
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=78
+UMask=0077
+StateDirectory=mqtt-inscription
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+ReadOnlyPaths=/run/mqtt-agent-bus-partage
+
+[Install]
+WantedBy=multi-user.target

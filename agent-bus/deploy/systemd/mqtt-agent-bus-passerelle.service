@@ -9,7 +9,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=mqtt-agent-bus
 # Pas d'ExecStartPre --verifier : son code 78 ne serait pas excepté, et systemd relancerait sans fin. Le programme juge tout lui-même.
-ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus passerelle --fichier /etc/mqtt-agent-bus/passerelle.json
+ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus passerelle --fichier /etc/mqtt-agent-bus/passerelle/passerelle.json
 Restart=on-failure
 RestartSec=5
 # 78 : fichier à corriger ; recommencer ne servirait à rien.

@@ -7,15 +7,15 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=mqtt-agent-bus
+User=mqtt-connecteur
 # Pas d'ExecStartPre --verifier : son code 78 ne serait pas excepté, et systemd relancerait sans fin. Le programme juge tout lui-même.
-ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus connecteur --fichier /etc/mqtt-agent-bus/connecteur.json
+ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus connecteur --fichier /etc/mqtt-agent-bus/connecteur/connecteur.json
 Restart=on-failure
 RestartSec=5
 # 78 : fichier à corriger ; recommencer ne servirait à rien.
 RestartPreventExitStatus=78
 UMask=0077
-StateDirectory=mqtt-agent-bus
+StateDirectory=mqtt-connecteur
 StateDirectoryMode=0700
 NoNewPrivileges=yes
 CapabilityBoundingSet=
