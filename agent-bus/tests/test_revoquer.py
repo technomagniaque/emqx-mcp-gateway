@@ -330,3 +330,16 @@ def test_listes_de_son_ancien_certificat(z, capsys):  # noqa: F811
     capsys.readouterr()
     assert revoquer(z, "ef" * 32, secours="s1b") == 0
     assert set(lue(z, 3).revoques) == {INCONNU, AUTRE, "ef" * 32}
+
+
+def test_les_listes_d_un_secours_vole_ne_passent_pas_a_son_remplacant(z):  # noqa: F811
+    """Même nom, certificat neuf : ce que l'ancien avait signé, abandonné par les deux autres, ne revient pas par lui."""
+    z.terminal = True
+    for n, d in ((3, "s3"), (1, "s1b")):
+        assert admin("demander", "secours", "organisation-a", "--numero", str(n), "--dossier", z.racine / d) == 0
+        porter(z, z.racine / d)
+        assert admin("certifier", z.usb, "--autorites", z.org) == 0 and admin("installer", z.usb, "--dossier", z.racine / d) == 0
+    assert revoquer(z, INCONNU) == 0
+    assert revoquer(z, crt(z, "s1"), secours="s2") == 0 and revoquer(z, crt(z, "s1"), "--laisser-tomber", INCONNU, secours="s3") == 0
+    assert revoquer(z, AUTRE, secours="s1b") == 0
+    assert set(lue(z, 2).revoques) == {AUTRE}
