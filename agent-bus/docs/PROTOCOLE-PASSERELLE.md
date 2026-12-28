@@ -1251,7 +1251,8 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `revoquer-lien <membre>` | hors ligne, avec les **deux** copies | personne au terminal, puis l'autorité `liens` : signe la liste pour Mosquitto, et dit ce qu'il reste à faire pour fermer |
 | `creer-zone <zone>` | hors ligne | personne : écrit `confiance.json` (certificats publics), sans quoi aucun document ne se juge |
 | `creer-cle <nom> --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
-| `reglages`, `revoquer` | poste du secours | secours ; second accord si `seuil` vaut `2` |
+| `reglages` | poste du secours | secours ; second accord si `seuil` vaut `2` |
+| `revoquer` | poste du secours | un secours suffit, même si `seuil` vaut `2` : fermer est immédiat |
 | `droits`, `bloquer`, `remplacer`, `configuration` | machine du contrôleur | contrôleur |
 | `nommer-successeur` | machine du principal | principal, puis accord d'un administrateur selon `successeur` ; rappelle de passer `seuil` à `2`, ce que signe un secours |
 | `accorder <document>` | poste de l'administrateur | administrateur : montre le texte en clair, puis signe |
