@@ -197,10 +197,14 @@ class MainActivity : AppCompatActivity() {
         orderStatus = TextView(this).apply { text = "Signé par la clé matérielle d'ordres (empreinte à chaque ordre)." }
         val sendOrder = Button(this).apply { text = "Signer (empreinte) et envoyer l'ordre"; setOnClickListener { onSendOrder() } }
         aiStatus = TextView(this)
+        val maCleOrdresButton = Button(this).apply {
+            text = "Ma clé d'ordres"
+            setOnClickListener { startActivity(Intent(this@MainActivity, MaCleOrdresActivity::class.java)) }
+        }
         val testerOutils = Button(this).apply { text = "Vérifier l'assistant Gemini & ma zone"; setOnClickListener { onCheckAssistant() } }
         val quitterZoneButton = Button(this).apply { text = "Quitter cette zone"; setOnClickListener { onDemanderQuitterZone() } }
 
-        zoneSection.addView(label("Ma zone")); zoneSection.addView(zoneHeader)
+        zoneSection.addView(label("Ma zone")); zoneSection.addView(zoneHeader); zoneSection.addView(maCleOrdresButton)
         zoneSection.addView(label("Connexion")); zoneSection.addView(status)
         zoneSection.addView(label("Agents en ligne")); zoneSection.addView(agents)
         zoneSection.addView(label("Envoyer un message")); zoneSection.addView(to); zoneSection.addView(text); zoneSection.addView(toggleOptionsAvancees); zoneSection.addView(optionsAvanceesPanel); zoneSection.addView(send)

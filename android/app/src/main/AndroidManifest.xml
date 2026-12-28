@@ -38,6 +38,11 @@
             android:name=".ui.QrScannerActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".ui.MaCleOrdresActivity"
+            android:exported="false"
+            android:label="Ma clé d'ordres" />
+
         <service
             android:name=".mqtt.BusService"
             android:exported="false"
