@@ -145,13 +145,16 @@ def test_comptes_separes_et_pose_droits_par_role(tmp_path: Path) -> None:
     partage.mkdir(parents=True)
     (partage / "documents.json").write_text("{}", encoding="utf-8")
 
-    appels_chown: list[tuple[Path, str, str | None]] = []
+    appels_chown: list[tuple[int, str, str | None]] = []
+    uids = {comptes.passerelle: 2001, comptes.connecteur: 2002, comptes.inscription: 2003, comptes.mosquitto: 2004}
+    noms_par_uid = {v: k for k, v in uids.items()}
     appliquer_droits_services(
         etc_base=etc,
         var_base=var,
         partage_dir=partage,
         comptes=comptes,
-        chown_fn=lambda p, u, g=None: appels_chown.append((p, u, g)),
+        resoudre_compte=lambda nom: (uids[nom], uids[nom]),
+        fchown_fn=lambda fd, u, g: appels_chown.append((fd, noms_par_uid[u], noms_par_uid[g])),
     )
     assert (etc / "passerelle").stat().st_mode & 0o777 == 0o700
     assert (etc / "passerelle" / "cle.cle").stat().st_mode & 0o777 == 0o600

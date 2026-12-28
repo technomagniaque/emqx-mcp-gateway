@@ -169,9 +169,10 @@ def restaurer_etat(
     proprietaire_cible: tuple[int, int] | None = None,
     fchown_fn: Callable[[int, int, int], None] = _fchown_reel,
     hook_apres_marqueur: Callable[[Path, Path], None] | None = None,
+    hook_etape: Callable[[str, Path, Path], None] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> list[Path]:
-    """Vérifie l'archive, pose et synchronise reprise_requise AVANT la base restaurée."""
+    """Vérifie l'archive, pose et synchronise reprise_requise, range l'ancienne base par dir_fd, puis pose la nouvelle."""
     admis = uids_admis if uids_admis is not None else uids_services_admis()
     try:
         for d in (archive, var_dir, archive / "bases"):
@@ -212,16 +213,6 @@ def restaurer_etat(
             fchown_fn=fchown_fn,
         )
         try:
-            for ext in ("", "-wal", "-shm"):
-                existant = cible.with_name(cible.name + ext)
-                if os.path.lexists(existant):
-                    if os.path.islink(existant):
-                        raise ErreurSauvegarde(f"Lien symbolique refusé sur {existant}")
-                    dest_repli = repli / rel.parent
-                    dest_repli_fd = ouvrir_dossier_sur(dest_repli, creer=True, uids_admis=admis)
-                    os.close(dest_repli_fd)
-                    os.replace(existant, dest_repli / existant.name)
-
             # 1. Poser et synchroniser D'ABORD le marqueur reprise_requise
             marqueur_nom = f"{cible.name}.reprise_requise"
             marqueur_txt = (
@@ -247,10 +238,33 @@ def restaurer_etat(
             )
             marqueur = cible.with_name(marqueur_nom)
             marqueurs.append(marqueur)
+            if hook_etape is not None:
+                hook_etape("marqueur", marqueur, cible)
+
+            # 2. Ranger ensuite l'ancienne base et ses fichiers WAL/SHM par dir_fd (sans suivre de symlink)
+            for ext in ("", "-wal", "-shm"):
+                nom_ex = cible.name + ext
+                try:
+                    st_ex = os.lstat(nom_ex, dir_fd=cible_parent_fd)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st_ex.st_mode):
+                    raise ErreurSauvegarde(f"Lien symbolique refusé sur {cible.parent / nom_ex}")
+                dest_repli = repli / rel.parent
+                dest_repli_fd = ouvrir_dossier_sur(dest_repli, creer=True, uids_admis=admis)
+                try:
+                    os.replace(nom_ex, nom_ex, src_dir_fd=cible_parent_fd, dst_dir_fd=dest_repli_fd)
+                    os.fsync(cible_parent_fd)
+                    os.fsync(dest_repli_fd)
+                finally:
+                    os.close(dest_repli_fd)
+
             if hook_apres_marqueur is not None:
                 hook_apres_marqueur(marqueur, cible)
+            if hook_etape is not None:
+                hook_etape("rangement", marqueur, cible)
 
-            # 2. Lire la base source par descripteur sûr et poser la base APRÈS le marqueur
+            # 3. Lire la base source par descripteur sûr et poser la base EN DERNIER
             src_parent_fd = ouvrir_dossier_sur(db_src.parent, uids_admis=admis)
             try:
                 ffd, _ = ouvrir_fichier_sur(src_parent_fd, db_src.name, uids_admis=admis)
@@ -276,6 +290,8 @@ def restaurer_etat(
                 uids_admis=admis,
                 fchown_fn=fchown_fn,
             )
+            if hook_etape is not None:
+                hook_etape("base", marqueur, cible)
         except ErreurFsSur as exc:
             raise ErreurSauvegarde(str(exc)) from exc
         finally:

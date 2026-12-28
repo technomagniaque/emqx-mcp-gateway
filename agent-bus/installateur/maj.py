@@ -174,6 +174,9 @@ def mettre_a_jour(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> Path:
     """Prépare un venv-<version> neuf, vérifie avec LUI, puis bascule le lien « courant »."""
+    nouveau_venv = venv_base / f"venv-{version_cible}"
+    if os.path.lexists(nouveau_venv):
+        raise ErreurMaj(f"La version {version_cible} existe déjà ({nouveau_venv}) : utilisez un nouveau numéro de version.")
     admis = uids_admis if uids_admis is not None else uids_services_admis()
     roles_tuple = tuple(roles)
     bdir = sauvegarder_avant_maj(

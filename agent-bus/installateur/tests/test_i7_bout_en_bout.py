@@ -1,6 +1,7 @@
 """Essais I7 : parcours complet avec les vraies commandes admin dans une racine temporaire."""
 from __future__ import annotations
 
+import os
 import plistlib
 import subprocess
 import sys
@@ -54,7 +55,14 @@ def test_i7_petite_zone_linux_ipv4_ipv6_sans_telephone_vraies_commandes(tmp_path
         avec_telephones=False,
         racine=tmp_path,
     )
-    res = executer_installation_zone(params, verifier_supports_hors_ligne=False, executer_interactif=interactif)
+    uid = os.geteuid()
+    res = executer_installation_zone(
+        params,
+        verifier_supports_hors_ligne=False,
+        executer_interactif=interactif,
+        resoudre_compte=lambda _: (uid, uid),
+        fchown_fn=lambda _fd, _u, _g: None,
+    )
     assert res.verifier_ok is True
     assert (res.etc_dir / "passerelle" / "passerelle.json").is_file()
     assert (res.etc_dir / "connecteur" / "connecteur.json").is_file()
@@ -89,7 +97,14 @@ def test_i7_vps_ipv6_seul_sans_ac_sur_place(tmp_path: Path) -> None:
         avec_telephones=False,
         racine=tmp_path,
     )
-    res = executer_installation_zone(params, verifier_supports_hors_ligne=False, executer_interactif=interactif)
+    uid = os.geteuid()
+    res = executer_installation_zone(
+        params,
+        verifier_supports_hors_ligne=False,
+        executer_interactif=interactif,
+        resoudre_compte=lambda _: (uid, uid),
+        fchown_fn=lambda _fd, _u, _g: None,
+    )
     assert res.verifier_ok is True
     assert (res.etc_dir / "passerelle" / "passerelle.json").is_file()
     assert "mqtt-agent-bus-passerelle.service" in res.unites
@@ -114,7 +129,14 @@ def test_i7_mac_simule_launchd_sans_tilde(tmp_path: Path) -> None:
         avec_telephones=False,
         racine=tmp_path,
     )
-    res = executer_installation_zone(params, verifier_supports_hors_ligne=False, executer_interactif=interactif)
+    uid = os.geteuid()
+    res = executer_installation_zone(
+        params,
+        verifier_supports_hors_ligne=False,
+        executer_interactif=interactif,
+        resoudre_compte=lambda _: (uid, uid),
+        fchown_fn=lambda _fd, _u, _g: None,
+    )
     assert res.verifier_ok is True
     assert "mqtt-agent-bus.passerelle.plist" in res.unites
     assert "mqtt-agent-bus.connecteur.plist" in res.unites
@@ -189,7 +211,14 @@ def test_i7_avec_telephone_vraies_commandes(tmp_path: Path) -> None:
         applications_android=(f"net.exemple.app={_EMPREINTE_TEST}",),
         machine_telephone="mobile-essai-1",
     )
-    res = executer_installation_zone(params, verifier_supports_hors_ligne=False, executer_interactif=interactif)
+    uid = os.geteuid()
+    res = executer_installation_zone(
+        params,
+        verifier_supports_hors_ligne=False,
+        executer_interactif=interactif,
+        resoudre_compte=lambda _: (uid, uid),
+        fchown_fn=lambda _fd, _u, _g: None,
+    )
     assert res.verifier_ok is True
     assert "mqtt-agent-bus-inscription.service" in res.unites
     assert "mqtt-agent-bus-mosquitto-telephones.service" not in res.unites

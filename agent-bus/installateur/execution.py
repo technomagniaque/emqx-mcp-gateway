@@ -14,7 +14,7 @@ from typing import Callable
 from .detection import verifier_supports_distincts
 from .fs_sur import copier_arbre_sur, uids_services_admis
 from .garde import verifier_absence_cles_hors_ligne
-from .securite_fs import appliquer_droits_services, comptes_pour_os
+from .securite_fs import appliquer_droits_services, comptes_pour_os, fchown_reel, resoudre_compte_reel
 from .unites import InstanceMosquitto, generer_plists_launchd, generer_unites_systemd
 
 _APP_RE = re.compile(r"^[A-Za-z0-9._-]+=[0-9a-fA-F]{64}$")
@@ -170,6 +170,8 @@ def executer_installation_zone(
     dev_fn: Callable[[Path], int] | None = None,
     verifier_supports_hors_ligne: bool = True,
     executer_interactif: Callable[[list[str]], int] | None = None,
+    resoudre_compte: Callable[[str], tuple[int, int]] = resoudre_compte_reel,
+    fchown_fn: Callable[[int, int, int], None] = fchown_reel,
 ) -> ResultatInstallation:
     """Exécute la mise en place complète ; les commandes à phrase héritent du terminal utilisateur."""
     interactif = executer_interactif or _admin_interactif_terminal
@@ -337,7 +339,14 @@ def executer_installation_zone(
     verifier_absence_cles_hors_ligne(var_dir)
 
     comptes = comptes_pour_os("darwin" if params.profil == "mac" else "linux")
-    appliquer_droits_services(etc_base=etc_dir, var_base=var_dir, partage_dir=partage_dir, comptes=comptes)
+    appliquer_droits_services(
+        etc_base=etc_dir,
+        var_base=var_dir,
+        partage_dir=partage_dir,
+        comptes=comptes,
+        resoudre_compte=resoudre_compte,
+        fchown_fn=fchown_fn,
+    )
 
     code, out = _admin_sans_tty(["verifier", *[str(p) for p in a_verifier]])
     _exiger(code, "admin verifier", out)
