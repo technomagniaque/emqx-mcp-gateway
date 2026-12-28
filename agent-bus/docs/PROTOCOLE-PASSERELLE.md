@@ -1341,6 +1341,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `confier-appareils --vers <dossier>` | hors ligne | personne au terminal : sort la seule clé des appareils, sous une phrase neuve, pour le service d'inscription |
 | `inviter <zone>` | machine du contrôleur, ou du sous-contrôleur pour son groupe | contrôleur ; parle au service d'inscription (§ 7) |
 | `annuler-invitation <4 caractères>` | la même | contrôleur |
+| `attribuer <zone> <sous-contrôleur>` | machine du contrôleur | contrôleur : noms que ce sous-contrôleur peut inviter |
 | `retenir <zone> <4 caractères>…` | la même | contrôleur, après avoir jugé l'appareil : retient sa clé d'ordres |
 | `deposer <document>` | une machine de la zone | personne : le document est déjà signé |
 
@@ -1514,9 +1515,16 @@ messages, mais aucun ordre n'est accepté de lui (§ 3).
 - Une clé qui en remplace une autre est montrée à côté de l'ancienne. `--oublier <nom>` en retire une.
 - Le document `cles_ordres-<version>.json` (`cles_ordres-<groupe>-<version>.json` pour un sous-contrôleur) reprend toutes les autres clés ; il se dépose comme les autres. Sa signature efface la note : une
   réponse rendue plus tard ne change plus rien. À faire dans les 7 jours qui suivent la fin de l'invitation.
-- Un sous-contrôleur dont le service a choisi la machine doit avoir sa liste d'attribution dans `documents/` (`attributions-….json`), sinon `machine_inattendue`.
+- Un sous-contrôleur dont le service a choisi la machine doit avoir sa liste d'attribution dans `documents/` (`attribuer`, plus bas), sinon `machine_inattendue`.
 - Signataire révoqué depuis : toutes les clés sont à relire, comme pour `configuration`. `montrer`, `declarer-vol` et `rendre` comptent aussi ces documents.
 - Agent : il est reconnu de la même façon, sans clé à retenir.
+
+**Confier des noms à un sous-contrôleur** (`attribuer.py`, essais `test_attribuer.py`) : `attribuer <zone> <sous-contrôleur> [--telephone <nom>]… [--agent <nom>]… [--retirer <nom>]… --voir`, puis
+`--confirmer <empreinte>`, comme `configuration`. Signé par le contrôleur ; le document `attributions-<sous-contrôleur>-<version>.json` se dépose dans la zone et se copie dans le dossier du
+sous-contrôleur, qui n'invite que sous ces noms (§ 7).
+
+- Un nom n'est que dans une liste : pour changer de groupe, le retirer de la première et déposer, puis l'ajouter à la seconde. La machine d'un contrôleur n'est dans aucune.
+- Retirer un nom fait refuser ses messages et ses ordres, sans le bloquer. *Pas encore* : zone gérée par plusieurs organisations.
 
 **Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
 
@@ -1569,7 +1577,7 @@ rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'au
 
 **Règles**
 - Avant de signer, l'outil montre **ce qui change** par rapport à la version en vigueur, et demande un oui.
-- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer` et `configuration` seulement : `--voir` montre ce qui change et l'empreinte du
+- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer`, `configuration` et `attribuer` seulement : `--voir` montre ce qui change et l'empreinte du
   texte exact ; `--confirmer <empreinte>` signe ce texte et rien d'autre, et refuse si la version en vigueur a bougé. Un droit sensible attend toujours l'accord d'un
   administrateur (§ 3).
 - **Terminal obligatoire** pour tout ce qui touche une phrase, un secours ou une autorité, et pour `accorder`, `declarer-vol`, `rendre` et `retenir --confirmer`. Ce contrôle évite une erreur, il ne
