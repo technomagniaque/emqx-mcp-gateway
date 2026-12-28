@@ -36,10 +36,10 @@ case "$action" in
     printf 'Ressources Docker du projet %s supprimées.\n' "$PROJET"
     exit 0
     ;;
-  e1|e2|e3|e4|ipv6|tous)
+  e1|e2|e3|e4|ipv6|systemd|tous)
     ;;
   *)
-    printf 'Usage : %s [e1|e2|e3|e4|ipv6|tous|nettoyer]\n' "$0" >&2
+    printf 'Usage : %s [e1|e2|e3|e4|ipv6|systemd|tous|nettoyer]\n' "$0" >&2
     exit 2
     ;;
 esac
@@ -98,6 +98,10 @@ case "$action" in
   ipv6)
     printf 'Exécution de la série IPv6 seul...\n'
     nice -n 10 python3 "$ICI/scenarios_e3.py" ipv6 || { echec=1; exit 1; }
+    ;;
+  systemd)
+    printf 'Exécution de l'\''essai systemd réel...\n'
+    nice -n 10 taskset -c 0-3 python3 "$ICI/systemd_essai.py" || { echec=1; exit 1; }
     ;;
   tous)
     demarrer_pile
