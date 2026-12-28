@@ -31,6 +31,7 @@ from .registre import Registre
 MAX_REQUETE = 64 * 1024
 PREFIXE_DEMANDE = b"agentbus-invitation-v1\n"
 PREFIXE_RECUPERATION = b"agentbus-recuperation-v1\n"
+PREFIXE_ANNULATION = b"agentbus-annulation-v1\n"
 VALIDITE_DEMANDE = timedelta(minutes=10)
 DUREE_MIN_S, DUREE_MAX_S = 300, 7 * 24 * 3600
 RENOUVELER_SOUS = timedelta(days=45)      # au-dessus, on redonne le certificat déjà émis
@@ -62,6 +63,10 @@ def octets_recuperation(corps: str) -> bytes:
     return PREFIXE_RECUPERATION + corps.encode("utf-8")
 
 
+def octets_annulation(corps: str) -> bytes:
+    return PREFIXE_ANNULATION + corps.encode("utf-8")
+
+
 def _signer(corps: str, octets: bytes, signataire: Signataire) -> str:
     return l.ecrire_json({"corps": corps, "cert_pem": signataire.cert_pem,
                           "sig": base64.b64encode(signataire.signer(octets)).decode("ascii")})
@@ -73,6 +78,10 @@ def signer_demande(corps: str, signataire: Signataire) -> str:
 
 def signer_recuperation(corps: str, signataire: Signataire) -> str:
     return _signer(corps, octets_recuperation(corps), signataire)
+
+
+def signer_annulation(corps: str, signataire: Signataire) -> str:
+    return _signer(corps, octets_annulation(corps), signataire)
 
 
 def _type_invite(valeur: Any, nom: str) -> Type:
@@ -180,17 +189,36 @@ class Inscription:
 
     def recuperer(self, brut: str | bytes, maintenant: datetime) -> dict[str, str]:
         """Rend au contrôleur ce que l'appareil a envoyé, avec son témoin : lui seul peut le juger."""
-        confiance, _, identifiants = self._contexte()
-        c, cert, _ = self._signee(brut, octets_recuperation, confiance, maintenant, {
-            "zone": l.identifiant, "invitation": inv.identifiant_public, "emis": l.date_utc})
+        demande = self._signee_pour(brut, octets_recuperation, maintenant)
         with self._registre.transaction(maintenant) as r:
-            i = r.invitation_connue(c["invitation"])
-        if i is None or i["zone"] != c["zone"] or not self._signataire_valable(confiance, i, maintenant):
-            raise _inconnue()
-        self._exiger_chef(confiance, identifiants, cert, i["zone"], i["groupe"])
+            i = self._designee(r, *demande, maintenant)
         if i["corps"] is None:
             raise ErreurFederation("pas_encore_inscrit", "aucun appareil n'a encore utilisé cette invitation")
         return {"corps": i["corps"], "temoin": base64.b64encode(i["temoin"]).decode("ascii")}
+
+    def annuler(self, brut: str | bytes, maintenant: datetime) -> dict[str, str]:
+        """Ferme une invitation qui n'a pas servi. Déjà utilisée, rien ne change : l'appareil a ses certificats, il faut le bloquer."""
+        demande = self._signee_pour(brut, octets_annulation, maintenant)
+        with self._registre.transaction(maintenant) as r:
+            i = self._designee(r, *demande, maintenant)
+            if i["etat"] == "active":
+                r.annuler(i["num"])
+                r.journaliser(maintenant, "invitation_annulee", zone=i["zone"], groupe=i["groupe"], machine=i["identifiant"], par=demande[2].nom)
+        return {"etat": "annulee" if i["etat"] == "active" else "utilisee", "machine": i["identifiant"]}
+
+    def _signee_pour(self, brut: str | bytes, octets: Callable[[str], bytes], maintenant: datetime) -> tuple[str, str, CertificatVerifie]:
+        """(zone, invitation, signataire). Hors de la transaction : la base n'attend pas un inconnu."""
+        c, cert, _ = self._signee(brut, octets, self._contexte()[0], maintenant, {"zone": l.identifiant, "invitation": inv.identifiant_public, "emis": l.date_utc})
+        return c["zone"], c["invitation"], cert
+
+    def _designee(self, r: Registre, zone: str, public: str, cert: CertificatVerifie, maintenant: datetime) -> sqlite3.Row:
+        """Cette invitation, si le signataire dirige son groupe."""
+        confiance, _, identifiants = self._contexte()
+        i = r.invitation_connue(public)
+        if i is None or i["zone"] != zone or not self._signataire_valable(confiance, i, maintenant):
+            raise _inconnue()
+        self._exiger_chef(confiance, identifiants, cert, i["zone"], i["groupe"])
+        return i
 
     def _signee(self, brut: str | bytes, octets: Callable[[str], bytes], confiance: Confiance, maintenant: datetime,
                 champs: dict[str, l.Validateur]) -> tuple[dict[str, Any], CertificatVerifie, str]:

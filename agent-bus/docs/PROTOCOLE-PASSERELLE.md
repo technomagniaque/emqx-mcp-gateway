@@ -765,6 +765,9 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    - Gardé jusqu'à **sept jours après la fin de l'invitation** : un contrôleur éteint pendant l'inscription se rétablit seul à son retour.
      L'identifiant public reste pris pendant ce temps. La révocation de l'appareil ou du signataire l'efface.
 
+6. `POST /v1/invitation/annuler`, demande signée comme au point 5, préfixe `agentbus-annulation-v1\n`, même `corps` → `{"etat":"annulee"|"utilisee","machine"}`. Mêmes signataires qu'au point 5.
+   - `annulee` : l'invitation ne sert plus et son identifiant est libre aussitôt. `utilisee` : trop tard, rien n'a changé ; l'appareil a ses certificats et se bloque (§ 3).
+
 **Ce que le contrôleur vérifie** (`inscription/temoin.py`) avant d'inscrire la clé dans son document de clés d'ordres (§ 3). Il ne croit rien de ce que la passerelle dit de l'invitation : il compare à ce
 qu'il a noté en tirant le code (`K2`, zone, type, groupe, machine, fin).
 
@@ -1246,7 +1249,8 @@ Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un
 
 ## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
 
-`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seule `deposer` parle au hub de la machine. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
+`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seules `deposer`, qui parle au hub de la machine, `inviter` et
+`annuler-invitation`, qui parlent au service d'inscription, se connectent à quelque chose. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
 
 **Où sont les clés**
 
@@ -1285,6 +1289,8 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `montrer`, `verifier` | partout | personne : documents en vigueur, certificats qui expirent bientôt, ce qui manque ; `verifier` redit que la clé du contrôleur se vole avec sa machine |
 | `preparer` | la machine concernée | personne : fichiers de la passerelle, du connecteur, du hub et de Mosquitto (0600) |
 | `confier-appareils --vers <dossier>` | hors ligne | personne au terminal : sort la seule clé des appareils, sous une phrase neuve, pour le service d'inscription |
+| `inviter <zone>` | machine du contrôleur, ou du sous-contrôleur pour son groupe | contrôleur ; parle au service d'inscription (§ 7) |
+| `annuler-invitation <4 caractères>` | la même | contrôleur |
 | `deposer <document>` | une machine de la zone | personne : le document est déjà signé |
 
 **Demandes et certificats** : `demander` écrit la clé (0600) dans le dossier d'identité de la machine, et la demande dans `a-certifier/`, seul dossier qui voyage. Une passerelle
@@ -1430,6 +1436,18 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
     voyage ; le dossier et le papier se détruisent ensuite.
   - Passerelle volée : révoquer cette autorité par son empreinte, que l'outil a montrée, puis `confier-appareils --rang 2`. Les appareils sont à réinviter (§ 7).
 - Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
+
+**Inviter** (`inscription/inviter.py`, essais `test_inviter.py`) : `inviter <zone> --machine <nom> --serveur https://<hôte>:8443 --dossier <zone> --identite <dossier>`.
+
+- La signature du contrôleur suffit : inviter n'ouvre aucun droit. L'outil dit toujours qui est invité, dans quel groupe, et par qui.
+- L'adresse, le code et le QR ne se montrent qu'**après** l'acceptation, au terminal ; l'écran s'efface ensuite. Sans terminal, `--vers <fichier neuf>` est obligatoire : le code n'est jamais écrit dans
+  la sortie. Le QR contient le lien du § 7 et rien d'autre ; il demande le module facultatif `segno`, sans lequel tout marche.
+- Durée : une heure au départ (`--minutes`, de 5 à 10 080). `--par` : autre adresse du même service, pour un routeur qui ne renvoie pas vers l'intérieur ; elle doit être dans son certificat.
+- Le service n'est cru que s'il présente un certificat de l'autorité des appareils épinglée dans `confiance.json`, à ce nom. S'il annonce une autre machine ou une autre autorité, aucun code n'est
+  montré. Son texte libre non plus.
+- **Note** : `invitations/<4 caractères>.json` (0600), dans le dossier d'identité, écrite avant l'envoi : `K2` et ce qui a été demandé, jamais le code ni `K`. Réponse perdue : elle reste, pour annuler.
+- `--genre` : agent qui tient le sous-contrôleur (`claude`, `codex`…), obligatoire hors du groupe `principal` (`controleur_groupe`, § 7).
+- *Pas encore* : juger la réponse de l'appareil avec cette note et retenir sa clé d'ordres ; l'ajouter aux membres se fait par `configuration`.
 
 **Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
 

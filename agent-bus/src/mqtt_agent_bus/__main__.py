@@ -209,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
                            help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
     from .federation import administration, bloquer, configuration_admin, demandes, documents, droits_admin, liens_admin, montrer, nommer, preparer, rendre, remplacer, verifier, voler, zones
-    from .inscription import preparation
+    from .inscription import inviter, preparation
 
     commandes = administration.ajouter_commandes(sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau"))
     demandes.ajouter_commandes(commandes)
@@ -221,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     rendre.ajouter_commandes(commandes)
     preparer.ajouter_commandes(commandes)
     preparation.ajouter_commandes(commandes)
+    inviter.ajouter_commandes(commandes)
     verifier.ajouter_commandes(commandes)
     montrer.ajouter_commandes(commandes)
     liens_admin.ajouter_commandes(commandes)

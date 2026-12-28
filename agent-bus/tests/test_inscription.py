@@ -16,7 +16,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 
 import attestation_outils as o
 from federation_outils import MAINTENANT, Autorite, pem_cle
-from inscription_outils import JOUR, ORG, SERVEUR, Essai, android, b64, csr
+from inscription_outils import JOUR, ORG, SERVEUR, ZONE, Essai, android, b64, csr
 from mqtt_agent_bus.federation import invitation as inv
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation.certificats import lire_certificat
@@ -192,6 +192,34 @@ def test_qui_recupere(e):
         assert code_de(lambda: e.recuperer(i, emis=l.ecrire_date(MAINTENANT + timedelta(seconds=ecart)))) == "demande_refusee"
     # Une demande d'invitation n'est pas une demande de récupération.
     assert code_de(lambda: e.service.recuperer(e.demande(), MAINTENANT)) == "signature_invalide"
+
+
+def annuler(e, i, qui=None, quand=MAINTENANT, **plus):
+    return e.service.annuler(s.signer_annulation(l.ecrire_json({"v": 1, "zone": ZONE, "invitation": i["code"][:4], "emis": l.ecrire_date(quand), **plus}), qui or e.controleur), quand)
+
+
+def test_annuler_une_invitation(e):
+    """Tout de suite, et son nom redevient libre ; ni un autre groupe, ni une demande faite pour autre chose."""
+    i = e.inviter_g()
+    for qui, code in ((e.racine.signataire("souscontroleur-serveur-h"), "demande_refusee"), (e.autre.signataire("controleur-zone-a"), "certificat_non_reconnu")):
+        assert code_de(lambda q=qui: annuler(e, i, q)) == code
+    assert code_de(lambda: annuler(e, i, zone="zone-b")) == "organisation_hors_zone"
+    assert code_de(lambda: annuler(e, i, emis=l.ecrire_date(MAINTENANT - timedelta(seconds=600)))) == "demande_refusee"
+    recuperation = s.signer_recuperation(l.ecrire_json({"v": 1, "zone": ZONE, "invitation": i["code"][:4], "emis": l.ecrire_date(MAINTENANT)}), e.chef_g)
+    assert code_de(lambda: e.service.annuler(recuperation, MAINTENANT)) == "signature_invalide"
+    requete = e.requete(i["code"], e.corps_telephone(e.ouvrir(i["code"])))
+    assert annuler(e, i, e.chef_g) == {"etat": "annulee", "machine": "mobile-g1"}
+    assert code_de(lambda: e.ouvrir(i["code"])) == code_de(lambda: e.service.inscrire(requete, MAINTENANT)) == code_de(lambda: annuler(e, i)) == "invitation_inconnue"
+    assert e.inviter_g()["machine"] == "mobile-g1"
+
+
+def test_annuler_trop_tard(e):
+    """L'appareil a déjà ses certificats : l'outil doit le dire, pas faire croire que la porte est fermée."""
+    i = e.inviter()
+    requete = e.requete(i["code"], e.corps_telephone(e.ouvrir(i["code"])))
+    r = e.service.inscrire(requete, MAINTENANT)
+    assert annuler(e, i) == {"etat": "utilisee", "machine": "mobile-a1"}
+    assert e.service.inscrire(requete, MAINTENANT) == r and e.recuperer(i)
 
 
 def test_rien_a_recuperer_apres_une_revocation(e):

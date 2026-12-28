@@ -1,4 +1,4 @@
-"""Service HTTPS de l'inscription (§ 7) : cinq routes, et rien d'exposé d'autre.
+"""Service HTTPS de l'inscription (§ 7) : six routes, et rien d'exposé d'autre.
 
 Il est joint depuis Internet par des inconnus : chaque connexion a une durée **totale** bornée, leur nombre est limité, le
 débit aussi, et rien du corps d'une requête n'entre au journal.
@@ -212,6 +212,7 @@ class _Requete(BaseHTTPRequestHandler):
         service = self.server.service
         routes: dict[str, Callable[[bytes], dict[str, Any]]] = {
             "/v1/invitation/creer": lambda b: service.inviter(b, maintenant),
+            "/v1/invitation/annuler": lambda b: service.annuler(b, maintenant),
             "/v1/invitation/recuperer": lambda b: service.recuperer(b, maintenant),
             "/v1/invitation/ouvrir": lambda b: service.ouvrir(b, maintenant),
             "/v1/invitation/inscrire": lambda b: service.inscrire(b, maintenant),
