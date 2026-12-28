@@ -1407,6 +1407,8 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - **Rangement** : clé lisible par d'autres comptes (à prévoir seulement si une phrase la ferme), fichier ou dossier modifiable par un autre compte, clé qui n'est pas celle de son certificat.
 - **Service préparé avant un renouvellement** : dit quand l'identité et le dossier préparé sont donnés ensemble.
 - **Versions signées** : dit celles qui manquent au milieu. *Limite* : il ne sait pas qu'une version plus récente existe ailleurs ; `--copie` montre ce qui diffère entre deux copies.
+- **Administrateurs** : « à prévoir » si la dernière version des réglages d'une zone n'en compte aucun pour toute la zone. Il en faut un pour remplacer une machine bloquée et
+  lever un vol. Clé d'administrateur donnée sans dossier de zone avec ses réglages : simple rappel, car un vol se déclare avec les deux.
 - Il ne juge ni les signatures ni les droits : c'est `montrer`, *pas encore codé*. Il ne dit pas non plus si le service en marche a relu ses fichiers.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
