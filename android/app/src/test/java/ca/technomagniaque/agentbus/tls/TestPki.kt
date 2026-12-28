@@ -82,5 +82,48 @@ class TestPki(
     companion object {
         fun ecKeyPair(): KeyPair =
             KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+        /** Construit `(confianceJson, sceauB64)` scellés avec `K2` pour un faux serveur d'ouverture. */
+        fun confianceScelleePourTest(
+            codeInvitation: String,
+            organisation: String,
+            zone: String,
+            controleur: String,
+            criticite: String,
+            caAppareils: X509Certificate,
+            caHorsLigne: X509Certificate = TestPki("CA Hors Ligne $organisation", organisation).caCert,
+        ): Pair<String, String> {
+            val pemHl = ca.technomagniaque.agentbus.crypto.CertificateChainValidator.toPem(listOf(caHorsLigne))
+            val pemApp = ca.technomagniaque.agentbus.crypto.CertificateChainValidator.toPem(listOf(caAppareils))
+            val conf = ca.technomagniaque.agentbus.bus.CanonicalJson.compact(
+                linkedMapOf(
+                    "v" to 1,
+                    "organisations" to linkedMapOf(
+                        organisation to linkedMapOf(
+                            "ac_pem" to pemHl,
+                            "ac_appareils_pem" to pemApp,
+                            "revoquee" to false,
+                        )
+                    ),
+                    "zones" to linkedMapOf(
+                        zone to linkedMapOf(
+                            "organisations" to listOf(organisation),
+                            "criticite" to criticite,
+                            "controleurs" to linkedMapOf(organisation to controleur),
+                        )
+                    ),
+                    "certificats_revoques" to emptyList<String>(),
+                )
+            )
+            val cleTemoin = ca.technomagniaque.agentbus.provisionnement.InvitationCrypto.deriverCleTemoin(codeInvitation)
+            val sceau = try {
+                java.util.Base64.getEncoder().encodeToString(
+                    ca.technomagniaque.agentbus.provisionnement.InvitationCrypto.sceauConfiance(cleTemoin, organisation, conf)
+                )
+            } finally {
+                cleTemoin.fill(0)
+            }
+            return conf to sceau
+        }
     }
 }

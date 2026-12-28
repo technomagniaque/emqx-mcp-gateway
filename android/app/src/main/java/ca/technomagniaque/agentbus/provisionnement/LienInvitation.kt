@@ -141,6 +141,7 @@ object InvitationCrypto {
     private val PREFIXE_SERVEUR = "agentbus-serveur-v1\n".toByteArray(Charsets.UTF_8)
     private val PREFIXE_APPAREIL = "agentbus-appareil-v1\n".toByteArray(Charsets.UTF_8)
     private val PREFIXE_TEMOIN = "agentbus-temoin-v1\n".toByteArray(Charsets.UTF_8)
+    private val PREFIXE_CONFIANCE = "agentbus-confiance-v1\n".toByteArray(Charsets.UTF_8)
 
     fun deriverCle(code: String): ByteArray = pbkdf2(code, "agentbus-invitation-v1:")
 
@@ -156,6 +157,12 @@ object InvitationCrypto {
     /** Calcul du témoin HMAC (témoin de l'inscription, contrat § 7). */
     fun temoinInscription(cleTemoin: ByteArray, corps: String): ByteArray =
         hmac(cleTemoin, PREFIXE_TEMOIN + corps.toByteArray(Charsets.UTF_8))
+
+    /** Sceau de la confiance remise à l'appareil de [organisation] (`invitation.py:sceau_confiance`). */
+    fun sceauConfiance(cleTemoin: ByteArray, organisation: String, confiance: String): ByteArray {
+        val orgValide = ca.technomagniaque.agentbus.federation.LectureStricteProtocole.identifiant(organisation, "organisation")
+        return hmac(cleTemoin, PREFIXE_CONFIANCE + "$orgValide\n$confiance".toByteArray(Charsets.UTF_8))
+    }
 
     fun preuveValide(attendue: ByteArray, recue: ByteArray): Boolean =
         attendue.size == TAILLE_CLE_OCTETS &&

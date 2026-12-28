@@ -247,6 +247,14 @@ class ProtocoleInscriptionTest {
         val lien = LienInvitation("https://gw.example:8443", "ABCDEFGHJKMNPQRS", CertificateChainValidator.sha256Certificat(pki.caCert))
         val cle = lien.deriverCle()
 
+        val (confJsonA23, sceauB64A23) = TestPki.confianceScelleePourTest(
+            codeInvitation = "ABCDEFGHJKMNPQRS",
+            organisation = "org-a",
+            zone = "zone-a",
+            controleur = "claude@serveur-a",
+            criticite = "critique",
+            caAppareils = pki.caCert,
+        )
         fun corpsValide(nonceB64: String): LinkedHashMap<String, Any?> = linkedMapOf(
             "id" to "ABCD",
             "nonce" to nonceB64,
@@ -264,6 +272,8 @@ class ProtocoleInscriptionTest {
             "acces" to listOf(linkedMapOf("hote" to "gw.example", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
             "attestations" to listOf("android"),
             "roles" to listOf("tls", "ordres"),
+            "confiance" to confJsonA23,
+            "sceau" to sceauB64A23,
         )
 
         val champsObligatoires = listOf("zone", "nom_zone", "organisation", "nom_organisation", "criticite", "controleur", "machine", "acces")
@@ -304,6 +314,14 @@ class ProtocoleInscriptionTest {
         var failInscrire = true
         val derniersCorpsInscrire = mutableListOf<Map<String, Any?>>()
 
+        val (confJsonA27, sceauB64A27) = TestPki.confianceScelleePourTest(
+            codeInvitation = "ABCDEFGHJKMNPQRS",
+            organisation = "org-a",
+            zone = "zone-a",
+            controleur = "claude@serveur-a",
+            criticite = "standard",
+            caAppareils = pki.caCert,
+        )
         val transport = object : TransportHttpsInscription {
             var nDefi = 1
             override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int): ReponseHttpsBrute {
@@ -326,6 +344,8 @@ class ProtocoleInscriptionTest {
                         "acces" to listOf(linkedMapOf("hote" to "gw.example", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
                         "attestations" to (if (inclureAndroidAttest) listOf("android") else listOf("autre_format")),
                         "roles" to listOf("tls", "ordres"),
+                        "confiance" to confJsonA27,
+                        "sceau" to sceauB64A27,
                     )
                 )
                 nDefi++
@@ -505,6 +525,14 @@ class ProtocoleInscriptionTest {
         var modeServeur = "REFUS" // "REFUS" -> "SUCCES"
         val defisRecusParServeur = mutableListOf<ByteArray>()
 
+        val (confJsonA36, sceauB64A36) = TestPki.confianceScelleePourTest(
+            codeInvitation = "ABCDEFGHJKMNPQRS",
+            organisation = "org-a36",
+            zone = "zone-a36",
+            controleur = "claude@serveur-a",
+            criticite = "standard",
+            caAppareils = pki.caCert,
+        )
         val transport = object : TransportHttpsInscription {
             override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int): ReponseHttpsBrute {
                 val req = CanonicalJson.parseStrictObject(String(corpsOctets))
@@ -526,6 +554,8 @@ class ProtocoleInscriptionTest {
                         "acces" to listOf(linkedMapOf("hote" to "gw.example", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
                         "attestations" to listOf("android"),
                         "roles" to listOf("tls", "ordres"),
+                        "confiance" to confJsonA36,
+                        "sceau" to sceauB64A36,
                     )
                 )
                 nDefi++

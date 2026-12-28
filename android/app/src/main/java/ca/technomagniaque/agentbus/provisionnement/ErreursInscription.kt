@@ -101,6 +101,31 @@ object ErreursInscription {
             quoiFaire = "Réponse rejetée par sécurité (possible rejeu) : réessayez l'opération.",
         ),
         ExplicationErreurInscription(
+            code = "sceau_invalide",
+            messageSimple = "La confiance reçue n'est pas authentifiée par le code d'invitation.",
+            quoiFaire = "Inscription interrompue : demandez un nouveau lien à votre administrateur.",
+        ),
+        ExplicationErreurInscription(
+            code = "confiance_incoherente",
+            messageSimple = "Les informations annoncées ne correspondent pas à la confiance scellée.",
+            quoiFaire = "Inscription interrompue : contactez votre administrateur.",
+        ),
+        ExplicationErreurInscription(
+            code = "confiance_trop_grande",
+            messageSimple = "La confiance reçue dépasse la taille maximale autorisée (32 Kio).",
+            quoiFaire = "Demandez à votre administrateur de publier les révocations dans une liste signée.",
+        ),
+        ExplicationErreurInscription(
+            code = "champ_invalide",
+            messageSimple = "La réponse reçue est incomplète ou mal formée.",
+            quoiFaire = "Vérifiez que la passerelle et l'application sont à la même version.",
+        ),
+        ExplicationErreurInscription(
+            code = "organisation_hors_zone",
+            messageSimple = "L'organisation annoncée ne gère pas cette zone.",
+            quoiFaire = "Inscription interrompue : vérifiez l'invitation auprès de votre administrateur.",
+        ),
+        ExplicationErreurInscription(
             code = "reponse_trop_longue",
             messageSimple = "La réponse reçue du serveur dépasse la taille maximale autorisée.",
             quoiFaire = "Vérifiez l'adresse saisie et contactez votre administrateur.",

@@ -251,6 +251,14 @@ class InscriptionTlsHostileTest {
             val nonce = if (hostile == CasHostile.NONCE_REJOUE) {
                 Base64.getEncoder().encodeToString(ByteArray(32) { 99 })
             } else req["nonce"] as String
+            val (confJson, sceauB64) = TestPki.confianceScelleePourTest(
+                codeInvitation = code,
+                organisation = "org-hostile",
+                zone = "zone-hostile",
+                controleur = "claude@serveur-test",
+                criticite = "standard",
+                caAppareils = pki.caCert,
+            )
             val corps = CanonicalJson.compact(
                 linkedMapOf(
                     "id" to code.take(4),
@@ -269,6 +277,8 @@ class InscriptionTlsHostileTest {
                     "acces" to listOf(linkedMapOf("hote" to "gw.exemple.org", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
                     "attestations" to listOf("android"),
                     "roles" to listOf("tls", "ordres"),
+                    "confiance" to confJson,
+                    "sceau" to sceauB64,
                 )
             )
             val preuve = InvitationCrypto.preuveServeur(cle, corps).also {

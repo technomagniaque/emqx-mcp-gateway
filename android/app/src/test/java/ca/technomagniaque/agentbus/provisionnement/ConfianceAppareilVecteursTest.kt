@@ -4,18 +4,22 @@ import ca.technomagniaque.agentbus.bus.CanonicalJson
 import ca.technomagniaque.agentbus.bus.TestVectors
 import ca.technomagniaque.agentbus.bus.TestVectors.list
 import ca.technomagniaque.agentbus.bus.TestVectors.obj
+import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
+import ca.technomagniaque.agentbus.federation.ConfianceAppareil
+import ca.technomagniaque.agentbus.federation.ErreurFederationProtocole
 import ca.technomagniaque.agentbus.tls.ClientIdentity
 import ca.technomagniaque.agentbus.tls.TestPki
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.security.Provider
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Base64
@@ -33,6 +37,8 @@ class ConfianceAppareilVecteursTest {
     private val maintenant = Instant.parse(docConfiance["maintenant"] as String)
     private val clock = Clock.fixed(maintenant, ZoneOffset.UTC)
     private val codeInvitation = obj(docInvitation["invitation"])["code"] as String
+    private val cle = InvitationCrypto.deriverCle(codeInvitation)
+    private val cleTemoin = InvitationCrypto.deriverCleTemoin(codeInvitation)
 
     @Test
     fun vecteursConfianceAppareilEtServeursMqttSontPresents() {
@@ -42,33 +48,87 @@ class ConfianceAppareilVecteursTest {
     }
 
     @Test
-    fun ouvrirAccepteChampsDeConfianceScelleePourTelephoneEtZoneADeux() {
+    fun verifierOuvertureRespecteLes20VecteursConfianceAppareil() {
         val ca = obj(docConfiance["confiance_appareil"])
-        val reponses = list(ca["reponses"]).map { obj(it) }.associateBy { it["nom"] as String }
-        val cle = InvitationCrypto.deriverCle(codeInvitation)
+        val sceauAttendu = ca["sceau"] as String
+        val org = ca["organisation"] as String
+        val confTexte = ca["confiance"] as String
+        val sceauReel = Base64.getEncoder().encodeToString(InvitationCrypto.sceauConfiance(cleTemoin, org, confTexte))
+        assertEquals("sceau_confiance exact", sceauAttendu, sceauReel)
 
-        for (nom in listOf("telephone", "zone_a_deux")) {
-            val cas = reponses.getValue(nom)
+        val reponses = list(ca["reponses"]).map { obj(it) }
+        assertEquals(20, reponses.size)
+        for (cas in reponses) {
+            val nom = cas["nom"] as String
             val corpsBrut = cas["corps"] as String
-            val corps = CanonicalJson.parseStrictObject(corpsBrut)
-            val nonceBytes = Base64.getDecoder().decode(corps["nonce"] as String)
+            val attendu = obj(cas["attendu"])
+            val valide = attendu["valide"] as Boolean
+            if (valide) {
+                val (texte, conf) = ConfianceAppareil.verifierOuverture(corpsBrut, cleTemoin)
+                assertTrue("cas '$nom' texte non vide", texte.isNotBlank())
+                assertTrue("cas '$nom' zone présente", conf.zones.size == 1)
+            } else {
+                val codeAttendu = attendu["code"] as String
+                try {
+                    ConfianceAppareil.verifierOuverture(corpsBrut, cleTemoin)
+                    fail("cas '$nom' devait être refusé avec '$codeAttendu'")
+                } catch (e: ErreurFederationProtocole) {
+                    assertEquals("cas '$nom' : code attendu '$codeAttendu', reçu '${e.code}' (${e.message})", codeAttendu, e.code)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun ouvrirVerifieConfianceScelleeSansCreerDeCleSurRefus() {
+        val nowTest = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        val clockTest = Clock.fixed(nowTest, ZoneOffset.UTC)
+        val caHorsLigne = TestPki("CA Hors Ligne", "Org A")
+        val caAppareils = TestPki("CA Appareils", "Org A")
+        val certServeurTls = caAppareils.server("passerelle.exemple.org").certificate
+        val certHl = caHorsLigne.server("passerelle.exemple.org").certificate
+        val caAppPem = CertificateChainValidator.toPem(listOf(caAppareils.caCert))
+        val caHlPem = CertificateChainValidator.toPem(listOf(caHorsLigne.caCert))
+        val nonce = ByteArray(32) { 0x42 }
+        val defi = ByteArray(32) { 0x24 }
+
+        fun confianceJson(acAppPem: String = caAppPem, criticite: String = "standard", ctrl: String = "claude@serveur-a"): String =
+            CanonicalJson.compact(
+                linkedMapOf(
+                    "v" to 1,
+                    "organisations" to linkedMapOf(
+                        "organisation-a" to linkedMapOf(
+                            "ac_pem" to caHlPem,
+                            "ac_appareils_pem" to acAppPem,
+                            "revoquee" to false,
+                        )
+                    ),
+                    "zones" to linkedMapOf(
+                        "zone-a" to linkedMapOf(
+                            "organisations" to listOf("organisation-a"),
+                            "criticite" to criticite,
+                            "controleurs" to linkedMapOf("organisation-a" to ctrl),
+                        )
+                    ),
+                    "certificats_revoques" to emptyList<String>(),
+                )
+            )
+
+        fun ouvrirAvec(corpsObj: Map<String, Any?>, certTls: X509Certificate): Pair<ResultatOuverture, Int> {
+            val corpsBrut = CanonicalJson.compact(corpsObj)
             val preuve = InvitationCrypto.preuveServeur(cle, corpsBrut)
-            val enveloppe = CanonicalJson.compact(
+            val env = CanonicalJson.compact(
                 linkedMapOf(
                     "corps" to corpsBrut,
                     "preuve" to Base64.getEncoder().encodeToString(preuve),
                 )
             ).toByteArray(Charsets.UTF_8)
-
-            val certFactice = TestPki("CA Test", "Org").server("passerelle.exemple.org").certificate
             var appelsCreationCle = 0
             val transport = object : TransportHttpsInscription {
                 override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int) =
-                    ReponseHttpsBrute(200, enveloppe, certFactice)
-
+                    ReponseHttpsBrute(200, env, certTls)
                 override fun postPinne(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, maxReponseOctets: Int) =
                     error("non appelé")
-
                 override fun postMtls(url: String, chemin: String, corpsOctets: ByteArray, caCert: X509Certificate, identiteClient: ClientIdentity, alternateSigner: Provider?, maxReponseOctets: Int) =
                     error("non appelé")
             }
@@ -95,19 +155,78 @@ class ConfianceAppareilVecteursTest {
             }
             val rngFixe = object : SecureRandom() {
                 override fun nextBytes(bytes: ByteArray) {
-                    System.arraycopy(nonceBytes, 0, bytes, 0, bytes.size)
+                    System.arraycopy(nonce, 0, bytes, 0, bytes.size)
                 }
             }
-            val lien = LienInvitation(
-                serveurUrl = "https://passerelle.exemple.org:8443",
-                code = codeInvitation,
-                empreinteAc = null,
-            )
-            val res = ClientInscription(transport, fournisseurCles, { null }, planif, clock, rngFixe).ouvrir(lien)
-            val detail = (res as? ResultatOuverture.Refus)?.detailTechnique.orEmpty()
-            assertFalse("cas '$nom' refusé sur la forme des champs : $detail", detail.contains("champs exacts attendus"))
-            assertEquals("cas '$nom' ne doit créer aucune clé", 0, appelsCreationCle)
-            assertTrue("cas '$nom' attendu au-delà du contrôle de schéma (reçu : $res)", res is ResultatOuverture.Refus && detail.isNotEmpty())
+            val lien = LienInvitation("https://passerelle.exemple.org:8443", codeInvitation, null)
+            val res = ClientInscription(transport, fournisseurCles, { null }, planif, clockTest, rngFixe).ouvrir(lien)
+            return res to appelsCreationCle
         }
+
+        fun corpsValide(confiance: String = confianceJson(), sceau: String? = null, caPem: String = caAppPem): LinkedHashMap<String, Any?> {
+            val s = sceau ?: Base64.getEncoder().encodeToString(
+                InvitationCrypto.sceauConfiance(cleTemoin, "organisation-a", confiance)
+            )
+            return linkedMapOf(
+                "id" to "ABCD",
+                "nonce" to Base64.getEncoder().encodeToString(nonce),
+                "defi" to Base64.getEncoder().encodeToString(defi),
+                "expire" to nowTest.plus(Duration.ofHours(1)).toString(),
+                "type" to "telephone",
+                "machine" to "mobile-a1",
+                "ca_pem" to caPem,
+                "zone" to "zone-a",
+                "nom_zone" to "Zone A",
+                "organisation" to "organisation-a",
+                "nom_organisation" to "Org A",
+                "criticite" to "standard",
+                "controleur" to "claude@serveur-a",
+                "acces" to listOf(linkedMapOf("hote" to "passerelle.exemple.org", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
+                "attestations" to listOf("android"),
+                "roles" to listOf("tls", "ordres"),
+                "confiance" to confiance,
+                "sceau" to s,
+            )
+        }
+
+        val (okRes, okCles) = ouvrirAvec(corpsValide(), certServeurTls)
+        assertTrue("ouverture valide avec confiance scellée attendue, reçu : $okRes", okRes is ResultatOuverture.Pret)
+        assertEquals(0, okCles)
+        assertTrue((okRes as ResultatOuverture.Pret).ouverte.confianceJson.isNotBlank())
+
+        // Mauvais sceau : refus sceau_invalide et 0 clé créée
+        val mauvaisSceau = Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
+        val (refSceau, clesSceau) = ouvrirAvec(corpsValide(sceau = mauvaisSceau), certServeurTls)
+        assertEquals("sceau_invalide", (refSceau as? ResultatOuverture.Refus)?.erreur?.code)
+        assertEquals(0, clesSceau)
+
+        // Autorité hors ligne annoncée comme ca_pem : refus confiance_incoherente et 0 clé créée
+        val (refHl, clesHl) = ouvrirAvec(corpsValide(caPem = caHlPem), certHl)
+        assertEquals("confiance_incoherente", (refHl as? ResultatOuverture.Refus)?.erreur?.code)
+        assertEquals(0, clesHl)
+
+        // Confiance trop grande (> 32 Kio) : champ_invalide dans verifier_ouverture (conforme à Python),
+        // et confiance_trop_grande dans ConfianceAppareil.lire ; 0 clé créée.
+        val tropGrande = confianceJson() + " ".repeat(33 * 1024)
+        val (refGrande, clesGrande) = ouvrirAvec(corpsValide(confiance = tropGrande), certServeurTls)
+        assertEquals("champ_invalide", (refGrande as? ResultatOuverture.Refus)?.erreur?.code)
+        assertEquals(0, clesGrande)
+        try {
+            ConfianceAppareil.lire(tropGrande)
+            fail("ConfianceAppareil.lire devait refuser > 32 Kio")
+        } catch (e: ErreurFederationProtocole) {
+            assertEquals("confiance_trop_grande", e.code)
+        }
+
+        // Champs confiance ou sceau absents : refus champ_invalide et 0 clé créée
+        val sansConfiance = corpsValide().apply { remove("confiance") }
+        val (refSansConf, clesSansConf) = ouvrirAvec(sansConfiance, certServeurTls)
+        assertEquals("champ_invalide", (refSansConf as? ResultatOuverture.Refus)?.erreur?.code)
+        assertEquals(0, clesSansConf)
+
+        val sansSceau = corpsValide().apply { remove("sceau") }
+        val (refSansSceau, clesSansSceau) = ouvrirAvec(sansSceau, certServeurTls)
+        assertEquals("champ_invalide", (refSansSceau as? ResultatOuverture.Refus)?.erreur?.code)
+        assertEquals(0, clesSansSceau)
     }
 }

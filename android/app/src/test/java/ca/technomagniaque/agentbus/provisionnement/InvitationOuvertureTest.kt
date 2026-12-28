@@ -50,6 +50,14 @@ class InvitationOuvertureTest {
         val transport = object : TransportHttpsInscription {
             override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int): ReponseHttpsBrute {
                 val req = CanonicalJson.parseStrictObject(String(corpsOctets, Charsets.UTF_8))
+                val (confJson, sceauB64) = TestPki.confianceScelleePourTest(
+                    codeInvitation = codeAttendu,
+                    organisation = "org-a",
+                    zone = zoneId,
+                    controleur = "claude@serveur-a",
+                    criticite = "standard",
+                    caAppareils = pki.caCert,
+                )
                 val corpsObj = linkedMapOf<String, Any?>(
                     "id" to (req["id"] as String),
                     "nonce" to (req["nonce"] as String),
@@ -67,6 +75,8 @@ class InvitationOuvertureTest {
                     "acces" to listOf(linkedMapOf("hote" to "gw.zone-a.example", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
                     "attestations" to listOf("android"),
                     "roles" to listOf("tls", "ordres"),
+                    "confiance" to confJson,
+                    "sceau" to sceauB64,
                 )
                 val corps = CanonicalJson.compact(corpsObj)
                 val rep = CanonicalJson.compact(

@@ -350,6 +350,16 @@ class ConfianceLocale(
         }
     }
 
+    /**
+     * Vrai si [marque] est épinglée comme autorité des appareils de [organisation],
+     * faux si elle l'est comme autorité hors ligne, `null` sinon (`confiance.py:ancre_des_appareils`).
+     */
+    fun ancreDesAppareils(organisation: String, marque: String): Boolean? {
+        val o = organisations[organisation] ?: return null
+        if (o.ancres.any { empreinte(it) == marque }) return false
+        return if (o.ancresAppareils.any { empreinte(it) == marque }) true else null
+    }
+
     fun verifierCertificat(pem: String, organisation: String, maintenant: Instant): CertificatMembreVerifie {
         val org = organisations[organisation]
             ?: LectureStricteProtocole.refus("organisation inconnue : $organisation", "organisation_inconnue")

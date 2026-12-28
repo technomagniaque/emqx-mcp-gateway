@@ -253,7 +253,7 @@ object LectureStricteProtocole {
 
     fun ecrireDateUtc(instant: Instant): String = ISO_ECRITURE.format(instant)
 
-    fun base64Strict(valeur: Any?, maximumOctets: Int, nom: String): ByteArray {
+    fun base64Strict(valeur: Any?, maximumOctets: Int, nom: String, exact: Int? = null): ByteArray {
         val v = valeur as? String ?: refus("$nom : base64 invalide")
         val maxLen = maximumOctets * 4 / 3 + 4
         if (v.isEmpty() || v.length > maxLen) {
@@ -267,7 +267,7 @@ object LectureStricteProtocole {
         if (Base64.getEncoder().encodeToString(octets) != v) {
             refus("$nom : base64 invalide")
         }
-        if (octets.size > maximumOctets) {
+        if (octets.size > maximumOctets || (exact != null && octets.size != exact)) {
             refus("$nom : longueur inattendue")
         }
         return octets

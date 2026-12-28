@@ -7,6 +7,9 @@ import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.federation.AccesPasserelle
 import ca.technomagniaque.agentbus.federation.CheminLien
+import ca.technomagniaque.agentbus.federation.ConfianceAppareil
+import ca.technomagniaque.agentbus.federation.ConfianceLocale
+import ca.technomagniaque.agentbus.federation.ErreurFederationProtocole
 import ca.technomagniaque.agentbus.federation.IdentifiantsZone
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MaZoneStore
@@ -58,6 +61,8 @@ data class InvitationOuverte(
     val caPem: String,
     val caCert: X509Certificate,
     val caSha256: String,
+    val confianceJson: String = "",
+    val confiance: ConfianceLocale? = null,
 ) {
     /** Conservée uniquement en mémoire vive tant que l'issue réseau est incertaine (A37). */
     @Transient
@@ -122,7 +127,7 @@ class ClientInscription(
         private val CLES_OUVRIR_CORPS = setOf(
             "id", "nonce", "defi", "expire", "type", "machine", "ca_pem",
             "zone", "nom_zone", "organisation", "nom_organisation", "criticite",
-            "controleur", "acces", "attestations", "roles",
+            "controleur", "acces", "attestations", "roles", "confiance", "sceau",
         )
         private val CLES_ACCES = setOf("hote", "port", "chemin", "priorite")
         private val CLES_INSCRIRE_REPONSE = setOf("machine", "ca_pem", "certificats", "expire")
@@ -191,9 +196,11 @@ class ClientInscription(
                 return ResultatOuverture.Refus(ErreursInscription.expliquer("requete_invalide"), "corps ouvrir illisible : ${e.message}")
             }
             if (!corps.keys.containsAll(CLES_OUVRIR_CORPS) || (corps.keys - CLES_OUVRIR_CORPS).isNotEmpty()) {
+                val manquants = CLES_OUVRIR_CORPS - corps.keys
+                val codeForme = if ("confiance" in manquants || "sceau" in manquants) "champ_invalide" else "requete_invalide"
                 return ResultatOuverture.Refus(
-                    ErreursInscription.expliquer("requete_invalide"),
-                    "champs exacts attendus dans ouvrir (manquants : ${CLES_OUVRIR_CORPS - corps.keys})",
+                    ErreursInscription.expliquer(codeForme),
+                    "champs exacts attendus dans ouvrir (manquants : $manquants)",
                 )
             }
 
@@ -230,6 +237,16 @@ class ClientInscription(
                 CertificateChainValidator.verifierServeurTlsParAc(rep.certificatServeurTls, caCert, hoteConnexion, nowDate)
             } catch (e: Exception) {
                 return ResultatOuverture.Refus(ErreursInscription.expliquer("ac_invalide"), e.message ?: "TLS non émis par l'AC")
+            }
+
+            // 3b) Confiance scellée par K2 avant toute création de clé ou écriture locale (§ 7).
+            val cleTemoin = lien.deriverCleTemoin()
+            val (confianceJson, confianceLocale) = try {
+                ConfianceAppareil.verifierOuverture(corpsBrut, cleTemoin)
+            } catch (e: ErreurFederationProtocole) {
+                return ResultatOuverture.Refus(ErreursInscription.expliquer(e.code, e.message), e.message)
+            } finally {
+                cleTemoin.fill(0)
             }
 
             // 4) Champs A23 (aucune valeur par défaut) & A24 (séparation machine / CN, .r<n>).
@@ -289,8 +306,12 @@ class ClientInscription(
                     caPem = caPem,
                     caCert = caCert,
                     caSha256 = caSha256,
+                    confianceJson = confianceJson,
+                    confiance = confianceLocale,
                 )
             )
+        } catch (e: ErreurFederationProtocole) {
+            return ResultatOuverture.Refus(ErreursInscription.expliquer(e.code, e.message), e.message)
         } catch (e: Exception) {
             return ResultatOuverture.Refus(
                 ErreursInscription.expliquer("requete_invalide", e.message),
