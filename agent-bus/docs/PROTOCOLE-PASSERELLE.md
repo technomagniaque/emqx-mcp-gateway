@@ -1490,11 +1490,13 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - `--genre` : agent qui tient le sous-contrôleur (`claude`, `codex`…), obligatoire hors du groupe `principal` (`controleur_groupe`, § 7).
 - L'ajouter ensuite aux membres de la passerelle se fait par `configuration`.
 
-**Retenir sa clé d'ordres** (`inscription/retenir.py`, essais `test_retenir.py`) : `retenir <zone> <4 caractères>… --voir`, puis `--confirmer <empreinte>`, comme `droits`. Avant, un téléphone inscrit envoie des
+**Retenir sa clé d'ordres** (`inscription/retenir.py`, essais `test_retenir.py`) : `retenir <zone> <4 caractères>… --voir`, puis `--confirmer <empreinte>`. Avant, un téléphone inscrit envoie des
 messages, mais aucun ordre n'est accepté de lui (§ 3).
 
 - L'outil redemande au service ce que l'appareil a envoyé (§ 7, point 5) et le juge lui-même : témoin, machine, clés, attestation. Il lui faut donc aussi `--application`, `--racines`, et la liste de Google
   (téléchargée, ou `--liste-google`). Témoin faux : **alerte**, avec la commande pour bloquer ce nom ; rien n'est écrit.
+- **`--confirmer` se fait par une personne, au terminal** : la clé prouvera ensuite qu'un humain commande. L'outil montre la machine, le propriétaire et l'empreinte courte de chaque clé, puis attend « oui ».
+  **L'application montre la même empreinte**, à comparer à l'œil : les 24 premiers chiffres hexadécimaux du SHA-256 de la clé publique (DER, SubjectPublicKeyInfo), par groupes de 4.
 - Une clé qui en remplace une autre est montrée à côté de l'ancienne. `--oublier <nom>` en retire une.
 - Le document `cles_ordres-<version>.json` (`cles_ordres-<groupe>-<version>.json` pour un sous-contrôleur) reprend toutes les autres clés ; il se dépose comme les autres. Sa signature efface la note : une
   réponse rendue plus tard ne change plus rien. À faire dans les 7 jours qui suivent la fin de l'invitation.
@@ -1553,10 +1555,10 @@ rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'au
 
 **Règles**
 - Avant de signer, l'outil montre **ce qui change** par rapport à la version en vigueur, et demande un oui.
-- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer`, `configuration` et `retenir` seulement : `--voir` montre ce qui change et l'empreinte du
+- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer` et `configuration` seulement : `--voir` montre ce qui change et l'empreinte du
   texte exact ; `--confirmer <empreinte>` signe ce texte et rien d'autre, et refuse si la version en vigueur a bougé. Un droit sensible attend toujours l'accord d'un
   administrateur (§ 3).
-- **Terminal obligatoire** pour tout ce qui touche une phrase, un secours ou une autorité, et pour `accorder`, `declarer-vol` et `rendre`. Ce contrôle évite une erreur, il ne
+- **Terminal obligatoire** pour tout ce qui touche une phrase, un secours ou une autorité, et pour `accorder`, `declarer-vol`, `rendre` et `retenir --confirmer`. Ce contrôle évite une erreur, il ne
   prouve pas une présence : un programme peut simuler un terminal. La preuve est la phrase sur papier, ou le toucher de la clé matérielle.
 - Il recopie accords, blocages et révocations de la version précédente, et refuse d'en perdre un sans qu'on le nomme.
 - Avant une révocation, il annonce ce qui tombe avec elle : documents, administrateurs, seuil devenu impossible, second certificat de la passerelle.

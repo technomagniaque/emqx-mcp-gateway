@@ -1,6 +1,7 @@
 """``retenir`` : le contrôleur juge lui-même ce qu'a envoyé l'appareil invité, puis inscrit sa clé d'ordres (contrat § 3, § 7 et § 15). Avant cela, un téléphone parle, mais ne donne aucun ordre.
 
-``--voir`` redemande la réponse au service et la juge avec la note de l'invitation, sans rien croire de la passerelle ; ``--confirmer`` signe ce texte et rien d'autre."""
+``--voir`` redemande la réponse au service et la juge avec la note de l'invitation, sans rien croire de la passerelle.
+``--confirmer`` se fait par une personne, au terminal : cette clé prouve ensuite qu'un humain commande, donc un programme ne doit pas l'inscrire seul."""
 from __future__ import annotations
 
 import argparse
@@ -35,7 +36,7 @@ from .temoin import Attendue, verifier_inscription
 
 _NOTE = {"v": l.version_1, "invitation": inv.identifiant_public, "cle_temoin": l.base64_strict(32, exact=32), "organisation": l.identifiant, "zone": l.identifiant,
          "type": l.chaine(16), "groupe": l.machine_origine, "identifiant": l.facultatif(l.machine_origine), "fin": l.date_utc, "service": inv.valider_serveur,
-         "machine": l.facultatif(l.machine), "retenue": l.facultatif(l.empreinte_sha256)}
+         "proprietaire": l.chaine(80, vide=True), "machine": l.facultatif(l.machine), "retenue": l.facultatif(l.empreinte_sha256)}
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,34 @@ def _lire(a: argparse.Namespace) -> _Ici:
     organisation, identite = vues.organisation_de(confiance, a.zone), _identite(a)
     groupe = _groupe_de(a, a.zone)
     return _Ici(dossier, identite, confiance, organisation, groupe, signes(dossier, a.zone, organisation, groupe, confiance, maintenant), maintenant)
+
+
+def _notes(identite: Path) -> dict[Path, dict[str, Any]]:
+    return {p: _lire_note(p) for p in sorted(_note(identite, "x").parent.glob("*.json"))}
+
+
+def _differences(avant: dict[str, dict[str, str]], apres: dict[str, dict[str, str]], notes: dict[Path, dict[str, Any]]) -> list[str]:
+    """Machine, propriétaire et empreinte courte de tout ce qui change ; l'application montre la même empreinte."""
+    a_qui = {n["retenue"]: n["proprietaire"] for n in notes.values() if n["retenue"]}
+    lignes = [f"OUBLIÉE {m} : ses ordres seront refusés ; ses messages passent encore (« bloquer » l'arrête tout à fait)" for m in sorted(avant.keys() - apres.keys())]
+    for m, c in sorted(apres.items()):
+        vieille = avant.get(m)
+        if vieille and vieille["cle"] == c["cle"]:
+            continue
+        lignes.append(f"{'REMPLACÉE' if vieille else 'RETENUE'} {m}, {a_qui.get(c['cle']) or 'propriétaire non précisé'} : clé d'ordres {_courte(c)}"
+                      + (f"\n      avant : {_courte(vieille)}, depuis le {vieille['depuis']}" if vieille else ""))
+    return lignes
+
+
+def _courte(cle: dict[str, str]) -> str:
+    return courte(bytes.fromhex(cle["cle"]))
+
+
+def _dire(ici: _Ici, zone: str, cles: dict[str, dict[str, str]], lignes: list[str]) -> None:
+    print(f"Clés d'ordres de {zone}, groupe {ici.groupe or PRINCIPAL}, version {ici.deja.version + 1}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
+    vues.dire_a_relire(ici.deja.revoquees, bool(ici.deja.revoquees), [f"{m} : {_courte(c)}, depuis le {c['depuis']}" for m, c in sorted(cles.items())])
+    if ici.deja.manquent:
+        print(f"ATTENTION : il manque {ici.deja.manquent} version(s) signée(s) dans {ici.dossier / 'documents'}. Ce qui change est compté depuis la dernière d'ici.")
 
 
 def _lire_note(chemin: Path) -> dict[str, Any]:
@@ -152,11 +181,10 @@ def _voir(a: argparse.Namespace) -> None:
     if not a.invitations and not a.oublier:
         raise ErreurFederation("champ_invalide", "--voir demande au moins une invitation (les 4 premiers caractères de son code), ou --oublier")
     ici = _lire(a)
-    cles, lignes = dict(ici.deja.cles), list[str]()
+    cles = dict(ici.deja.cles)
     for nom in a.oublier:
         if cles.pop(nom, None) is None:
             raise ErreurFederation("identifiant_inconnu", f"--oublier {nom} : aucune clé retenue sous ce nom exact")
-        lignes.append(f"OUBLIÉE {nom} : ses ordres seront refusés ; ses messages passent encore (« bloquer » l'arrête tout à fait)")
     types = {public: _lire_note(_note(ici.identite, inv.identifiant_public(public, "invitation")))["type"] for public in dict.fromkeys(a.invitations)}
     google = _google(a) if Type.TELEPHONE.value in types.values() else None
     vue = Rejeu([ici.dossier], ici.maintenant, tolerant=True)
@@ -168,12 +196,9 @@ def _voir(a: argparse.Namespace) -> None:
         if cle is None:
             print(f"{machine} : c'est bien l'agent invité. Il n'a pas de clé d'ordres : rien à retenir.")
             continue
-        avant = cles.get(machine)
-        if avant and avant["cle"] == cle:
-            continue
-        cles[machine] = {"cle": cle, "depuis": l.ecrire_date(ici.maintenant)}
-        lignes.append(f"{'REMPLACÉE' if avant else 'RETENUE'} {machine} : clé d'ordres {courte(bytes.fromhex(cle))}"
-                      + (f"\n      avant : {courte(bytes.fromhex(avant['cle']))}, depuis le {avant['depuis']}" if avant else ""))
+        if machine not in cles or cles[machine]["cle"] != cle:
+            cles[machine] = {"cle": cle, "depuis": l.ecrire_date(ici.maintenant)}
+    lignes = _differences(ici.deja.cles, cles, _notes(ici.identite))
     if not lignes and not ici.deja.revoquees:
         if all(cle is None for _, cle in jugees):
             return
@@ -182,28 +207,28 @@ def _voir(a: argparse.Namespace) -> None:
                            "emis": l.ecrire_date(ici.maintenant), "cles": cles})
     co._lire_corps(corps)
     vues.ecrire(ici.dossier, _fichier(ici.groupe, "a-voir"), vues.base(ici.deja.corps, ici.deja.revoquees), corps)
-    print(f"Clés d'ordres de {a.zone}, groupe {ici.groupe or PRINCIPAL}, version {ici.deja.version + 1}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
-    vues.dire_a_relire(ici.deja.revoquees, bool(ici.deja.revoquees), [f"{m} : {courte(bytes.fromhex(c['cle']))}, depuis le {c['depuis']}" for m, c in sorted(cles.items())])
-    if ici.deja.manquent:
-        print(f"ATTENTION : il manque {ici.deja.manquent} version(s) signée(s) dans {ici.dossier / 'documents'}. Ce qui change est compté depuis la dernière d'ici.")
-    print("Signer donne à ces téléphones le droit de donner des ordres, dans les limites des droits de la zone.\n"
-          f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
+    _dire(ici, a.zone, cles, lignes)
+    print("Signer donne à ces téléphones le droit de donner des ordres au nom d'une personne, dans les limites des droits de la zone.\n"
+          f"Une personne le fait, au terminal, le téléphone sous les yeux. Empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
 def _confirmer(a: argparse.Namespace) -> None:
     if a.invitations or a.oublier:
         raise ErreurFederation("champ_invalide", "--confirmer signe ce que --voir a montré : ni invitation, ni --oublier")
+    ad.exiger_terminal()
     ici = _lire(a)
     base, corps = vues.lire_montree(ici.dossier / "a-confirmer" / _fichier(ici.groupe, "a-voir"), co.MAX_CLES_ORDRES, a.confirmer)
     k = co._lire_corps(corps)
     vues.exiger_a_jour(base, vues.base(ici.deja.corps, ici.deja.revoquees), k.emis, ici.maintenant)
     if (k.organisation, k.zone, k.groupe) != (ici.organisation, a.zone, ici.groupe):
         raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone ou d'un autre groupe")
+    cles, notes = l.lire_objet(corps, co.MAX_CLES_ORDRES)["cles"], _notes(ici.identite)
+    _dire(ici, a.zone, cles, _differences(ici.deja.cles, cles, notes))
+    do.demander_oui("Comparez chaque empreinte avec celle que montre l'application de ce téléphone, et vérifiez que c'est bien son propriétaire qui le tient.")
     signe = co.signer_cles_ordres(corps, _signataire(a, a.zone)[0])
     co.verifier_cles_ordres(signe, ici.confiance, ici.maintenant)
     chemin = vues.ranger(ici.dossier, _fichier(ici.groupe, k.version), signe)
-    for note in sorted(_note(ici.identite, "x").parent.glob("*.json")):
-        n = _lire_note(note)
+    for note, n in notes.items():
         if n["retenue"] and k.cles.get(n["machine"]) == n["retenue"]:
             note.unlink()                              # finie : une réponse rendue plus tard ne changera plus cette clé
     print(f"{chemin} : signé, sans effet d'ici là : à déposer dans la zone (« deposer »), et chez les partenaires qui reçoivent des ordres de ces téléphones.")

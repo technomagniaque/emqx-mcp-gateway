@@ -28,7 +28,8 @@ def r(b, monkeypatch):  # noqa: F811
     """Un contrôleur, le vrai service, et la liste de Google donnée sans réseau."""
     b.google_dit = b'{"entries":{}}'
     monkeypatch.setattr(go, "telecharger", lambda: b.google_dit)
-    b.docs = b.tmp / "zone" / "documents"
+    b.docs, b.oui = b.tmp / "zone" / "documents", "oui"
+    monkeypatch.setattr("builtins.input", lambda invite: b.oui if "oui" in invite else "")
     return b
 
 
@@ -72,6 +73,22 @@ def test_de_l_invitation_au_document_que_la_zone_accepte(r, capsys):
     assert retenir(r, public, "--voir") == 78 and "invitation_inconnue" in capsys.readouterr().err
     assert "OUBLIÉE mobile-a1" in signer(r, capsys, "--oublier", "mobile-a1") and cles(r, "cles_ordres-3.json") == {"mobile-a2": cle2}
     assert admin("montrer", r.tmp / "zone") == 0
+
+
+def test_une_personne_confirme_devant_l_empreinte(r, capsys):
+    """Un agent sans terminal prépare, il ne signe jamais : cette clé dira ensuite « un humain commande »."""
+    public, cle = inscrire(r, capsys, "--proprietaire", "téléphone du salon")
+    r.terminal = False
+    assert retenir(r, public, "--voir") == 0
+    vu = re.search(r"--confirmer (\w{64})", capsys.readouterr().out)[1]
+    assert retenir(r, "--confirmer", vu, jugement=False) == 78 and "terminal_requis" in capsys.readouterr().err
+    r.terminal, r.oui = True, "o"
+    assert retenir(r, "--confirmer", vu, jugement=False) == 78
+    sortie = capsys.readouterr()
+    assert f"RETENUE mobile-a1, téléphone du salon : clé d'ordres {' '.join(cle[i:i + 4] for i in range(0, 24, 4))}" in sortie.out and "refuse" in sortie.err
+    assert not r.docs.exists() and notes(r)
+    r.oui = "oui"
+    assert retenir(r, "--confirmer", vu, jugement=False) == 0 and cles(r) == {"mobile-a1": cle}
 
 
 def test_sous_controleur_dans_son_groupe(r, capsys):

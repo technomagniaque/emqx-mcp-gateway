@@ -197,7 +197,7 @@ def _demander(a: argparse.Namespace, identite: Path, signataire: Signataire, org
     note.parent.mkdir(mode=0o700, exist_ok=True)
     contenu = {
         "v": 1, "invitation": public, "cle_temoin": base64.b64encode(cle_temoin).decode("ascii"), "organisation": organisation, "zone": a.zone, "type": a.type, "groupe": groupe,
-        "identifiant": a.machine, "fin": l.ecrire_date(maintenant + timedelta(seconds=duree)), "service": a.par or a.serveur}
+        "identifiant": a.machine, "proprietaire": a.proprietaire, "fin": l.ecrire_date(maintenant + timedelta(seconds=duree)), "service": a.par or a.serveur}
     dm.ecrire_tous({note: l.ecrire_json(contenu)})
     try:
         r = envoyer(a.par or a.serveur, "/v1/invitation/creer", demande, confiance.pem_des_appareils(organisation))
