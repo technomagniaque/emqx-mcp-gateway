@@ -109,7 +109,8 @@ def test_le_nouveau_certificat_a_faire_signer_est_dit(z, capsys):  # noqa: F811
     signer(z, capsys, "mobile-g", "mobile-h")
     assert remplacer(z, "mobile-g", "--voir") == 0 and accorder(z) == 0
     dit = finir(z, capsys)
-    assert "nouveau certificat" in dit and "invitation" in dit and "demander" not in dit      # mobile-… : un téléphone
+    assert "nouveau certificat" in dit and "invitation" in dit
+    assert "« demander agent mobile-g.r2 »" in dit and "--machine mobile-g.r2" in dit         # un nom ne dit pas si c'est un téléphone ou un ordinateur
     assert remplacer(z, "mobile-h", "--lever", "--voir") == 0 and accorder(z) == 0
     assert "nouveau certificat" not in finir(z, capsys)
 

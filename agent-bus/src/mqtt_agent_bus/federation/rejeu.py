@@ -59,6 +59,11 @@ class Rejeu:
     def recevoir(self, genre: str, brut: str, quand: datetime) -> None:
         RECEVOIR[genre](self.etat, brut, self.locale if genre in DE_CONFIANCE else self.etat.confiance(self.locale, quand), quand)
 
+    @property
+    def admis(self) -> dict[Path, str]:
+        """Textes acceptés à leur date, remplacés depuis ou non. Ce qui entre dans un texte à signer vient d'ici : un texte refusé peut mentir."""
+        return {p: b for p, b in self.textes.items() if p not in self.refus}
+
     def fermer(self) -> None:
         self.etat.fermer()
 

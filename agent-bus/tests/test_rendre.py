@@ -23,6 +23,7 @@ from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import releve as rv
 from mqtt_agent_bus.federation import vues
 from mqtt_agent_bus.federation.confiance import Confiance
+from mqtt_agent_bus.federation.droits import signer_droits
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.reseau import maintenant_utc
@@ -336,3 +337,57 @@ def test_un_vol_qui_vise_le_secours_se_rend_avec_l_autre_zone(v, capsys):  # noq
     assert rendre(v, crt, "--autre-zone", autre) == 0 and f"--autre-zone {autre}" in capsys.readouterr().out
     assert signer(v, crt, "--autre-zone", autre, "--identite", v.racine / "g") == 0
     assert (v.z / "documents" / "retour-1.json").exists()
+
+
+def par_l_interimaire(v, capsys, quoi):  # noqa: F811
+    """Un document que le successeur signe pendant l'intérim : (nom du fichier, commande, jugement)."""
+    if quoi == "droits":
+        assert droits(v, "--voir", sortie=[regle()]) == 0 and droits(v, "--confirmer", confirme(capsys)[1], "--identite", v.racine / "g") == 0
+        return "droits-zone-b", lambda *m: droits(v, *m), lambda: droits(v, "--voir", sortie=[regle()])
+    from test_configuration_admin import CONNECTEUR, configurer, table
+    t = table(v, CONNECTEUR)
+    assert configurer(v, "--voir", "--table", t) == 0 and configurer(v, "--confirmer", confirme(capsys)[1], "--identite", v.racine / "g") == 0
+    return "configuration-passerelle-1", lambda *m: configurer(v, *m), lambda: configurer(v, "--voir", "--table", t)
+
+
+@pytest.mark.parametrize("quoi", ["droits", "configuration"])
+def test_un_texte_d_interim_tombe_n_arrete_pas_la_suite(vole, capsys, quoi):
+    """Admis à sa date, tombé au retour du rôle : le principal le relit et signe la version suivante."""
+    nom, commande, voir = par_l_interimaire(vole, capsys, quoi)
+    seconde_suivante()
+    tout_rendre(vole, vole.neuf)
+    seconde_suivante()
+    capsys.readouterr()
+    assert voir() == 0, capsys.readouterr().err
+    assert commande("--confirmer", confirme(capsys)[1], "--identite", vole.racine / "c2") == 0, capsys.readouterr().err
+    p, c, t = neuf(vole, "reglages-1", "vol-1", f"{nom}-1", "retour-1", f"{nom}-2")
+    if quoi == "droits":
+        assert len(p.droits(c, t)) == 1
+    p.fermer()
+
+
+@pytest.mark.parametrize("quoi", ["droits", "configuration"])
+def test_un_texte_jamais_admis_arrete_toujours(vole, capsys, quoi):
+    nom, _, voir = par_l_interimaire(vole, capsys, quoi)
+    seconde_suivante()
+    tout_rendre(vole, vole.neuf)
+    f = vole.z / "documents" / f"{nom}-1.json"
+    d = json.loads(f.read_text())
+    d["corps"] = d["corps"].replace('"version":1', '"version":2')
+    f.with_name(f"{nom}-2.json").write_text(json.dumps(d))
+    capsys.readouterr()
+    assert voir() == 78
+
+
+def test_un_texte_signe_par_le_successeur_apres_le_retour_arrete_toujours(vole, capsys):
+    """Signature vraie, mais il n'avait plus le rôle : aucune passerelle ne l'a jamais admis."""
+    nom, _, voir = par_l_interimaire(vole, capsys, "droits")
+    seconde_suivante()
+    tout_rendre(vole, vole.neuf)
+    seconde_suivante()
+    c = json.loads(json.loads(lire(vole, f"{nom}-1"))["corps"])
+    maintenant = maintenant_utc()
+    c |= {"version": 2, "emis": l.ecrire_date(maintenant), "mandats": {o: int(maintenant.timestamp()) if o == "organisation-a" else m for o, m in c["mandats"].items()}}
+    (vole.z / "documents" / f"{nom}-2.json").write_text(signer_droits(l.ecrire_json(c), [("organisation-a", vues.controleur(vole.racine / "g", "zone-a"))]))
+    capsys.readouterr()
+    assert voir() == 78 and "droits_non_signes" in capsys.readouterr().err
