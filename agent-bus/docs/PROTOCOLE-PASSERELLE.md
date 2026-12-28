@@ -934,8 +934,17 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   il peut être représenté, et les autres destinataires ne sont pas gênés.
 - **Base SQLite** : `journal_mode=WAL` avec `synchronous=FULL`, jamais `NORMAL` : une ligne validée doit survivre à une coupure de courant. Toujours sur
   un disque **local**, jamais sur un partage réseau (NFS, SMB). Sauvegarde par `Etat.sauvegarder` (API de SQLite) ou `VACUUM INTO`, **jamais** par
-  copie de fichiers : une partie des données est dans `-wal`. Une sauvegarde ancienne remise en place oublie les derniers numéros vus : redemander
-  d'abord tous les documents aux autres membres, avant d'accepter un message.
+  copie de fichiers : une partie des données est dans `-wal`. Une sauvegarde ancienne remise en place oublie les derniers numéros vus : voir
+  *Reprise*, ci-dessous.
+- **Reprise après une restauration** (`reprise.py`, essais `test_reprise.py`) : qui remet une base en place pose d'abord `<base>.reprise_requise`. Seule sa **présence** compte : illisible, elle ferme aussi.
+  - Passerelle et connecteur : tout message est refusé par `service_en_reprise`, passager, donc représenté ensuite ; ni envoi, ni dépôt, ni acte de relais. Ils redemandent les listes de documents
+    (`{"v":1,"liste_demandee":true}`, à laquelle un connecteur ou une passerelle répond par la sienne) et relisent ce qui manque. Le marqueur s'efface quand chaque voisin **joint** a donné sa liste et que
+    chacun de ses textes est tenu ou a été jugé ici, deux battements de suite.
+  - Aucun voisin joignable : le service **reste fermé**, et l'écrit au journal. Arrêté au milieu, il recommence. Marqueur impossible à effacer : fermé.
+  - Inscription (`<base>`) et `entree` d'une zone (`entree.db`) : fermées, ou sans lever aucun refus, jusqu'à un dépôt daté **après** la restauration ; il vient donc d'un service qui a fini sa propre reprise.
+    Un certificat déjà refusé aux téléphones le reste 91 jours, même si la base restaurée a oublié l'appareil. L'`entree` d'une passerelle n'a pas de base.
+  - *Limites* : un voisin absent pendant la reprise n'est pas attendu ; ses documents arrivent quand il revient. L'anti-rejeu d'avant est perdu : un message encore dans ses dates peut passer une seconde fois. Un nom
+    donné par l'inscription après la sauvegarde est oublié : le comparer aux membres de la passerelle avant d'inviter.
 - **Outils des agents** (`depots.py`, CODÉS) : `agent_send` reçoit `zone` et `sujet`, ensemble ; `agent_reply` à un message vérifié d'une autre zone
   y repart tout seul, sur le même sujet et le même fil ; `agent_inbox` montre le bloc `zone` (§ 6). Le hub signe l'enveloppe avec le certificat de sa
   machine, la dépose, et la garde jusqu'au `pris` du connecteur : renvoi à la reconnexion, sinon après 60, 120, puis 240 secondes. L'agent apprend le
@@ -985,7 +994,7 @@ toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même :
 
 - **Quand** : après l'écriture validée sur le disque, après un refus définitif, et pour un `rejeu`. Jamais si l'écriture a échoué, ni sur un refus passager.
 - **Refus passagers** (`PASSAGERS`) : `file_pleine`, `debit_depasse`, `droits_absents`, `droits_refuses`, `identifiant_non_attribue`, `identifiant_indetermine`,
-  `cle_ordres_inconnue`, et `destinataire_refuse` d'une passerelle. Il manque peut-être un document ou de la place : pas de `pris`, l'émetteur garde le message et le
+  `cle_ordres_inconnue`, `service_en_reprise`, et `destinataire_refuse` d'une passerelle. Il manque peut-être un document ou de la place : pas de `pris`, l'émetteur garde le message et le
   renvoie jusqu'à `expire`. **Tout autre refus est définitif.** `destinataire_refuse` cache la vraie raison, donc il est toujours traité comme passager : sinon, la
   présence de `pris` dirait si la zone d'en face existe. L'auteur est prévenu dès le premier refus, une seule fois, avec `definitif` à `false` et la phrase
   « pas encore remis, il sera représenté jusqu'à son expiration ». *Limite* : aucun second avis ne lui dit la suite.

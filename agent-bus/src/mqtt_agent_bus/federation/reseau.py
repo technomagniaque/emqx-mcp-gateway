@@ -45,6 +45,7 @@ TOUR, LISTES = 60, 600                 # secondes : état relu et arbitrage ; é
 SESSION = 3600                         # le serveur garde les messages d'un membre brièvement absent
 PAS, RENVOI, RENVOI_MAX = 5, 60, 240      # secondes : battement ; premier renvoi sans ``pris``, puis le double à chaque fois
 PRESENT, PRESENT_PRIS = "1", "1 pris"  # le second : ce membre dit ``pris``
+LISTE_DEMANDEE = '{"v":1,"liste_demandee":true}'
 EN_COURS = 200                         # envois sans accusé en même temps
 _SANS_LECTEUR = 0x10                   # MQTT 5 : personne n'écoutait ce sujet
 Adresse = tuple[str, int]
@@ -216,6 +217,8 @@ class _Service:
 
     def _vider(self) -> None:
         """File de sortie, dans l'ordre. Ce qui ne peut pas partir maintenant reste sur le disque jusqu'à sa date de fin."""
+        if self._etat.reprise.active:              # file d'avant la restauration : elle attend les documents relus
+            return
         partis, maintenant = {n for lien in self._liens for n in lien.en_cours.values()}, self._horloge()
         while len(partis) < EN_COURS and (sorties := self._etat.a_envoyer(maintenant, EN_COURS - len(partis), self._lu)):
             for s in sorties:
@@ -238,13 +241,18 @@ class _Service:
 
     def _deposer(self, vigueur: Any, moi: str, maintenant: datetime, autorites: bool = True) -> None:
         """Dépose à chaque document accepté, et chaque minute : ``vigueur`` est relue dans les deux cas."""
-        if self._partage is None or self._deposee is vigueur:
+        if self._partage is None or self._deposee is vigueur or self._etat.reprise.active:      # rien d'ancien chez ceux qui lisent ce dépôt
             return
         self._deposee = vigueur
         try:
             deposer(self._partage, self._etat, moi.partition("/")[0], vigueur.confiance, maintenant, autorites)
         except OSError as exc:
             journal.error("%s : dépôt impossible (%s) ; ce qui s'en sert ne saura plus rien de neuf", self._partage, exc.strerror)
+
+    def _rester_ferme(self, attend: str) -> None:
+        """Au premier battement, puis à chaque échange de listes."""
+        if self._pas % max(1, round(LISTES / PAS)) == 1:
+            journal.error("reprise après restauration : toujours fermé, attend %s", attend or "un instant de calme")
 
     def _dit_pris(self, sujet: str) -> bool:
         raise NotImplementedError
@@ -346,6 +354,10 @@ class ServicePasserelle(_Service):
 
     def _battement(self, maintenant: datetime) -> None:
         """Dépose à chaque document accepté, et chaque minute : ``vigueur`` est relue dans les deux cas."""
+        if self._etat.reprise.active:
+            if not self._p.reprendre(self._voisins()):
+                return self._rester_ferme(self._p.attend(self._voisins()))
+            self._lu = 0
         if self._deposee is not self._p.vigueur and self._listes and self._p.configuration and (liste := self._p.configuration.liste_des_liens):
             try:
                 ecrire(self._listes / REVOQUES, liste)
@@ -354,6 +366,11 @@ class ServicePasserelle(_Service):
         if self._partage is None:
             self._deposee = self._p.vigueur
         self._deposer(self._p.vigueur, self._p.nom, maintenant)
+
+    def _voisins(self) -> set[str]:
+        """Membres joints qui gardent des documents."""
+        return {cn for cn in {*self._presents, *(cn for cn, lien in self._vers.items() if lien.connecte)}
+                if (i := self._p.table.ligne(cn)) and i.type is not Type.TELEPHONE}
 
     def _arrive(self, cn: str) -> None:
         self._p.presences.arrive(self._p.table.membre(cn))
@@ -364,11 +381,13 @@ class ServicePasserelle(_Service):
         for cn in cns:
             if self._route(cn) is None:
                 self._p.presences.parti(cn)
+                self._etat.reprise.perdre(cn)
         self._publier(self._p.annoncer())
 
     def _tour(self, maintenant: datetime, listes: bool) -> None:
         self._p.rafraichir(maintenant)
-        self._publier(self._p.arbitrer(maintenant))
+        if not self._etat.reprise.active:
+            self._publier(self._p.arbitrer(maintenant))
         for cn in filter(self._inscrit, {*self._presents, *self._vers}) if listes else ():
             self._publier(self._p.accueillir(cn, maintenant))
         self._publier(self._p.annoncer())
@@ -398,6 +417,8 @@ class ServicePasserelle(_Service):
                 self._presents[cn] = texte == PRESENT_PRIS or self._p.table.membre(cn).type is not Type.TELEPHONE
                 self._renvoyer(lambda a: a[1] == DESCENTE + cn)
                 self._publier(envois)
+                if cn in self._voisins() and self._etat.reprise.active:
+                    self._publier([(DESCENTE + cn, LISTE_DEMANDEE)])      # il est resté relié pendant notre arrêt : il ne la redirait que plus tard
                 self._arrive(cn)
             return
         cn = sujet.removeprefix(MONTEE) if lien is self._lien else lien.nom
@@ -496,6 +517,12 @@ class ServiceConnecteur(_Service):
         return True                                # une passerelle, ou le hub de l'agent
 
     def _battement(self, maintenant: datetime) -> None:
+        if self._c.en_reprise:
+            jointes = [nom for nom, lien in self._vers.items() if lien.connecte]
+            if self._c.reprendre(jointes, maintenant):
+                self._lu = 0
+            else:
+                self._rester_ferme(self._c.attend(jointes, maintenant))
         self._deposer(self._c.vigueur, self._c.nom, maintenant, autorites=False)
         self._c.echoir([nom for nom, lien in self._vers.items() if lien.connecte], maintenant)
         self._suites()

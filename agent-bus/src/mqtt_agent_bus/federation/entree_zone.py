@@ -74,6 +74,8 @@ class EntreeZone(Gardien):
             panne = f"{exc.code} : {exc.message}"
         if not panne and not self._depot.frais(maintenant):
             panne = "documents du connecteur vieux de plus de 10 minutes ; les refus en place restent, mais un nouveau blocage n'arriverait pas"
+        if not self._etat.reprise.depot_neuf(self._depot.emis):
+            panne = panne or "base restaurée : les refus en place restent, aucun n'est levé avant un dépôt du connecteur plus récent que la restauration"
         if panne and panne != self._panne:
             journal.error("%s", panne)
         self._panne = panne
@@ -81,6 +83,8 @@ class EntreeZone(Gardien):
         if change or self._tours % (TOUR // PAS) == 1:
             c = self._etat.confiance(self._locale, maintenant)
             noms = refusees(self._zone, c, self._etat.attributions(c, maintenant), self._etat.identifiants(c, maintenant))
+            if self._etat.reprise.active:
+                noms |= set(re.findall(r"^user agent-(\S+)\ntopic deny #$", (self._ici / "acl").read_text(encoding="utf-8"), re.M))
             texte = acl((self._ici / ACL_ORIGINE).read_text(encoding="utf-8"), noms)
             if texte != (self._ici / "acl").read_text(encoding="utf-8"):
                 remplacer(self._ici / "acl", texte)
