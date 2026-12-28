@@ -296,6 +296,9 @@ def main() -> int:
         "liste": {"entries": {}},
     }), encoding="utf-8")
     os.chmod(google_json, 0o600)
+    liste_google_admin = ADM / "liste-google.json"
+    liste_google_admin.write_text(json.dumps({"entries": {}}), encoding="utf-8")
+    os.chmod(liste_google_admin, 0o600)
     os.chmod(VOL / "partage-p", 0o750)
     os.chmod(VOL / "partage-a", 0o750)
 
