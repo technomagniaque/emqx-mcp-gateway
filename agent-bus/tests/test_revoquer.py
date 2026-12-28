@@ -1,5 +1,6 @@
 """Commande ``revoquer`` (contrat § 15) : la liste signée est rejugée par une passerelle neuve."""
 import json
+from datetime import timedelta
 
 import pytest
 from federation_outils import Autorite
@@ -225,9 +226,41 @@ def test_un_groupe_ecarte_son_sous_controleur(v, capsys):  # noqa: F811
 
 
 def test_verifier_rappelle_le_renouvellement(z):  # noqa: F811
-    from datetime import timedelta
-
     from mqtt_agent_bus.federation import verifier as ve
     fin = lire_certificat(crt(z, "s1").read_text()).not_valid_after_utc
     dits = [c.texte for c in ve.examiner([z.racine / "s1"], fin - timedelta(days=5)) if "admin-organisation-a-1" in c.texte and "expire le" in c.texte]
     assert dits and all("détruire l'ancienne clé" in x for x in dits)
+
+
+def test_recopie_ce_qu_un_autre_ne_dit_pas_aussi_fort(v, capsys):  # noqa: F811
+    """Dite aussi par un sous-contrôleur, elle ne tiendrait que dans son groupe : recopiée. Dite par un autre secours, elle tient déjà."""
+    liste_de(v, "c", [INCONNU, AUTRE], "zone-a")
+    liste_de(v, "g", [INCONNU], nom="g")
+    liste_de(v, "s2", [AUTRE], nom="s2")
+    assert revoquer(v, crt(v, "c")) == 0 and set(lue(v, 1).revoques) == {marque(crt(v, "c")), INCONNU}
+    assert AUTRE not in capsys.readouterr().out
+
+
+def test_ce_qui_ne_comptait_deja_plus_n_est_pas_annonce(z, capsys):  # noqa: F811
+    publier(z, 1, {"mobile-m": 1})
+    assert revoquer(z, crt(z, "c")) == 0 and "identifiants-1.json" in capsys.readouterr().out
+    assert revoquer(z, INCONNU) == 0 and "identifiants-1.json" not in capsys.readouterr().out
+
+
+def test_second_certificat_deja_revoque_ou_expire(z, capsys):  # noqa: F811
+    ac = Autorite("essai")
+    (z.z / "p1.crt").write_text(ac.signataire("passerelle-p").cert_pem)
+    (z.z / "p2.crt").write_text(ac.signataire("passerelle-p").cert_pem)
+    assert revoquer(z, z.z / "p1.crt", "--un-seul") == 0 and revoquer(z, z.z / "p2.crt") == 0
+    (z.z / "q1.crt").write_text(ac.signataire("passerelle-q").cert_pem)
+    (z.z / "q2.crt").write_text(ac.signataire("passerelle-q", debut=maintenant_utc() - timedelta(days=9), duree=timedelta(days=1)).cert_pem)
+    capsys.readouterr()
+    assert revoquer(z, z.z / "q1.crt") == 0 and "un seul de passerelle-q est connu ici" in capsys.readouterr().out
+
+
+def test_un_secours_ne_recopie_pas_sa_propre_revocation(z, capsys):  # noqa: F811
+    """Un contrôleur volé peut l'avoir nommé : même si son certificat n'est dans aucun document, il ne s'accuse pas lui-même."""
+    s2 = marque(crt(z, "s2"))
+    liste_de(z, "c", [s2], "zone-a")
+    assert revoquer(z, crt(z, "c"), secours="s2") == 0 and set(lue(z, 1, n=2).revoques) == {marque(crt(z, "c"))}
+    assert s2 not in capsys.readouterr().out

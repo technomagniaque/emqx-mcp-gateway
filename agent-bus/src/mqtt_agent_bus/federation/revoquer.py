@@ -46,6 +46,7 @@ class Cas:
             except (ErreurFederation, ValueError):
                 continue
             self.certs[empreinte(c)] = c
+        self.certs[self.moi] = lire_certificat(secours.cert_pem)
         self.miennes = [x for b in self._listes() if (x := lire_revocations(b)).pour_zone is None and rv.signataires(b)[0][0] == secours.cn and x.organisation == self.organisation]
 
     def _lire(self) -> _Vue:
@@ -103,12 +104,11 @@ class Cas:
             if x.organisation != self.organisation:
                 continue
             for cle in [("certificat", v) for v in x.revoques] + [("groupe", v) for v in x.groupes]:
-                if cle in disent or cle == ("certificat", self.moi):
+                if cle in disent:
                     continue
                 if cle[0] == "certificat" and cle[1] in self.certs:
-                    if type_ is not Type.ADMIN and self.type(cle[1]) is Type.ADMIN or not self.ecarte(self.confiance, cle[1]) or self.ecarte(confiance, cle[1]):
-                        continue
-                    a_redire[cle] = x
+                    if self.ecarte(self.confiance, cle[1]):        # une liste sans effet, comme celle d'un contrôleur contre un secours, n'en gagne pas un
+                        a_redire[cle] = x
                 else:
                     (douteuses if type_ is Type.SOUSCONTROLEUR else a_redire)[cle] = x
         return a_redire, douteuses
@@ -199,7 +199,7 @@ def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
             dites.append("      s'il a fait un intérim, la liste qu'il a signée pendant ce temps n'est pas forcément dans ce dossier : la récupérer d'abord")
     dites.append(f"Redit de ses listes précédentes : {len(deja)} révocation(s)")
     for titre, choisies in (("Révocations d'un signataire révoqué, RECOPIÉES pour qu'elles durent (s'il est un voleur : --laisser-tomber, une par une) :", redites),
-                            ("Révocations ABANDONNÉES à votre demande, ces membres redeviennent valables :", a_redire.keys() - redites),
+                            ("Révocations ABANDONNÉES à votre demande, ces membres redeviennent valables si aucune autre liste ne les écarte :", a_redire.keys() - redites),
                             ("NON RECOPIÉES, leur certificat n'est pas ici et leur effet ne se vérifie pas ; pour en garder une, donner aussi son .crt ou son empreinte :", douteuses.keys() - tout)):
         if choisies:
             dites.append(titre)
