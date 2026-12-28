@@ -32,6 +32,7 @@ class Zone(Banc):
         super().__init__(tmp)
         self.registre = rm.Registre(Etat(":memory:"), Confiance.charger(dossier / "confiance.json"))
         self.abonnes, self.lots, self.repondre = [], [], self.juger
+        self.un_lot = threading.Lock()                                 # le vrai connecteur les juge un par un
         self.hub._subscribe_many = lambda s: self.abonnes.extend(x for x, _ in s)
         self.hub._unsubscribe_many = lambda s: [self.abonnes.remove(x) for x in s]
         self.hub._raw_publish = self.publie
@@ -44,7 +45,11 @@ class Zone(Banc):
     def publie(self, sujet, texte, *_):
         assert sujet == VERS and self.abonnes == [ICI]                 # l'écoute d'abord, sinon la réponse se perd
         self.lots.append(texte.decode())
-        threading.Thread(target=lambda: self.repondre(texte.decode())).start()
+        threading.Thread(target=self.tour, args=(texte.decode(),)).start()
+
+    def tour(self, lot):
+        with self.un_lot:
+            self.repondre(lot)
 
     def reponse(self, code, resultats):
         self.recu(l.ecrire_json({"v": 1, "documents": {"code": code, "resultats": resultats}}))
@@ -111,6 +116,11 @@ def test_reponses_qui_ne_parlent_pas_de_ce_depot(h, capsys):
             h.reponse(None, r)
     h.repondre = repondre
     assert h.deposer(h.docs / "reglages-1.json", attendre=1) == 1 and "ON NE SAIT PAS" in capsys.readouterr().out
+
+
+def test_la_reponse_a_un_autre_depot_ne_met_pas_fin_a_l_attente(h, capsys):
+    h.repondre = lambda lot: (h.reponse(None, [{"genre": "reglages", "empreinte": "ab" * 32, "code": None}]), time.sleep(0.5), h.juger(lot))
+    assert h.deposer(h.docs / "reglages-1.json") == 0 and "accepté par le connecteur" in capsys.readouterr().out
 
 
 def test_un_code_inconnu_ne_se_recopie_pas(h, capsys):
@@ -180,15 +190,31 @@ def test_les_messages_vers_d_autres_zones_continuent(h):
     assert h.deposer(h.docs / "reglages-1.json") == 0 and '{"v":1,"pris":[]}' in vus
 
 
-def test_le_plus_gros_document_passe(h, z, capsys):  # noqa: F811
+def test_les_plus_gros_documents_passent(h, z, capsys):  # noqa: F811
+    """Ensemble, ils dépassent la trame ordinaire du socket ; donnés deux fois, ils ne partent qu'une."""
     from mqtt_agent_bus.federation import documents as do
     from mqtt_agent_bus.federation.revocations import MAX_EMPREINTES, signer_revocations
+    from mqtt_agent_bus.ipc import MAX_IPC_LINE
     texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": 1, "version": 1, "emis": l.ecrire_date(maintenant_utc()), "pour_zone": None,
                            "revoques": [f"{n:064x}" for n in range(MAX_EMPREINTES)], "groupes": [], "documents_gardes": []})
-    p, q = h.docs / "revocations-s1-1.json", h.docs / "reglages-1.json"
-    z.terminal = True
-    p.write_text(signer_revocations(texte, do._signataire(z.racine / "s1")))
-    assert h.deposer(p, q, p, attendre=30) == 0 and capsys.readouterr().out.count("accepté par le connecteur") == 2
+    z.terminal, gros = True, [h.docs / f"revocations-s{n}-1.json" for n in "12"]
+    for n, p in zip("12", gros):
+        p.write_text(signer_revocations(texte, do._signataire(z.racine / f"s{n}")))
+    assert sum(p.stat().st_size for p in gros) > MAX_IPC_LINE
+    assert h.deposer(*gros, h.docs / "reglages-1.json", gros[0], attendre=30) == 0 and capsys.readouterr().out.count("accepté par le connecteur") == 3
+
+
+def test_un_document_donne_deux_fois_au_hub_ne_part_qu_une(h):
+    d = ("reglages", (h.docs / "reglages-1.json").read_text())
+    assert len(h.hub.deposer_documents([d, d], 5)["resultats"]) == 1 and len(rm.lire_documents(l.lire_objet(h.lots[0], rm.MAX_REMISE))) == 1
+
+
+@pytest.mark.parametrize("nom", ["reglages", "nominations", "succession", "revocations", "identifiants", "droits", "configuration", "vol", "retour"])
+@pytest.mark.parametrize("texte", ["{}", '{"corps":7}', "[]", ""])
+def test_un_fichier_sans_corps_se_refuse(tmp_path, nom, texte):
+    (tmp_path / f"{nom}-1.json").write_text(texte)
+    with pytest.raises(dp.ErreurFederation):
+        dp.lire(tmp_path / f"{nom}-1.json")
 
 
 @pytest.mark.parametrize("trame", ["", "[]", "{}", '{"v":1,"documents":[],"attendre":5}', '{"v":1,"documents":[{"genre":"reglages","texte":"x"}],"attendre":0}',
