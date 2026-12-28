@@ -804,8 +804,7 @@ qu'il a noté en tirant le code (`K2`, zone, type, groupe, machine, fin).
   ses clés : une passerelle qui en choisit un autre n'y gagne rien.
 - **Machine** : si la demande laissait `identifiant` à `null`, le nom rendu par la passerelle doit être dans la liste d'attribution du groupe et ne
   désigner aucune machine déjà connue de lui (`machine_inattendue`). Remplacer la clé d'une machine existante demande de la **nommer** dans l'invitation.
-- **À coder avec l'outil d'administration** : garder ces notes sur disque, les effacer après la première inscription juste ou l'annulation, publier
-  le document, alerter.
+- L'outil d'administration garde ces notes sur disque (`inviter`) et les efface après la première inscription juste (`retenir`) ou l'annulation (§ 15).
 - Une seule inscription par invitation, la première juste. Invitation annulée ou remplacée par une autre pour la même machine, machine bloquée ou
   suspendue, ou plus de sept jours après la fin : refusée. Une réponse retenue puis rendue plus tard ne vaut donc rien de plus.
 - *Limite* : le témoin prouve que la clé vient d'un appareil **qui connaissait le code**. Qui photographie le QR avant son destinataire peut donc
@@ -1276,8 +1275,8 @@ Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un
 
 ## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
 
-`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seules `deposer`, qui parle au hub de la machine, `inviter` et
-`annuler-invitation`, qui parlent au service d'inscription, se connectent à quelque chose. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
+`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seules `deposer`, qui parle au hub de la machine, `inviter`,
+`annuler-invitation` et `retenir`, qui parlent au service d'inscription, se connectent à quelque chose. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
 
 **Où sont les clés**
 
@@ -1318,6 +1317,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `confier-appareils --vers <dossier>` | hors ligne | personne au terminal : sort la seule clé des appareils, sous une phrase neuve, pour le service d'inscription |
 | `inviter <zone>` | machine du contrôleur, ou du sous-contrôleur pour son groupe | contrôleur ; parle au service d'inscription (§ 7) |
 | `annuler-invitation <4 caractères>` | la même | contrôleur |
+| `retenir <zone> <4 caractères>…` | la même | contrôleur, après avoir jugé l'appareil : retient sa clé d'ordres |
 | `deposer <document>` | une machine de la zone | personne : le document est déjà signé |
 
 **Demandes et certificats** : `demander` écrit la clé (0600) dans le dossier d'identité de la machine, et la demande dans `a-certifier/`, seul dossier qui voyage. Une passerelle
@@ -1477,7 +1477,19 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   montré. Son texte libre non plus.
 - **Note** : `invitations/<4 caractères>.json` (0600), dans le dossier d'identité, écrite avant l'envoi : `K2` et ce qui a été demandé, jamais le code ni `K`. Réponse perdue : elle reste, pour annuler.
 - `--genre` : agent qui tient le sous-contrôleur (`claude`, `codex`…), obligatoire hors du groupe `principal` (`controleur_groupe`, § 7).
-- *Pas encore* : juger la réponse de l'appareil avec cette note et retenir sa clé d'ordres ; l'ajouter aux membres se fait par `configuration`.
+- L'ajouter ensuite aux membres de la passerelle se fait par `configuration`.
+
+**Retenir sa clé d'ordres** (`inscription/retenir.py`, essais `test_retenir.py`) : `retenir <zone> <4 caractères>… --voir`, puis `--confirmer <empreinte>`, comme `droits`. Avant, un téléphone inscrit envoie des
+messages, mais aucun ordre n'est accepté de lui (§ 3).
+
+- L'outil redemande au service ce que l'appareil a envoyé (§ 7, point 5) et le juge lui-même : témoin, machine, clés, attestation. Il lui faut donc aussi `--application`, `--racines`, et la liste de Google
+  (téléchargée, ou `--liste-google`). Témoin faux : **alerte**, avec la commande pour bloquer ce nom ; rien n'est écrit.
+- Une clé qui en remplace une autre est montrée à côté de l'ancienne. `--oublier <nom>` en retire une.
+- Le document `cles_ordres-<version>.json` (`cles_ordres-<groupe>-<version>.json` pour un sous-contrôleur) reprend toutes les autres clés ; il se dépose comme les autres. Sa signature efface la note : une
+  réponse rendue plus tard ne change plus rien. À faire dans les 7 jours qui suivent la fin de l'invitation.
+- Un sous-contrôleur dont le service a choisi la machine doit avoir sa liste d'attribution dans `documents/` (`attributions-….json`), sinon `machine_inattendue`.
+- Signataire révoqué depuis : toutes les clés sont à relire, comme pour `configuration`. `montrer`, `declarer-vol` et `rendre` comptent aussi ces documents.
+- Agent : il est reconnu de la même façon, sans clé à retenir.
 
 **Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
 
@@ -1530,7 +1542,7 @@ rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'au
 
 **Règles**
 - Avant de signer, l'outil montre **ce qui change** par rapport à la version en vigueur, et demande un oui.
-- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer` et `configuration` seulement : `--voir` montre ce qui change et l'empreinte du
+- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer`, `configuration` et `retenir` seulement : `--voir` montre ce qui change et l'empreinte du
   texte exact ; `--confirmer <empreinte>` signe ce texte et rien d'autre, et refuse si la version en vigueur a bougé. Un droit sensible attend toujours l'accord d'un
   administrateur (§ 3).
 - **Terminal obligatoire** pour tout ce qui touche une phrase, un secours ou une autorité, et pour `accorder`, `declarer-vol` et `rendre`. Ce contrôle évite une erreur, il ne

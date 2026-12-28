@@ -59,6 +59,12 @@ def signer_cles_ordres(corps: str, signataire: Signataire) -> str:
                           "sig": base64.b64encode(signataire.signer(octets_cles_ordres(corps))).decode("ascii")})
 
 
+def lire_cles_ordres(brut: str) -> ClesOrdres:
+    """Sans juger la signature."""
+    c = l.lire_champs(l.lire_objet(brut, MAX_CLES_ORDRES), {"corps": l.chaine(MAX_CLES_ORDRES), "cert_pem": l.quelconque, "sig": l.quelconque}, "document de clés d'ordres")
+    return _lire_corps(c["corps"])
+
+
 def verifier_cles_ordres(brut: str | bytes, confiance: Confiance, maintenant: datetime) -> ClesOrdres:
     c = l.lire_champs(l.lire_objet(brut, MAX_CLES_ORDRES), {
         "corps": l.chaine(MAX_CLES_ORDRES), "cert_pem": l.chaine(MAX_CERT_PEM),
