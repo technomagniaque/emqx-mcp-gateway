@@ -8,11 +8,13 @@ import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import java.io.ByteArrayInputStream
+import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.X509EncodedKeySpec
 import java.time.Instant
 import java.util.Arrays
 
@@ -234,6 +236,32 @@ class ConfianceLocale(
         fun empreinte(cert: X509Certificate): String =
             MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
 
+        fun empreinteCleSpki(cle: PublicKey): String =
+            MessageDigest.getInstance("SHA-256").digest(cle.encoded).joinToString("") { "%02x".format(it) }
+
+        /** 96 bits (24 premiers chiffres hexadécimaux), groupés par 4 (`certificats.py:courte`). */
+        fun empreinteCourte(hexSha256: String): String {
+            val h = hexSha256.lowercase().take(24)
+            return h.chunked(4).joinToString(" ")
+        }
+
+        fun chargerClePubliqueP256Der(der: ByteArray): PublicKey {
+            val cle = try {
+                KeyFactory.getInstance("EC", BC_PROVIDER).generatePublic(X509EncodedKeySpec(der))
+            } catch (_: Exception) {
+                LectureStricteProtocole.refus("clé illisible", "cle_refusee")
+            }
+            val spki = SubjectPublicKeyInfo.getInstance(cle.encoded)
+            val param = spki.algorithm.parameters as? ASN1ObjectIdentifier
+            if (spki.algorithm.algorithm != X9ObjectIdentifiers.id_ecPublicKey ||
+                param != SECObjectIdentifiers.secp256r1 ||
+                !Arrays.equals(cle.encoded, der)
+            ) {
+                LectureStricteProtocole.refus("clé ECDSA P-256 attendue", "cle_refusee")
+            }
+            return cle
+        }
+
         private fun controlerExtensionsCritiques(cert: X509Certificate) {
             val critiques = cert.criticalExtensionOIDs ?: return
             for (oid in critiques) {
@@ -422,6 +450,32 @@ class ConfianceLocale(
     fun gardeDesDocuments(cert: CertificatMembreVerifie, pourZone: String?, @Suppress("UNUSED_PARAMETER") mandat: Long): Boolean =
         LectureStricteProtocole.estSecours(cert.cn, cert.organisation) ||
             (pourZone != null && cert.cn == "controleur-$pourZone")
+
+    fun signePour(
+        cert: CertificatMembreVerifie,
+        zone: String,
+        @Suppress("UNUSED_PARAMETER") mandat: Long,
+        @Suppress("UNUSED_PARAMETER") blocages: Boolean = false,
+    ): Boolean =
+        zones[zone]?.organisations?.contains(cert.organisation) == true &&
+            (LectureStricteProtocole.estSecours(cert.cn, cert.organisation) || cert.cn == "controleur-$zone")
+
+    fun signePourGroupe(
+        cert: CertificatMembreVerifie,
+        zone: String,
+        groupe: String?,
+        mandat: Long,
+        blocages: Boolean = false,
+    ): Boolean {
+        if (groupe == null) return signePour(cert, zone, mandat, blocages)
+        return cert.membre.type == TypeMembre.SOUSCONTROLEUR &&
+            IdentifiantsZone.separerNumero(cert.membre.nom).first == groupe
+    }
+
+    fun regleLaZone(certs: List<CertificatMembreVerifie>): Boolean =
+        certs.isNotEmpty() &&
+            certs.all { LectureStricteProtocole.estSecours(it.cn, it.organisation) } &&
+            certs.map { it.cn }.distinct().size == certs.size
 
     private fun verifierGarde(cert: CertificatMembreVerifie, document: String?): Boolean {
         val listesOrg = listes.entries.filter { it.key.organisation == cert.organisation }

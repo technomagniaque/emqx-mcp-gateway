@@ -252,9 +252,7 @@ class MainActivity : AppCompatActivity() {
             resetCorruptedZoneButton.visibility = View.GONE
             joinSection.visibility = View.GONE
             zoneSection.visibility = View.VISIBLE
-            zoneHeader.text = "${zone.nomZone} (${zone.nomOrganisation})\n" +
-                "Identité : ${zone.identiteMachine} | Groupe : ${zone.groupe.groupeId} (${zone.groupe.typeControleur})\n" +
-                "Contrôleur : ${zone.groupe.controleurAdresse} | Criticité : ${zone.criticite}"
+            zoneHeader.text = formaterEnteteZone(zone, BusService.state.value.cleOrdresEnAttenteAccord)
             if (orderTo.text.isBlank()) {
                 orderTo.setText(zone.groupe.controleurAdresse)
             }
@@ -618,7 +616,20 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun formaterEnteteZone(zone: MaZone, cleOrdresEnAttenteAccord: Boolean): String {
+        val statutCle = if (cleOrdresEnAttenteAccord) {
+            "en attente de l'accord d'un administrateur"
+        } else {
+            "accordée"
+        }
+        return "${zone.nomZone} (${zone.nomOrganisation})\n" +
+            "Identité : ${zone.identiteMachine} | Groupe : ${zone.groupe.groupeId} (${zone.groupe.typeControleur})\n" +
+            "Contrôleur : ${zone.groupe.controleurAdresse} | Criticité : ${zone.criticite}\n" +
+            "Clé d'ordres : $statutCle"
+    }
+
     private fun render(s: BusState) {
+        zoneCourante?.let { zoneHeader.text = formaterEnteteZone(it, s.cleOrdresEnAttenteAccord) }
         status.text = buildString {
             append(s.connection)
             if (s.address.isNotEmpty()) append(" — ").append(s.address)

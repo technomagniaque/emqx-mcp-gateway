@@ -44,6 +44,7 @@ data class BusState(
     val dernierAvisRefus: AvisRefusPasserelle? = null,
     val derniereRevocation: String? = null,
     val revocationSilencieuse: Boolean = false,
+    val cleOrdresEnAttenteAccord: Boolean = true,
 )
 
 /** Accès Internet : prêt, ou indisponible avec la raison. */
@@ -743,9 +744,11 @@ class BusClient(
                 while (inbox.size > MAX_INBOX) inbox.removeLast()
             }
             updateIfRunning {
+                val attenteCle = if (msg.avisRefus?.code == "cle_ordres_inconnue") true else it.cleOrdresEnAttenteAccord
                 it.copy(
                     inbox = synchronized(inbox) { inbox.toList() },
                     dernierAvisRefus = msg.avisRefus ?: it.dernierAvisRefus,
+                    cleOrdresEnAttenteAccord = attenteCle,
                 )
             }
         } catch (t: Throwable) {

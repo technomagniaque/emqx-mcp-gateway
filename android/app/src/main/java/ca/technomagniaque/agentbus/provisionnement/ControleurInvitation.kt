@@ -121,7 +121,8 @@ class ControleurInvitation(
                 apercuCourant = null
                 ResultatRejoindreControleur.Inscrit(
                     zone = r.zone,
-                    messageHumain = "Téléphone inscrit dans « ${r.zone.nomZone} » (${r.zone.identiteMachine}).",
+                    messageHumain = "Téléphone inscrit dans « ${r.zone.nomZone} » (${r.zone.identiteMachine}). " +
+                        "Clé d'ordres en attente de l'accord d'un administrateur.",
                 )
             }
             is ResultatInscriptionReseau.Refus -> {

@@ -49,7 +49,11 @@ data class AvisRefusPasserelle(
     val code: String,
     val raison: String,
 ) {
-    fun messageLisible(): String = "Refus passerelle ($id) [$code] : $raison"
+    fun messageLisible(): String = when (code) {
+        "cle_ordres_inconnue" ->
+            "Clé d'ordres en attente de l'accord d'un administrateur ($id) : aucun administrateur de la zone n'a encore confirmé votre clé d'ordres."
+        else -> "Refus passerelle ($id) [$code] : $raison"
+    }
 
     companion object {
         private val CLES_RACINE = setOf("v", "avis")
