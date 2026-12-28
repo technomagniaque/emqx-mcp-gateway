@@ -1045,6 +1045,7 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 
 - Une liste tombe avec le certificat de son signataire, expiré ou révoqué. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
 - Après un vol, le successeur en fonction n'a pas de relais pour panne : il faut d'abord rendre le rôle à un principal.
+- Un relais déjà en cours au moment du vol n'est pas annulé par le retour : il tient jusqu'au premier texte du principal rendu, ou jusqu'à sa `fin`.
 - L'heure du principal, de l'arbitre et des successeurs doit être juste : une horloge en retard de plus de `delai` passe pour une absence.
 - L'installateur avertit si l'arbitre partage la machine ou le courant du principal : ils tomberaient ensemble, sans relais possible.
 - **Transfert définitif**, hors vol : décision humaine. Principal perdu : le secours en recrée un, qui nomme ensuite ses successeurs.
@@ -1321,12 +1322,15 @@ dossier dans une passerelle en mémoire, et n'a aucune règle à lui. Sinon, il 
 - *Successeur accusé qui avait rendu le rôle* : si la déclaration fait tomber ce retour, `--retour garder|laisser` est obligatoire (`choix_requis`). L'outil dit s'il l'avait signé seul, et qui tiendrait le
   rôle dans chaque cas, ou `PERSONNE`. Garder un retour honnête laisse sa place au principal ; le laisser la retire à un complice qu'un successeur volé aurait nommé.
 
-**Rendre le rôle** : `rendre <zone> --certificat <neuf.crt> [--garder <empreinte>]… [--blocages garder|laisser]` montre et prépare `a-confirmer/retour-<début de l'empreinte>.json`, sans rien signer ;
+**Rendre le rôle** : `rendre <zone> --certificat <neuf.crt> [--autre-zone <dossier>]… [--garder <empreinte>]… [--blocages garder|laisser]` montre et prépare `a-confirmer/retour-<début de l'empreinte>.json`, sans rien signer ;
 `accorder` remontre tout et signe (`--identite`, `--secours` ou `--cle`, avec `--certificat`). `documents/retour-<version>.json` n'est écrit que lorsqu'une passerelle en mémoire l'accepte.
 
+- *Plusieurs zones* : si le vol visait aussi un secours, `rendre` et `accorder` demandent les mêmes `--autre-zone` que `declarer-vol`. Sans eux, le vol n'est pas admis et l'outil s'arrête
+  (`vol_non_prouve`). Les autres commandes lisent un seul dossier : y recopier les réglages de l'autre zone, sous un nom `reglages-….json` libre.
 - *Qui signe* : celui qui tient le rôle en entier, seul ; ou deux secours ; ou un administrateur avec un secours ou avec un intérimaire limité.
 - *Le certificat rendu* : `controleur-<zone>`, en règle, jamais déclaré volé (`certificat_revoque`), et dont la **clé** n'est celle d'aucun certificat volé, ni d'aucun autre certificat du principal, connu du
-  dossier (`cle_deja_volee`). *Limite* : une passerelle ne voit qu'une empreinte de certificat, donc elle ne fait pas ce contrôle. Un certificat volé absent du dossier ne peut pas être comparé : l'outil le dit.
+  dossier (`cle_deja_volee`). *Limites* : `certifier` ne garde aucune trace des clés certifiées, donc il ne refuse pas une clé déjà certifiée ou volée ; comparer l'empreinte et n'accepter
+  que la demande d'une clé qui vient de naître. Et une passerelle ne voit qu'une empreinte de certificat, donc elle ne fait pas ce contrôle. Un certificat volé absent du dossier ne peut pas être comparé : l'outil le dit.
 - *Cités d'office* : les blocages et les listes de l'intérim. Si ces blocages touchent un administrateur, un successeur ou la machine du principal, `--blocages` est obligatoire (`choix_requis`). Droits et
   nominations tombent, sauf `--garder`. La table d'une passerelle reste : à relire.
 - *Ensuite* : le premier texte du principal rendu a un mandat plus grand que la seconde du retour ; dans cette même seconde, l'outil demande d'attendre (`horloge_en_avance`). La succession en vigueur

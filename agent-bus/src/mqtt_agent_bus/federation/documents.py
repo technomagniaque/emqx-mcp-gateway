@@ -245,7 +245,7 @@ def _accorder(args: argparse.Namespace) -> None:
         from .voler import accorder_vol
 
         return accorder_vol(chemin, dossier, args)
-    if chemin.name.startswith("retour-") and not args.autre_zone:
+    if chemin.name.startswith("retour-"):
         from .rendre import accorder_retour
 
         return accorder_retour(chemin, dossier, args)
