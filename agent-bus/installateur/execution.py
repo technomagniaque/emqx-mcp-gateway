@@ -1,26 +1,27 @@
-"""Exécution complète d'une installation dans une racine cible via les vraies commandes admin."""
+"""Exécution d'une installation dans une racine cible via les vraies commandes admin."""
 from __future__ import annotations
 
-import fcntl
 import os
-import pty
 import re
-import select
 import shutil
 import subprocess
 import sys
-import termios
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from .detection import verifier_supports_distincts
+from .fs_sur import copier_arbre_sur, uids_services_admis
 from .garde import verifier_absence_cles_hors_ligne
 from .securite_fs import appliquer_droits_services, comptes_pour_os
 from .unites import InstanceMosquitto, generer_plists_launchd, generer_unites_systemd
 
-_MOT_RE = re.compile(r"^\s*([1-8])\.\s+([a-z]+)\s*$", re.MULTILINE)
+_APP_RE = re.compile(r"^[A-Za-z0-9._-]+=[0-9a-fA-F]{64}$")
+
+
+class ErreurParametre(Exception):
+    """Paramètre obligatoire manquant ou invalide."""
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,9 @@ class ParametresZone:
     racine: Path
     port_telephones: int = 8884
     port_inscription: int = 8443
+    racines_google: Path | None = None
+    applications_android: tuple[str, ...] = ()
+    machine_telephone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,88 +52,13 @@ class ResultatInstallation:
     verifier_ok: bool
 
 
-def _attacher_tty(esclave: int) -> None:
-    os.setsid()
-    fcntl.ioctl(esclave, termios.TIOCSCTTY, 0)
-
-
-def _lancer_admin_pty(
-    args: list[str],
-    *,
-    phrases: dict[str, str] | None = None,
-    capturer_phrase: bool = False,
-    delai: float = 30.0,
-) -> tuple[int, str, str | None]:
-    phrases = phrases or {}
-    maitre, esclave = pty.openpty()
-    env = {**os.environ, "TERM": "dumb"}
-    proc = subprocess.Popen(
+def _admin_interactif_terminal(args: list[str]) -> int:
+    """Donne directement le terminal de l'utilisateur à la commande admin (aucune capture)."""
+    res = subprocess.run(
         [sys.executable, "-m", "mqtt_agent_bus", "admin", *args],
-        stdin=esclave,
-        stdout=esclave,
-        stderr=esclave,
-        env=env,
-        close_fds=True,
-        preexec_fn=lambda: _attacher_tty(esclave),
+        check=False,
     )
-    os.close(esclave)
-    tampon, capture, attente_conf, deja = "", None, False, 0
-    fin = time.monotonic() + delai
-    try:
-        while True:
-            if time.monotonic() > fin:
-                proc.kill()
-                raise TimeoutError(f"Délai dépassé sur admin {' '.join(args)}")
-            if select.select([maitre], [], [], 0.1)[0]:
-                try:
-                    bloc = os.read(maitre, 4096)
-                except OSError:
-                    bloc = b""
-                if bloc:
-                    tampon += bloc.decode("utf-8", "replace")
-                    nouvelle = tampon[deja:]
-                    if capturer_phrase and capture is None and "appuyez sur Entr" in nouvelle:
-                        mots = {int(n): m for n, m in _MOT_RE.findall(tampon)}
-                        if len(mots) == 8:
-                            capture = "-".join(mots[i] for i in range(1, 9))
-                            os.write(maitre, b"\n")
-                            attente_conf = True
-                            deja = len(tampon)
-                            continue
-                    if attente_conf and "mots de votre papier" in nouvelle and capture:
-                        os.write(maitre, (capture + "\n").encode("utf-8"))
-                        attente_conf = False
-                        deja = len(tampon)
-                        continue
-                    if "Tapez « oui »" in nouvelle or "Tapez «\xa0oui\xa0»" in nouvelle:
-                        os.write(maitre, b"oui\n")
-                        deja = len(tampon)
-                        continue
-                    if "Phrase " in nouvelle and ":" in nouvelle.split("Phrase ", 1)[1]:
-                        suite = nouvelle.split("Phrase ", 1)[1]
-                        rep = next((v for k, v in phrases.items() if k in suite), None)
-                        if rep is None and len(phrases) == 1:
-                            rep = next(iter(phrases.values()))
-                        if rep is not None:
-                            os.write(maitre, (rep + "\n").encode("utf-8"))
-                            deja = len(tampon)
-                            continue
-            if proc.poll() is not None:
-                while select.select([maitre], [], [], 0.05)[0]:
-                    try:
-                        bloc = os.read(maitre, 4096)
-                    except OSError:
-                        break
-                    if not bloc:
-                        break
-                    tampon += bloc.decode("utf-8", "replace")
-                break
-    finally:
-        try:
-            os.close(maitre)
-        except OSError:
-            pass
-    return proc.wait(timeout=5), tampon, capture
+    return res.returncode
 
 
 def _admin_sans_tty(args: list[str]) -> tuple[int, str]:
@@ -143,9 +72,9 @@ def _admin_sans_tty(args: list[str]) -> tuple[int, str]:
     return res.returncode, res.stdout + res.stderr
 
 
-def _exiger(code: int, etape: str, detail: str) -> None:
+def _exiger(code: int, etape: str, detail: str = "") -> None:
     if code != 0:
-        raise RuntimeError(f"{etape} a échoué (code {code}) :\n{detail}")
+        raise RuntimeError(f"{etape} a échoué (code {code})" + (f" :\n{detail}" if detail else ""))
 
 
 def _copier_fichiers(src: Path, dst: Path, motif: str) -> None:
@@ -155,23 +84,47 @@ def _copier_fichiers(src: Path, dst: Path, motif: str) -> None:
 
 
 def _deplacer_arbre_propre(src: Path, dst: Path) -> None:
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst)
-    for p in [dst, *dst.rglob("*")]:
-        os.chmod(p, 0o700 if p.is_dir() else 0o600)
+    """Copie par descripteurs vers dst ; si dst existe déjà, le range à côté avec la date sans rien supprimer."""
+    if os.path.lexists(dst):
+        horodatage = time.strftime("%Y%m%d-%H%M%S")
+        archive = dst.with_name(f"{dst.name}.avant-{horodatage}-{os.getpid()}")
+        compteur = 0
+        while os.path.lexists(archive):
+            compteur += 1
+            archive = dst.with_name(f"{dst.name}.avant-{horodatage}-{os.getpid()}-{compteur}")
+        os.rename(dst, archive)
+    copier_arbre_sur(src, dst, uids_admis=uids_services_admis())
+
+
+def _exiger_parametres_telephones(params: ParametresZone) -> tuple[Path, tuple[str, ...], str]:
+    manquants: list[str] = []
+    if params.racines_google is None or not params.racines_google.is_file():
+        manquants.append("racines_google (fichier PEM des racines d'attestation Google)")
+    if not params.applications_android:
+        manquants.append("applications_android (au moins un couple paquet=empreinte_sha256)")
+    else:
+        for app in params.applications_android:
+            if not _APP_RE.fullmatch(app.replace(":", "")):
+                raise ErreurParametre(f"Application Android invalide ({app!r}) : attendu paquet=64_hex.")
+    if not params.machine_telephone or not params.machine_telephone.strip():
+        manquants.append("machine_telephone (nom neutre du premier téléphone à inviter)")
+    if manquants:
+        raise ErreurParametre("Paramètres obligatoires manquants pour les téléphones : " + ", ".join(manquants))
+    assert params.racines_google is not None and params.machine_telephone is not None
+    return params.racines_google, params.applications_android, params.machine_telephone.strip()
 
 
 def construire_commandes_telephone(params: ParametresZone, *, partage_doc: Path) -> list[list[str]]:
     """Construit la séquence exacte des commandes du service d'inscription (un seul Mosquitto)."""
+    racines, apps, machine_tel = _exiger_parametres_telephones(params)
     hl = params.racine / "hors_ligne"
     ident = params.racine / "identites"
     prep = params.racine / "prep"
     transport = hl / "transport-appareils"
     conf = hl / "zone" / "confiance.json"
-    racines = params.racine / "racines-google.pem"
 
-    cmds = [
+    app_args = [x for app in apps for x in ("--application", app)]
+    return [
         ["confier-appareils", "--autorites", str(hl / "copie-1"), "--vers", str(transport), "--rang", "1"],
         [
             "preparer", "passerelle", params.passerelle_nom,
@@ -197,19 +150,18 @@ def construire_commandes_telephone(params: ParametresZone, *, partage_doc: Path)
             "--port", str(params.port_inscription),
             "--nom-serveur", params.adresses_passerelle[0],
             "--acces", f"{params.adresses_passerelle[0]}:{params.port_telephones}",
-            "--application", "org.exemple.agentbus=" + ("0" * 64),
+            *app_args,
             "--racines", str(racines),
         ],
         [
             "inviter", params.zone,
             "--type", "telephone",
-            "--machine", "tel-demo",
+            "--machine", machine_tel,
             "--serveur", f"https://{params.adresses_passerelle[0]}:{params.port_inscription}",
             "--dossier", str(hl / "zone"),
             "--identite", str(ident / "controleur"),
         ],
     ]
-    return cmds
 
 
 def executer_installation_zone(
@@ -217,8 +169,15 @@ def executer_installation_zone(
     *,
     dev_fn: Callable[[Path], int] | None = None,
     verifier_supports_hors_ligne: bool = True,
+    executer_interactif: Callable[[list[str]], int] | None = None,
 ) -> ResultatInstallation:
-    """Exécute la mise en place complète dans params.racine via les vraies commandes admin."""
+    """Exécute la mise en place complète ; les commandes à phrase héritent du terminal utilisateur."""
+    interactif = executer_interactif or _admin_interactif_terminal
+    racines_tel: Path | None = None
+    apps_tel: tuple[str, ...] = ()
+    if params.avec_telephones:
+        racines_tel, apps_tel, _ = _exiger_parametres_telephones(params)
+
     r = params.racine
     hl = r / "hors_ligne"
     ident = r / "identites"
@@ -234,14 +193,9 @@ def executer_installation_zone(
     c1, c2 = hl / "copie-1", hl / "copie-2"
     if verifier_supports_hors_ligne:
         c1, c2 = verifier_supports_distincts(c1, c2, dev_fn=dev_fn)
-    code, out, phr_org = _lancer_admin_pty(
-        ["creer-organisation", "--nom", params.organisation, "--dossier", str(c1), "--copie", str(c2)],
-        capturer_phrase=True,
-    )
-    _exiger(code, "creer-organisation", out)
-    assert phr_org
-    code, out, _ = _lancer_admin_pty(["verifier-copie", str(c1)], phrases={"organisation": phr_org})
-    _exiger(code, "verifier-copie", out)
+
+    _exiger(interactif(["creer-organisation", "--nom", params.organisation, "--dossier", str(c1), "--copie", str(c2)]), "creer-organisation")
+    _exiger(interactif(["verifier-copie", str(c1)]), "verifier-copie")
 
     zone_dir = hl / "zone"
     code, out = _admin_sans_tty([
@@ -254,7 +208,6 @@ def executer_installation_zone(
     _exiger(code, "creer-zone", out)
     conf = zone_dir / "confiance.json"
 
-    # Demandes d'identités (un seul voyage hors ligne)
     usb_cert = hl / "usb-cert"
     demandes: list[tuple[str, list[str], bool]] = [
         ("passerelle", ["passerelle", params.passerelle_nom, *[x for a in params.adresses_passerelle for x in ("--adresse", a)]], False),
@@ -268,21 +221,16 @@ def executer_installation_zone(
             ("agent", ["agent", "poste-1"], False),
         ])
 
-    phrases: dict[str, str] = {"org": phr_org}
     for cle_d, args_d, tty in demandes:
         d = ident / cle_d
         if tty:
-            code, out, phr = _lancer_admin_pty(["demander", *args_d, "--dossier", str(d)], capturer_phrase=True)
-            _exiger(code, f"demander {cle_d}", out)
-            assert phr
-            phrases[cle_d] = phr
+            _exiger(interactif(["demander", *args_d, "--dossier", str(d)]), f"demander {cle_d}")
         else:
             code, out = _admin_sans_tty(["demander", *args_d, "--dossier", str(d)])
             _exiger(code, f"demander {cle_d}", out)
         _copier_fichiers(d / "a-certifier", usb_cert, "*.demande")
 
-    code, out, _ = _lancer_admin_pty(["certifier", str(usb_cert), "--autorites", str(c1)], phrases={"organisation": phr_org})
-    _exiger(code, "certifier", out)
+    _exiger(interactif(["certifier", str(usb_cert), "--autorites", str(c1)]), "certifier")
 
     for cle_d, _, _ in demandes:
         d = ident / cle_d
@@ -291,7 +239,6 @@ def executer_installation_zone(
         code, out = _admin_sans_tty(["installer", str(rendu), "--dossier", str(d)])
         _exiger(code, f"installer {cle_d}", out)
 
-    # Certificats de liens
     usb_liens = hl / "usb-liens"
     passerelle_fqn = f"{params.organisation}/passerelle-{params.passerelle_nom}"
     membres_liens = ["passerelle"] + (["connecteur"] if params.profil != "vps" else [])
@@ -301,17 +248,12 @@ def executer_installation_zone(
         _exiger(code, f"demander-lien {cle_d}", out)
         _copier_fichiers(d / "liens-a-certifier", usb_liens, "*.demande")
 
-    code, out, _ = _lancer_admin_pty(
-        ["certifier-liens", str(usb_liens), "--autorites", str(c1), "--copie", str(c2)],
-        phrases={"organisation": phr_org, "liens": phr_org},
-    )
-    _exiger(code, "certifier-liens", out)
+    _exiger(interactif(["certifier-liens", str(usb_liens), "--autorites", str(c1), "--copie", str(c2)]), "certifier-liens")
 
     for cle_d in membres_liens:
         code, out = _admin_sans_tty(["installer-lien", str(usb_liens), "--dossier", str(ident / cle_d)])
         _exiger(code, f"installer-lien {cle_d}", out)
 
-    # Préparation des services
     prep_pass_args = [
         "preparer", "passerelle", params.passerelle_nom,
         "--dossier", str(ident / "passerelle"),
@@ -325,13 +267,7 @@ def executer_installation_zone(
     ]
     if params.avec_telephones:
         transport = hl / "transport-appareils"
-        code, out, phr_tr = _lancer_admin_pty(
-            ["confier-appareils", "--autorites", str(c1), "--vers", str(transport), "--rang", "1"],
-            phrases={"organisation": phr_org},
-            capturer_phrase=True,
-        )
-        _exiger(code, "confier-appareils", out)
-        assert phr_tr
+        _exiger(interactif(["confier-appareils", "--autorites", str(c1), "--vers", str(transport), "--rang", "1"]), "confier-appareils")
         prep_pass_args += ["--port-telephones", str(params.port_telephones), "--inscription", str(partage_dir / "documents.json")]
 
     code, out = _admin_sans_tty(prep_pass_args)
@@ -373,11 +309,11 @@ def executer_installation_zone(
         roles.append("connecteur")
 
     if params.avec_telephones:
+        assert racines_tel is not None
         roles.append("inscription")
-        racines = r / "racines-google.pem"
-        racines.write_text((c1 / "ac" / "organisation.crt").read_text(encoding="utf-8"), encoding="utf-8")
-        code, out, _ = _lancer_admin_pty(
-            [
+        app_args = [x for app in apps_tel for x in ("--application", app)]
+        _exiger(
+            interactif([
                 "preparer", "inscription", params.passerelle_nom,
                 "--dossier", str(ident / "passerelle"),
                 "--confiance", str(conf),
@@ -389,16 +325,14 @@ def executer_installation_zone(
                 "--port", str(params.port_inscription),
                 "--nom-serveur", params.adresses_passerelle[0],
                 "--acces", f"{params.adresses_passerelle[0]}:{params.port_telephones}",
-                "--application", "org.exemple.agentbus=" + ("0" * 64),
-                "--racines", str(racines),
-            ],
-            phrases={"voyage": phr_tr},
+                *app_args,
+                "--racines", str(racines_tel),
+            ]),
+            "preparer inscription",
         )
-        _exiger(code, "preparer inscription", out)
         _deplacer_arbre_propre(prep / "inscription" / "inscription", etc_dir / "inscription")
         a_verifier.append(etc_dir / "inscription")
 
-    # Garde anti-clé-hors-ligne sur tout ce qui est déployé
     verifier_absence_cles_hors_ligne(etc_dir)
     verifier_absence_cles_hors_ligne(var_dir)
 
