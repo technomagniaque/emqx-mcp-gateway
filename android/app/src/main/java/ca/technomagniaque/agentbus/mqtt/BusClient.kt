@@ -459,8 +459,20 @@ class BusClient(
         }
         val z = zone
         if (z != null) {
-            val pair = signataireTls?.invoke() ?: run {
-                update { it.copy(lastError = "envoi impossible : clé TLS indisponible") }
+            val destZone = try {
+                zoneCible?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    LectureStricteProtocole.identifiant(it, "zone_destination")
+                } ?: z.zoneId
+            } catch (e: Exception) {
+                update { it.copy(lastError = "zone cible invalide : ${e.message}") }
+                return false
+            }
+            val sujetValide = try {
+                thread?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    LectureStricteProtocole.sujet(it, "sujet")
+                } ?: "message"
+            } catch (e: Exception) {
+                update { it.copy(lastError = "sujet invalide : ${e.message}") }
                 return false
             }
             val destStricte = try {
@@ -471,19 +483,23 @@ class BusClient(
                 update { it.copy(lastError = "destinataire invalide : ${e.message}") }
                 return false
             }
+            val pair = signataireTls?.invoke() ?: run {
+                update { it.copy(lastError = "envoi impossible : clé TLS indisponible") }
+                return false
+            }
             val deStricte = LectureStricteProtocole.lireAdresseStricte(me.toString(), "de")
             val msgId = BusProtocol.newId()
             val envJson = try {
                 EnveloppeMessage.creerPourTelephone(
                     id = msgId,
                     zone = z,
-                    zoneDestination = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId,
+                    zoneDestination = destZone,
                     nature = "donnee",
-                    sujet = thread?.trim()?.takeIf { it.isNotEmpty() } ?: "message",
+                    sujet = sujetValide,
                     de = deStricte,
                     vers = destStricte,
                     texte = text,
-                    fil = thread,
+                    fil = thread?.trim()?.takeIf { it.isNotEmpty() },
                     reponseA = replyTo,
                     donnees = null,
                     certificat = pair.first,

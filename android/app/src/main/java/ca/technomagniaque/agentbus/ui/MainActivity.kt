@@ -85,6 +85,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inbox: TextView
     private lateinit var to: EditText
     private lateinit var text: EditText
+    private lateinit var zoneCibleInput: EditText
+    private lateinit var sujetInput: EditText
     private lateinit var orderTo: EditText
     private lateinit var orderText: EditText
     private lateinit var orderStatus: TextView
@@ -174,6 +176,20 @@ class MainActivity : AppCompatActivity() {
         agents = TextView(this)
         to = EditText(this).apply { hint = "destinataire (kind@host/instance)"; inputType = InputType.TYPE_CLASS_TEXT }
         text = EditText(this).apply { hint = "message"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+        zoneCibleInput = EditText(this).apply { hint = "Zone cible (facultatif)"; inputType = InputType.TYPE_CLASS_TEXT }
+        sujetInput = EditText(this).apply { hint = "Sujet (facultatif)"; inputType = InputType.TYPE_CLASS_TEXT }
+        val optionsAvanceesPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(zoneCibleInput)
+            addView(sujetInput)
+        }
+        val toggleOptionsAvancees = Button(this).apply {
+            text = "Options avancées"
+            setOnClickListener {
+                optionsAvanceesPanel.visibility = if (optionsAvanceesPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        }
         val send = Button(this).apply { text = "Envoyer"; setOnClickListener { onSend() } }
         inbox = TextView(this).apply { setTextIsSelectable(true) }
         orderTo = EditText(this).apply { hint = "contrôleur de votre groupe"; inputType = InputType.TYPE_CLASS_TEXT }
@@ -187,7 +203,7 @@ class MainActivity : AppCompatActivity() {
         zoneSection.addView(label("Ma zone")); zoneSection.addView(zoneHeader)
         zoneSection.addView(label("Connexion")); zoneSection.addView(status)
         zoneSection.addView(label("Agents en ligne")); zoneSection.addView(agents)
-        zoneSection.addView(label("Envoyer un message")); zoneSection.addView(to); zoneSection.addView(text); zoneSection.addView(send)
+        zoneSection.addView(label("Envoyer un message")); zoneSection.addView(to); zoneSection.addView(text); zoneSection.addView(toggleOptionsAvancees); zoneSection.addView(optionsAvanceesPanel); zoneSection.addView(send)
         zoneSection.addView(label("Ordre signé (biométrie)")); zoneSection.addView(orderStatus); zoneSection.addView(orderTo); zoneSection.addView(orderText); zoneSection.addView(sendOrder)
         zoneSection.addView(label("Boîte de réception")); zoneSection.addView(inbox)
         zoneSection.addView(label("Assistant Gemini & AppFunctions")); zoneSection.addView(aiStatus); zoneSection.addView(testerOutils)
@@ -622,14 +638,22 @@ class MainActivity : AppCompatActivity() {
         val dest = to.text.toString().trim()
         val body = text.text.toString()
         if (dest.isEmpty() || body.isBlank()) return
+        val zoneCible = zoneCibleInput.text.toString().trim().takeIf { it.isNotEmpty() }
+        val sujet = sujetInput.text.toString().trim().takeIf { it.isNotEmpty() }
         try {
-            if (BusService.send(dest, body)) {
+            if (zoneCible != null) {
+                ca.technomagniaque.agentbus.federation.LectureStricteProtocole.identifiant(zoneCible, "zone_destination")
+            }
+            if (sujet != null) {
+                ca.technomagniaque.agentbus.federation.LectureStricteProtocole.sujet(sujet, "sujet")
+            }
+            if (BusService.send(dest, body, zoneCible = zoneCible, sujet = sujet)) {
                 text.setText("")
             } else {
                 toast(BusService.state.value.lastError ?: "envoi impossible : non connecté")
             }
-        } catch (e: IllegalArgumentException) {
-            toast(e.message ?: "adresse invalide")
+        } catch (e: Exception) {
+            toast(e.message ?: "paramètres d'envoi invalides")
         }
     }
 
