@@ -109,11 +109,14 @@ class Essai:
         self.code = code or inv.nouveau_code()
         public, cle = inv.deriver_cle(self.code)
         confiee = plus.pop("confiance", None) or ca.reduire(self.texte_confiance, ZONE)
-        plus.setdefault("sceau", b64(inv.sceau_confiance(inv.deriver_temoin(self.code), ORG, confiee)))
+        groupe = plus.get("groupe", "principal")
+        chef = plus.pop("controleur_groupe", None if groupe == "principal" else f"claude@{groupe}")
+        if "sceau" not in plus:
+            plus["sceau"] = b64(inv.sceau_confiance(inv.deriver_temoin(self.code), ORG, chef if chef is None or "@" in chef else None, confiee))
         return signer_demande(l.ecrire_json({
             "v": 1, "id": f"demande-{self.n:04}", "zone": ZONE, "type": "telephone", "groupe": "principal",
             "identifiant": "mobile-a1", "proprietaire": "", "emis": l.ecrire_date(quand), "duree_s": 3600,
-            "invitation": public, "cle": b64(cle), "confiance": confiee, **plus}),
+            "invitation": public, "cle": b64(cle), "controleur_groupe": chef, "confiance": confiee, **plus}),
             qui or self.controleur)
 
     def inviter(self, qui=None, quand=MAINTENANT, **plus) -> dict:

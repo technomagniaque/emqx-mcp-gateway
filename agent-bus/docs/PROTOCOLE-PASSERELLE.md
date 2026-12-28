@@ -693,7 +693,7 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
 
 1. `POST /v1/invitation/ouvrir` `{"v":2,"id":"ABCD","nonce":"<b64, 32 octets>"}` →
    `{"corps":"<chaîne JSON>","preuve":"<b64>"}`, `corps` =
-   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","machine","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","acces":[{"hote","port","chemin","priorite"}],"attestations":["android"],"roles":["tls","ordres"],"confiance":"<chaîne JSON>","sceau":"<b64>"}` ;
+   `{"id","nonce","defi":"<b64, 32 octets>","expire","type":"telephone"|"agent","machine","ca_pem","zone","nom_zone","organisation","nom_organisation","criticite","controleur","controleur_groupe":"<genre>@<machine>"|null,"acces":[{"hote","port","chemin","priorite"}],"attestations":["android"],"roles":["tls","ordres"],"confiance":"<chaîne JSON>","sceau":"<b64>"}` ;
    `preuve` = `HMAC-SHA256(K, "agentbus-serveur-v1\n" + corps)`.
    L'appareil vérifie la preuve, son `nonce`, l'empreinte `a` si le lien la donne, **et que l'AC reçue a bien émis
    le certificat TLS de la connexion**, puis la **confiance scellée** (ci-dessous). Ensuite seulement, il affiche le résumé, demande
@@ -727,7 +727,7 @@ Saisie à la main : **adresse + code, rien d'autre** (la preuve du serveur rempl
    car un voleur a pu renouveler juste avant. Certificats de 90 jours, renouvelés à partir de 45 jours avant la fin ; plus tôt, la
    passerelle redonne ceux déjà émis.
 4. `POST /v1/invitation/creer`, sans certificat client : la demande est signée. `{"corps","cert_pem","sig"}`, `corps` =
-   `{"v":1,"id","zone","type":"telephone"|"agent","groupe","identifiant":"<nom>"|null,"proprietaire","emis","duree_s","invitation":"ABCD","cle":"<K, b64>","confiance":"<chaîne JSON>","sceau":"<b64>"}` ;
+   `{"v":1,"id","zone","type":"telephone"|"agent","groupe","identifiant":"<nom>"|null,"proprietaire","emis","duree_s","invitation":"ABCD","cle":"<K, b64>","controleur_groupe":"<genre>@<machine>"|null,"confiance":"<chaîne JSON>","sceau":"<b64>"}` ;
    signature ECDSA-SHA256 (DER) de `agentbus-invitation-v1\n` + `corps` → `{"machine","expire","ac"}`. `ac` : empreinte de l'autorité des appareils,
    pour le champ `a` du lien ; le contrôleur vérifie qu'elle est dans son `confiance.json`.
    - Identifiant public déjà pris : `code_deja_pris`. Le contrôleur tire un autre code **en entier** et signe une nouvelle demande.
@@ -772,12 +772,16 @@ faut l'autorité hors ligne de son organisation, que la passerelle ne doit pas p
 
 - `confiance` : même forme que `confiance.json`, réduite à **une** zone et aux organisations qui la gèrent, 32 Kio au plus. Les certificats
   révoqués y restent **tous** ; s'il y en a trop (`confiance_trop_grande`), les publier dans une liste signée.
-- `sceau` = `HMAC-SHA256(K2, "agentbus-confiance-v1\n" + organisation + "\n" + confiance)`, fait par celui qui tire le code. `organisation` est celle
+- `controleur_groupe` : adresse du sous-contrôleur qui dirige l'appareil, `null` pour le groupe `principal`. Sans elle, un téléphone connaîtrait la machine de son
+  sous-contrôleur (son `OU`), pas le genre d'agent à qui écrire. Champ toujours présent ; nom d'origine, sans joker ni numéro de remplaçant. Une chaîne vide est refusée
+  (`champ_invalide`), un joker aussi (`destinataire_joker`). Le service refuse une demande où il ne désigne pas le sous-contrôleur du `groupe` invité.
+- `sceau` = `HMAC-SHA256(K2, "agentbus-confiance-v2\n" + organisation + "\n" + controleur_groupe + "\n" + confiance)`, chaîne vide à la place de `null`, fait par celui qui tire le code. `organisation` est celle
   de l'appareil : dans une zone gérée à deux, le texte seul ne la dirait pas.
 - L'appareil, téléphone ou agent, vérifie dans l'ordre : `sceau` (`sceau_invalide`) ; forme ; `zone`, `criticite` et `controleur` annoncés égaux à
   ceux du texte ; `ca_pem` présent dans `ac_appareils_pem` de son organisation, jamais dans `ac_pem` (`confiance_incoherente`). Un champ absent ou un
   refus : pas d'inscription, aucune clé créée. Il garde ce texte comme son `confiance.json`.
-- Il vérifie ensuite chaque certificat reçu, à l'inscription et au renouvellement, avec **cette** confiance : sa propre clé, le CN attendu. `ca_pem`
+- Il vérifie ensuite chaque certificat reçu, à l'inscription et au renouvellement, avec **cette** confiance : sa propre clé, le CN attendu, et un `OU` égal à la machine de
+  `controleur_groupe`, ou à `principal` s'il vaut `null` (`confiance_incoherente`, vecteurs `certificats`). `ca_pem`
   n'ajoute jamais une autorité. Au renouvellement, un refus laisse les certificats en place et avertit.
 - La saisie à la main suffit : le sceau ne dépend que du code. Un préfixe par usage : ni un témoin, ni une preuve du serveur ne vaut sceau.
 - Pour chercher le code hors ligne, `K`, `preuve`, `temoin` et `sceau` se valent : un essai coûte 600 000 tours, sur environ 2^59 codes.
@@ -788,7 +792,7 @@ faut l'autorité hors ligne de son organisation, que la passerelle ne doit pas p
 
 **Changements après l'inscription** :
 
-- **Autorité, adresse du contrôleur, criticité : nouvelle invitation**, dans cette version. Aucun message reçu n'ajoute ni ne remplace une ancre.
+- **Autorité, adresse du contrôleur ou du sous-contrôleur, criticité : nouvelle invitation**, dans cette version. Aucun message reçu n'ajoute ni ne remplace une ancre.
 - **Autorité des appareils suivante, épinglée d'avance** : l'installateur en crée **deux** dès le départ, dans `ac_appareils_pem`. La clé de la
   seconde reste **hors ligne**. Pour un renouvellement prévu, le service passe à la seconde : les appareils se renouvellent sans nouvelle
   invitation, et le service TLS admet pendant ce temps les certificats des deux (`Confiance.pem_des_appareils`).
@@ -796,7 +800,7 @@ faut l'autorité hors ligne de son organisation, que la passerelle ne doit pas p
     distingue les vrais des faux ; tout le reste continue.
   - *Limite* : une troisième autorité n'est connue que des appareils invités après sa création. L'installateur propose donc de la créer dès
     que la seconde entre en service.
-- **Révocations — PRÉVU, NON CODÉ** (avec le relais) : la passerelle remet sur `descente`, à chaque connexion et à chaque changement,
+- **Révocations** (codé côté passerelle, `relais.py`) : la passerelle remet sur `descente`, à chaque connexion et à chaque changement,
   `{"v":1,"revocations":["<liste signée, texte exact>",…]}`, et en plus, seulement s'il y en a, `"revocations_de_panne":[{"acte":"<acte de
   relais>","liste":"<liste signée>"},…]` : la liste d'un intérimaire ne se juge qu'avec son acte (§ 12). L'appareil les juge comme tout membre (§ 2), avec les mêmes numéros de mandat et de version, et les
   garde au redémarrage. *Limite* : une passerelle volée peut les **retenir**, jamais les inventer ; l'appareil affiche la date de la dernière reçue.

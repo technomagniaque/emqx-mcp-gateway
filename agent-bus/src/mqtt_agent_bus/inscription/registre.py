@@ -17,7 +17,7 @@ from pathlib import Path
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS invitations (
-    num INTEGER PRIMARY KEY, id TEXT NOT NULL, cle BLOB, confiance TEXT, sceau BLOB, defi BLOB NOT NULL, zone TEXT NOT NULL, type TEXT NOT NULL,
+    num INTEGER PRIMARY KEY, id TEXT NOT NULL, cle BLOB, controleur_groupe TEXT, confiance TEXT, sceau BLOB, defi BLOB NOT NULL, zone TEXT NOT NULL, type TEXT NOT NULL,
     groupe TEXT NOT NULL, identifiant TEXT NOT NULL, proprietaire TEXT NOT NULL, demandeur TEXT NOT NULL,
     signataire TEXT NOT NULL, signataire_pem TEXT NOT NULL, cree INTEGER NOT NULL, expire INTEGER NOT NULL, etat TEXT NOT NULL DEFAULT 'active', demande TEXT, reponse TEXT,
     corps TEXT, temoin BLOB);

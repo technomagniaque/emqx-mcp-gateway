@@ -157,7 +157,8 @@ class Inscription:
             "id": l.message_id, "zone": l.identifiant, "type": _type_invite, "groupe": l.machine_origine,
             "identifiant": l.facultatif(l.chaine(64)), "proprietaire": l.chaine(80, vide=True), "emis": l.date_utc,
             "duree_s": _duree, "invitation": inv.identifiant_public, "cle": l.base64_strict(32, exact=32),
-            "confiance": l.chaine(ca.MAX_APPAREIL), "sceau": l.base64_strict(32, exact=32)})
+            "controleur_groupe": inv.controleur_groupe, "confiance": l.chaine(ca.MAX_APPAREIL), "sceau": l.base64_strict(32, exact=32)})
+        ca.exiger_groupe(c["controleur_groupe"], c["groupe"])
         self._exiger_chef(confiance, identifiants, cert, c["zone"], c["groupe"])
         if confiance.groupe_exclu(organisation, c["groupe"]):
             raise ErreurFederation("demande_refusee", "ce groupe est révoqué")
@@ -170,7 +171,7 @@ class Inscription:
             machine = self._choisir(c, confiance, attributions, identifiants, r)
             if r.invitation_connue(c["invitation"]):
                 raise ErreurFederation("code_deja_pris", "ce code sert déjà : en tirer un autre, en entier")
-            r.ajouter_invitation(id=c["invitation"], cle=c["cle"], confiance=c["confiance"], sceau=c["sceau"], defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
+            r.ajouter_invitation(id=c["invitation"], cle=c["cle"], controleur_groupe=c["controleur_groupe"], confiance=c["confiance"], sceau=c["sceau"], defi=secrets.token_bytes(32), zone=c["zone"], type=c["type"].value,
                                  groupe=c["groupe"], identifiant=machine, proprietaire=c["proprietaire"],
                                  demandeur=cert.nom, signataire=cert.empreinte, signataire_pem=cert_pem,
                                  cree=int(maintenant.timestamp()), expire=int(expire.timestamp()))
@@ -290,7 +291,7 @@ class Inscription:
             "expire": l.ecrire_date(_instant(i["expire"], maintenant)), "type": i["type"], "machine": i["identifiant"],
             "ca_pem": self._autorite.cert_pem, "zone": i["zone"], "nom_zone": reglages.noms_zones.get(i["zone"], i["zone"]),
             "organisation": reglages.organisation, "nom_organisation": reglages.nom_organisation,
-            "criticite": zone.criticite, "controleur": str(zone.controleurs.get(reglages.organisation, "")),
+            "criticite": zone.criticite, "controleur": str(zone.controleurs.get(reglages.organisation, "")), "controleur_groupe": i["controleur_groupe"],
             "acces": list(reglages.acces), "attestations": list(aa.GENRES_ACCEPTES) if type_ is Type.TELEPHONE else [],
             "roles": list(_ROLES[type_]), "confiance": i["confiance"], "sceau": base64.b64encode(i["sceau"]).decode("ascii")})
         return {"corps": corps, "preuve": base64.b64encode(inv.preuve_serveur(i["cle"], corps)).decode("ascii")}

@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import lecture as l
+from .adresses import lire_adresse
 from .erreurs import ErreurFederation
 
 ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
@@ -84,9 +85,17 @@ def temoin_appareil(cle_temoin: bytes, corps: str) -> bytes:
     return _preuve(cle_temoin, b"agentbus-temoin-v1\n", corps)
 
 
-def sceau_confiance(cle_temoin: bytes, organisation: str, confiance: str) -> bytes:
-    """Sceau de la confiance remise à l'appareil de ``organisation`` (``confiance_appareil.py``)."""
-    return _preuve(cle_temoin, b"agentbus-confiance-v1\n", f"{l.identifiant(organisation, 'organisation')}\n{confiance}")
+def controleur_groupe(valeur: Any, nom: str = "controleur_groupe") -> str | None:
+    """Adresse du sous-contrôleur de l'appareil, ``None`` pour le groupe principal. Une chaîne vide n'est pas ``None`` : elle se scellerait pareil."""
+    if valeur is not None:
+        l.machine_origine(lire_adresse(valeur, nom).machine, nom)
+    return valeur
+
+
+def sceau_confiance(cle_temoin: bytes, organisation: str, chef: str | None, confiance: str) -> bytes:
+    """Sceau de la confiance remise à l'appareil de ``organisation`` (``confiance_appareil.py``). ``chef`` : ``controleur_groupe``. Aucun des deux
+    noms ne peut contenir de saut de ligne : un texte scellé ne se découpe que d'une façon."""
+    return _preuve(cle_temoin, b"agentbus-confiance-v2\n", f"{l.identifiant(organisation, 'organisation')}\n{controleur_groupe(chef) or ''}\n{confiance}")
 
 
 def preuve_valide(attendue: bytes, recue: bytes) -> bool:
