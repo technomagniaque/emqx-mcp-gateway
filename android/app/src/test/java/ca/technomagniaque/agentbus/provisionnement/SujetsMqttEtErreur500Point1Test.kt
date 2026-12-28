@@ -179,7 +179,7 @@ class SujetsMqttEtErreur500Point1Test {
         val attenduNomMqtt = "OU=serveur-g,CN=${zone.cnCertificat}"
         client.publishPresence("en ligne")
         assertEquals("federation/v1/presence/$attenduNomMqtt", publications.last().first)
-        assertArrayEquals("1".toByteArray(), publications.last().second)
+        assertArrayEquals("1 pris".toByteArray(), publications.last().second)
 
         assertTrue(client.send("agent@srv", "bonjour"))
         assertEquals("federation/v1/montee/$attenduNomMqtt", publications.last().first)

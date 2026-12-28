@@ -122,6 +122,21 @@ object EnveloppeMessage {
     fun octetsMessage(corpsBrut: String): ByteArray =
         (PREFIXE_MESSAGE + corpsBrut).toByteArray(Charsets.UTF_8)
 
+    /** Extrait `<organisation>/<zone_origine>/<id>` si le brut est une enveloppe valide minimalement, ou `null`. */
+    fun extraireCleRejeuOuNull(brut: String): String? = runCatching {
+        val c = LectureStricteProtocole.exigerChampsExacts(
+            LectureStricteProtocole.lireObjetJsonStrict(brut, LectureStricteProtocole.MAX_ENVELOPPE),
+            CLES_ENVELOPPE,
+            "enveloppe",
+        )
+        val corps = LectureStricteProtocole.chaine(c["corps"], LectureStricteProtocole.MAX_ENVELOPPE, "enveloppe.corps")
+        val corpsObj = LectureStricteProtocole.lireObjetJsonStrict(corps, LectureStricteProtocole.MAX_ENVELOPPE)
+        val org = LectureStricteProtocole.identifiant(corpsObj["organisation"], "organisation")
+        val zoneOrig = LectureStricteProtocole.identifiant(corpsObj["zone_origine"], "zone_origine")
+        val id = LectureStricteProtocole.messageId(corpsObj["id"], "id")
+        RegistreAntiRejeu.cleRejeu(org, zoneOrig, id)
+    }.getOrNull()
+
     fun octetsSaut(corpsBrut: String, signaturePrecedenteDer: ByteArray, sautBrut: String): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
         val hashCorps = digest.digest(corpsBrut.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }

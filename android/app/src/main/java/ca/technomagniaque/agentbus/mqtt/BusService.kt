@@ -80,8 +80,11 @@ class BusService : Service() {
         }
 
         fun effacerRegistreAntiRejeu(context: Context): Boolean {
-            val f = java.io.File(context.filesDir, "agentbus-rejeu.tsv")
-            return !f.exists() || f.delete()
+            val ancien = java.io.File(context.filesDir, "agentbus-rejeu.tsv")
+            val boite = java.io.File(context.filesDir, "agentbus-boite-et-rejeu.json")
+            val okAncien = !ancien.exists() || ancien.delete()
+            val okBoite = !boite.exists() || boite.delete()
+            return okAncien && okBoite
         }
 
         fun effacerRevocations(context: Context): Boolean =
@@ -290,7 +293,9 @@ class BusService : Service() {
         PlanificateurWorkManager(applicationContext).assurerTachePeriodique()
         if (client == null) {
             val endpoints = NetworkEndpoints(this)
-            val rejeu = RegistreAntiRejeu(java.io.File(filesDir, "agentbus-rejeu.tsv"))
+            val boiteEtRejeu = ca.technomagniaque.agentbus.federation.BoiteEtAntiRejeu(
+                java.io.File(filesDir, "agentbus-boite-et-rejeu.json"),
+            )
             val magasinRevocations = MagasinRevocations(java.io.File(filesDir, "agentbus-revocations.json"))
             val c = BusClient(
                 ca = zone.caCertificate(),
@@ -308,8 +313,9 @@ class BusService : Service() {
                         cert to km.signature(zone.aliasCleTls)
                     }
                 },
-                antiRejeu = rejeu,
+                antiRejeu = boiteEtRejeu.registre,
                 magasinRevocations = magasinRevocations,
+                boitePersistante = boiteEtRejeu,
             )
             client = c
             c.connect()

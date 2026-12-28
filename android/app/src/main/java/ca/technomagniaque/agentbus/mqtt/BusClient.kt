@@ -8,8 +8,10 @@ import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.bus.CanonicalJson
 import ca.technomagniaque.agentbus.bus.OrderSignature
 import ca.technomagniaque.agentbus.federation.AvisRefusPasserelle
+import ca.technomagniaque.agentbus.federation.BoiteEtAntiRejeu
 import ca.technomagniaque.agentbus.federation.ConfianceLocale
 import ca.technomagniaque.agentbus.federation.EnveloppeMessage
+import ca.technomagniaque.agentbus.federation.ErreurFederationProtocole
 import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MagasinRevocations
@@ -75,6 +77,7 @@ class BusClient(
     private val antiRejeu: RegistreAntiRejeu? = null,
     private val confiance: ConfianceLocale? = zone?.confianceLocale(),
     private val magasinRevocations: MagasinRevocations? = null,
+    private val boitePersistante: BoiteEtAntiRejeu? = null,
 ) {
     companion object {
         const val DESCRIPTION = "AgentBus Android (mTLS post-quantique, double pile IPv6)"
@@ -115,11 +118,28 @@ class BusClient(
         }
     @Volatile private var state = BusState(
         address = me.toString(),
+        inbox = boitePersistante?.messages().orEmpty(),
         derniereRevocation = magasinRevocations?.derniereEmission()?.let { LectureStricteProtocole.ecrireDateUtc(it) },
         revocationSilencieuse = magasinRevocations?.derniereEmission()?.let {
             java.time.Duration.between(it, Instant.now()) > Revocations.SILENCE_MAX
         } ?: false,
     )
+
+    init {
+        boitePersistante?.messages()?.let { initMsgs ->
+            synchronized(inbox) {
+                inbox.addAll(initMsgs)
+                for (m in initMsgs) {
+                    val cleSeen = if (m.organisation != null && m.zoneOrigine != null) {
+                        "${m.organisation}/${m.zoneOrigine}/${m.id}"
+                    } else {
+                        m.id
+                    }
+                    seen.add(cleSeen)
+                }
+            }
+        }
+    }
     private val nomMqttTelephone = zone?.let { "OU=${it.groupe.groupeId},CN=${it.cnCertificat}" }
     private val presenceTopic = nomMqttTelephone?.let { "federation/v1/presence/$it" }
         ?: Addressing.presenceTopic(prefix, me)
@@ -324,7 +344,8 @@ class BusClient(
             client.disconnect()
             return null to "annulé"
         }
-        client.publishes(MqttGlobalPublishFilter.ALL) { onPublish(it, peerPasserelleNom.get()) }
+        // Accusé MQTT manuel : on n'envoie PUBACK qu'après persistance disque réussie (P2).
+        client.publishes(MqttGlobalPublishFilter.ALL, { onPublish(it, peerPasserelleNom.get()) }, true)
         val future = client.connectWith()
             .cleanStart(false)
             .sessionExpiryInterval(SESSION_EXPIRY_S)
@@ -465,7 +486,7 @@ class BusClient(
         if (zone != null) {
             c.publishWith()
                 .topic(presenceTopic)
-                .payload("1".toByteArray(Charsets.UTF_8))
+                .payload("1 pris".toByteArray(Charsets.UTF_8))
                 .qos(MqttQos.AT_LEAST_ONCE)
                 .retain(true)
                 .send()
@@ -692,6 +713,8 @@ class BusClient(
 
     internal fun representerEnAttentePourTest(): Int = representerMessagesEnAttente(tous = true)
 
+    internal fun chargerInboxPourTest(): List<BusMessage> = state.inbox
+
     private fun idsMessagesEnAttente(): List<String> = synchronized(messagesEnAttente) {
         messagesEnAttente.keys.toList()
     }
@@ -822,6 +845,12 @@ class BusClient(
     }
 
     private fun onPublish(p: Mqtt5Publish, deposantConnexion: String?) {
+        if (traiterPublication(p, deposantConnexion)) {
+            runCatching { p.acknowledge() }
+        }
+    }
+
+    private fun traiterPublication(p: Mqtt5Publish, deposantConnexion: String?): Boolean {
         try {
             val topic = p.topic.toString()
             val bytes = p.payloadAsBytes
@@ -830,9 +859,10 @@ class BusClient(
                 val presence = BusProtocol.parsePresence(bytes)
                 synchronized(agents) { if (presence == null) agents.remove(key) else agents[key] = presence }
                 updateIfRunning { it.copy(agents = synchronized(agents) { agents.values.sortedBy { a -> a.address } }) }
-                return
+                return true
             }
-            if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return
+            if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return true
+            var rejetCode: String? = null
             var rejetErreur: String? = null
             val baseConf = confiance
             val conf = confianceActive
@@ -845,8 +875,11 @@ class BusClient(
                 zone = zone,
                 confiance = conf,
                 deposantMtls = deposantConnexion,
-                antiRejeu = antiRejeu,
-                onRejetEnveloppe = { e -> rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}" },
+                antiRejeu = if (boitePersistante != null) null else antiRejeu,
+                onRejetEnveloppe = { e ->
+                    rejetCode = e.code
+                    rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}"
+                },
                 estMessageEnvoyeRecemment = { id -> estMessageEnvoyeRecemment(id) },
                 onRevocationsRecues = { textes ->
                     val b = baseConf ?: return@parseIncoming
@@ -869,10 +902,37 @@ class BusClient(
                         updateIfRunning { it.copy(derniereRevocation = emisTxt, revocationSilencieuse = silence) }
                     }
                 },
+                onPrisRecus = { cles ->
+                    retirerMessagesPris(cles)
+                },
             )
             if (msg == null) {
+                if (rejetCode == "stockage_indisponible") {
+                    rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }
+                    return false
+                }
+                if (rejetCode == "rejeu" && zone != null) {
+                    EnveloppeMessage.extraireCleRejeuOuNull(bytes.toString(Charsets.UTF_8))?.let { publierPris(it) }
+                }
                 rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }
-                return
+                return true
+            }
+            if (msg.avisRefus == null && zone != null && boitePersistante != null) {
+                val expire = msg.expireEpochSec?.let { Instant.ofEpochSecond(it) }
+                    ?: now.plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
+                try {
+                    boitePersistante.enregistrerMessageEtRejeu(msg, expire, now)
+                } catch (e: ErreurFederationProtocole) {
+                    if (e.code == "stockage_indisponible") {
+                        updateIfRunning { it.copy(lastError = "Enveloppe non enregistrée (${e.code}) : ${e.message}") }
+                        return false
+                    }
+                    if (e.code == "rejeu" && msg.organisation != null && msg.zoneOrigine != null) {
+                        publierPris(RegistreAntiRejeu.cleRejeu(msg.organisation, msg.zoneOrigine, msg.id))
+                    }
+                    updateIfRunning { it.copy(lastError = "Enveloppe rejetée (${e.code}) : ${e.message}") }
+                    return true
+                }
             }
             synchronized(inbox) {
                 if (msg.avisRefus == null) {
@@ -881,11 +941,19 @@ class BusClient(
                     } else {
                         msg.id
                     }
-                    if (!seen.add(cleSeen)) return
+                    if (!seen.add(cleSeen)) {
+                        if (zone != null && msg.organisation != null && msg.zoneOrigine != null) {
+                            publierPris(cleSeen)
+                        }
+                        return true
+                    }
                     if (seen.size > 2000) seen.remove(seen.first())
                 }
                 inbox.addFirst(msg)
                 while (inbox.size > MAX_INBOX) inbox.removeLast()
+            }
+            if (msg.avisRefus == null && zone != null && msg.organisation != null && msg.zoneOrigine != null) {
+                publierPris(RegistreAntiRejeu.cleRejeu(msg.organisation, msg.zoneOrigine, msg.id))
             }
             msg.avisRefus?.let { traiterAvisRefus(it) }
             val idsAttente = idsMessagesEnAttente()
@@ -898,8 +966,38 @@ class BusClient(
                     messagesEnAttenteIds = idsAttente,
                 )
             }
+            return true
         } catch (t: Throwable) {
             updateIfRunning { it.copy(lastError = "réception ignorée : ${t.message ?: t::class.java.simpleName}") }
+            return true
+        }
+    }
+
+    private fun publierPris(cle: String) {
+        val c = current ?: return
+        val topic = monteeTopic ?: return
+        val charge = CanonicalJson.compact(linkedMapOf("v" to 1, "pris" to listOf(cle)))
+        c.publishWith()
+            .topic(topic)
+            .payload(charge.toByteArray(Charsets.UTF_8))
+            .qos(MqttQos.AT_LEAST_ONCE)
+            .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
+            .send()
+    }
+
+    private fun retirerMessagesPris(cles: List<String>) {
+        var modifie = false
+        synchronized(messagesEnAttente) {
+            for (cle in cles) {
+                val id = cle.substringAfterLast('/')
+                if (id.isNotEmpty() && messagesEnAttente.remove(id) != null) {
+                    modifie = true
+                }
+            }
+        }
+        if (modifie) {
+            val ids = idsMessagesEnAttente()
+            updateIfRunning { it.copy(messagesEnAttenteIds = ids) }
         }
     }
 

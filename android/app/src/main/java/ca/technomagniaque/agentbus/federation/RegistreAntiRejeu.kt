@@ -56,21 +56,44 @@ class RegistreAntiRejeu(
         expire: Instant,
         maintenant: Instant,
     ) {
+        val snapshot = preparerNouvelEtat(organisation, zoneOrigine, id, expire, maintenant)
+        synchronized(verrou) {
+            persisterSurDisqueSaufErreur(snapshot)
+            vus.clear()
+            vus.putAll(snapshot)
+        }
+    }
+
+    internal fun preparerNouvelEtat(
+        organisation: String,
+        zoneOrigine: String,
+        id: String,
+        expire: Instant,
+        maintenant: Instant,
+    ): LinkedHashMap<String, Long> {
         val nowS = maintenant.epochSecond
         val cle = cleRejeu(organisation, zoneOrigine, id)
         val fin = expire.epochSecond + LectureStricteProtocole.TOLERANCE_HORLOGE_S
-        synchronized(verrou) {
+        return synchronized(verrou) {
             val snapshot = LinkedHashMap(vus)
             purgerExpiresMap(snapshot, nowS)
             if (snapshot.containsKey(cle)) {
                 throw ErreurFederationProtocole("rejeu", "message déjà reçu ($cle)")
             }
             snapshot[cle] = fin
-            persisterSurDisqueSaufErreur(snapshot)
+            snapshot
+        }
+    }
+
+    internal fun appliquerSnapshot(snapshot: Map<String, Long>) {
+        synchronized(verrou) {
             vus.clear()
             vus.putAll(snapshot)
         }
     }
+
+    internal fun exporterSnapshot(): LinkedHashMap<String, Long> =
+        synchronized(verrou) { LinkedHashMap(vus) }
 
     fun purgerExpires(maintenantEpochSec: Long) {
         synchronized(verrou) {

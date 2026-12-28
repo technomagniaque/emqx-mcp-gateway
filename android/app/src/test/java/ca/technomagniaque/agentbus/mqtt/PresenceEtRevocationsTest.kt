@@ -110,8 +110,8 @@ class PresenceEtRevocationsTest {
         assertEquals("federation/v1/presence/OU=principal,CN=${zone.cnCertificat}", publications[0].first)
         assertTrue("la présence doit être retenue", publications[0].third)
         assertArrayEquals(
-            "la présence sur la passerelle doit valoir exactement '1' (reçu : '${String(publications[0].second, Charsets.UTF_8)}')",
-            "1".toByteArray(Charsets.UTF_8),
+            "la présence sur la passerelle doit valoir exactement '1 pris' (reçu : '${String(publications[0].second, Charsets.UTF_8)}')",
+            "1 pris".toByteArray(Charsets.UTF_8),
             publications[0].second,
         )
 

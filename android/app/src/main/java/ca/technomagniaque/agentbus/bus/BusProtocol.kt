@@ -30,6 +30,7 @@ data class BusMessage(
     val cheminSauts: Int = 0,
     val provenanceNonVerifiee: String? = null,
     val avisRefus: AvisRefusPasserelle? = null,
+    val expireEpochSec: Long? = null,
 ) {
     /** Libellé d'état de signature : jamais « vérifiée » sans preuve cryptographique locale. */
     fun etiquetteSignature(): String = when {
@@ -137,6 +138,7 @@ object BusProtocol {
         onRejetEnveloppe: ((ErreurFederationProtocole) -> Unit)? = null,
         estMessageEnvoyeRecemment: ((String) -> Boolean)? = null,
         onRevocationsRecues: ((List<String>) -> Unit)? = null,
+        onPrisRecus: ((List<String>) -> Unit)? = null,
     ): BusMessage? {
         val brut = payload.toString(Charsets.UTF_8)
         val avis = try {
@@ -227,6 +229,7 @@ object BusProtocol {
                 zoneDestination = m.zoneDestination,
                 cheminSauts = verif.chemin.size,
                 provenanceNonVerifiee = if (verif.origineVerifiee) null else EnveloppeMessage.TEXTE_ORIGINE_INCONNUE,
+                expireEpochSec = m.expire.epochSecond,
             )
         }
 
@@ -277,6 +280,20 @@ object BusProtocol {
                         onRejetEnveloppe?.invoke(e)
                     }
                 }
+                return null
+            }
+            val estPris = data["v"] == java.math.BigInteger.ONE &&
+                data["pris"] is List<*> &&
+                (data.keys - setOf("v", "pris")).isEmpty()
+            if (estPris) {
+                val rawList = data["pris"] as List<*>
+                if (rawList.isEmpty() || rawList.size > 100 || rawList.any { it !is String || it.isEmpty() || it.length > 300 }) {
+                    onRejetEnveloppe?.invoke(
+                        ErreurFederationProtocole("champ_invalide", "accusé pris : 1 à 100 clés valides attendues"),
+                    )
+                    return null
+                }
+                onPrisRecus?.invoke(rawList.filterIsInstance<String>())
                 return null
             }
             onRejetEnveloppe?.invoke(
