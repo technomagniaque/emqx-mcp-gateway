@@ -67,9 +67,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val ACTION_PREPARER_ORDRE_BIOMETRIQUE = "ca.technomagniaque.agentbus.action.PREPARER_ORDRE_BIOMETRIQUE"
-        const val EXTRA_ORDRE_DESTINATAIRE = "ordre_destinataire"
-        const val EXTRA_ORDRE_TEXTE = "ordre_texte"
-        const val EXTRA_ORDRE_ZONE = "ordre_zone"
+        const val EXTRA_ORDRE_JETON = "ordre_jeton"
     }
 
     private lateinit var joinSection: LinearLayout
@@ -106,7 +104,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun creerClientInscription(): ClientInscription {
-        val km = KeystoreManager()
+        val km by lazy { KeystoreManager() }
         return ClientInscription(
             transport = ClientHttpsTls13(),
             fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
@@ -206,7 +204,7 @@ class MainActivity : AppCompatActivity() {
         actualiserEtatZone()
         restaurerEtatInvitation(savedInstanceState)
         traiterIntentInvitation(intent, estRecreation = savedInstanceState != null)
-        traiterIntentOrdreAssistant(intent)
+        traiterIntentOrdreAssistant(intent, estRecreation = savedInstanceState != null)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -309,33 +307,32 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         traiterIntentInvitation(intent, estRecreation = false)
-        traiterIntentOrdreAssistant(intent)
+        traiterIntentOrdreAssistant(intent, estRecreation = false)
     }
 
-    private fun traiterIntentOrdreAssistant(intent: Intent?) {
-        if (intent?.action != ACTION_PREPARER_ORDRE_BIOMETRIQUE) return
+    private fun traiterIntentOrdreAssistant(intent: Intent?, estRecreation: Boolean) {
+        if (estRecreation || intent?.action != ACTION_PREPARER_ORDRE_BIOMETRIQUE) return
+        val jeton = intent.getStringExtra(EXTRA_ORDRE_JETON)
+        intent.removeExtra(EXTRA_ORDRE_JETON)
+        val demande = ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.consommer(jeton) ?: return
         val zone = zoneCourante ?: run {
             toast("aucune zone configurée")
             return
         }
-        val dest = intent.getStringExtra(EXTRA_ORDRE_DESTINATAIRE)?.trim().orEmpty()
-        val texte = intent.getStringExtra(EXTRA_ORDRE_TEXTE)?.trim().orEmpty()
-        val zoneDemande = intent.getStringExtra(EXTRA_ORDRE_ZONE)?.trim()?.takeIf { it.isNotEmpty() }
-        if (zoneDemande != null && zoneDemande != zone.zoneId) {
-            toast("ordre refusé : zone '$zoneDemande' différente de '${zone.zoneId}'")
+        if (demande.zoneCible != zone.zoneId) {
+            toast("ordre refusé : zone '${demande.zoneCible}' différente de '${zone.zoneId}'")
             return
         }
-        if (dest.isEmpty() || texte.isEmpty()) return
         try {
-            OrdreSigne.checkDestination(dest, zone)
+            OrdreSigne.checkDestination(demande.destinataire, zone)
         } catch (e: IllegalArgumentException) {
             toast(e.message ?: "destination refusée")
             return
         }
-        orderTo.setText(dest)
-        orderText.setText(texte)
-        orderStatus.text = "Demande d'ordre depuis l'assistant — vérifiez le texte exact et confirmez par empreinte : $texte"
-        orderTo.post { onSendOrder() }
+        orderTo.setText(demande.destinataire)
+        orderText.setText(demande.texteExact)
+        // Aucune invite biométrique sans un appui explicite de l'utilisateur après relecture du texte complet.
+        orderStatus.text = "Demande d'ordre — relisez le texte entier ci-dessous puis appuyez sur « Signer (empreinte) et envoyer l'ordre » :\n${demande.texteExact}"
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -642,6 +639,22 @@ class MainActivity : AppCompatActivity() {
         } catch (e: IllegalArgumentException) {
             return toast(e.message ?: "destination refusée")
         }
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val texteComplet = TextView(this).apply {
+            text = "Destinataire : $dest\nZone : ${zone.nomZone}\n\n$body"
+            setTextIsSelectable(true)
+            setPadding(pad, pad, pad, pad)
+        }
+        val defilement = ScrollView(this).apply { addView(texteComplet) }
+        AlertDialog.Builder(this)
+            .setTitle("Vérifier l'ordre entier (${body.length} car.)")
+            .setView(defilement)
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Signer (empreinte)") { _, _ -> lancerBiometrieOrdre(zone, dest, body) }
+            .show()
+    }
+
+    private fun lancerBiometrieOrdre(zone: MaZone, dest: String, body: String) {
         val me = BusService.address() ?: return toast("service non démarré")
         val km = KeystoreManager()
         val ordresAlias = km.ordresAlias(zone.identiteMachine)

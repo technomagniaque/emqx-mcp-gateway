@@ -1,5 +1,9 @@
 package ca.technomagniaque.agentbus.assistant
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.RequiresApi
@@ -95,15 +99,11 @@ class ExecuteurAppFunctionsAgentBus(
             consigneDonnee = if (estDonneePassive) CatalogueOutilsFerme.EN_TETE_DONNEES_PASSIVES else null,
         )
         is ResultatOutil.ConfirmationBiometriqueRequise -> {
-            val ouverte = runCatching { ouvrirConfirmationOrdre(r.demande) }.getOrDefault(false)
-            val suite = if (ouverte) {
-                "Application AgentBus ouverte pour vérifier le texte exact et signer par empreinte"
-            } else {
-                "Ouvrez l'application AgentBus pour vérifier le texte exact et signer par empreinte"
-            }
+            runCatching { ouvrirConfirmationOrdre(r.demande) }
+            // Ne jamais affirmer que l'écran s'est ouvert : Android peut bloquer startActivity depuis l'arrière-plan.
             ReponseOutilAppFunction(
                 statut = "OUVERTURE_APPLICATION_REQUISE",
-                contenu = "$suite (${r.demande.destinataire}, zone ${r.demande.zoneCible}) : ${r.demande.texteExact}",
+                contenu = "Demande d'ordre prête. Ouvrez l'application AgentBus ou touchez la notification pour lire le texte complet et appuyer sur Signer (${r.demande.destinataire}, zone ${r.demande.zoneCible}) : ${r.demande.texteExact}",
                 estDonneePassive = false,
                 confirmationBiometriqueRequise = true,
                 avertissementCriticite = r.demande.avertissementCriticite,
@@ -134,8 +134,8 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
             override fun agentsEnLigne(): List<AgentPresence> = BusService.state.value.agents
             override fun derniersMessages(limite: Int): List<BusMessage> = BusService.state.value.inbox.take(limite)
             override fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion =
-                if (BusService.send(destinataire, question, zoneCible)) ResultatEnvoiQuestion.Envoye("local")
-                else ResultatEnvoiQuestion.Echec("service non démarré")
+                // Choix provisoire : aucun envoi depuis l'assistant sans un appui explicite dans l'application.
+                ResultatEnvoiQuestion.Echec("envoi automatique depuis l'assistant désactivé ; utilisez l'application pour envoyer")
             override fun appelerSupervisionLecture(outil: String, parametres: Map<String, String>): String =
                 "non connecté à un serveur MCP de supervision ($outil)"
         }
@@ -212,19 +212,50 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
     ): ReponseOutilAppFunction = executeur().demanderOrdreBiometrique(destinataire, texte, zoneCible)
 
     companion object {
-        internal fun construireIntentOrdre(context: Context, demande: DemandeConfirmationBiometrique): Intent =
+        private const val CANAL_ORDRES = "agentbus_ordres"
+        private const val NOTIF_ORDRE_ID = 2
+
+        internal fun construireIntentOrdre(context: Context, jeton: String): Intent =
             Intent(context, MainActivity::class.java).apply {
                 action = MainActivity.ACTION_PREPARER_ORDRE_BIOMETRIQUE
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(MainActivity.EXTRA_ORDRE_DESTINATAIRE, demande.destinataire)
-                putExtra(MainActivity.EXTRA_ORDRE_TEXTE, demande.texteExact)
-                putExtra(MainActivity.EXTRA_ORDRE_ZONE, demande.zoneCible)
+                putExtra(MainActivity.EXTRA_ORDRE_JETON, jeton)
             }
 
-        private fun ouvrirEcranOrdre(context: Context, demande: DemandeConfirmationBiometrique): Boolean =
+        private fun ouvrirEcranOrdre(context: Context, demande: DemandeConfirmationBiometrique): Boolean {
+            val jeton = RegistreDemandesOrdre.enregistrer(demande)
+            val intent = construireIntentOrdre(context, jeton)
+            notifierDemandeOrdre(context, intent, demande)
+            // Tentative best-effort : la notification garantit l'accès même si le système bloque startActivity.
+            runCatching { context.startActivity(intent) }
+            return false
+        }
+
+        private fun notifierDemandeOrdre(
+            context: Context,
+            intent: Intent,
+            demande: DemandeConfirmationBiometrique,
+        ) {
             runCatching {
-                context.startActivity(construireIntentOrdre(context, demande))
-                true
-            }.getOrDefault(false)
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                nm.createNotificationChannel(
+                    NotificationChannel(CANAL_ORDRES, "Demandes d'ordre", NotificationManager.IMPORTANCE_HIGH)
+                )
+                val pi = PendingIntent.getActivity(
+                    context,
+                    NOTIF_ORDRE_ID,
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val notif = Notification.Builder(context, CANAL_ORDRES)
+                    .setSmallIcon(android.R.drawable.stat_notify_more)
+                    .setContentTitle("Ordre à vérifier et signer")
+                    .setContentText("Touchez pour relire le texte complet destiné à ${demande.destinataire}.")
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(NOTIF_ORDRE_ID, notif)
+            }
+        }
     }
 }

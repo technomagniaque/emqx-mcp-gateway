@@ -25,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -259,13 +260,16 @@ class AssistantToolsTest {
         assertEquals("Redémarrer service", demandesOuvertes.single().texteExact)
         assertEquals(ordresAvant, pont.questionsEnvoyees.size)
 
-        // Vérifie aussi que l'Intent d'ouverture cible MainActivity avec le texte exact
+        // Vérifie que l'Intent d'ouverture ne transporte qu'un jeton aléatoire interne (ni texte ni destinataire)
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val intent = AgentBusAppFunctionsEntryPoint.construireIntentOrdre(ctx, demandesOuvertes.single())
+        val jeton = RegistreDemandesOrdre.enregistrer(demandesOuvertes.single())
+        val intent = AgentBusAppFunctionsEntryPoint.construireIntentOrdre(ctx, jeton)
         assertEquals(MainActivity.ACTION_PREPARER_ORDRE_BIOMETRIQUE, intent.action)
-        assertEquals("Redémarrer service", intent.getStringExtra(MainActivity.EXTRA_ORDRE_TEXTE))
-        assertEquals("controleur@coord-exemple", intent.getStringExtra(MainActivity.EXTRA_ORDRE_DESTINATAIRE))
+        assertEquals(setOf(MainActivity.EXTRA_ORDRE_JETON), intent.extras?.keySet())
+        assertEquals(jeton, intent.getStringExtra(MainActivity.EXTRA_ORDRE_JETON))
         assertTrue((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+        assertEquals("Redémarrer service", RegistreDemandesOrdre.consommer(jeton)?.texteExact)
+        assertNull("un jeton est à usage unique", RegistreDemandesOrdre.consommer(jeton))
 
         val ordreAutreZone = executeur.demanderOrdreBiometrique("controleur@coord-exemple", "Action", "zone-b")
         assertEquals("REFUSE", ordreAutreZone.statut)
