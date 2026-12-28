@@ -4,6 +4,7 @@ Même marche que ``declarer-vol`` : l'outil montre et prépare, des personnes si
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
 
 from cryptography.hazmat.primitives import hashes
@@ -30,9 +31,12 @@ from .reglages import ecrire_accords
 class Cas(vo.Cas):
     """Le dossier d'aujourd'hui, et ce qu'il deviendrait une fois le rôle rendu."""
 
-    def __init__(self, dossier: Path, zone: str):
-        super().__init__(dossier, zone, ())
+    def __init__(self, dossier: Path, zone: str, autres: Sequence[Path]):
+        super().__init__(dossier, zone, autres)
         trouve = self.confiance.histoire(self.organisation, zone)
+        if trouve is None and bl.vols_du_principal(self.dossier, zone):
+            raise ErreurFederation("vol_non_prouve", f"ce dossier contient un vol du contrôleur principal de {zone}, mais il n'est pas admis. S'il vise un secours, donner par --autre-zone "
+                                                     "les mêmes dossiers que pour le déclarer ; sinon, recopier du dossier d'une passerelle ce qui manque ici")
         if trouve is None:
             raise ErreurFederation("retour_sans_vol", f"aucune déclaration de vol du contrôleur principal de {zone} n'est admise dans ce dossier : il n'y a rien à rendre")
         self.histoire: Releve = trouve
@@ -44,8 +48,9 @@ class Cas(vo.Cas):
     def changes(self, x: rv.Retour) -> dict[str, tuple[str, str]]:
         """Ce qui tomberait, ou resterait à la merci d'un retard, si ce retour ne gardait rien ; et les tables signées pendant l'intérim : elles restent, à relire."""
         nu = self.apres_retour(rv.lire_retour(rv.signer_retour(l.ecrire_json({**l.lire_objet(_texte(x), rv.MAX_CORPS), "documents_gardes": []}), [])))
+        ici = {b for p, b in self.rejeu.textes.items() if p.parent == self.dossier / "documents"}          # la table d'une autre zone n'est pas à relire
         return {e: (genre, b) for e, (genre, b) in self.en_place().items() if genre != "retour" and (not self.vaut(nu, genre, b) or self.laisse(nu, genre, b)
-                or genre == "configuration" and any(cn.startswith("souscontroleur-") for cn, _ in rv.signataires(b)))}
+                or genre == "configuration" and b in ici and any(cn.startswith("souscontroleur-") for cn, _ in rv.signataires(b)))}
 
 
 def _texte(x: rv.Retour) -> str:
@@ -160,7 +165,7 @@ def _qui(c: Cas) -> str:
 
 def _rendre(a: argparse.Namespace) -> None:
     ad.exiger_terminal()
-    c = Cas(a.dossier, a.zone)
+    c = Cas(a.dossier, a.zone, a.autre_zone)
     texte = rv.signer_retour(_corps(c, a), [])
     x = rv.lire_retour(texte)
     chemin = c.dossier / "a-confirmer" / f"retour-{x.empreinte[:16]}.json"
@@ -168,7 +173,7 @@ def _rendre(a: argparse.Namespace) -> None:
     ecrire_tous({chemin: texte})
     _montrer(c, x, _nouveau(c, a.certificat, x.certificat))
     print(f"Pour l'instant, rien n'est signé et rien ne change. {_qui(c)}\nChacun, à son terminal :\n"
-          f"   mqtt-agent-bus admin accorder {chemin} --dossier {c.dossier} --certificat <fichier.crt> …")
+          f"   mqtt-agent-bus admin accorder {chemin} --dossier {c.dossier}{''.join(f' --autre-zone {d}' for d in c.dossiers[1:])} --certificat <fichier.crt> …")
 
 
 def _signer(c: Cas, x: rv.Retour, brut: str, a: argparse.Namespace) -> str:
@@ -201,7 +206,7 @@ def _accorder(chemin: Path, dossier: Path, a: argparse.Namespace) -> None:
     x = rv.lire_retour(brut)
     if chemin.name != f"retour-{x.empreinte[:16]}.json":
         raise ErreurFederation("empreinte_differente", f"{chemin} : ce n'est pas le texte qui a été préparé, ou il est déjà complet")
-    c = Cas(dossier, x.zone)
+    c = Cas(dossier, x.zone, a.autre_zone)
     if x.organisation != c.organisation:
         raise ErreurFederation("document_deplace", f"ce retour est celui de {x.organisation}")
     if x.version != c.version + 1 or int(x.emis.timestamp()) < c.histoire.moments[-1]:
@@ -232,6 +237,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("zone")
     c.add_argument("--dossier", type=Path, required=True, help="dossier de la zone, avec confiance.json et documents/")
     c.add_argument("--certificat", type=Path, required=True, help="certificat neuf du contrôleur principal (.crt)")
+    c.add_argument("--autre-zone", type=Path, action="append", default=[], metavar="DOSSIER", help="si le vol visait un secours : dossier d'une autre zone de l'organisation")
     c.add_argument("--garder", action="append", default=[], metavar="EMPREINTE", help="document de l'intérim à laisser en vigueur")
     c.add_argument("--blocages", choices=(vo.GARDER, vo.LAISSER), help="obligatoire si un administrateur, un successeur ou le principal a été bloqué pendant l'intérim")
     c.set_defaults(faire=lambda a: bl.faire(_rendre, a))

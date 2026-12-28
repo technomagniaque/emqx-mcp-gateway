@@ -4,17 +4,21 @@ from __future__ import annotations
 import itertools
 import json
 import time
+from datetime import timedelta
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from test_bloquer import GROUPE, bloquer
-from test_demandes import lieu, modele  # noqa: F401
-from test_documents_admin import admin, zone  # noqa: F401
+from test_demandes import PHRASE, lieu, modele  # noqa: F401
+from test_documents_admin import admin, regler, zone  # noqa: F401
 from test_droits_admin import droits, regle, z  # noqa: F401
 from test_gardes import poser
 from test_retraits import liste, marque, revoque
 from test_voler import confirme, declarer, lire, neuf, prouver, renouveler, v, voler  # noqa: F401
 from test_voler import attente as vol_prepare
 
+from mqtt_agent_bus.federation import administration as ad
+from mqtt_agent_bus.federation import demandes as de
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import releve as rv
 from mqtt_agent_bus.federation import vues
@@ -22,6 +26,7 @@ from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.reseau import maintenant_utc
+from mqtt_agent_bus.inscription.autorite import signer_feuille
 
 
 def rendre(v, crt, *mots):  # noqa: F811
@@ -242,3 +247,92 @@ def test_le_principal_rendu_est_vole_a_son_tour(vole, capsys):
                 pass
         h = e.confiance(Confiance.charger(vole.z / "confiance.json"), t).histoire("organisation-a", "zone-a")
         assert h.rendu is None and h.titulaire == "serveur-g", ordre
+
+
+# --- le certificat présenté, fabriqué pour de vrai par l'autorité de l'essai ------------------------------------------------------
+def forger(v, nom, zone="zone-a", duree=timedelta(days=30), cle=None):  # noqa: F811
+    """Certificat de contrôleur signé par l'autorité ; ``cle`` : dossier dont la clé est reprise."""
+    [i] = de.identites("controleur", zone)
+    publique = de._cle_locale(v.racine / cle, "controleur-zone-a") if cle else ec.generate_private_key(ec.SECP256R1()).public_key()
+    ac, privee = ad.ouvrir_autorite(v.org, "organisation", PHRASE)
+    chemin = v.racine / f"{nom}.crt"
+    chemin.write_text(signer_feuille(ac, privee, publique, i.sujet, i.usage, maintenant_utc(), duree))
+    return chemin
+
+
+def refus(v, capsys, crt, *mots):  # noqa: F811
+    capsys.readouterr()
+    avant = sorted(v.z.rglob("retour-*"))
+    assert rendre(v, crt, *mots) == 78 and sorted(v.z.rglob("retour-*")) == avant
+    return capsys.readouterr().err
+
+
+def test_une_vraie_cle_volee_dans_un_vrai_certificat_neuf(vole, capsys):
+    assert rendre(vole, forger(vole, "sain")) == 0                                       # le même certificat, avec une clé neuve, passe
+    assert "cle_deja_volee" in refus(vole, capsys, forger(vole, "repris", cle="c"))
+
+
+def test_un_certificat_expire_ou_d_une_autre_zone_ne_reprend_rien(vole, capsys):
+    vieux = forger(vole, "vieux", duree=timedelta(seconds=2))
+    time.sleep(3)
+    assert "expir" in refus(vole, capsys, vieux)
+    assert "certificat_inattendu" in refus(vole, capsys, forger(vole, "zone-b", zone="zone-b"))
+
+
+def test_un_certificat_revoque_par_une_liste_ne_reprend_rien_meme_deja_prepare(vole, capsys):
+    assert rendre(vole, vole.neuf) == 0
+    p = prepare(vole)
+    liste(vole, "p", "g", "c2", mandat=int(time.time()))
+    assert "certificat_revoque" in refus(vole, capsys, vole.neuf)
+    assert signer(vole, vole.neuf, "--identite", vole.racine / "g", fichier=p) == 78 and "certificat_revoque" in capsys.readouterr().err
+    assert not (vole.z / "documents" / "retour-1.json").exists()
+
+
+def test_un_interim_limite_ne_rend_le_role_qu_avec_un_administrateur(v, capsys):  # noqa: F811
+    assert regler(v, "--regler", "vol=2") == 0
+    voler(v, qui=("--identite", v.racine / "g"))
+    crt = renouveler(v)
+    capsys.readouterr()
+    assert rendre(v, crt) == 0 and "pouvoirs limités" in capsys.readouterr().out
+    assert signer(v, crt, "--identite", v.racine / "g") == 0
+    assert "ne suffit pas encore" in capsys.readouterr().out and not (v.z / "documents" / "retour-1.json").exists()
+    assert signer(v, crt, "--cle", v.cle[0]) == 0
+    _, c, t = neuf(v, "reglages-2", "vol-1", "retour-1")
+    assert c.role(c.verifier(crt.read_text(), "organisation-a", t), "zone-a") == "complet"
+
+
+def deux_zones(v):  # noqa: F811
+    c = json.loads((v.z / "confiance.json").read_text())
+    c["zones"]["zone-c"] = json.loads(json.dumps(c["zones"]["zone-a"]))
+    (v.z / "confiance.json").write_text(json.dumps(c))
+    autre = v.racine / "zc"
+    (autre / "documents").mkdir(parents=True)
+    (autre / "confiance.json").write_text(json.dumps(c))
+    assert admin("reglages", "zone-c", "--dossier", autre, "--secours", v.racine / "s1", "--administrateur", v.fiche[1], "--regler", "genres=phrase") == 0
+    return autre
+
+
+def test_dans_une_organisation_de_plusieurs_zones_seule_la_zone_rendue_change(v, capsys):  # noqa: F811
+    deux_zones(v)
+    voisin = forger(v, "voisin", zone="zone-c")
+    voler(v)
+    crt = renouveler(v)
+    tout_rendre(v, crt)
+    for noms in (("reglages-1", "vol-1"), ("reglages-1", "vol-1", "retour-1")):
+        _, c, t = neuf(v, *noms)
+        roles = [c.role(c.verifier(x.read_text(), "organisation-a", t), z) for x in (crt, voisin) for z in ("zone-a", "zone-c")]
+        assert roles == ["complet" if "retour-1" in noms else None, None, None, "complet"]
+
+
+def test_un_vol_qui_vise_le_secours_se_rend_avec_l_autre_zone(v, capsys):  # noqa: F811
+    autre = deux_zones(v)
+    assert declarer(v, "--viser-le-secours", "--autre-zone", autre) == 0
+    p = vol_prepare(v)
+    for cle in v.cle:
+        assert admin("accorder", p, "--dossier", v.z, "--autre-zone", autre, "--cle", cle) == 0
+    crt = renouveler(v)
+    dit = refus(v, capsys, crt)
+    assert "vol_non_prouve" in dit and "autre-zone" in dit                                       # elle manque : l'outil le dit, il ne nie pas le vol
+    assert rendre(v, crt, "--autre-zone", autre) == 0 and f"--autre-zone {autre}" in capsys.readouterr().out
+    assert signer(v, crt, "--autre-zone", autre, "--identite", v.racine / "g") == 0
+    assert (v.z / "documents" / "retour-1.json").exists()

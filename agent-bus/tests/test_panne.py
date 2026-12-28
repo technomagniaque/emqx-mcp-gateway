@@ -683,3 +683,21 @@ def test_vol_ou_acte_d_une_autre_zone():
     m.voler(admin=ADMIN)
     assert m.conf.principal_vole(O, Z)
     assert not m.conf.principal_vole(O, "zone-b") and not m.conf.principal_vole("organisation-b", Z)
+
+
+@pytest.mark.parametrize("pouvoirs", ["limite", "complet"])
+def test_un_relais_en_cours_finit_au_premier_texte_du_principal_rendu(pouvoirs):
+    """La panne court encore quand le principal est déclaré volé, puis rendu. Comme sans vol, son premier texte met fin au relais ; d'ici là, l'acte tient."""
+    m, apres = Panne(pouvoirs), int(DEBUT.timestamp())
+    m.relayer()
+    m.voler(admin=ADMIN)
+    assert m.tient(PRIMAIRE) == "complet"                              # le vol lui donne tout, même si la panne le limitait
+    m.rendre([S1, S2])
+    conf = m.etat.confiance(m.locale, DEBUT)
+    primaire = conf.verifier(CERTS[PRIMAIRE].cert_pem, O, DEBUT)
+    assert m.tient(NEUF) == "complet" and code_de(lambda: m.tient(MAITRE)) == "certificat_revoque"
+    assert conf.role(primaire, Z, 2) == pouvoirs and conf.role(primaire, Z, apres) is None
+    m.vivre(NEUF, mandat=apres, quand=DEBUT)
+    assert (m.tient(NEUF), m.tient(PRIMAIRE), m.tient(SECONDAIRE)) == ("complet", None, None)
+    conf = m.etat.confiance(m.locale, DEBUT)
+    assert conf.role(conf.verifier(CERTS[PRIMAIRE].cert_pem, O, DEBUT), Z, 2) is None
