@@ -30,6 +30,9 @@ volumes:
   admin:
   mosquitto-p:
   passerelle:
+  inscription:
+  partage-p:
+  partage-a:
   mosquitto-a:
   connecteur-a:
   hub-a:
@@ -65,6 +68,9 @@ services:
       - admin:/volumes/admin
       - mosquitto-p:/volumes/mosquitto-p
       - passerelle:/volumes/passerelle
+      - inscription:/volumes/inscription
+      - partage-p:/volumes/partage-p
+      - partage-a:/volumes/partage-a
       - mosquitto-a:/volumes/mosquitto-a
       - connecteur-a:/volumes/connecteur-a
       - hub-a:/volumes/hub-a
@@ -84,9 +90,31 @@ services:
       - federation
     volumes:
       - mosquitto-p:/srv
-    command: ["mosquitto", "-c", "/srv/mosquitto/mosquitto.conf"]
+    command:
+      - "/bin/sh"
+      - "-c"
+      - "pid=''; trap '[ -n \"$$pid\" ] && kill -TERM \"$$pid\"; exit 0' TERM INT; while true; do mosquitto -c /srv/mosquitto/mosquitto.conf & pid=$$!; wait \"$$pid\" || true; done"
     healthcheck:
       test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8883), 1).close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  entree-p:
+    <<: *securite
+    container_name: ensemble-entree-p
+    cpus: "0.15"
+    network_mode: "service:mosquitto-p"
+    pid: "service:mosquitto-p"
+    volumes:
+      - mosquitto-p:/srv
+      - partage-p:/partage
+    depends_on:
+      mosquitto-p:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "entree", "--fichier", "/srv/mosquitto/entree.json"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import pathlib; assert pathlib.Path('/srv/mosquitto/entree-etat.json').is_file()"]
       interval: 1s
       timeout: 2s
       retries: 20
@@ -99,12 +127,32 @@ services:
       - federation
     volumes:
       - passerelle:/srv
+      - partage-p:/partage
     depends_on:
       mosquitto-p:
         condition: service_healthy
     command: ["mqtt-agent-bus", "passerelle", "--fichier", "/srv/passerelle/passerelle.json"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import pathlib; assert pathlib.Path('/srv/passerelle.db').is_file()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  inscription:
+    <<: *securite
+    container_name: ensemble-inscription
+    cpus: "0.30"
+    networks:
+      - federation
+    volumes:
+      - inscription:/srv
+      - partage-p:/partage
+    depends_on:
+      passerelle:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "inscription", "--fichier", "/srv/inscription/inscription.json"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8443), 1).close()"]
       interval: 1s
       timeout: 2s
       retries: 20
@@ -117,7 +165,10 @@ services:
       - zone-a
     volumes:
       - mosquitto-a:/srv
-    command: ["mosquitto", "-c", "/srv/mosquitto/mosquitto.conf"]
+    command:
+      - "/bin/sh"
+      - "-c"
+      - "pid=''; trap '[ -n \"$$pid\" ] && kill -TERM \"$$pid\"; exit 0' TERM INT; while true; do mosquitto -c /srv/mosquitto/mosquitto.conf & pid=$$!; wait \"$$pid\" || true; done"
     healthcheck:
       test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8883), 1).close()"]
       interval: 1s
@@ -133,6 +184,7 @@ services:
       - federation
     volumes:
       - connecteur-a:/srv
+      - partage-a:/partage
     depends_on:
       mosquitto-a:
         condition: service_healthy
@@ -141,6 +193,27 @@ services:
     command: ["mqtt-agent-bus", "connecteur", "--fichier", "/srv/connecteur/connecteur.json"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import pathlib; assert pathlib.Path('/srv/connecteur.db').is_file()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  entree-a:
+    <<: *securite
+    container_name: ensemble-entree-a
+    cpus: "0.15"
+    network_mode: "service:mosquitto-a"
+    pid: "service:mosquitto-a"
+    volumes:
+      - mosquitto-a:/srv
+      - partage-a:/partage
+    depends_on:
+      mosquitto-a:
+        condition: service_healthy
+      connecteur-a:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "entree", "--fichier", "/srv/mosquitto/entree.json"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import pathlib; assert pathlib.Path('/srv/mosquitto/entree.db').is_file()"]
       interval: 1s
       timeout: 2s
       retries: 20

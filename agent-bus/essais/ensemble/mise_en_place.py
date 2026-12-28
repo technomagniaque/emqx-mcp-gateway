@@ -5,13 +5,49 @@ import json
 import os
 import re
 import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from pty_admin import admin_sans_tty, lancer_admin
 
 VOL = Path("/volumes")
 ADM = VOL / "admin" / "travail"
 EMPREINTE_RE = re.compile(r"--confirmer\s+([0-9a-f]{64})")
+APP_TEST = "org.exemple.agentbus"
+APP_EMPREINTE = "5a" * 32
+
+
+def _generer_racine_attestation(dossier: Path) -> Path:
+    """Crée une racine et une clé Android d'essai synthétiques (EC P-384)."""
+    dossier.mkdir(parents=True, exist_ok=True)
+    os.chmod(dossier, 0o700)
+    maintenant = datetime.now(timezone.utc)
+    cle = ec.generate_private_key(ec.SECP384R1())
+    nom = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "racine-attestation-essai")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(nom)
+        .issuer_name(nom)
+        .public_key(cle.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(maintenant - timedelta(days=30))
+        .not_valid_after(maintenant + timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, False, False, False), critical=True)
+        .sign(cle, hashes.SHA256())
+    )
+    pem = cert.public_bytes(serialization.Encoding.PEM)
+    cle_pem = cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    (dossier / "racine.crt").write_bytes(pem)
+    (dossier / "racine.cle").write_bytes(cle_pem)
+    os.chmod(dossier / "racine.crt", 0o600)
+    os.chmod(dossier / "racine.cle", 0o600)
+    return dossier / "racine.crt"
 
 
 def _exiger(code: int, etiquette: str, detail: str) -> None:
@@ -192,20 +228,33 @@ def main() -> int:
         _exiger(code, f"installer-lien {nom}", out + err)
 
     # 6. Préparation des dossiers de services (preparer) + vérification (verifier)
+    racines_pem = _generer_racine_attestation(ADM / "attestation-essai")
+    voyage_dir = ADM / "voyage-appareils"
+    code, out, phr_voyage = lancer_admin(
+        ["confier-appareils", "--autorites", str(ADM / "org-a-1"), "--vers", str(voyage_dir)],
+        phrases={"organisation": phrases["org-a"]},
+        capturer_phrase=True,
+    )
+    _exiger(code, "confier-appareils", out)
+    assert phr_voyage, "phrase de voyage non capturée pour confier-appareils"
+
     prep = ADM / "prep"
     prep.mkdir(mode=0o700, exist_ok=True)
     preparations = [
         (["passerelle", "1", "--dossier", str(id_dir / "passerelle-1"),
           "--confiance", str(ADM / "confiance-commune.json"), "--sortie", str(prep / "passerelle"),
           "--final", "/srv", "--base", "/srv/passerelle.db", "--port", "8883",
-          "--hote", "ensemble-mosquitto-p", "--gestion", "zone-a"], "prep passerelle"),
+          "--hote", "ensemble-mosquitto-p", "--gestion", "zone-a",
+          "--inscription", "/partage/documents.json", "--port-telephones", "8884"], "prep passerelle"),
         (["serveur-de-zone", "zone-a", "--dossier", str(id_dir / "serveur-a"),
           "--confiance", str(ADM / "zone-a" / "confiance.json"), "--sortie", str(prep / "srv-a"),
-          "--final", "/srv", "--port", "8883", "--machine", "serveur-a", "--machine", "poste-a", "--machine", "rejeu-a"], "prep srv-a"),
+          "--final", "/srv", "--port", "8883", "--machine", "serveur-a", "--machine", "poste-a", "--machine", "rejeu-a",
+          "--entree", "/partage/documents.json"], "prep srv-a"),
         (["connecteur", "zone-a", "--dossier", str(id_dir / "connecteur-a"),
           "--confiance", str(ADM / "zone-a" / "confiance.json"), "--sortie", str(prep / "conn-a"),
           "--final", "/srv", "--base", "/srv/connecteur.db", "--serveur", "ensemble-mosquitto-a:8883",
-          "--passerelle", "organisation-a/passerelle-1=ensemble-mosquitto-p:8883"], "prep conn-a"),
+          "--passerelle", "organisation-a/passerelle-1=ensemble-mosquitto-p:8883",
+          "--entree", "/partage/documents.json"], "prep conn-a"),
         (["serveur-de-zone", "zone-b", "--dossier", str(id_dir / "serveur-b"),
           "--confiance", str(ADM / "zone-b" / "confiance.json"), "--sortie", str(prep / "srv-b"),
           "--final", "/srv", "--port", "8883", "--machine", "serveur-b"], "prep srv-b"),
@@ -218,12 +267,37 @@ def main() -> int:
         code, out, err = admin_sans_tty(["preparer", *cmd])
         _exiger(code, etiquette, out + err)
 
+    code, out, _ = lancer_admin(
+        ["preparer", "inscription", "1", "--dossier", str(id_dir / "passerelle-1"),
+         "--confiance", str(ADM / "confiance-commune.json"), "--sortie", str(prep / "inscription"),
+         "--final", "/srv/inscription", "--port", "8443", "--base", "/srv/inscription.db",
+         "--inscription", "/partage/documents.json", "--autorite", str(voyage_dir),
+         "--nom-serveur", "ensemble-inscription", "--nom-serveur", "localhost",
+         "--acces", "ensemble-mosquitto-p:8884",
+         "--application", f"{APP_TEST}={APP_EMPREINTE}",
+         "--racines", str(racines_pem)],
+        phrases={"voyage": phr_voyage},
+    )
+    _exiger(code, "prep inscription", out)
+
     _copier_arbre(prep / "passerelle" / "passerelle", VOL / "passerelle" / "passerelle")
     _copier_arbre(prep / "passerelle" / "mosquitto", VOL / "mosquitto-p" / "mosquitto")
+    _copier_arbre(prep / "inscription" / "inscription", VOL / "inscription" / "inscription")
     _copier_arbre(prep / "srv-a" / "mosquitto", VOL / "mosquitto-a" / "mosquitto")
     _copier_arbre(prep / "conn-a" / "connecteur", VOL / "connecteur-a" / "connecteur")
     _copier_arbre(prep / "srv-b" / "mosquitto", VOL / "mosquitto-b" / "mosquitto")
     _copier_arbre(prep / "conn-b" / "connecteur", VOL / "connecteur-b" / "connecteur")
+
+    # Liste Google synthétique datée de maintenant pour que l'inscription fonctionne sans Internet
+    google_json = VOL / "inscription" / "google.json"
+    google_json.write_text(json.dumps({
+        "v": 1,
+        "lue": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "liste": {"entries": {}},
+    }), encoding="utf-8")
+    os.chmod(google_json, 0o600)
+    os.chmod(VOL / "partage-p", 0o750)
+    os.chmod(VOL / "partage-a", 0o750)
 
     _preparer_hub(id_dir / "agent-a", "agent-serveur-a", "serveur-a", "ensemble-mosquitto-a",
                   "organisation-a/zone-a", "connecteur-zone-a", VOL / "hub-a")

@@ -12,13 +12,13 @@ ADM = Path("/volumes/admin/travail")
 EMPREINTE_RE = re.compile(r"--confirmer\s+([0-9a-f]{64})")
 
 
-def _regle(sujet: str, auteurs: list[str], destinataires: list[str]) -> dict[str, object]:
+def _regle(sujet: str, auteurs: list[str], destinataires: list[str], types: list[str], ordres: bool) -> dict[str, object]:
     return {
-        "types": ["agent"],
+        "types": types,
         "auteurs": auteurs,
         "groupes": ["*"],
         "donnees": True,
-        "ordres": False,
+        "ordres": ordres,
         "sujets": [sujet],
         "signataires_ordres": [],
         "destinataires": destinataires,
@@ -39,14 +39,17 @@ def main() -> int:
     p.add_argument("--auteurs", default="*", help="liste séparée par des virgules")
     p.add_argument("--destinataires", default="*", help="liste séparée par des virgules")
     p.add_argument("--sujet", default="questions/*")
+    p.add_argument("--types", default="agent", help="liste séparée par des virgules")
+    p.add_argument("--ordres", action="store_true")
     args = p.parse_args()
 
     suf = args.zone[-1]
     phrases = json.loads((ADM / "phrases.json").read_text(encoding="utf-8"))
     auteurs = [x.strip() for x in args.auteurs.split(",") if x.strip()]
     destinataires = [x.strip() for x in args.destinataires.split(",") if x.strip()]
-    sortie = [_regle(args.sujet, auteurs, destinataires)] if args.sens in ("deux", "sortie") else []
-    entree = [_regle(args.sujet, auteurs, destinataires)] if args.sens in ("deux", "entree") else []
+    types = [x.strip() for x in args.types.split(",") if x.strip()]
+    sortie = [_regle(args.sujet, auteurs, destinataires, types, args.ordres)] if args.sens in ("deux", "sortie") else []
+    entree = [_regle(args.sujet, auteurs, destinataires, types, args.ordres)] if args.sens in ("deux", "entree") else []
 
     dossier_zone = ADM / f"zone-{suf}"
     version = _suivant_droits(dossier_zone, args.avec)

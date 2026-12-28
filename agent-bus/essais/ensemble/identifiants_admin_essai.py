@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -133,10 +134,19 @@ def repreparer_serveur_zone_a() -> str:
         "--machine", "serveur-a",
         "--machine", "poste-a.r2",
         "--machine", "rejeu-a",
+        "--entree", "/partage/documents.json",
     ])
     if code != 0:
         raise RuntimeError(f"preparer serveur-de-zone .r2 (code={code}) :\n{out}\n{err}")
-    _copier_arbre(prep_r2 / "mosquitto", VOL / "mosquitto-a" / "mosquitto")
+    src = prep_r2 / "mosquitto"
+    dst = VOL / "mosquitto-a" / "mosquitto"
+    dst.mkdir(parents=True, exist_ok=True)
+    for p in src.iterdir():
+        if p.is_file():
+            tmp = dst / f".{p.name}.tmp"
+            shutil.copy2(p, tmp)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, dst / p.name)
     return "ok"
 
 
