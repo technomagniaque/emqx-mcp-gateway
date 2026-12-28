@@ -123,5 +123,17 @@ class ManifesteEtTextesEtape10Test {
         )
         assertTrue("la politique doit mentionner CAMERA", politique.contains("CAMERA"))
         assertTrue("la politique doit mentionner RECEIVE_BOOT_COMPLETED", politique.contains("RECEIVE_BOOT_COMPLETED"))
+        assertFalse(
+            "A77 : ne pas laisser croire à un réglage applicatif désactivé par défaut sur Android 16",
+            politique.contains("si l'utilisateur choisit d'activer") || politique.contains("If enabled by the user"),
+        )
+        assertTrue(
+            "A77 FR : doit préciser que le contenu des messages reçus est transmis à Google via lireMessages",
+            politique.contains("contenu des messages reçus") && politique.contains("activé par défaut"),
+        )
+        assertTrue(
+            "A77 EN : must state received message contents are sent to Google via lireMessages",
+            politique.contains("contents of received messages") && politique.contains("enabled by default"),
+        )
     }
 }
