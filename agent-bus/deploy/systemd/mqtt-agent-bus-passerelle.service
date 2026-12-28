@@ -17,6 +17,10 @@ RestartPreventExitStatus=78
 UMask=0077
 StateDirectory=mqtt-agent-bus
 StateDirectoryMode=0700
+# Dépôt entre les comptes de la passerelle, de l'inscription et de Mosquitto, qui ont ce groupe en commun. Chacun n'y remplace que ses fichiers (« t »).
+#   install -d -o root -g mqtt-agent-bus-partage -m 3770 /var/lib/mqtt-agent-bus-partage
+SupplementaryGroups=mqtt-agent-bus-partage
+ReadWritePaths=-/var/lib/mqtt-agent-bus-partage
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

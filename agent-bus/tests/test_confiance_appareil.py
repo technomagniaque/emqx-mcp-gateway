@@ -53,7 +53,7 @@ def test_agent_et_sous_controleur_aussi(e):
     juger(*rendu(e, e.inviter_g()))
 
 
-@pytest.mark.parametrize("champ", ["confiance", "sceau"])
+@pytest.mark.parametrize("champ", ["confiance", "sceau", "controleur_groupe"])
 def test_champ_obligatoire(e, champ):
     corps, k2 = rendu(e, e.inviter())
     del corps[champ]
@@ -72,7 +72,7 @@ def test_passerelle_volee(e):
     objet["organisations"][ORG]["ac_pem"] = faux.pem
     change = l.ecrire_json(objet)
     k = inv.deriver_cle(inv.normaliser_code(e.code))[1]
-    for sceau in (corps["sceau"], b64(inv.sceau_confiance(k, ORG, change)), b64(inv.preuve_serveur(k, change)), b64(bytes(32))):
+    for sceau in (corps["sceau"], b64(inv.sceau_confiance(k, ORG, None, change)), b64(inv.preuve_serveur(k, change)), b64(bytes(32))):
         assert code_de(lambda s=sceau: juger(corps, k2, confiance=change, sceau=s)) == "sceau_invalide"
     # Ni un témoin que l'appareil a fait, ni le sceau d'une autre invitation.
     assert code_de(lambda: juger(corps, k2, sceau=b64(inv.temoin_appareil(k2, corps["confiance"])))) == "sceau_invalide"
@@ -102,8 +102,8 @@ def test_zone_a_deux():
     lue = json.loads(texte)
     assert set(lue["organisations"]) == {"org-a", "org-b"} and lue["certificats_revoques"] == ["ab" * 32]
     k2 = b"k" * 32
-    corps = {"organisation": "org-a", "zone": "zone-ab", "criticite": "standard", "controleur": "claude@s", "ca_pem": ligne_a.pem,
-             "confiance": texte, "sceau": ca.sceller(k2, "org-a", texte)}
+    corps = {"organisation": "org-a", "zone": "zone-ab", "criticite": "standard", "controleur": "claude@s", "controleur_groupe": None, "ca_pem": ligne_a.pem,
+             "confiance": texte, "sceau": ca.sceller(k2, "org-a", None, texte)}
     juger(corps, k2)
     assert code_de(lambda: juger(corps, k2, organisation="org-b", ca_pem=ligne_b.pem)) == "sceau_invalide"
     assert code_de(lambda: ca.reduire(entiere, "zone-x")) == "zone_inconnue"
@@ -205,3 +205,43 @@ def test_autorite_des_appareils_suivante_connue_d_avance(e):
     coupee = conf.avec_revocations(ORG, f"admin-{ORG}", [empreinte(premiere.cert)])
     assert code_de(lambda: coupee.verifier(ancien, ORG, MAINTENANT)) == "certificat_revoque"
     coupee.verifier(neuf["certificats"]["tls"], ORG, plus_tard)
+
+
+def test_l_appareil_apprend_qui_dirige_son_groupe(e):
+    """Sous sceau : la passerelle ne peut ni le changer, ni le taire, ni le remplacer par « personne »."""
+    corps, k2 = rendu(e, e.inviter_g())
+    assert corps["controleur_groupe"] == "claude@serveur-g"
+    conf = juger(corps, k2)
+    for faux in ("claude@serveur-h", "codex@serveur-g", "claude@serveur-g/x", None):
+        assert code_de(lambda f=faux: juger(corps, k2, controleur_groupe=f)) == "sceau_invalide"
+    principal, k2p = rendu(e, e.inviter())
+    assert principal["controleur_groupe"] is None
+    assert code_de(lambda: juger(principal, k2p, controleur_groupe="claude@serveur-g")) == "sceau_invalide"
+    pem = e.inscrire(e.inviter_g()["code"])["certificats"]["tls"]
+    assert ca.verifier_certificat(pem, conf, ORG, "claude@serveur-g", MAINTENANT).groupe == f"{ORG}/serveur-g"
+    for chef in ("claude@serveur-h", None):
+        assert code_de(lambda c=chef: ca.verifier_certificat(pem, conf, ORG, c, MAINTENANT)) == "confiance_incoherente"
+
+
+@pytest.mark.parametrize("chef", ["", "claude", "claude@", "*@serveur-g", "claude@*", "claude@serveur-g\n", "claude@serveur-g\nx", "claude@serveur-g.r2", 7, ["claude@serveur-g"]])
+def test_controleur_de_groupe_mal_ecrit(e, chef):
+    """Refusé avant le sceau, des deux côtés : une chaîne vide se scellerait comme ``null``."""
+    corps, k2 = rendu(e, e.inviter())
+    attendu = "destinataire_joker" if "*" in str(chef) else "champ_invalide"
+    assert code_de(lambda: juger(corps, k2, controleur_groupe=chef)) == attendu
+    assert code_de(lambda: inv.sceau_confiance(k2, ORG, chef, corps["confiance"])) == attendu
+    demande = json.loads(e.demande(qui=e.chef_g, groupe="serveur-g", identifiant=None))
+    texte = l.ecrire_json({**json.loads(demande["corps"]), "controleur_groupe": chef})
+    assert code_de(lambda: e.service.inviter(signer_demande(texte, e.chef_g), MAINTENANT)) == attendu
+
+
+def test_le_controleur_annonce_dirige_bien_ce_groupe(e):
+    for plus in ({"controleur_groupe": "claude@serveur-h"}, {"controleur_groupe": None}):
+        assert code_de(lambda p=plus: e.inviter_g(**p)) == "confiance_incoherente"
+    assert code_de(lambda: e.inviter(controleur_groupe="claude@serveur-g")) == "confiance_incoherente"
+
+
+def test_ancien_sceau_refuse(e):
+    corps, k2 = rendu(e, e.inviter())
+    ancien = inv._preuve(k2, b"agentbus-confiance-v1\n", f"{ORG}\n{corps['confiance']}")
+    assert code_de(lambda: juger(corps, k2, sceau=b64(ancien))) == "sceau_invalide"

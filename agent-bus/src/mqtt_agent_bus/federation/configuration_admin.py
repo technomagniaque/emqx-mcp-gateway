@@ -35,11 +35,12 @@ def signes(dossier: Path, passerelle: str, organisation: str, confiance: Confian
     forme = re.compile(rf"configuration-{re.escape(passerelle)}-([1-9][0-9]*)\.json")
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("configuration-*.json") if (m := forme.fullmatch(p.name))}
     corps, revoquees, mandat = None, list[int](), 1
+    admis = vues.admission(dossier, maintenant)
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(cf.MAX_CONFIGURATION))
         c = cf.lire_configuration(brut)
         emis = min(maintenant, c.emis)
-        if vues.relire(lambda x, brut=brut, emis=emis: cf.verifier_configuration(brut, x, emis), confiance)[1]:
+        if vues.relire(lambda x, brut=brut, emis=emis: cf.verifier_configuration(brut, x, emis), confiance, lambda brut=brut: admis(brut))[1]:
             revoquees.append(version)              # sa signature ne prouve plus rien : ``--voir`` montrera tout, pas seulement les différences
         if (c.organisation, c.passerelle, c.version) != (organisation, passerelle, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {c.version} de {c.nom}")
@@ -102,7 +103,7 @@ def _voir(args: argparse.Namespace) -> None:
     if avant is None:
         print("C'est la première : elle remplacera toute la table du fichier local de la passerelle. Un membre qui n'est qu'inscrit là-bas n'entrera plus.")
     if deja.revoquees:
-        print(f"À RELIRE EN ENTIER : signataire révoqué depuis, version(s) {', '.join(map(str, deja.revoquees))}. Il a pu ajouter n'importe qui, et la suite l'a recopié. "
+        print(f"À RELIRE EN ENTIER : signataire révoqué depuis, ou qui a rendu le rôle, version(s) {', '.join(map(str, deja.revoquees))}. Il a pu ajouter n'importe qui, et la suite l'a recopié. "
               "Voici toute la table qui sera signée :\n   "
               + "\n   ".join(differences(None, apres)))
     if deja.manquent:

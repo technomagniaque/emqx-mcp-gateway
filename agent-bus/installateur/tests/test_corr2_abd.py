@@ -79,7 +79,7 @@ def test_point_a_espion_fchown_depuis_executer_installation_zone(
     uids_par_compte = {
         "mqtt-agent-bus": (3001, 3001),
         "mqtt-connecteur": (3002, 3002),
-        "mqtt-inscription": (3003, 3003),
+        "mqtt-agent-bus-inscription": (3003, 3003),
         "mosquitto": (3004, 3004),
     }
     appels_fchown: list[tuple[int, int, int]] = []

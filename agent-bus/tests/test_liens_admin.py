@@ -316,7 +316,7 @@ def test_les_vrais_programmes_avec_les_seuls_certificats_de_l_outil(l2):
     commun = {"v": 1, "organisation": "organisation-a", "confiance": str(d / "z" / "confiance.json")}
     fichiers = {
         "passerelle": {**commun, "base": str(d / "p.db"), "identite": {"certificat": str(d / "p1" / "passerelle-p1.crt"), "cle": str(d / "p1" / "passerelle-p1.cle")},
-                       "serveur": lien("p1", P1 + "+service"), "membres": [{"nom": CONNECTEUR, "zones": ["zone-a"], "groupe": None, "par": None}], "gestion": ["zone-a"], "voisines": []},
+                       "serveur": lien("p1", P1 + "+service"), "membres": [{"nom": CONNECTEUR, "zones": ["zone-a"], "groupe": None, "par": None}], "gestion": ["zone-a"], "voisines": [], "inscription": None},
         "connecteur": {**commun, "base": str(d / "c.db"), "identite": {"certificat": str(d / "connecteur" / "connecteur-zone-a.crt"), "cle": str(d / "connecteur" / "connecteur-zone-a.cle")},
                        "zone": liaison(z.port, d / "connecteur" / "connecteur-zone-a", l2.org / "ac" / "organisation.crt"), "passerelles": [{"nom": P1, **lien("connecteur", CONNECTEUR)}],
                        "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": [], "presence": "accords"}}

@@ -43,21 +43,29 @@ def test_deploy_aucune_unite_ne_donne_cle_dun_autre_service() -> None:
                 # Peut lire uniquement le dépôt partagé, jamais /etc/mqtt-agent-bus/passerelle
                 assert "/etc/mqtt-agent-bus/passerelle" not in txt
 
-    # Un compte distinct par service système dans deploy/systemd
-    sys_users = [comptes_vus[k] for k in comptes_vus if "hub" not in k and "gateway" not in k]
-    assert len(sys_users) == len(set(sys_users))
+    # Un compte distinct par rôle (mosquitto et entree partagent légitimement User=mosquitto sur le même StateDirectory)
+    assert comptes_vus["mqtt-agent-bus-passerelle.service"] == "mqtt-agent-bus"
+    assert comptes_vus["mqtt-agent-bus-connecteur.service"] == "mqtt-connecteur"
+    assert comptes_vus["mqtt-agent-bus-inscription.service"] == "mqtt-agent-bus-inscription"
+    assert comptes_vus["mqtt-agent-bus-mosquitto.service"] == "mosquitto"
+    assert comptes_vus["mqtt-agent-bus-entree.service"] == "mosquitto"
+    assert len({comptes_vus[k] for k in ("mqtt-agent-bus-passerelle.service", "mqtt-agent-bus-connecteur.service", "mqtt-agent-bus-inscription.service", "mqtt-agent-bus-mosquitto.service")}) == 4
 
-    plist_users: list[str] = []
+    plist_users: dict[str, str] = {}
     for pl in sorted((DEPLOY / "launchd").glob("*.plist")):
         data = plistlib.loads(pl.read_bytes())
         txt = pl.read_text(encoding="utf-8")
-        plist_users.append(data["UserName"])
+        plist_users[pl.name] = data["UserName"]
         role_courant = next((r for r in roles if r in pl.name), None)
         if role_courant:
             for autre in roles:
                 if autre != role_courant:
                     assert f"/etc/mqtt-agent-bus/{autre}" not in txt
-    assert len(plist_users) == len(set(plist_users))
+    assert plist_users["mqtt-agent-bus.passerelle.plist"] == "_mqttagentbus"
+    assert plist_users["mqtt-agent-bus.connecteur.plist"] == "_mqttconnecteur"
+    assert plist_users["mqtt-agent-bus.inscription.plist"] == "_mqttinscription"
+    assert plist_users["mqtt-agent-bus.mosquitto.plist"] == "_mosquitto"
+    assert plist_users["mqtt-agent-bus.entree.plist"] == "_mosquitto"
 
 
 @pytest.mark.parametrize("index_ctrl_c", [0, 1, 2, 3])

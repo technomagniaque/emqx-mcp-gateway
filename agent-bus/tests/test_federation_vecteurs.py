@@ -286,13 +286,19 @@ def test_sceau_de_confiance():
     c = V["confiance_appareil"]
     k2 = bytes.fromhex(c["cle_temoin_hex"])
     assert c["cle_temoin_hex"] == V["invitation"]["cle_temoin_hex"] and c["cle_hex"] == V["invitation"]["cle_hex"]
-    assert i.sceau_confiance(k2, c["organisation"], c["confiance"]) == base64.b64decode(c["sceau"])
+    assert i.sceau_confiance(k2, c["organisation"], c["controleur_groupe"], c["confiance"]) == base64.b64decode(c["sceau"])
     assert hmac.digest(k2, base64.b64decode(c["octets_scelles_b64"]), "sha256") == base64.b64decode(c["sceau"])
 
 
 @cas(V["confiance_appareil"]["reponses"])
 def test_confiance_remise_a_un_appareil(c):
     juger(c["attendu"], lambda: ca.verifier_ouverture(c["corps"], bytes.fromhex(V["confiance_appareil"]["cle_temoin_hex"])))
+
+
+@cas(V["confiance_appareil"]["certificats"])
+def test_certificat_remis_a_un_appareil(c):
+    conf = Confiance.lire(V["confiance_appareil"]["confiance"])
+    juger(c["attendu"], lambda: ca.verifier_certificat(c["cert_pem"], conf, c["organisation"], c["controleur_groupe"], MAINTENANT))
 
 
 @cas(V["serveurs_mqtt"])

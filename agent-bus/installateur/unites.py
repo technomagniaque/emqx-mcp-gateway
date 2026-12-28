@@ -1,4 +1,4 @@
-"""Générateurs d'unités systemd et launchd (dont N instances Mosquitto) et activation sûre."""
+"""Générateurs d'unités systemd et launchd (passerelle, connecteur, inscription, entree, N mosquitto)."""
 from __future__ import annotations
 
 import os
@@ -17,11 +17,12 @@ class ErreurUnite(Exception):
 
 @dataclass(frozen=True)
 class InstanceMosquitto:
-    """Description d'une instance Mosquitto quelconque (passerelle, téléphones, zone...)."""
+    """Description d'une instance Mosquitto quelconque (passerelle, zone...)."""
 
     nom: str
     config: Path
     binaire_mosquitto: Path | None = None
+    avec_entree: bool = False
 
 
 @dataclass(frozen=True)
@@ -37,10 +38,11 @@ _DESCRIPTIONS = {
     "passerelle": "mqtt-agent-bus : passerelle entre zones",
     "connecteur": "mqtt-agent-bus : connecteur de zone",
     "inscription": "mqtt-agent-bus : inscription des appareils",
+    "entree": "mqtt-agent-bus : listes de révocation du Mosquitto de la passerelle",
 }
 
 
-def _durcissement_systemd() -> str:
+def _durcissement_systemd(*, famille: str = "AF_INET AF_INET6 AF_UNIX") -> str:
     return (
         "UMask=0077\n"
         "StateDirectoryMode=0700\n"
@@ -53,7 +55,7 @@ def _durcissement_systemd() -> str:
         "ProtectKernelTunables=yes\n"
         "ProtectKernelModules=yes\n"
         "ProtectControlGroups=yes\n"
-        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n"
+        f"RestrictAddressFamilies={famille}\n"
         "RestrictNamespaces=yes\n"
         "LockPersonality=yes\n"
         "MemoryDenyWriteExecute=yes\n"
@@ -69,12 +71,15 @@ def generer_systemd_service(
     compte: str,
     state_dir: str,
     after: tuple[str, ...] = ("network-online.target",),
-    read_only_paths: tuple[Path, ...] = (),
+    groupe_partage: str | None = None,
     read_write_paths: tuple[Path, ...] = (),
+    famille: str = "AF_INET AF_INET6 AF_UNIX",
 ) -> str:
     """Produit une unité systemd durcie pour un service applicatif."""
-    lignes_chemins = "".join(f"ReadOnlyPaths={p}\n" for p in read_only_paths)
-    lignes_chemins += "".join(f"ReadWritePaths={p}\n" for p in read_write_paths)
+    partage = ""
+    if groupe_partage and read_write_paths:
+        partage += f"SupplementaryGroups={groupe_partage}\n"
+        partage += "".join(f"ReadWritePaths=-{p}\n" for p in read_write_paths)
     return (
         "[Unit]\n"
         f"Description={_DESCRIPTIONS[role]}\n"
@@ -89,27 +94,29 @@ def generer_systemd_service(
         "RestartSec=5\n"
         "RestartPreventExitStatus=78\n"
         f"StateDirectory={state_dir}\n"
-        + _durcissement_systemd()
-        + lignes_chemins
+        + partage
+        + _durcissement_systemd(famille=famille)
         + "\n[Install]\n"
         "WantedBy=multi-user.target\n"
     )
 
 
 def generer_systemd_mosquitto(instance: InstanceMosquitto, *, compte: str) -> str:
-    """Produit une unité systemd dédiée pour une instance Mosquitto donnée."""
+    """Produit une unité systemd pour une instance Mosquitto (Restart=always pour entree)."""
     bin_mosq = instance.binaire_mosquitto or Path("/usr/sbin/mosquitto")
     return (
         "[Unit]\n"
         f"Description=mqtt-agent-bus : Mosquitto ({instance.nom})\n"
         "After=network-online.target\n"
-        "Wants=network-online.target\n\n"
+        "Wants=network-online.target\n"
+        "StartLimitIntervalSec=0\n\n"
         "[Service]\n"
         "Type=simple\n"
         f"User={compte}\n"
         f"ExecStart={bin_mosq} -c {instance.config}\n"
-        "Restart=on-failure\n"
-        "RestartSec=5\n"
+        "ExecReload=/bin/kill -HUP $MAINPID\n"
+        "Restart=always\n"
+        "RestartSec=1\n"
         f"StateDirectory=mqtt-agent-bus-mosquitto-{instance.nom}\n"
         + _durcissement_systemd()
         + f"ReadOnlyPaths={instance.config.parent}\n"
@@ -127,7 +134,7 @@ def generer_unites_systemd(
     partage_dir: Path | None,
     comptes: PlanComptes,
 ) -> dict[str, str]:
-    """Génère l'ensemble des unités systemd (services + N instances Mosquitto)."""
+    """Génère les unités systemd (services + entree + N instances Mosquitto)."""
     compte_par_role = {
         "passerelle": comptes.passerelle,
         "connecteur": comptes.connecteur,
@@ -136,13 +143,12 @@ def generer_unites_systemd(
     etat_par_role = {
         "passerelle": "mqtt-agent-bus",
         "connecteur": "mqtt-connecteur",
-        "inscription": "mqtt-inscription",
+        "inscription": "mqtt-agent-bus-inscription",
     }
     sorties: dict[str, str] = {}
     for role in roles:
         after = ("network-online.target", "mqtt-agent-bus-passerelle.service") if role == "inscription" else ("network-online.target",)
-        ro = (partage_dir,) if role == "inscription" and partage_dir is not None else ()
-        rw = (partage_dir,) if role == "passerelle" and partage_dir is not None else ()
+        utilise_partage = role in ("passerelle", "inscription") and partage_dir is not None
         sorties[f"mqtt-agent-bus-{role}.service"] = generer_systemd_service(
             role=role,
             binaire=binaire,
@@ -150,14 +156,26 @@ def generer_unites_systemd(
             compte=compte_par_role[role],
             state_dir=etat_par_role[role],
             after=after,
-            read_only_paths=ro,
-            read_write_paths=rw,
+            groupe_partage=comptes.groupe_partage if utilise_partage else None,
+            read_write_paths=(partage_dir,) if utilise_partage and partage_dir is not None else (),
         )
     for inst in instances_mosquitto:
         sorties[f"mqtt-agent-bus-mosquitto-{inst.nom}.service"] = generer_systemd_mosquitto(
             inst,
             compte=comptes.mosquitto,
         )
+        if inst.avec_entree:
+            sorties[f"mqtt-agent-bus-entree-{inst.nom}.service"] = generer_systemd_service(
+                role="entree",
+                binaire=binaire,
+                fichier_config=inst.config.parent / "entree.json",
+                compte=comptes.mosquitto,
+                state_dir=f"mqtt-agent-bus-mosquitto-{inst.nom}",
+                after=(f"mqtt-agent-bus-mosquitto-{inst.nom}.service",),
+                groupe_partage=comptes.groupe_partage if partage_dir is not None else None,
+                read_write_paths=(partage_dir,) if partage_dir is not None else (),
+                famille="AF_UNIX",
+            )
     return sorties
 
 
@@ -205,12 +223,25 @@ def generer_plists_launchd(
                 "UserName": comptes.mosquitto,
                 "ProgramArguments": [str(bin_mosq), "-c", str(inst.config)],
                 "RunAtLoad": True,
-                "KeepAlive": {"SuccessfulExit": False},
+                "KeepAlive": True,
                 "ThrottleInterval": 10,
                 "Umask": 63,
                 "StandardErrorPath": str(log_dir / f"mqtt-agent-bus-mosquitto-{inst.nom}.log"),
             }
         )
+        if inst.avec_entree:
+            sorties[f"mqtt-agent-bus.entree-{inst.nom}.plist"] = _plist_xml(
+                {
+                    "Label": f"mqtt-agent-bus.entree-{inst.nom}",
+                    "UserName": comptes.mosquitto,
+                    "ProgramArguments": [str(binaire), "entree", "--fichier", str(inst.config.parent / "entree.json"), "--launchd"],
+                    "RunAtLoad": True,
+                    "KeepAlive": {"SuccessfulExit": False},
+                    "ThrottleInterval": 10,
+                    "Umask": 63,
+                    "StandardErrorPath": str(log_dir / f"mqtt-agent-bus-entree-{inst.nom}.log"),
+                }
+            )
     if inclure_hub_utilisateur:
         home = home_utilisateur or Path.home()
         sorties["mqtt-agent-bus.hub.plist"] = _plist_xml(
@@ -237,7 +268,7 @@ def activer_services(
     """Vérifie chaque configuration (--verifier) avant toute activation systemd/launchd."""
     liste = list(services)
     for srv in liste:
-        if srv.role in ("passerelle", "connecteur", "inscription"):
+        if srv.role in ("passerelle", "connecteur", "inscription", "entree"):
             res = runner([str(binaire), srv.role, "--fichier", str(srv.fichier_config), "--verifier"], capture_output=True, text=True, check=False)
             if res.returncode != 0:
                 raise ErreurUnite(f"Vérification refusée pour {srv.role} : {res.stderr.strip()}")

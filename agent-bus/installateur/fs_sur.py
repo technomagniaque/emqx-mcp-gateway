@@ -12,6 +12,7 @@ from typing import Callable, Iterable
 COMPTES_SERVICES = (
     "mqtt-agent-bus",
     "mqtt-connecteur",
+    "mqtt-agent-bus-inscription",
     "mqtt-inscription",
     "mosquitto",
     "_mqttagentbus",

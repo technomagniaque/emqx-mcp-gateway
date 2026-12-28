@@ -7,14 +7,20 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=mqtt-inscription
-ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus inscription --fichier /etc/mqtt-agent-bus/inscription/inscription.json
+# Un compte à part : ce programme parle à des inconnus et ne doit lire ni la clé ni la base de la passerelle.
+User=mqtt-agent-bus-inscription
+# Pas d'ExecStartPre --verifier : son code 78 ne serait pas excepté, et systemd relancerait sans fin. Le programme juge tout lui-même.
+ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus inscription --fichier /etc/mqtt-agent-bus-inscription/inscription.json
 Restart=on-failure
 RestartSec=5
+# 78 : fichier à corriger ; recommencer ne servirait à rien.
 RestartPreventExitStatus=78
 UMask=0077
-StateDirectory=mqtt-inscription
+StateDirectory=mqtt-agent-bus-inscription
 StateDirectoryMode=0700
+# Voir mqtt-agent-bus-passerelle.service.
+SupplementaryGroups=mqtt-agent-bus-partage
+ReadWritePaths=-/var/lib/mqtt-agent-bus-partage
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
@@ -29,7 +35,6 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
-ReadOnlyPaths=/run/mqtt-agent-bus-partage
 
 [Install]
 WantedBy=multi-user.target

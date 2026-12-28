@@ -13,7 +13,7 @@ from mqtt_agent_bus.federation import reseau
 from mqtt_agent_bus.federation.depots import RENVOI, VIE
 from mqtt_agent_bus.federation.etat import Sortie
 from mqtt_agent_bus.federation.membres import lire_cn
-from mqtt_agent_bus.federation.relais import Resultat
+from mqtt_agent_bus.federation.relais import Inscrit, Resultat
 from mqtt_agent_bus.hub import MachineHub
 from mqtt_agent_bus.mcp_core import ToolError
 from mqtt_agent_bus.signature_ordres import SignataireMessages
@@ -219,7 +219,9 @@ class Guichet:
                                   for n in ("ici", "passerelle-2"))
         s._lien, s._vers, s._presents, s._cn = self.lien, {"passerelle-2": self.voisin}, {}, "passerelle-1"
         s._renvoyer = lambda choisir: self.renvois.append([x for x in ("telephone-x", "telephone-y") if choisir((None, reseau.DESCENTE + x))])
-        s._p = SimpleNamespace(accueillir=lambda cn, t: [], annoncer=lambda: [], presences=SimpleNamespace(arrive=lambda m: None, parti=lambda cn: None), table=SimpleNamespace(membre=lambda cn: SimpleNamespace(type=lire_cn(cn).type), ligne=lambda cn: cn),
+        def inscrit(cn):
+            return Inscrit(f"organisation-a/{cn}", frozenset({"zone-a"}), "organisation-a/principal" if cn.startswith("telephone-") else None)
+        s._p = SimpleNamespace(nom="organisation-a/passerelle-1", accueillir=lambda cn, t: [], annoncer=lambda: [], presences=SimpleNamespace(arrive=lambda m: None, parti=lambda cn: None), table=SimpleNamespace(membre=lambda cn: SimpleNamespace(type=lire_cn(cn).type), ligne=inscrit),
                                traiter=lambda cn, texte, t: self.traites.append(cn) or Resultat(
                                    "x", *((reseau.DESCENTE + cn, k) if k != "envois" else () for k in ("avis", "envois", "pris"))))
         s._table, s._annonces = s._p.table, {}
@@ -232,14 +234,22 @@ class Guichet:
 
 @pytest.mark.parametrize("cn, annonce, pris", [("telephone-x", "1", False), ("telephone-x", "1 pris", True), ("connecteur-zone-a", "1", True)])
 def test_pris_seulement_a_qui_l_a_annonce(cn, annonce, pris):
-    g, vers = Guichet(), reseau.DESCENTE + cn
-    assert g.lire(reseau.MONTEE + cn, "m") == []                                  # absent : rien ne part
-    g.lire(reseau.PRESENCE + cn, annonce)
-    g.lire(reseau.PRESENCE + cn, annonce)
+    g, vers, nom = Guichet(), reseau.DESCENTE + cn, f"OU=principal,CN={cn}" if cn == "telephone-x" else cn
+    assert g.lire(reseau.MONTEE + nom, "m") == []                                 # absent : rien ne part
+    g.lire(reseau.PRESENCE + nom, annonce)
+    g.lire(reseau.PRESENCE + nom, annonce)
     assert g.renvois == [[cn] if cn == "telephone-x" else []]                      # une fois, et seulement ses messages
-    assert g.lire(reseau.MONTEE + cn, "m") == [("ici", vers, "avis"), *([("ici", vers, "pris")] if pris else [])]
-    g.lire(reseau.PRESENCE + cn, "0")
-    assert g.lire(reseau.MONTEE + cn, "m") == []
+    assert g.lire(reseau.MONTEE + nom, "m") == [("ici", vers, "avis"), *([("ici", vers, "pris")] if pris else [])]
+    g.lire(reseau.PRESENCE + nom, "0")
+    assert g.lire(reseau.MONTEE + nom, "m") == []
+
+
+@pytest.mark.parametrize("nom", ["telephone-x", "OU=serveur-g,CN=telephone-x", "CN=telephone-x"])
+def test_un_telephone_sous_un_autre_nom_n_est_ni_present_ni_lu(nom):
+    """Le CN seul, son ancien sujet, ne donne rien : cette écoute ne dit pas quelle autorité l'a donné."""
+    g = Guichet()
+    g.lire(reseau.PRESENCE + nom, "1 pris")
+    assert g.lire(reseau.MONTEE + nom, "m") == [] and not (g.traites or g.renvois or g.s._presents or g.s._annonces)
 
 
 def test_une_voisine_recoit_pris_par_le_lien_ouvert_vers_elle():

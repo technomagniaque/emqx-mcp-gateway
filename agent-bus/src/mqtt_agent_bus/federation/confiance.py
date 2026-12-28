@@ -28,7 +28,7 @@ from . import lecture as l
 from .adresses import Adresse, correspond, lire_adresse
 from .certificats import CertificatVerifie, controler_ac, empreinte, lire_certificat, verifier_feuille
 from .erreurs import ErreurFederation
-from .membres import DE_GROUPE, Type, est_secours, lire_cn
+from .membres import DE_GROUPE, PRINCIPAL, Type, est_secours, lire_cn
 
 MAX_CONFIANCE = 1024 * 1024
 CRITICITES = ("standard", "critique", "production_critique")
@@ -227,7 +227,7 @@ class Confiance:
         """Pour relire ce qu'un successeur du principal volé avait signé avant d'être écarté à son tour : ``sans_revocation``, puis avec chacun au rôle."""
         nue, vols = self.sans_revocation(), [v for v in self.releves if v.du_principal]
         noms = {l.separer_numero(lire_cn(v.accuse[0]).nom)[0] for v in self.releves if not v.du_principal}
-        noms |= {g for x in self.listes.values() for g in x.groupes}
+        noms |= {g for x in self.listes.values() for g in x.groupes} | {n for v in vols if v.rendu for n in v.tenus}
         return [nue, *(nue.avec_releves(replace(v, titulaire=nom, complet=True, rendu=None) for v in vols) for nom in sorted(noms) if vols)]
 
     @classmethod
@@ -441,6 +441,19 @@ class Confiance:
         if marque in map(empreinte, o.ancres):
             return False
         return True if marque in map(empreinte, o.ancres_appareils) else None
+
+    def autorites_ouvertes(self, organisation: str, maintenant: datetime) -> str:
+        """Comme ``pem_des_appareils``, sans celles qu'une liste ou le fichier local a révoquées, jugées comme le serait un appareil qu'elles émettent."""
+        ouvertes = []
+        for a in self._organisation(organisation).ancres_appareils:
+            marque = empreinte(a)
+            try:
+                self._garde(CertificatVerifie("telephone-x", organisation, "", maintenant, a.public_key(), PRINCIPAL, ac_appareils=frozenset({marque})), None)      # type: ignore[arg-type]
+            except ErreurFederation:
+                continue
+            if marque not in self.revoques:
+                ouvertes.append(a.public_bytes(serialization.Encoding.PEM).decode("ascii"))
+        return "".join(ouvertes)
 
     def pem_des_appareils(self, organisation: str) -> str:
         """Toutes les autorités d'appareils épinglées : pendant le passage à la suivante, les certificats des deux sont présentés."""

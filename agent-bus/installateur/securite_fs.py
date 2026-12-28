@@ -23,6 +23,7 @@ class PlanComptes:
     connecteur: str
     inscription: str
     mosquitto: str
+    groupe_partage: str = "mqtt-agent-bus-partage"
 
 
 def comptes_pour_os(os_nom: str) -> PlanComptes:
@@ -32,12 +33,14 @@ def comptes_pour_os(os_nom: str) -> PlanComptes:
             connecteur="_mqttconnecteur",
             inscription="_mqttinscription",
             mosquitto="_mosquitto",
+            groupe_partage="_mqttpartage",
         )
     return PlanComptes(
         passerelle="mqtt-agent-bus",
         connecteur="mqtt-connecteur",
-        inscription="mqtt-inscription",
+        inscription="mqtt-agent-bus-inscription",
         mosquitto="mosquitto",
+        groupe_partage="mqtt-agent-bus-partage",
     )
 
 

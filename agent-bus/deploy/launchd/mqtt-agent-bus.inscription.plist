@@ -10,7 +10,7 @@
     <string>/usr/local/mqtt-agent-bus/venv/bin/mqtt-agent-bus</string>
     <string>inscription</string>
     <string>--fichier</string>
-    <string>/usr/local/etc/mqtt-agent-bus/inscription/inscription.json</string>
+    <string>/usr/local/etc/mqtt-agent-bus-inscription/inscription.json</string>
     <string>--launchd</string>
   </array>
   <key>RunAtLoad</key><true/>
