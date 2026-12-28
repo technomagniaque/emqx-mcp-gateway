@@ -701,3 +701,10 @@ def test_un_relais_en_cours_finit_au_premier_texte_du_principal_rendu(pouvoirs):
     assert (m.tient(NEUF), m.tient(PRIMAIRE), m.tient(SECONDAIRE)) == ("complet", None, None)
     conf = m.etat.confiance(m.locale, DEBUT)
     assert conf.role(conf.verifier(CERTS[PRIMAIRE].cert_pem, O, DEBUT), Z, 2) is None
+
+
+def test_l_interimaire_ne_bloque_pas_la_machine_d_un_controleur():
+    p = Panne("complet")
+    p.relayer()
+    assert code_de(lambda: p.bruler(PRIMAIRE, 2, machine_a=1)) == "champ_invalide"
+    p.bruler(PRIMAIRE, 2, agent_x=1)

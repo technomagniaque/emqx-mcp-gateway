@@ -5,6 +5,7 @@ import itertools
 import json
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from test_demandes import lieu, modele  # noqa: F401
@@ -16,10 +17,12 @@ from test_voler import attente, declarer, lire, neuf, prouver, renouveler, v, vo
 
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import releve as rv
+from mqtt_agent_bus.federation import revocations as rvc
 from mqtt_agent_bus.federation import vues
-from mqtt_agent_bus.federation.confiance import Confiance
+from mqtt_agent_bus.federation.confiance import Confiance, Exclusions, _ecarte
 from mqtt_agent_bus.federation.droits import signer_droits
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
+from mqtt_agent_bus.federation.membres import lire_cn
 from mqtt_agent_bus.federation.reseau import maintenant_utc
 from mqtt_agent_bus.federation.revocations import signer_revocations
 
@@ -222,8 +225,8 @@ BORNE = int(l.date_utc(DATE, "emis").timestamp())
 AUTRE = CERTS["souscontroleur-machine-d"]
 
 
-def bloc(m, qui, *noms, mandat=1, suspendus=()):
-    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": ZONE, "groupe": None, "mandat": mandat, "version": m.suite(), "emis": TARD if mandat > BORNE else DATE,
+def bloc(m, qui, *noms, mandat=1, suspendus=(), groupe=None):
+    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": ZONE, "groupe": groupe, "mandat": mandat, "version": m.suite(), "emis": TARD if mandat > BORNE else DATE,
                            "brules": dict.fromkeys(noms, 1), "suspendus": sorted(suspendus), "preuves": []})
     return idf.signer_identifiants(corps, qui)
 
@@ -721,3 +724,131 @@ def test_le_vol_d_un_successeur_ne_date_pas_celui_du_principal():
     m.voler(admin=ADMIN, gardes=[m.reglages, TEXTE])
     m.voler([S1], admin=ADMIN, accuse=(PRIMAIRE, CERTS[PRIMAIRE]), gardes=[TEXTE])
     assert _ouvre(m, ENCORE) and not _ouvre(m, ENCORE, BORNE + 5)
+
+
+# --- qu'une liste n'écarte que ce qu'elle nomme, et que chaque question se limite à sa zone et à son organisation ------------------------
+def _membre(cn, marque_="a" * 64, groupe=None):
+    return SimpleNamespace(membre=lire_cn(cn), empreinte=marque_, ou=groupe, ac_appareils=frozenset())
+
+
+def test_une_liste_n_ecarte_que_ce_qu_elle_nomme():
+    nommee, vide = "a" * 64, frozenset()
+    limitee = Exclusions(frozenset({nommee}), vide, limitee=True)
+    d_un_groupe = Exclusions(frozenset({nommee}), vide)
+    for liste, auteur, zone_ in ((limitee, "souscontroleur-machine-b", ZONE), (d_un_groupe, "souscontroleur-machine-c", None)):
+        assert _ecarte(_membre("agent-machine-e", nommee, "machine-c"), auteur, zone_, liste)
+        assert not _ecarte(_membre("agent-machine-e", "b" * 64, "machine-c"), auteur, zone_, liste)
+    assert not _ecarte(_membre("agent-machine-e", nommee, "machine-d"), "souscontroleur-machine-c", None, d_un_groupe)
+
+
+def test_un_agent_n_est_pas_le_sous_controleur_du_meme_nom():
+    exclu, epargne = Exclusions(frozenset(), frozenset({"machine-b"})), Exclusions(frozenset({"a" * 64}), frozenset(), epargnes=frozenset({"machine-b"}))
+    assert _ecarte(_membre("souscontroleur-machine-b"), MAITRE, ZONE, exclu) and not _ecarte(_membre("agent-machine-b"), MAITRE, ZONE, exclu)
+    assert not _ecarte(_membre("souscontroleur-machine-b"), MAITRE, ZONE, epargne) and _ecarte(_membre("agent-machine-b"), MAITRE, ZONE, epargne)
+    m = Monde()
+    m.voler(admin=ADMIN)
+    cert = m.conf.verifier(CERTS[PRIMAIRE].cert_pem, "organisation-a", MAINTENANT)
+    assert m.conf.a_tenu(cert, ZONE) == "complet" and m.conf.a_tenu(replace(cert, cn="agent-machine-b"), ZONE) is None
+
+
+def test_un_vol_ne_parle_que_de_sa_zone_et_de_son_organisation():
+    m = Monde()
+    assert m.conf.epargnes("organisation-a", ZONE) == frozenset()
+    m.voler(admin=ADMIN, gardes=[m.reglages, TEXTE])
+    c = m.conf
+    assert c.histoire("organisation-a", ZONE) and not c.histoire("organisation-a", "zone-z") and not c.histoire("organisation-b", ZONE)
+    assert TEXTE in c.cites("organisation-a", ZONE) and TEXTE in c.cites("organisation-a")
+    assert not c.cites("organisation-a", "zone-z") and not c.cites("organisation-b", ZONE)
+
+
+def test_le_bon_nom_dans_une_autre_organisation_ne_signe_rien():
+    m = Monde()
+    cert = m.conf.verifier(CERTS[MAITRE].cert_pem, "organisation-a", MAINTENANT)
+    autre = replace(cert, organisation="organisation-z")
+    assert m.conf.signe_pour(cert, ZONE, 1) and m.conf.revoque_pour(cert, ZONE, 1)
+    assert not m.conf.signe_pour(autre, ZONE, 1) and not m.conf.revoque_pour(autre, ZONE, 1)
+
+
+# --- ce qui reste à côté, et ce que chaque document doit reprendre -------------------------------------------------------------
+def _a_cote(m, genre):
+    return [nom for nom, _, _ in m.etat.pieces() if nom.startswith(genre) and ":" in nom]
+
+
+def test_la_zone_et_un_groupe_ne_se_doivent_rien():
+    m = Monde()
+    recevoir(m, bloc(m, AUTRE, "mobile-x", mandat=5, groupe="machine-d"), bloc(m, CERTS[MAITRE], "agent-x"))        # ni son mandat, ni ses blocages
+    m.voler(admin=ADMIN)
+    cite = bloc(m, CERTS[PRIMAIRE], "agent-y", "agent-x")
+    m.rendre([PRIMAIRE], gardes=[rv.empreinte_du_corps(cite)])
+    recevoir(m, cite, bloc(m, AUTRE, "mobile-x", mandat=6, groupe="machine-d"))
+    assert _a_cote(m, "identifiants/") and brule(m, "agent-x", "agent-y") == [True, True]
+
+
+def test_une_suspension_citee_du_secours_se_leve_encore():
+    m = Monde()
+    cite = bloc(m, CERTS[S1], "agent-x", suspendus=["agent-y"])
+    recevoir(m, cite)
+    m.voler(admin=ADMIN, gardes=[m.reglages, rv.empreinte_du_corps(cite)])
+    recevoir(m, cite, bloc(m, CERTS[PRIMAIRE], "agent-x", mandat=BORNE + 1))
+    assert not m.etat.identifiants(m.conf, MAINTENANT).suspendu(ZONE, "organisation-a", "agent-y") and brule(m, "agent-x") == [True]
+
+
+def test_le_secours_n_est_jamais_un_ancien_titulaire():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    assert not idf.verifier_identifiants(bloc(m, CERTS[S1], "machine-b"), m.conf, MAINTENANT).laisse
+    assert idf.verifier_identifiants(bloc(m, NEUF, "machine-b"), m.conf, MAINTENANT).laisse
+
+
+def test_le_document_d_un_groupe_ne_leve_pas_une_suspension_de_la_zone():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    recevoir(m, bloc(m, NEUF, "agent-x", suspendus=["agent-y"]), bloc(m, AUTRE, "mobile-x", groupe="machine-d"))
+    assert m.etat.identifiants(m.conf, MAINTENANT).suspendu(ZONE, "organisation-a", "agent-y")
+
+
+def test_un_ancien_titulaire_ne_remplit_pas_la_base():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    for _ in range(3):
+        recevoir(m, bloc(m, NEUF, "agent-x"), exclusion(m, NEUF, AUTRE))
+    assert not _a_cote(m, "identifiants/") and not _a_cote(m, "revocations/")
+
+
+def test_le_titulaire_corrige_sa_liste_meme_citee():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    cite = exclusion(m, CERTS[PRIMAIRE], AUTRE, mandat=BORNE + 1)
+    recevoir(m, cite)
+    m.voler([S1], admin=ADMIN, accuse=(SECONDAIRE, CERTS[SECONDAIRE]), gardes=[m.reglages, rv.empreinte_du_corps(cite)])
+    recevoir(m, cite)
+    assert not m.vivant("souscontroleur-machine-d")
+    recevoir(m, exclusion(m, CERTS[PRIMAIRE], mandat=BORNE + 1))
+    assert m.vivant("souscontroleur-machine-d")
+
+
+def test_le_successeur_en_titre_exclut_un_groupe():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    recevoir(m, exclusion(m, CERTS[PRIMAIRE], groupes=["machine-d"], mandat=BORNE + 1))
+    assert m.role("souscontroleur-machine-d") == "groupe_revoque"
+
+
+def test_le_principal_rendu_garde_et_leve():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    laissee = exclusion(m, CERTS[PRIMAIRE], AUTRE)
+    recevoir(m, laissee)
+    m.rendre([PRIMAIRE])
+    assert not m.vivant("souscontroleur-machine-d")
+    levee = exclusion(m, NEUF, listes_levees=[rv.empreinte_du_corps(laissee)], documents_gardes=["cd" * 32])
+    lue = rvc.verifier_revocations(levee, m.conf, MAINTENANT)
+    assert lue.documents_gardes and lue.listes_levees and not lue.laissee
+    recevoir(m, levee)
+    assert m.vivant("souscontroleur-machine-d")
+
+
+def test_deux_secours_ont_chacun_leur_mandat():
+    m = Monde()
+    recevoir(m, exclusion(m, CERTS[S1], AUTRE, mandat=5, pour_zone=None), exclusion(m, CERTS["admin-organisation-a-2"], CERTS[SECONDAIRE], pour_zone=None))
+    assert not m.vivant("souscontroleur-machine-d") and not m.vivant(SECONDAIRE)
