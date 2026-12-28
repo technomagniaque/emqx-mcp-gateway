@@ -271,12 +271,10 @@ class PetitsRestesEtape7Test {
 
         val catalogue = CatalogueOutilsFerme(
             pont = object : PontBusAssistant {
-                override fun agentsEnLigne(): List<AgentPresence> = emptyList()
                 override fun derniersMessages(limite: Int): List<BusMessage> = emptyList()
                 override fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion =
                     if (BusService.send(destinataire, question, zoneCible)) ResultatEnvoiQuestion.Envoye("local")
                     else ResultatEnvoiQuestion.Echec("non connecté")
-                override fun appelerSupervisionLecture(outil: String, parametres: Map<String, String>) = ""
             },
             maZone = { zone },
         )

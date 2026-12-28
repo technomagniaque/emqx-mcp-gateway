@@ -743,13 +743,10 @@ class MainActivity : AppCompatActivity() {
             val resultat = withContext(Dispatchers.IO) {
                 val catalogue = CatalogueOutilsFerme(
                     pont = object : PontBusAssistant {
-                        override fun agentsEnLigne(): List<AgentPresence> = BusService.state.value.agents
                         override fun derniersMessages(limite: Int): List<BusMessage> = BusService.state.value.inbox.take(limite)
                         override fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion =
                             if (BusService.send(destinataire, question, zoneCible)) ResultatEnvoiQuestion.Envoye("local")
                             else ResultatEnvoiQuestion.Echec("service non démarré")
-                        override fun appelerSupervisionLecture(outil: String, parametres: Map<String, String>): String =
-                            "non connecté à un serveur MCP de supervision ($outil)"
                     },
                     maZone = { zoneCourante },
                 )

@@ -1,52 +1,56 @@
-# Politique de confidentialité — AgentBus (brouillon Google Play, E5)
+# Politique de confidentialité — AgentBus (brouillon Google Play, bêta)
 
-> **Statut** : brouillon préparé le 2026-12-22, à relire et valider par l'éditeur avant toute publication externe.
+> **Statut** : brouillon mis à jour pour la bêta, à relire et valider par l'éditeur avant toute publication externe.
 
 ## Français
 
 ### 1. Objet de l'application
-**AgentBus** est un client Android permettant de connecter un appareil Android compatible (y compris avec Gemini Intelligence / AICore et AppFunctions) à un ou plusieurs brokers MQTT fédérés et auto-hébergés par l'utilisateur ou son organisation.
+**AgentBus** est un client Android permettant de connecter un appareil Android compatible (y compris avec Gemini Intelligence / AICore et AppFunctions sous Android 16+) à une zone fédérée auto-hébergée par l'utilisateur ou son organisation.
 
 ### 2. Données collectées et destination
 - **Aucune donnée n'est collectée par l'éditeur** (`technomagniaque`) : pas de serveur tiers d'analytique, pas de publicité, pas de télémétrie, pas de pistage.
 - **Trafic réseau exclusivement vers les points d'accès configurés par l'utilisateur** : tous les échanges utilisent TLS 1.3 hybride post-quantique (`X25519MLKEM768`) et authentification mutuelle par certificats (mTLS), en double pile IPv4 + IPv6.
-- **Cas particulier de l'assistant système Gemini (Connected Apps / AppFunctions)** : si l'utilisateur choisit d'activer l'intégration avec l'assistant Gemini du système, les requêtes formulées à l'assistant système transitent par les services Google conformément aux conditions Google avant d'invoquer les outils en lecture seule exposés par l'application. En mode **Gemini Nano local** (au premier plan sur l'appareil), aucun texte n'est transmis à Google.
+- **Cas particulier de l'assistant système Gemini (Connected Apps / AppFunctions, Android 16+)** : si l'utilisateur choisit d'activer l'intégration avec l'assistant Gemini du système, les requêtes formulées à l'assistant système transitent par les services Google conformément aux conditions Google avant d'invoquer les outils déclarés par l'application (`listerZones`, `lireMessages`, `interrogerAgent`, `preparerOrdreBiometrique`). Aucun envoi automatique ni aucune signature d'ordre n'ont lieu depuis l'assistant sans un appui explicite et une validation humaine dans l'application. En mode **Gemini Nano local** (au premier plan sur l'appareil), aucun texte n'est transmis à Google.
 
 ### 3. Clés cryptographiques et secrets
 - Les clés privées TLS et de signature d'ordres sont générées dans le matériel sécurisé de l'appareil (Android Keystore / StrongBox) et **ne quittent jamais l'appareil**.
-- Les ordres d'action exigent systématiquement une **authentification biométrique forte** (`BiometricPrompt`) affichant le destinataire, la zone cible et le texte exact.
-- Les codes d'inscription à usage unique (QR code) ne sont ni persistés ni journalisés.
+- Les ordres d'action exigent systématiquement un appui explicite, la relecture complète du texte et une **authentification biométrique forte** (`BiometricPrompt`).
+- Les codes d'inscription à usage unique (QR code ou saisie manuelle) ne sont ni persistés ni journalisés.
+- Les images de la caméra utilisées pour scanner un QR code d'invitation sont analysées uniquement en mémoire vive sur l'appareil et ne sont jamais enregistrées ni transmises.
 - La sauvegarde automatique Android (`android:allowBackup`) est désactivée (`false`).
 
 ### 4. Permissions demandées (principe du moindre privilège)
 | Permission | Raison |
 |---|---|
-| `INTERNET`, `ACCESS_NETWORK_STATE` | Connexion mTLS double pile au(x) broker(s) configuré(s) |
+| `INTERNET`, `ACCESS_NETWORK_STATE` | Connexion mTLS double pile à la passerelle de zone configurée |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_REMOTE_MESSAGING` | Maintien fiable de la session MQTT 5 persistante |
-| `POST_NOTIFICATIONS` | Notification de service au premier plan et alertes d'ordres/messages |
-| `USE_BIOMETRIC` | Signature matérielle des ordres critiques par empreinte ou visage |
+| `POST_NOTIFICATIONS` | Notification de service au premier plan et invitations à relire/signer un ordre |
+| `USE_BIOMETRIC` | Signature matérielle des ordres par empreinte ou visage |
+| `RECEIVE_BOOT_COMPLETED` | Relance du service de messagerie au redémarrage si une zone est jointe |
+| `CAMERA` | Lecture locale des codes QR d'invitation dans l'application (aucune image enregistrée ou envoyée) |
 
-Aucune permission de localisation, de contacts, de microphone ou de caméra n'est demandée.
+Aucune permission de localisation, de contacts ou de microphone n'est demandée.
 
 ### 5. Contact et suppression
-Toutes les données de configuration restent stockées localement sur l'appareil et sont effacées lors de la désinstallation de l'application ou de l'effacement du stockage dans les réglages Android.
+Toutes les données de configuration restent stockées localement sur l'appareil et sont effacées lors de la désinstallation de l'application, de l'action « Quitter cette zone », ou de l'effacement du stockage dans les réglages Android.
 
 ---
 
 ## English (Google Play listing draft)
 
 ### 1. Overview
-**AgentBus** connects compatible Android devices (including devices with Gemini Intelligence / AICore and Android AppFunctions) to user-configured, self-hosted or federated MQTT agent brokers.
+**AgentBus** connects compatible Android devices (including Android 16+ devices with Gemini Intelligence / AICore and Android AppFunctions) to a user-configured, self-hosted or federated zone gateway.
 
 ### 2. Data Collection & Sharing
 - **No developer telemetry, ads, or analytics**: AgentBus does not transmit any data to the developer or third-party tracking servers.
 - **User-configured destinations only**: Network traffic is sent exclusively to the mTLS TLS 1.3 post-quantum (`X25519MLKEM768`) endpoints configured by the user, over IPv4 and IPv6.
-- **Optional System Assistant (Gemini Connected Apps / AppFunctions)**: If enabled by the user, voice/text prompts handled by the system Gemini assistant are processed by Google under Google's privacy policy before calling AgentBus read-only AppFunctions. On-device **Gemini Nano** inference stays on the device.
+- **Optional System Assistant (Gemini Connected Apps / AppFunctions, Android 16+)**: If enabled by the user, voice/text prompts handled by the system Gemini assistant are processed by Google under Google's privacy policy before invoking AgentBus AppFunctions (`listerZones`, `lireMessages`, `interrogerAgent`, `preparerOrdreBiometrique`). No message or signed order is ever sent automatically by the assistant without explicit user action inside the app. On-device **Gemini Nano** inference stays on the device.
 
-### 3. Security & Biometrics
+### 3. Security, Camera & Biometrics
 - Private keys are generated inside Android Keystore / StrongBox and are non-exportable.
-- Privileged orders always require explicit strong biometric confirmation (`BiometricPrompt`) showing the target zone, recipient, and exact command text.
+- Privileged orders always require explicit user confirmation, full-text review, and strong biometric authentication (`BiometricPrompt`).
+- Camera frames used to scan an enrollment QR code are processed solely in memory on the device and are never saved or transmitted.
 - One-time enrollment codes are never logged or stored. Cloud backup (`allowBackup`) is disabled.
 
 ### 4. Permissions
-Only `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_REMOTE_MESSAGING`, `POST_NOTIFICATIONS`, and `USE_BIOMETRIC` are requested. No location, contacts, or camera permissions are used.
+`INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_REMOTE_MESSAGING`, `POST_NOTIFICATIONS`, `USE_BIOMETRIC`, `RECEIVE_BOOT_COMPLETED`, and `CAMERA` (local QR scanning only) are requested. No location, contacts, or microphone permissions are used.

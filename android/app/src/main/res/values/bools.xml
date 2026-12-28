@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A68 : désactive le service AppFunctions sous Android 16 (API < 36) où BIND_APP_FUNCTION_SERVICE n'est pas système. -->
+    <bool name="appfunctions_service_enabled">false</bool>
+</resources>

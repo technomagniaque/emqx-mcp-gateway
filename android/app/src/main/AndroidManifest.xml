@@ -53,6 +53,7 @@
 
         <service
             android:name=".assistant.AgentBusAppFunctionsService"
+            android:enabled="@bool/appfunctions_service_enabled"
             android:exported="true"
             android:permission="android.permission.BIND_APP_FUNCTION_SERVICE">
             <intent-filter>

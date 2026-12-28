@@ -14,10 +14,8 @@ sealed class ResultatEnvoiQuestion {
 
 /** Pont minimal entre le catalogue fermé d'outils et le client MQTT réel (testable JVM). */
 interface PontBusAssistant {
-    fun agentsEnLigne(): List<AgentPresence>
     fun derniersMessages(limite: Int): List<BusMessage>
     fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion
-    fun appelerSupervisionLecture(outil: String, parametres: Map<String, String>): String
 }
 
 /**
@@ -43,7 +41,7 @@ sealed class ResultatOutil {
 
 /**
  * Liste strictement fermée d'outils partagée entre l'assistant local et AppFunctions :
- * - 5 outils de lecture / donnée ;
+ * - 3 outils de lecture / donnée (`lister_zones`, `lire_messages`, `interroger_agent`) ;
  * - 1 outil d'action (`preparer_ordre_biometrique`) qui vérifie uniquement que l'ordre vise
  *   le contrôleur du téléphone dans sa zone (les droits inter-zones appartiennent à la passerelle).
  */
@@ -52,23 +50,18 @@ class CatalogueOutilsFerme(
     private val maZone: () -> MaZone?,
 ) {
     companion object {
-        const val OUTIL_LISTER_AGENTS = "lister_agents"
         const val OUTIL_LISTER_ZONES = "lister_zones"
         const val OUTIL_LIRE_MESSAGES = "lire_messages"
         const val OUTIL_INTERROGER_AGENT = "interroger_agent"
-        const val OUTIL_LIRE_SUPERVISION = "lire_supervision"
         const val OUTIL_PREPARER_ORDRE = "preparer_ordre_biometrique"
 
         val NOMS_AUTORISES: Set<String> = setOf(
-            OUTIL_LISTER_AGENTS,
             OUTIL_LISTER_ZONES,
             OUTIL_LIRE_MESSAGES,
             OUTIL_INTERROGER_AGENT,
-            OUTIL_LIRE_SUPERVISION,
             OUTIL_PREPARER_ORDRE,
         )
 
-        private val OUTIL_LECTURE_MCP_RE = Regex("^[a-z0-9_.-]+\\.get$")
         private const val MAX_LIMITE_MESSAGES = 50
         private const val MAX_LONGUEUR_TEXTE = 4000
         const val MARQUEUR_DONNEE_DEBUT = "[DONNEE_RECUE_NON_FIABLE]"
@@ -92,17 +85,12 @@ class CatalogueOutilsFerme(
             return ResultatOutil.Refuse("outil '$nom' absent de la liste fermée autorisée")
         }
         return when (nom) {
-            OUTIL_LISTER_AGENTS -> listerAgents(arguments["filtre_hote"])
             OUTIL_LISTER_ZONES -> listerZones()
             OUTIL_LIRE_MESSAGES -> lireMessages(arguments["limite"])
             OUTIL_INTERROGER_AGENT -> interrogerAgent(
                 destinataire = arguments["destinataire"].orEmpty(),
                 question = arguments["question"].orEmpty(),
                 zoneCible = arguments["zone"],
-            )
-            OUTIL_LIRE_SUPERVISION -> lireSupervision(
-                outil = arguments["outil"].orEmpty(),
-                parametres = arguments.filterKeys { it != "outil" },
             )
             OUTIL_PREPARER_ORDRE -> preparerOrdre(
                 destinataire = arguments["destinataire"].orEmpty(),
@@ -111,16 +99,6 @@ class CatalogueOutilsFerme(
             )
             else -> ResultatOutil.Refuse("outil non géré : '$nom'")
         }
-    }
-
-    private fun listerAgents(filtreHote: String?): ResultatOutil {
-        val filtre = filtreHote?.trim()?.lowercase().orEmpty()
-        val liste = pont.agentsEnLigne().filter {
-            filtre.isEmpty() || it.address.lowercase().contains(filtre)
-        }
-        if (liste.isEmpty()) return ResultatOutil.SuccesLecture("Aucun agent en ligne.")
-        val texte = liste.joinToString("\n") { "${it.address} | ${it.status} | ${it.description}" }
-        return ResultatOutil.SuccesLecture(texte)
     }
 
     private fun listerZones(): ResultatOutil {
@@ -158,14 +136,6 @@ class CatalogueOutilsFerme(
             is ResultatEnvoiQuestion.Envoye -> ResultatOutil.SuccesLecture("Question envoyée en donnée (id=${r.id}) vers $dest (zone $cibleZone).")
             is ResultatEnvoiQuestion.Echec -> ResultatOutil.Refuse("envoi refusé : ${r.raison}")
         }
-    }
-
-    private fun lireSupervision(outil: String, parametres: Map<String, String>): ResultatOutil {
-        val nom = outil.trim().lowercase()
-        if (!OUTIL_LECTURE_MCP_RE.matches(nom)) {
-            return ResultatOutil.Refuse("seuls les outils de supervision en lecture seule (*.get) sont autorisés : '$outil'")
-        }
-        return ResultatOutil.SuccesLecture(pont.appelerSupervisionLecture(nom, parametres))
     }
 
     private fun preparerOrdre(destinataire: String, texte: String, zoneCible: String?): ResultatOutil {

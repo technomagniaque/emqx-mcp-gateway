@@ -49,9 +49,6 @@ class ExecuteurAppFunctionsAgentBus(
     private val catalogue: CatalogueOutilsFerme,
     private val ouvrirConfirmationOrdre: (DemandeConfirmationBiometrique) -> Boolean,
 ) {
-    fun listerAgents(filtreHote: String? = null): ReponseOutilAppFunction =
-        convertir(catalogue.executer(CatalogueOutilsFerme.OUTIL_LISTER_AGENTS, filtreHote?.let { mapOf("filtre_hote" to it) } ?: emptyMap()))
-
     fun listerZones(): ReponseOutilAppFunction =
         convertir(catalogue.executer(CatalogueOutilsFerme.OUTIL_LISTER_ZONES, emptyMap()))
 
@@ -72,9 +69,6 @@ class ExecuteurAppFunctionsAgentBus(
                 },
             )
         )
-
-    fun lireSupervision(outil: String): ReponseOutilAppFunction =
-        convertir(catalogue.executer(CatalogueOutilsFerme.OUTIL_LIRE_SUPERVISION, mapOf("outil" to outil)))
 
     fun demanderOrdreBiometrique(
         destinataire: String,
@@ -131,13 +125,10 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
 
     private fun executeur(): ExecuteurAppFunctionsAgentBus {
         val pont = object : PontBusAssistant {
-            override fun agentsEnLigne(): List<AgentPresence> = BusService.state.value.agents
             override fun derniersMessages(limite: Int): List<BusMessage> = BusService.state.value.inbox.take(limite)
             override fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion =
                 // Choix provisoire : aucun envoi depuis l'assistant sans un appui explicite dans l'application.
                 ResultatEnvoiQuestion.Echec("envoi automatique depuis l'assistant désactivé ; utilisez l'application pour envoyer")
-            override fun appelerSupervisionLecture(outil: String, parametres: Map<String, String>): String =
-                "non connecté à un serveur MCP de supervision ($outil)"
         }
         val catalogue = CatalogueOutilsFerme(
             pont = pont,
@@ -148,15 +139,6 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
             ouvrirConfirmationOrdre = { demande -> ouvrirEcranOrdre(applicationContext, demande) },
         )
     }
-
-    /**
-     * Liste les agents IA actuellement en ligne sur le bus MQTT (lecture seule, sans empreinte).
-     *
-     * @param filtreHote Filtre optionnel sur le nom d'hôte ou d'agent.
-     */
-    @AppFunctionDeclaration(isDescribedByKDoc = true)
-    suspend fun listerAgents(filtreHote: String? = null): ReponseOutilAppFunction =
-        executeur().listerAgents(filtreHote)
 
     /**
      * Liste la zone configurée dans AgentBus, ses liens, sa gouvernance et sa criticité.
@@ -185,15 +167,6 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun interrogerAgent(destinataire: String, question: String, zoneCible: String? = null): ReponseOutilAppFunction =
         executeur().interrogerAgent(destinataire, question, zoneCible)
-
-    /**
-     * Interroge un outil de supervision en lecture seule se terminant par `.get`.
-     *
-     * @param outil Nom exact de l'outil en lecture seule (`*.get`).
-     */
-    @AppFunctionDeclaration(isDescribedByKDoc = true)
-    suspend fun lireSupervision(outil: String): ReponseOutilAppFunction =
-        executeur().lireSupervision(outil)
 
     /**
      * Prépare une demande d'ordre pour le contrôleur du téléphone. N'exécute et ne signe jamais
