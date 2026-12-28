@@ -714,11 +714,13 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 - *Limites* : l'adresse et le certificat d'une voisine appelée restent dans le fichier local. Inscrire un téléphone demande une nouvelle configuration.
 
 **Le type se lie aussi à l'autorité sur les serveurs MQTT**. Une ACL par `%u` ne regarde que le nom, pas l'autorité qui l'a donné. Sur le serveur d'une passerelle, c'est **codé** : les
-téléphones y ont leur écoute et leur forme de nom (plus haut). Sur celui d'une zone, une machine
-bloquée est refusée par son nom (plus haut) ; **le reste est prévu, non codé** :
+téléphones y ont leur écoute et leur forme de nom (plus haut). Sur celui d'une zone aussi (`acl_zone`, essais `test_entree_zone.py`) :
 
-- un serveur MQTT de zone n'accepte jamais les deux autorités sur la même écoute avec les mêmes droits : une écoute par autorité, et celle des
-  appareils n'admet que les CN `agent-*` et `telephone-*` ;
+- **une écoute par autorité**. La première n'admet que l'autorité hors ligne, et prend le CN : connecteur, machines passées par `certifier`. La seconde, facultative, n'admet que les autorités des appareils et
+  prend le sujet entier : agents **invités**. Chacun y a ses propres règles, nommées une à une, sur les mêmes sujets qu'ailleurs (`…/agent-<machine>`) : un hub n'a que son port à changer. Volée, l'autorité en
+  ligne peut imiter un agent invité, jamais le connecteur, ni une machine certifiée hors ligne ;
+- révoquée, elle quitte cette écoute (`entree`, qui redémarre alors ce Mosquitto) ;
+- un EMQX, ou un autre serveur, doit faire la même séparation : deux écoutes, et sur celle des appareils, seulement les noms `agent-…` invités ;
 - le serveur de la passerelle, qui n'admet que ses propres certificats de lien (§ 2), n'en émet un que pour le CN et le type déjà
   prouvés par le certificat d'organisation ;
 - le hub n'accepte un signataire d'ordres que si l'autorité **hors ligne** a émis son certificat.
@@ -1485,6 +1487,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 - Un dossier par service, `passerelle/`, `connecteur/` ou `mosquitto/`, complet et à donner au compte de ce service : aucun n'a à lire la clé d'un autre. Tout y est en 0600.
 - Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
+- **Serveur de zone** : `--machine <nom>` pour une machine certifiée hors ligne ; `--machine-invitee <nom>[=<groupe>]`, avec `--port-appareils`, pour un agent invité (§ 5). Un nom n'est que d'un côté.
 - **`--entree <fichier>`**, le même pour `connecteur` et `serveur-de-zone` : une machine bloquée est aussi refusée par le serveur de la zone (§ 5). Sans lui, l'outil prévient.
 - **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
 - L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.

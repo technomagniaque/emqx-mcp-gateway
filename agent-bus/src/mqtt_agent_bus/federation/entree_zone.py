@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import signal
 from collections.abc import Callable, Iterable
 from datetime import datetime
@@ -13,10 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from . import lecture as l
+from . import mosquitto as mq
 from .administration import remplacer
 from .attributions import Attributions
 from .confiance import Confiance
-from .entree import PAS, Gardien
+from .entree import FERMEE, PAS, Gardien
 from .erreurs import ErreurFederation
 from .etat import Etat
 from .membres import Type
@@ -52,13 +54,16 @@ def refusees(zone: str, confiance: Confiance, attributions: Attributions, identi
 
 
 def acl(origine: str, noms: Iterable[str]) -> str:
-    return "".join(f"user agent-{n}\ntopic deny #\n\n" for n in sorted(noms)) + origine
+    """Refusés sous leur CN, et sous le sujet entier d'un agent invité, s'il a des règles ici."""
+    cns = {f"agent-{n}" for n in noms}
+    sujets = {u for u in re.findall(r"^user (OU=.+,CN=.+)$", origine, re.M) if u.partition(",CN=")[2] in cns}
+    return "".join(f"user {u}\ntopic deny #\n\n" for u in sorted(cns | sujets)) + origine
 
 
 class EntreeZone(Gardien):
     def __init__(self, dossier: Path, c: dict[str, Any], locale: Confiance, etat: Etat, horloge: Callable[[], datetime] = maintenant_utc):
         super().__init__(dossier)
-        self._zone, self._locale, self._etat, self._horloge = c["zone"], locale, etat, horloge
+        self._zone, self._organisation, self._locale, self._etat, self._horloge = c["zone"], c["organisation"], locale, etat, horloge
         self._depot, self._panne, self._tours, self._dit = Depot(dossier / c["depot"], etat, locale), "", 0, False
 
     def tour(self) -> None:
@@ -81,10 +86,22 @@ class EntreeZone(Gardien):
                 remplacer(self._ici / "acl", texte)
                 self._dit = False
                 journal.warning("machines sans accès au serveur de %s : %s", self._zone, ", ".join(sorted(noms)) or "aucune")
+            if (self._ici / mq.AC_APPAREILS).exists():
+                self._retirer_autorites(c.autorites_ouvertes(self._organisation, maintenant))
         # Redit au démarrage : un programme tué entre l'écriture et le signal laisserait les anciennes règles en service.
         if not self._dit and (serveur := self._pid()):
             os.kill(serveur[0], signal.SIGHUP)
             self._dit = True
+
+    def _retirer_autorites(self, ouvertes: str) -> None:
+        """Autorité des appareils révoquée : elle quitte leur écoute. Mosquitto ne relit ses autorités qu'en redémarrant."""
+        chemin, voulu = self._ici / mq.AC_APPAREILS, ouvertes or (self._ici / FERMEE).read_text(encoding="ascii")
+        if voulu == chemin.read_text(encoding="ascii"):
+            return
+        remplacer(chemin, voulu)
+        journal.warning("autorité des appareils révoquée : Mosquitto redémarre sans elle")
+        if serveur := self._pid():
+            os.kill(serveur[0], signal.SIGTERM)
 
     def arreter(self) -> None:
         super().arreter()

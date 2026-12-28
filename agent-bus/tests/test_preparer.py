@@ -265,3 +265,17 @@ def test_blocage_a_l_entree_de_la_zone(pret, capsys):
     assert connecteur(pret, "s-c", "--entree", f) == 0
     assert json.loads((pret.racine / "s-c" / "connecteur" / "connecteur.json").read_text())["entree"] == str(f)
     assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-y", "--port", 8884) == 0 and "ATTENTION : sans --entree" in capsys.readouterr().out
+
+
+def test_machines_invitees_a_part(pret, capsys):
+    """Deux autorités, deux écoutes ; une machine n'est que d'un côté."""
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", 8884, "--machine", "serveur-a", "--machine-invitee", "ia-1", "--machine-invitee", "ia-2=serveur-g", "--port-appareils", 8885) == 0
+    assert "invitées, par le port 8885 : ia-1, ia-2=serveur-g" in capsys.readouterr().out
+    d = pret.racine / "s-z" / "mosquitto"
+    liens, appareils = (d / "mosquitto.conf").read_text().split("listener 8885")
+    assert "ac-appareils.pem" in appareils and "ac-appareils.pem" not in liens and "\ncrlfile" not in liens + appareils
+    regles, hors_ligne = (d / "acl").read_text(), (pret.org / "ac" / "organisation.crt").read_text()
+    assert "user OU=serveur-g,CN=agent-ia-2\n" in regles and "user agent-ia-1\n" not in regles and (d / "ac.pem").read_text() == hors_ligne
+    for mots in (["--machine-invitee", "ia-1"], ["--port-appareils", 8885], ["--machine-invitee", "ia-1", "--port-appareils", 8884],
+                 ["--machine", "ia-1", "--machine-invitee", "ia-1", "--port-appareils", 8885]):
+        assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-x", "--port", 8884, *mots) == 78

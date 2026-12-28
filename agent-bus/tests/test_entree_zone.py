@@ -22,23 +22,24 @@ from mqtt_agent_bus.federation import identifiants as idf
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import mosquitto as mq
 from mqtt_agent_bus.federation import partage, reseau
+from mqtt_agent_bus.federation.certificats import empreinte
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.revocations import signer_revocations
 
 pytestmark = pytest.mark.skipif(not shutil.which("mosquitto"), reason="mosquitto absent")
-MACHINES = ("poste-a", "poste-b", "ia-g1", "serveur-g")
+MACHINES, INVITEES = ("poste-a", "poste-b", "serveur-g"), {"ia-g1": "serveur-g", "ia-p1": "principal"}
 
 
 class Zone:
     def __init__(self, tmp):
         self.e, self.tmp, self.connecteur, self.ici, self.n, self.fils = Essai(), tmp, Etat(":memory:"), tmp / "mosquitto", 0, []
         self.ici.mkdir()
-        self.port, self.depot = port_libre(), tmp / "documents.json"
+        self.port, self.invites, self.depot = port_libre(), port_libre(), tmp / "documents.json"
         s = de_serveur(self.e.racine, "serveur-zone-a")
-        regles = mq.acl_zone("connecteur-zone-a", MACHINES)
-        for nom, texte in {"ac.pem": self.e.racine.pem + self.e.appareils.pem, "serveur.pem": s.cert_pem, "serveur.key": s.cle_pem, "acl": regles,
-                           mq.CONF: mq.configuration(self.port, str(self.ici)), **ez.fichiers(self.depot, ORG, ZONE, self.e.texte_confiance, regles)}.items():
+        regles = mq.acl_zone("connecteur-zone-a", MACHINES, invitees=INVITEES)
+        for nom, texte in {"ac.pem": self.e.racine.pem, mq.AC_APPAREILS: self.e.appareils.pem, en.FERMEE: en.porte_fermee()[0], "serveur.pem": s.cert_pem, "serveur.key": s.cle_pem, "acl": regles,
+                           mq.CONF: mq.configuration(self.port, str(self.ici), appareils=self.invites), **ez.fichiers(self.depot, ORG, ZONE, self.e.texte_confiance, regles)}.items():
             (self.ici / nom).write_text(texte)
             (self.ici / nom).chmod(0o600)
         with open(self.ici / "journal", "a") as j:
@@ -63,15 +64,16 @@ class Zone:
         self.connecteur.recevoir_identifiants(idf.signer_identifiants(corps, qui or self.e.controleur), self.e.confiance, ICI())
         self.deposer()
 
-    def agent(self, machine, ac=None):
+    def agent(self, machine, ac=None, port=None, cn=None, exiger=True):
         self.n += 1
-        cert, cle = (ac or self.e.appareils).emettre(f"agent-{machine}")
+        groupe = INVITEES.get(machine)
+        cert, cle = (ac or (self.e.appareils if groupe else self.e.racine)).emettre(cn or f"agent-{machine}", groupes=[groupe or "principal"])
         a, b = self.tmp / f"{self.n}.pem", self.tmp / f"{self.n}.key"
         a.write_text(cert)
         b.write_text(pem_cle(cle))
-        f = Fil(NS(port=self.port), reseau.contexte_client(self.e.racine.pem, str(a), str(b)), machine, [f"agents/msg/{machine}/#", "agents/msg/*/#"])
+        f = Fil(NS(port=port or (self.invites if groupe else self.port)), reseau.contexte_client(self.e.racine.pem, str(a), str(b)), machine, [f"agents/msg/{machine}/#", "agents/msg/*/#"])
         self.fils.append(f)
-        assert attendre(lambda: f.raisons)
+        assert attendre(lambda: f.raisons, 15 if exiger else 1.5) or not exiger
         time.sleep(0.3)
         return f
 
@@ -98,21 +100,53 @@ def textes(f):
     return [t for _, t in f.recus]
 
 
-@pytest.mark.parametrize("hors_ligne", [False, True])
-def test_bloquee_en_pleine_connexion(z, hors_ligne):
-    """Quelle que soit l'autorité qui l'a certifiée ; reliée de nouveau, elle n'obtient rien non plus."""
-    a, b = z.agent("poste-a", z.e.racine if hors_ligne else None), z.agent("poste-b")
-    z.ecrire(b, "poste-b", "poste-a", "avant")
-    assert textes(a) == ["avant"]
-    z.bloquer(1, {"poste-a": 1})
+@pytest.mark.parametrize("m", ["poste-a", "ia-p1"])
+def test_bloquee_en_pleine_connexion(z, m):
+    """Certifiée hors ligne ou invitée ; reliée de nouveau, elle n'obtient rien non plus."""
+    a, b = z.agent(m), z.agent("poste-b")
+    z.ecrire(b, "poste-b", m, "avant")
+    z.ecrire(a, m, "poste-b", "réponse")
+    assert textes(a) == ["avant"] and textes(b) == ["réponse"]
+    z.bloquer(1, {m: 1})
     z.tour()
-    z.ecrire(b, "poste-b", "poste-a", "après")
+    z.ecrire(b, "poste-b", m, "après")
     z.ecrire(b, "poste-b", "*", "à tous")
-    z.ecrire(a, "poste-a", "poste-b", "de la bloquée")
-    a2 = z.agent("poste-a")
-    z.ecrire(b, "poste-b", "poste-a", "encore")
+    z.ecrire(a, m, "poste-b", "de la bloquée")
+    a2 = z.agent(m)
+    z.ecrire(b, "poste-b", m, "encore")
     assert textes(a) == ["avant"] and not textes(a2)
     assert "à tous" in textes(b) and "de la bloquée" not in textes(b) and len(b.raisons) == 1
+
+
+def test_chaque_autorite_a_son_ecoute(z):
+    """L'autorité en ligne, volée, n'entre que chez les invités, et n'y peut prendre ni le connecteur, ni une machine certifiée hors ligne."""
+    connecteur, a, b = z.agent("connecteur", cn="connecteur-zone-a"), z.agent("poste-a"), z.agent("poste-b")
+    connecteur.c.subscribe("federation/v1/depot/+", 1)
+    for ac, port in ((z.e.appareils, z.port), (z.e.racine, z.invites), (z.e.autre, z.invites), (z.e.autre, z.port)):
+        assert not z.agent("ia-p1", ac, port, exiger=False).raisons
+    for cn, m in (("connecteur-zone-a", "poste-a"), ("agent-poste-a", "poste-a")):
+        intrus = z.agent(m, z.e.appareils, z.invites, cn=cn)
+        intrus.c.subscribe([("federation/v1/depot/+", 1), ("agents/msg/#", 1), ("agents/presence/#", 1)])
+        time.sleep(0.3)
+        z.ecrire(b, "poste-b", "poste-a", f"pour a, {cn}")
+        z.ecrire(intrus, m, "poste-b", "faux")
+        intrus.c.publish("federation/v1/refus/agent-poste-b", "faux", qos=1)
+        b.c.publish("federation/v1/depot/agent-poste-b", "dépôt", qos=1)
+        time.sleep(0.4)
+        assert not intrus.recus and "faux" not in textes(b)
+    assert len(a.recus) == 2 and textes(connecteur) == ["dépôt"] * 2 and len(connecteur.raisons) == len(a.raisons) == 1
+
+
+def test_autorite_des_appareils_revoquee(z):
+    corps = l.ecrire_json({"v": 1, "organisation": ORG, "mandat": 1, "version": 1, "emis": l.ecrire_date(ICI()), "revoques": [empreinte(z.e.appareils.cert)], "groupes": [], "pour_zone": None,
+                           "documents_gardes": []})
+    z.connecteur.recevoir_revocations(signer_revocations(corps, z.e.secours), z.e.confiance, ICI())
+    z.deposer()
+    z.tour()
+    assert z.p.wait(10) == 0 and (z.ici / mq.AC_APPAREILS).read_text() == (z.ici / en.FERMEE).read_text()
+    with open(z.ici / "journal", "a") as j:
+        z.p = subprocess.Popen(["mosquitto", "-c", str(z.ici / mq.CONF)], stdout=j, stderr=j)
+    assert attendre(lambda: z.g._pid()) and z.agent("poste-a").raisons and not z.agent("ia-p1", exiger=False).raisons
 
 
 def test_suspension_reversible_et_remplacante(z):
@@ -142,7 +176,7 @@ def test_groupe_revoque(z):
     z.deposer()
     z.tour()
     regles = (z.ici / "acl").read_text()
-    assert all(f"user agent-{m}\ntopic deny #" in regles for m in ("ia-g1", "serveur-g")) and regles.count("deny") == 2
+    assert all(f"user agent-{m}\ntopic deny #" in regles for m in ("ia-g1", "serveur-g")) and regles.count("deny") == 3 and "user OU=serveur-g,CN=agent-ia-g1\ntopic deny #" in regles
 
 
 def test_le_depot_ne_rouvre_rien(z, caplog):
