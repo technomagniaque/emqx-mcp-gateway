@@ -1,143 +1,131 @@
-"""Mise à jour idempotente, sauvegarde préalable et retour arrière sans suppression."""
+"""Mise à jour par venv neuf + lien symbolique « courant », et retour arrière sans perte."""
 from __future__ import annotations
 
 import os
 import shutil
-import sqlite3
-import stat
 import subprocess
-import tarfile
-import tempfile
 import time
 from pathlib import Path
 from typing import Callable, Iterable
+
+from .fs_sur import (
+    ErreurFsSur,
+    copier_arbre_sur,
+    ecrire_fichier_sur,
+    ouvrir_dossier_sur,
+    ouvrir_fichier_sur,
+    sauver_sqlite_sur,
+    uids_services_admis,
+)
 
 
 class ErreurMaj(Exception):
     """Refus ou échec lors d'une mise à jour ou d'un retour arrière."""
 
 
-def _exiger_dossier_sur(chemin: Path, *, creer: bool = False) -> None:
-    if os.path.lexists(chemin):
-        st = chemin.lstat()
-        if stat.S_ISLNK(st.st_mode):
-            raise ErreurMaj(f"Lien symbolique refusé : {chemin}")
-        if not stat.S_ISDIR(st.st_mode):
-            raise ErreurMaj(f"Un dossier était attendu : {chemin}")
-        if st.st_uid not in (0, os.geteuid()):
-            raise ErreurMaj(f"Dossier détenu par un autre compte : {chemin}")
-        if st.st_mode & 0o022:
-            raise ErreurMaj(f"Dossier modifiable par d'autres comptes (droits trop larges) : {chemin}")
-    elif creer:
-        chemin.mkdir(mode=0o700, parents=True)
-        os.chmod(chemin, 0o700)
+def _fchown_reel(fd: int, uid: int, gid: int) -> None:
+    if os.geteuid() == 0:
+        os.fchown(fd, uid, gid)
 
 
-def _exiger_fichier_sur(chemin: Path) -> None:
-    st = chemin.lstat()
-    if stat.S_ISLNK(st.st_mode):
-        raise ErreurMaj(f"Lien symbolique refusé : {chemin}")
-    if not stat.S_ISREG(st.st_mode):
-        raise ErreurMaj(f"Fichier ordinaire attendu : {chemin}")
-    if st.st_uid not in (0, os.geteuid()):
-        raise ErreurMaj(f"Fichier détenu par un autre compte : {chemin}")
-    if st.st_mode & 0o022:
-        raise ErreurMaj(f"Fichier modifiable par d'autres comptes : {chemin}")
-
-
-def _ecrire_atomique(chemin: Path, texte: str, mode: int = 0o600) -> None:
-    fd, tmp_nom = tempfile.mkstemp(dir=chemin.parent, prefix=f".{chemin.name}.")
+def _basculer_lien_atomique(base_dir: Path, lien_nom: str, cible: Path, *, uids_admis: frozenset[int]) -> None:
+    dfd = ouvrir_dossier_sur(base_dir, uids_admis=uids_admis)
+    tmp_lien = f".{lien_nom}.tmp.{os.getpid()}"
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), mode)
-            f.write(texte)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_nom, chemin)
+        os.symlink(str(cible), tmp_lien, dir_fd=dfd)
+        os.replace(tmp_lien, lien_nom, src_dir_fd=dfd, dst_dir_fd=dfd)
+        os.fsync(dfd)
     except BaseException:
-        Path(tmp_nom).unlink(missing_ok=True)
+        try:
+            os.unlink(tmp_lien, dir_fd=dfd)
+        except OSError:
+            pass
         raise
-
-
-def _sauver_sqlite_a_chaud(src: Path, dst: Path) -> None:
-    _exiger_fichier_sur(src)
-    os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    source = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
-    cible = sqlite3.connect(str(dst))
-    try:
-        source.backup(cible)
     finally:
-        cible.close()
-        source.close()
+        os.close(dfd)
 
 
-def _copier_arbre_sur(src: Path, dst: Path) -> None:
-    if not src.exists():
-        return
-    _exiger_dossier_sur(src)
-    dst.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for ici, sous, noms in os.walk(src, followlinks=False):
-        rel = Path(ici).relative_to(src)
-        cible_dir = dst / rel
-        cible_dir.mkdir(mode=0o700, exist_ok=True)
-        for s in list(sous):
-            sp = Path(ici) / s
-            if sp.is_symlink():
-                raise ErreurMaj(f"Lien symbolique refusé dans la configuration : {sp}")
-        for nom in noms:
-            fp = Path(ici) / nom
-            _exiger_fichier_sur(fp)
-            cible = cible_dir / nom
-            shutil.copyfile(fp, cible)
-            os.chmod(cible, fp.stat().st_mode & 0o777)
+def _lire_texte_sur(chemin: Path, *, uids_admis: frozenset[int]) -> str:
+    dfd = ouvrir_dossier_sur(chemin.parent, uids_admis=uids_admis)
+    try:
+        ffd, _ = ouvrir_fichier_sur(dfd, chemin.name, uids_admis=uids_admis)
+        try:
+            blocs: list[bytes] = []
+            while True:
+                chunk = os.read(ffd, 65536)
+                if not chunk:
+                    break
+                blocs.append(chunk)
+            return b"".join(blocs).decode("utf-8")
+        finally:
+            os.close(ffd)
+    finally:
+        os.close(dfd)
 
 
 def sauvegarder_avant_maj(
     *,
-    site_packages: Path,
+    venv_base: Path,
     etc_dir: Path,
     var_dir: Path,
     unites_dir: Path,
     backups_dir: Path,
+    uids_admis: frozenset[int] | None = None,
+    stat_proprio_defaut: tuple[int, int] | None = None,
+    fchown_fn: Callable[[int, int, int], None] = _fchown_reel,
     apres_archive_hook: Callable[[Path], None] | None = None,
 ) -> Path:
-    """Sauvegarde code, configurations, unités et bases SQLite avant mise à jour."""
-    _exiger_dossier_sur(backups_dir, creer=True)
-    horodatage = time.strftime("%Y%m%d-%H%M%S")
-    bdir = backups_dir / f"install-{horodatage}-{os.getpid()}"
-    compteur = 0
-    while os.path.lexists(bdir):
-        compteur += 1
-        bdir = backups_dir / f"install-{horodatage}-{os.getpid()}-{compteur}"
-
-    bdir.mkdir(mode=0o700)
+    """Sauvegarde le lien venv actif, configs, unités et bases SQLite avant bascule."""
+    admis = uids_admis if uids_admis is not None else uids_services_admis()
     try:
-        items = list(site_packages.glob("mqtt_agent_bus")) + list(site_packages.glob("mqtt_agent_bus-*.dist-info"))
-        if items:
-            with tarfile.open(bdir / "prev_pkg.tar.gz", "w:gz") as tf:
-                for p in items:
-                    tf.add(p, arcname=p.name)
+        broot_fd = ouvrir_dossier_sur(backups_dir, creer=True, uids_admis=admis)
+    except ErreurFsSur as exc:
+        raise ErreurMaj(str(exc)) from exc
 
-        _copier_arbre_sur(etc_dir, bdir / "etc")
-        _copier_arbre_sur(unites_dir, bdir / "unites")
+    horodatage = time.strftime("%Y%m%d-%H%M%S")
+    bdir_nom = f"install-{horodatage}-{os.getpid()}"
+    compteur = 0
+    while os.path.lexists(backups_dir / bdir_nom):
+        compteur += 1
+        bdir_nom = f"install-{horodatage}-{os.getpid()}-{compteur}"
+    bdir = backups_dir / bdir_nom
 
-        if var_dir.exists():
-            _exiger_dossier_sur(var_dir)
-            db_dst = bdir / "bases"
-            db_dst.mkdir(mode=0o700)
-            for db in sorted(var_dir.rglob("*.db")):
-                if db.is_symlink():
-                    raise ErreurMaj(f"Lien symbolique refusé sur une base : {db}")
-                rel = db.relative_to(var_dir)
-                (db_dst / rel.parent).mkdir(mode=0o700, parents=True, exist_ok=True)
-                _sauver_sqlite_a_chaud(db, db_dst / rel)
+    try:
+        bdir_fd = ouvrir_dossier_sur(bdir, creer=True, uids_admis=admis)
+        try:
+            courant = venv_base / "courant"
+            if courant.is_symlink():
+                cible_actuelle = str(courant.resolve())
+                ecrire_fichier_sur(bdir_fd, "prev_venv", (cible_actuelle + "\n").encode("utf-8"), mode=0o600, uids_admis=admis)
 
-        if apres_archive_hook is not None:
-            apres_archive_hook(bdir)
+            if etc_dir.exists():
+                copier_arbre_sur(etc_dir, bdir / "etc", uids_admis=admis, stat_proprio_defaut=stat_proprio_defaut, fchown_fn=fchown_fn)
+            if unites_dir.exists():
+                copier_arbre_sur(unites_dir, bdir / "unites", uids_admis=admis, stat_proprio_defaut=stat_proprio_defaut, fchown_fn=fchown_fn)
 
-        _ecrire_atomique(backups_dir / "latest", str(bdir) + "\n", mode=0o600)
+            if var_dir.exists():
+                vfd = ouvrir_dossier_sur(var_dir, uids_admis=admis)
+                os.close(vfd)
+                db_dst_fd = ouvrir_dossier_sur(bdir / "bases", creer=True, uids_admis=admis)
+                os.close(db_dst_fd)
+                for db in sorted(var_dir.rglob("*.db")):
+                    if db.is_symlink():
+                        raise ErreurMaj(f"Lien symbolique refusé sur une base : {db}")
+                    rel = db.relative_to(var_dir)
+                    sauver_sqlite_sur(db, bdir / "bases" / rel, uids_admis=admis, fchown_fn=fchown_fn)
+
+            if apres_archive_hook is not None:
+                apres_archive_hook(bdir)
+        finally:
+            os.close(bdir_fd)
+
+        ecrire_fichier_sur(broot_fd, "latest", (str(bdir) + "\n").encode("utf-8"), mode=0o600, uids_admis=admis)
+    except ErreurFsSur as exc:
+        raise ErreurMaj(str(exc)) from exc
     except OSError as exc:
-        raise ErreurMaj(f"Échec d'écriture de la sauvegarde (disque plein ?) : {exc.strerror}") from exc
+        raise ErreurMaj(f"Échec d'écriture de la sauvegarde : {exc.strerror}") from exc
+    finally:
+        os.close(broot_fd)
     return bdir
 
 
@@ -162,10 +150,8 @@ def _controler_services(
     elif init == "launchd":
         for role in roles:
             plist = unites_dir / f"mqtt-agent-bus.{role}.plist"
-            if action == "stop":
-                runner(["launchctl", "bootout", "system", str(plist)], capture_output=True, text=True, check=False)
-            else:
-                runner(["launchctl", "bootout", "system", str(plist)], capture_output=True, text=True, check=False)
+            runner(["launchctl", "bootout", "system", str(plist)], capture_output=True, text=True, check=False)
+            if action != "stop":
                 res = runner(["launchctl", "bootstrap", "system", str(plist)], capture_output=True, text=True, check=False)
                 if res.returncode != 0:
                     raise ErreurMaj(f"launchctl bootstrap {plist.name} a échoué : {res.stderr.strip()}")
@@ -174,33 +160,49 @@ def _controler_services(
 def mettre_a_jour(
     *,
     init: str,
-    venv: Path,
-    site_packages: Path,
-    binaire: Path,
+    venv_base: Path,
+    version_cible: str,
+    preparer_venv_neuf: Callable[[Path], None],
     etc_dir: Path,
     var_dir: Path,
     unites_dir: Path,
     backups_dir: Path,
     roles: Iterable[str],
-    appliquer_code: Callable[[], None],
+    uids_admis: frozenset[int] | None = None,
+    stat_proprio_defaut: tuple[int, int] | None = None,
+    fchown_fn: Callable[[int, int, int], None] = _fchown_reel,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> Path:
-    """Sauvegarde, applique la mise à jour, vérifie (--verifier) puis bascule les services."""
+    """Prépare un venv-<version> neuf, vérifie avec LUI, puis bascule le lien « courant »."""
+    admis = uids_admis if uids_admis is not None else uids_services_admis()
     roles_tuple = tuple(roles)
     bdir = sauvegarder_avant_maj(
-        site_packages=site_packages,
+        venv_base=venv_base,
         etc_dir=etc_dir,
         var_dir=var_dir,
         unites_dir=unites_dir,
         backups_dir=backups_dir,
+        uids_admis=admis,
+        stat_proprio_defaut=stat_proprio_defaut,
+        fchown_fn=fchown_fn,
     )
-    appliquer_code()
+
+    nouveau_venv = venv_base / f"venv-{version_cible}"
+    preparer_venv_neuf(nouveau_venv)
+    binaire_neuf = nouveau_venv / "bin" / "mqtt-agent-bus"
+
     for role in roles_tuple:
         if role in ("passerelle", "connecteur", "inscription"):
             cfg = etc_dir / role / f"{role}.json"
-            res = runner([str(binaire), role, "--fichier", str(cfg), "--verifier"], capture_output=True, text=True, check=False)
+            res = runner([str(binaire_neuf), role, "--fichier", str(cfg), "--verifier"], capture_output=True, text=True, check=False)
             if res.returncode != 0:
-                raise ErreurMaj(f"Pré-vérification refusée pour {role} ; le service actif n'est pas coupé.")
+                raise ErreurMaj(f"Pré-vérification refusée sur {nouveau_venv.name} pour {role} ; rien n'a changé.")
+
+    try:
+        _basculer_lien_atomique(venv_base, "courant", nouveau_venv, uids_admis=admis)
+    except ErreurFsSur as exc:
+        raise ErreurMaj(str(exc)) from exc
+
     _controler_services(init=init, action="restart", roles=roles_tuple, unites_dir=unites_dir, runner=runner)
     return bdir
 
@@ -208,50 +210,60 @@ def mettre_a_jour(
 def retour_arriere(
     *,
     init: str,
-    venv: Path,
-    site_packages: Path,
-    binaire: Path,
+    venv_base: Path,
     etc_dir: Path,
     var_dir: Path,
     unites_dir: Path,
     backups_dir: Path,
     roles: Iterable[str],
+    uids_admis: frozenset[int] | None = None,
+    stat_proprio_defaut: tuple[int, int] | None = None,
+    fchown_fn: Callable[[int, int, int], None] = _fchown_reel,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> Path:
-    """Restaure paquet, configurations et unités sans supprimer l'état ni écraser les bases SQLite."""
-    _exiger_dossier_sur(backups_dir)
-    latest = backups_dir / "latest"
-    if not os.path.lexists(latest):
-        raise ErreurMaj(f"Aucune sauvegarde trouvée dans {backups_dir}")
-    _exiger_fichier_sur(latest)
-    bdir = Path(latest.read_text(encoding="utf-8").strip())
-    _exiger_dossier_sur(bdir)
+    """Rebascule « courant » sur l'ancien venv, restaure configs/unités et garde les bases SQLite."""
+    admis = uids_admis if uids_admis is not None else uids_services_admis()
+    try:
+        fd = ouvrir_dossier_sur(backups_dir, uids_admis=admis)
+        os.close(fd)
+        latest = backups_dir / "latest"
+        if not os.path.lexists(latest):
+            raise ErreurMaj(f"Aucune sauvegarde trouvée dans {backups_dir}")
+        bdir = Path(_lire_texte_sur(latest, uids_admis=admis).strip())
+        bfd = ouvrir_dossier_sur(bdir, uids_admis=admis)
+        os.close(bfd)
+    except ErreurFsSur as exc:
+        raise ErreurMaj(str(exc)) from exc
 
     roles_tuple = tuple(roles)
     _controler_services(init=init, action="stop", roles=roles_tuple, unites_dir=unites_dir, runner=runner)
 
-    archive_pkg = bdir / "prev_pkg.tar.gz"
-    if archive_pkg.is_file():
-        _exiger_fichier_sur(archive_pkg)
-        courant = bdir / "rolled-back-current"
-        courant.mkdir(mode=0o700, exist_ok=True)
-        for p in list(site_packages.glob("mqtt_agent_bus")) + list(site_packages.glob("mqtt_agent_bus-*.dist-info")):
-            dest = courant / p.name
-            if dest.exists():
-                dest = courant / f"{p.name}-{int(time.time())}"
-            shutil.move(str(p), str(dest))
-        with tarfile.open(archive_pkg, "r:gz") as tf:
-            tf.extractall(site_packages, filter="data")
+    courant = venv_base / "courant"
+    prev_venv_txt = bdir / "prev_venv"
+    if prev_venv_txt.is_file():
+        ancien_venv = Path(_lire_texte_sur(prev_venv_txt, uids_admis=admis).strip())
+        archive_ref = bdir / "rolled-back-current"
+        afd = ouvrir_dossier_sur(archive_ref, creer=True, uids_admis=admis)
+        try:
+            if courant.is_symlink():
+                ecrire_fichier_sur(afd, "venv_cible", (str(courant.resolve()) + "\n").encode("utf-8"), mode=0o600, uids_admis=admis)
+        finally:
+            os.close(afd)
+        _basculer_lien_atomique(venv_base, "courant", ancien_venv, uids_admis=admis)
 
-    if (bdir / "etc").is_dir():
-        _copier_arbre_sur(bdir / "etc", etc_dir)
-    if (bdir / "unites").is_dir():
-        _copier_arbre_sur(bdir / "unites", unites_dir)
+    try:
+        if (bdir / "etc").is_dir():
+            copier_arbre_sur(bdir / "etc", etc_dir, uids_admis=admis, stat_proprio_defaut=stat_proprio_defaut, fchown_fn=fchown_fn)
+        if (bdir / "unites").is_dir():
+            copier_arbre_sur(bdir / "unites", unites_dir, uids_admis=admis, stat_proprio_defaut=stat_proprio_defaut, fchown_fn=fchown_fn)
+    except ErreurFsSur as exc:
+        raise ErreurMaj(str(exc)) from exc
 
+    binaire_courant = venv_base / "courant" / "bin" / "mqtt-agent-bus"
     for role in roles_tuple:
         if role in ("passerelle", "connecteur", "inscription"):
             cfg = etc_dir / role / f"{role}.json"
-            res = runner([str(binaire), role, "--fichier", str(cfg), "--verifier"], capture_output=True, text=True, check=False)
+            res = runner([str(binaire_courant), role, "--fichier", str(cfg), "--verifier"], capture_output=True, text=True, check=False)
             if res.returncode != 0:
                 raise ErreurMaj(f"Vérification après retour arrière échouée pour {role}")
 

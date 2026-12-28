@@ -13,6 +13,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
+from .fs_sur import (
+    ErreurFsSur,
+    ecrire_fichier_sur,
+    ouvrir_dossier_sur,
+    ouvrir_fichier_sur,
+    sauver_sqlite_sur,
+    uids_services_admis,
+)
 from .garde import ErreurGarde, verifier_absence_cles_hors_ligne
 
 
@@ -20,46 +28,22 @@ class ErreurSauvegarde(Exception):
     """Échec ou refus de sécurité lors d'une sauvegarde ou restauration."""
 
 
-def _exiger_dossier_sur(chemin: Path) -> None:
-    if not os.path.lexists(chemin):
-        raise ErreurSauvegarde(f"Dossier introuvable : {chemin}")
-    st = chemin.lstat()
-    if stat.S_ISLNK(st.st_mode):
-        raise ErreurSauvegarde(f"Lien symbolique refusé : {chemin}")
-    if not stat.S_ISDIR(st.st_mode):
-        raise ErreurSauvegarde(f"Un dossier était attendu : {chemin}")
-    if st.st_uid not in (0, os.geteuid()):
-        raise ErreurSauvegarde(f"Dossier détenu par un autre compte : {chemin}")
-    if st.st_mode & 0o022:
-        raise ErreurSauvegarde(f"Dossier modifiable par un autre compte : {chemin}")
+def _fchown_reel(fd: int, uid: int, gid: int) -> None:
+    if os.geteuid() == 0:
+        os.fchown(fd, uid, gid)
 
 
-def _exiger_fichier_sur(chemin: Path) -> None:
-    st = chemin.lstat()
-    if stat.S_ISLNK(st.st_mode):
-        raise ErreurSauvegarde(f"Lien symbolique refusé : {chemin}")
-    if not stat.S_ISREG(st.st_mode):
-        raise ErreurSauvegarde(f"Fichier ordinaire attendu : {chemin}")
-    if st.st_uid not in (0, os.geteuid()):
-        raise ErreurSauvegarde(f"Fichier détenu par un autre compte : {chemin}")
-    if st.st_mode & 0o022:
-        raise ErreurSauvegarde(f"Fichier modifiable par un autre compte : {chemin}")
-
-
-def _sauver_base_wal(src: Path, dst: Path) -> None:
-    _exiger_fichier_sur(src)
-    os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    source = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
-    cible = sqlite3.connect(str(dst))
+def _verifier_integrite_sqlite(db: Path, *, uids_admis: frozenset[int]) -> os.stat_result:
     try:
-        source.backup(cible)
-    finally:
-        cible.close()
-        source.close()
+        dfd = ouvrir_dossier_sur(db.parent, uids_admis=uids_admis)
+        try:
+            ffd, st = ouvrir_fichier_sur(dfd, db.name, uids_admis=uids_admis)
+            os.close(ffd)
+        finally:
+            os.close(dfd)
+    except ErreurFsSur as exc:
+        raise ErreurSauvegarde(str(exc)) from exc
 
-
-def _verifier_integrite_sqlite(db: Path) -> None:
-    _exiger_fichier_sur(db)
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
@@ -70,30 +54,7 @@ def _verifier_integrite_sqlite(db: Path) -> None:
         raise ErreurSauvegarde(f"Base SQLite corrompue ou illisible ({db.name}) : {exc}") from exc
     if not res or res[0] != "ok":
         raise ErreurSauvegarde(f"Échec du contrôle d'intégrité SQLite sur {db.name}")
-
-
-def _ecrire_marqueur_reprise(db_cible: Path) -> Path:
-    marqueur = db_cible.with_name(db_cible.name + ".reprise_requise")
-    contenu = json.dumps(
-        {
-            "v": 1,
-            "raison": "restauration",
-            "restaure_a": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        },
-        ensure_ascii=False,
-    ) + "\n"
-    fd, tmp_nom = tempfile.mkstemp(dir=db_cible.parent, prefix=f".{marqueur.name}.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), 0o600)
-            f.write(contenu)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_nom, marqueur)
-    except BaseException:
-        Path(tmp_nom).unlink(missing_ok=True)
-        raise
-    return marqueur
+    return st
 
 
 def sauvegarder_etat(
@@ -101,12 +62,18 @@ def sauvegarder_etat(
     etc_dir: Path,
     var_dir: Path,
     destination: Path,
+    uids_admis: frozenset[int] | None = None,
+    fchown_fn: Callable[[int, int, int], None] = _fchown_reel,
     hook_ecriture: Callable[[Path], None] | None = None,
 ) -> Path:
     """Sauvegarde les bases (SQLite backup) et configs publiques hors clés privées."""
-    _exiger_dossier_sur(etc_dir)
-    _exiger_dossier_sur(var_dir)
-    _exiger_dossier_sur(destination)
+    admis = uids_admis if uids_admis is not None else uids_services_admis()
+    try:
+        for d in (etc_dir, var_dir, destination):
+            fd = ouvrir_dossier_sur(d, uids_admis=admis)
+            os.close(fd)
+    except ErreurFsSur as exc:
+        raise ErreurSauvegarde(str(exc)) from exc
 
     try:
         verifier_absence_cles_hors_ligne(destination)
@@ -125,33 +92,56 @@ def sauvegarder_etat(
     temporaire = Path(tempfile.mkdtemp(prefix=f".encours-{os.getpid()}-", dir=destination))
     os.chmod(temporaire, 0o700)
     try:
-        # 1. Bases SQLite à chaud (jamais par copie de fichier)
         bases_dst = temporaire / "bases"
         bases_dst.mkdir(mode=0o700)
         for db in sorted(var_dir.rglob("*.db")):
             if db.is_symlink():
                 raise ErreurSauvegarde(f"Lien symbolique refusé sur une base : {db}")
             rel = db.relative_to(var_dir)
-            (bases_dst / rel.parent).mkdir(mode=0o700, parents=True, exist_ok=True)
-            _sauver_base_wal(db, bases_dst / rel)
+            sauver_sqlite_sur(db, bases_dst / rel, uids_admis=admis, fchown_fn=fchown_fn)
 
-        # 2. Configurations publiques (jamais les clés privées .cle / .key en clair)
         etc_dst = temporaire / "etc"
-        etc_dst.mkdir(mode=0o700)
-        for ici, sous, noms in os.walk(etc_dir, followlinks=False):
-            rel_dir = Path(ici).relative_to(etc_dir)
-            (etc_dst / rel_dir).mkdir(mode=0o700, exist_ok=True)
-            for s in list(sous):
-                if (Path(ici) / s).is_symlink():
-                    raise ErreurSauvegarde(f"Lien symbolique refusé : {Path(ici) / s}")
-            for nom in sorted(noms):
-                fp = Path(ici) / nom
-                _exiger_fichier_sur(fp)
-                if fp.suffix in (".cle", ".key"):
-                    continue
-                cible = etc_dst / rel_dir / nom
-                shutil.copyfile(fp, cible)
-                os.chmod(cible, 0o600)
+        etc_dst_fd = ouvrir_dossier_sur(etc_dst, creer=True, uids_admis=admis)
+        try:
+            for ici, sous, noms in os.walk(etc_dir, followlinks=False):
+                rel_dir = Path(ici).relative_to(etc_dir)
+                src_dir_fd = ouvrir_dossier_sur(Path(ici), uids_admis=admis)
+                try:
+                    for s in list(sous):
+                        if (Path(ici) / s).is_symlink():
+                            raise ErreurSauvegarde(f"Lien symbolique refusé : {Path(ici) / s}")
+                    if rel_dir != Path("."):
+                        dst_sub_fd = ouvrir_dossier_sur(etc_dst / rel_dir, creer=True, uids_admis=admis)
+                        os.close(dst_sub_fd)
+                    for nom in sorted(noms):
+                        fp = Path(ici) / nom
+                        if fp.suffix in (".cle", ".key"):
+                            continue
+                        ffd, st = ouvrir_fichier_sur(src_dir_fd, nom, uids_admis=admis)
+                        try:
+                            blocs: list[bytes] = []
+                            while True:
+                                chunk = os.read(ffd, 65536)
+                                if not chunk:
+                                    break
+                                blocs.append(chunk)
+                        finally:
+                            os.close(ffd)
+                        rel_file = nom if rel_dir == Path(".") else f"{rel_dir}/{nom}"
+                        ecrire_fichier_sur(
+                            etc_dst_fd,
+                            rel_file,
+                            b"".join(blocs),
+                            mode=st.st_mode & 0o777,
+                            uid=st.st_uid,
+                            gid=st.st_gid,
+                            uids_admis=admis,
+                            fchown_fn=fchown_fn,
+                        )
+                finally:
+                    os.close(src_dir_fd)
+        finally:
+            os.close(etc_dst_fd)
 
         if hook_ecriture is not None:
             hook_ecriture(temporaire)
@@ -161,6 +151,8 @@ def sauvegarder_etat(
         shutil.rmtree(temporaire, ignore_errors=True)
         if isinstance(exc, ErreurSauvegarde):
             raise
+        if isinstance(exc, ErreurFsSur):
+            raise ErreurSauvegarde(str(exc)) from exc
         if isinstance(exc, OSError):
             raise ErreurSauvegarde(f"Échec d'écriture de la sauvegarde : {exc.strerror}") from exc
         raise
@@ -173,19 +165,26 @@ def restaurer_etat(
     var_dir: Path,
     init: str = "aucun",
     roles: Iterable[str] = ("passerelle", "connecteur", "inscription"),
+    uids_admis: frozenset[int] | None = None,
+    proprietaire_cible: tuple[int, int] | None = None,
+    fchown_fn: Callable[[int, int, int], None] = _fchown_reel,
+    hook_apres_marqueur: Callable[[Path, Path], None] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> list[Path]:
-    """Vérifie l'archive, archive l'état courant, pose les bases et écrit reprise_requise."""
-    _exiger_dossier_sur(archive)
-    _exiger_dossier_sur(var_dir)
+    """Vérifie l'archive, pose et synchronise reprise_requise AVANT la base restaurée."""
+    admis = uids_admis if uids_admis is not None else uids_services_admis()
+    try:
+        for d in (archive, var_dir, archive / "bases"):
+            fd = ouvrir_dossier_sur(d, uids_admis=admis)
+            os.close(fd)
+    except ErreurFsSur as exc:
+        raise ErreurSauvegarde(str(exc)) from exc
 
     bases_src = archive / "bases"
-    _exiger_dossier_sur(bases_src)
     liste_bases = sorted(bases_src.rglob("*.db"))
     if not liste_bases:
         raise ErreurSauvegarde(f"Aucune base SQLite trouvée dans {archive}")
-    for db in liste_bases:
-        _verifier_integrite_sqlite(db)
+    stats_bases = {db: _verifier_integrite_sqlite(db, uids_admis=admis) for db in liste_bases}
 
     if init == "systemd":
         for role in roles:
@@ -195,30 +194,90 @@ def restaurer_etat(
             runner(["launchctl", "bootout", "system", f"/Library/LaunchDaemons/mqtt-agent-bus.{role}.plist"], capture_output=True, text=True, check=False)
 
     repli = var_dir / f"avant-restauration-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    repli.mkdir(mode=0o700)
+    repli_fd = ouvrir_dossier_sur(repli, creer=True, uids_admis=admis)
+    os.close(repli_fd)
 
     marqueurs: list[Path] = []
     for db_src in liste_bases:
         rel = db_src.relative_to(bases_src)
         cible = var_dir / rel
-        cible.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for ext in ("", "-wal", "-shm"):
-            existant = cible.with_name(cible.name + ext)
-            if os.path.lexists(existant):
-                dest_repli = repli / rel.parent
-                dest_repli.mkdir(mode=0o700, parents=True, exist_ok=True)
-                shutil.move(str(existant), str(dest_repli / existant.name))
+        src_st = stats_bases[db_src]
+        uid_cible, gid_cible = proprietaire_cible if proprietaire_cible else (src_st.st_uid, src_st.st_gid)
 
-        fd, tmp_nom = tempfile.mkstemp(dir=cible.parent, prefix=f".{cible.name}.")
+        cible_parent_fd = ouvrir_dossier_sur(
+            cible.parent,
+            creer=True,
+            uids_admis=admis,
+            proprietaire=(uid_cible, gid_cible),
+            fchown_fn=fchown_fn,
+        )
         try:
-            with os.fdopen(fd, "wb") as dst_f, db_src.open("rb") as src_f:
-                os.fchmod(dst_f.fileno(), 0o600)
-                shutil.copyfileobj(src_f, dst_f)
-                dst_f.flush()
-                os.fsync(dst_f.fileno())
-            os.replace(tmp_nom, cible)
-        except BaseException:
-            Path(tmp_nom).unlink(missing_ok=True)
-            raise
-        marqueurs.append(_ecrire_marqueur_reprise(cible))
+            for ext in ("", "-wal", "-shm"):
+                existant = cible.with_name(cible.name + ext)
+                if os.path.lexists(existant):
+                    if os.path.islink(existant):
+                        raise ErreurSauvegarde(f"Lien symbolique refusé sur {existant}")
+                    dest_repli = repli / rel.parent
+                    dest_repli_fd = ouvrir_dossier_sur(dest_repli, creer=True, uids_admis=admis)
+                    os.close(dest_repli_fd)
+                    os.replace(existant, dest_repli / existant.name)
+
+            # 1. Poser et synchroniser D'ABORD le marqueur reprise_requise
+            marqueur_nom = f"{cible.name}.reprise_requise"
+            marqueur_txt = (
+                json.dumps(
+                    {
+                        "v": 1,
+                        "raison": "restauration",
+                        "restaure_a": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            ).encode("utf-8")
+            ecrire_fichier_sur(
+                cible_parent_fd,
+                marqueur_nom,
+                marqueur_txt,
+                mode=0o600,
+                uid=uid_cible,
+                gid=gid_cible,
+                uids_admis=admis,
+                fchown_fn=fchown_fn,
+            )
+            marqueur = cible.with_name(marqueur_nom)
+            marqueurs.append(marqueur)
+            if hook_apres_marqueur is not None:
+                hook_apres_marqueur(marqueur, cible)
+
+            # 2. Lire la base source par descripteur sûr et poser la base APRÈS le marqueur
+            src_parent_fd = ouvrir_dossier_sur(db_src.parent, uids_admis=admis)
+            try:
+                ffd, _ = ouvrir_fichier_sur(src_parent_fd, db_src.name, uids_admis=admis)
+                try:
+                    blocs: list[bytes] = []
+                    while True:
+                        chunk = os.read(ffd, 65536)
+                        if not chunk:
+                            break
+                        blocs.append(chunk)
+                finally:
+                    os.close(ffd)
+            finally:
+                os.close(src_parent_fd)
+
+            ecrire_fichier_sur(
+                cible_parent_fd,
+                cible.name,
+                b"".join(blocs),
+                mode=0o600,
+                uid=uid_cible,
+                gid=gid_cible,
+                uids_admis=admis,
+                fchown_fn=fchown_fn,
+            )
+        except ErreurFsSur as exc:
+            raise ErreurSauvegarde(str(exc)) from exc
+        finally:
+            os.close(cible_parent_fd)
     return marqueurs
