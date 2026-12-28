@@ -35,13 +35,30 @@ def confiance_du_dossier(dossier: Path, maintenant: datetime) -> Confiance:
     return confiance
 
 
-def relire(verifier: Callable[[Confiance], T], confiance: Confiance) -> tuple[T, bool]:
-    """(document, signataire révoqué depuis). Révoqué ou non, la signature et tout le reste sont vérifiés : seul le motif « révoqué » est mis de côté.
+def admission(dossier: Path, maintenant: datetime) -> Callable[[str], bool]:
+    """Dit si un texte de ce dossier a été admis à sa date. Le dossier n'est rejoué que si la question se pose."""
+    admis: set[str] | None = None
+
+    def un(brut: str) -> bool:
+        nonlocal admis
+        if admis is None:
+            from .rejeu import Rejeu
+
+            r = Rejeu([dossier], maintenant, tolerant=True)
+            r.fermer()
+            admis = set(r.admis.values())
+        return brut in admis
+    return un
+
+
+def relire(verifier: Callable[[Confiance], T], confiance: Confiance, admis: Callable[[], bool] = lambda: False) -> tuple[T, bool]:
+    """(document, ne compte plus). Révoqué ou non, la signature et tout le reste sont vérifiés : seul est mis de côté le motif « révoqué », ou le rôle rendu depuis par le
+    signataire si ``admis`` dit que ce texte avait été accepté à sa date. Un texte jamais admis arrête tout.
     Vrai : une passerelle neuve refuse ce document. Il sert de base à recopier et à relire, jamais de preuve."""
     try:
         return verifier(confiance), False
     except ErreurFederation as refus:
-        if refus.code not in REVOQUE:
+        if refus.code not in REVOQUE and not admis():
             raise
     premier = None
     for ancienne in confiance.sous_chaque_interim():
@@ -104,7 +121,7 @@ def base(corps: str | None, revoquees: Sequence[int]) -> str | None:
 def dire_a_relire(revoquees: Sequence[int], perdue: bool, lignes: Sequence[str]) -> None:
     if not revoquees:
         return
-    print(f"À RELIRE EN ENTIER : signataire révoqué depuis, version(s) {', '.join(map(str, revoquees))}. Il a pu y mettre n'importe quoi, et la suite l'a recopié."
+    print(f"À RELIRE EN ENTIER : signataire révoqué depuis, ou qui a rendu le rôle, version(s) {', '.join(map(str, revoquees))}. Il a pu y mettre n'importe quoi, et la suite l'a recopié."
           + (" Une passerelle neuve refuse la dernière : rien de ce qu'elle dit n'y vaut tant que ceci n'est pas signé et déposé." if perdue else "")
           + " Voici tout ce qui sera signé :\n   " + "\n   ".join(lignes or ["rien"]))
 

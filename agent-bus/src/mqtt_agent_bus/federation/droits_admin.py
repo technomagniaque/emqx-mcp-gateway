@@ -105,11 +105,12 @@ def signes(dossier: Path, zone: str, avec: str, confiance: Confiance, maintenant
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("droits-*.json") if (m := motif.fullmatch(p.name))}
     organisation = vues.organisation_de(confiance, zone)
     place, vus, morts, revoquees, perdue = None, set[str](), set[str](), list[int](), False
+    admis = vues.admission(dossier, maintenant)
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, MAX_VUE)
         corps = lire_document(brut, MAX_VUE, "document de droits")[0]
         emis = min(maintenant, lire_corps_droits(corps).emis)
-        d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_droits(brut, c, emis), confiance)
+        d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_droits(brut, c, emis), confiance, lambda brut=brut: admis(brut))
         if revoquee or vues.du_voleur(brut, confiance):          # gardé par la déclaration de vol, il compte, mais personne d'honnête ne l'a relu
             revoquees.append(version)
         perdue = revoquee

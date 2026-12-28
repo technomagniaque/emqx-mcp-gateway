@@ -46,10 +46,11 @@ def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, ma
     """``suite`` : calculer aussi le mandat du prochain document, ce qui peut demander d'attendre."""
     trouves = {int(m[1]): p for p in (dossier / "documents").glob("identifiants-*.json") if (m := _FICHIER.fullmatch(p.name))}
     corps, brules, revoquees, suspendus, dernier, ecarte = None, dict[str, int](), list[int](), set[str](), None, False
+    admis = vues.admission(dossier, maintenant)
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(MAX_IDENTIFIANTS))
         emis = min(maintenant, lire_identifiants(brut).emis)
-        d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_identifiants(brut, c, emis), confiance)
+        d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_identifiants(brut, c, emis), confiance, lambda brut=brut: admis(brut))
         if (d.organisation, d.zone, d.groupe, d.version) != (organisation, zone, None, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {d.version} de {d.organisation}, zone {d.zone}, groupe {d.groupe or 'principal'}")
         for m, n in d.brules.items():

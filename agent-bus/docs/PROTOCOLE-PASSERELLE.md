@@ -1446,9 +1446,14 @@ au poste d'un secours, terminal et phrase obligatoires. Il écrit `documents/rev
 - Le genre vient du nom du fichier et le contenu doit lui correspondre ; si un seul fichier ne va pas, rien ne part. Le hub publie dans `documents/<cn>` et n'écoute `refus/<cn>` que le temps du
   dépôt, un seul à la fois. Une réponse ne vaut que pour le genre et l'empreinte qu'elle nomme ; un code hors de la liste du contrat s'affiche `code_inconnu`.
 - C'est la zone qui juge la version, pas le dossier local. Code 0 : tous acceptés par le connecteur. Code 3 : au moins un refus `document_ancien`, `mandat_depasse` ou `document_contradictoire` ; rien
-  n'a changé avec ce document, il faut récupérer la version en place, refaire `--voir` et signer de nouveau. Code 1 : autre refus, ou pas de réponse, et il dit alors « on ne sait pas ».
+  n'a changé avec ce document, il faut récupérer la version en place, refaire `--voir` et signer de nouveau. Code 1 : autre refus, ou pas de réponse, et il dit alors « on ne sait pas ». Code 78 : rien n'est parti (fichier refusé, hub absent ou trop ancien).
 - *Limites* : accepté veut dire par le connecteur ; la passerelle et les autres zones suivent, sans que la commande le vérifie. Une version dépassée se voit ici, donc après la signature. Tout
   programme du même utilisateur peut déposer : cela ne donne aucun droit, seules les signatures comptent, et le débit du connecteur borne l'abus.
+
+**Relire ce qui ne compte plus** : pour signer la suite, `droits`, `configuration` et `bloquer` (donc `remplacer`) repartent aussi d'un texte admis à sa date dont le signataire est révoqué, ou a rendu le
+rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'aurait admis arrête la commande.
+
+**Hub d'une remplaçante** : son courrier est à `<nom>.r2`. Refaire `preparer serveur-de-zone` avec `--machine <nom>.r2` à la place de l'ancien nom ; `remplacer` le rappelle.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
