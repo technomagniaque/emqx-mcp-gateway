@@ -114,6 +114,28 @@ object LectureStricteProtocole {
         return 1
     }
 
+    fun entierPositif(valeur: Any?, nom: String): Long {
+        if (valeur !is BigInteger || valeur < BigInteger.ONE || valeur > BigInteger.valueOf(Long.MAX_VALUE)) {
+            refus("$nom : entier positif attendu")
+        }
+        return valeur.toLong()
+    }
+
+    fun estSecours(cn: String, organisation: String): Boolean {
+        val base = "${TypeMembre.ADMIN.libelle}-$organisation"
+        return cn == base || cn == "$base-1" || cn == "$base-2" || cn == "$base-3"
+    }
+
+    fun controlerDates(emis: Instant, maintenant: Instant, vararg numeros: Long) {
+        if (emis.isAfter(maintenant.plusSeconds(TOLERANCE_HORLOGE_S))) {
+            refus("document daté dans le futur", "dates_incoherentes")
+        }
+        val maxNum = numeros.maxOrNull() ?: return
+        if (maxNum > emis.epochSecond) {
+            refus("numéro de version ou de mandat trop grand pour sa date", "version_excessive")
+        }
+    }
+
     fun chaine(valeur: Any?, maximum: Int, nom: String, vide: Boolean = false): String {
         if (valeur !is String || valeur.length > maximum || (!vide && valeur.isEmpty())) {
             refus("$nom : chaîne de $maximum caractères au plus attendue")

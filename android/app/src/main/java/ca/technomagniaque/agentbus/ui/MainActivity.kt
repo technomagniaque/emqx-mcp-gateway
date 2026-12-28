@@ -568,6 +568,9 @@ class MainActivity : AppCompatActivity() {
                             check(BusService.effacerRegistreAntiRejeu(this@MainActivity)) {
                                 "effacement du registre anti-rejeu impossible"
                             }
+                            check(BusService.effacerRevocations(this@MainActivity)) {
+                                "effacement des listes de révocation impossible"
+                            }
                         },
                     )
                 }
@@ -621,6 +624,10 @@ class MainActivity : AppCompatActivity() {
             if (s.address.isNotEmpty()) append(" — ").append(s.address)
             if (s.endpoint.isNotEmpty()) append("\npoint d'accès : ").append(s.endpoint)
             if (s.tls.isNotEmpty()) append("\nTLS : ").append(s.tls)
+            s.derniereRevocation?.let { date ->
+                append("\ndernière liste de révocation : ").append(date)
+                if (s.revocationSilencieuse) append(" (attention : plus de 30 jours sans nouvelle liste)")
+            }
             s.lastError?.let { append("\nerreur : ").append(it) }
         }
         agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }

@@ -12,7 +12,9 @@ import ca.technomagniaque.agentbus.federation.ConfianceLocale
 import ca.technomagniaque.agentbus.federation.EnveloppeMessage
 import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
 import ca.technomagniaque.agentbus.federation.MaZone
+import ca.technomagniaque.agentbus.federation.MagasinRevocations
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
+import ca.technomagniaque.agentbus.federation.Revocations
 import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
 import com.hivemq.client.mqtt.MqttClientState
 import com.hivemq.client.mqtt.MqttGlobalPublishFilter
@@ -40,6 +42,8 @@ data class BusState(
     val inbox: List<BusMessage> = emptyList(),
     val lastError: String? = null,
     val dernierAvisRefus: AvisRefusPasserelle? = null,
+    val derniereRevocation: String? = null,
+    val revocationSilencieuse: Boolean = false,
 )
 
 /** Accès Internet : prêt, ou indisponible avec la raison. */
@@ -68,6 +72,7 @@ class BusClient(
     private val signataireTls: (() -> Pair<X509Certificate, Signature>?)? = null,
     private val antiRejeu: RegistreAntiRejeu? = null,
     private val confiance: ConfianceLocale? = zone?.confianceLocale(),
+    private val magasinRevocations: MagasinRevocations? = null,
 ) {
     companion object {
         const val DESCRIPTION = "AgentBus Android (mTLS post-quantique, double pile IPv6)"
@@ -87,7 +92,19 @@ class BusClient(
     private val inbox = ArrayDeque<BusMessage>()
     private val seen = LinkedHashSet<String>()
     private val recentSentIds = ArrayDeque<String>()
-    @Volatile private var state = BusState(address = me.toString())
+    @Volatile private var confianceActive: ConfianceLocale? =
+        if (confiance != null && magasinRevocations != null) {
+            magasinRevocations.appliquerSur(confiance)
+        } else {
+            confiance
+        }
+    @Volatile private var state = BusState(
+        address = me.toString(),
+        derniereRevocation = magasinRevocations?.derniereEmission()?.let { LectureStricteProtocole.ecrireDateUtc(it) },
+        revocationSilencieuse = magasinRevocations?.derniereEmission()?.let {
+            java.time.Duration.between(it, Instant.now()) > Revocations.SILENCE_MAX
+        } ?: false,
+    )
     private val presenceTopic = zone?.let { "federation/v1/presence/${it.cnCertificat}" }
         ?: Addressing.presenceTopic(prefix, me)
     private val monteeTopic = zone?.let { "federation/v1/montee/${it.cnCertificat}" }
@@ -253,7 +270,7 @@ class BusClient(
         }
         val peerPasserelleNom = AtomicReference<String?>(null)
         val z = zone
-        val conf = confiance
+        val conf = confianceActive
         val ancresServeur = if (z != null && conf != null) {
             conf.organisations[z.organisationId]?.ancres
                 ?: return null to "organisation absente de la confiance locale"
@@ -671,16 +688,41 @@ class BusClient(
             }
             if (inboxFilters.none { Addressing.topicMatches(it, topic) }) return
             var rejetErreur: String? = null
+            val baseConf = confiance
+            val conf = confianceActive
+            val now = Instant.now()
             val msg = BusProtocol.parseIncoming(
                 me = me,
                 topic = topic,
                 payload = bytes,
+                now = now,
                 zone = zone,
-                confiance = confiance,
+                confiance = conf,
                 deposantMtls = deposantConnexion,
                 antiRejeu = antiRejeu,
                 onRejetEnveloppe = { e -> rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}" },
                 estMessageEnvoyeRecemment = { id -> estMessageEnvoyeRecemment(id) },
+                onRevocationsRecues = { textes ->
+                    val b = baseConf ?: return@parseIncoming
+                    var nouvelle = conf ?: b
+                    for (doc in textes) {
+                        nouvelle = if (magasinRevocations != null) {
+                            magasinRevocations.recevoir(doc, b, now)
+                        } else {
+                            val (appl, ecartees) = Revocations.appliquer(nouvelle, listOf(doc), now)
+                            ecartees[doc]?.let { throw it }
+                            appl
+                        }
+                    }
+                    confianceActive = nouvelle
+                    val emis = magasinRevocations?.derniereEmission()
+                        ?: textes.mapNotNull { runCatching { Revocations.lireSansVerifier(it).emis }.getOrNull() }.maxOrNull()
+                    if (emis != null) {
+                        val silence = java.time.Duration.between(emis, now) > Revocations.SILENCE_MAX
+                        val emisTxt = LectureStricteProtocole.ecrireDateUtc(emis)
+                        updateIfRunning { it.copy(derniereRevocation = emisTxt, revocationSilencieuse = silence) }
+                    }
+                },
             )
             if (msg == null) {
                 rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }

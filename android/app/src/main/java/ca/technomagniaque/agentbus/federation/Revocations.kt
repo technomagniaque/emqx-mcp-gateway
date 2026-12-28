@@ -1,0 +1,440 @@
+package ca.technomagniaque.agentbus.federation
+
+import ca.technomagniaque.agentbus.bus.CanonicalJson
+import java.io.File
+import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
+
+data class ListeRevocations(
+    val organisation: String,
+    val mandat: Long,
+    val version: Long,
+    val emis: Instant,
+    val revoques: Set<String>,
+    val groupes: Set<String>,
+    val pourZone: String?,
+    val documentsGardes: Set<String>,
+    val listesLevees: Set<String>,
+    val empreinte: String,
+    val signataire: String = "",
+    val garde: Boolean = false,
+    val limitee: Boolean = false,
+    val ancienne: Boolean = false,
+) {
+    fun silencieuse(maintenant: Instant): Boolean =
+        Duration.between(emis, maintenant) > Revocations.SILENCE_MAX
+
+    fun contenu(): Set<Pair<String, String>> =
+        revoques.mapTo(mutableSetOf()) { "certificat" to it }.apply {
+            groupes.forEach { add("groupe" to it) }
+        }
+}
+
+data class JugementRevocations(
+    val confiance: ConfianceLocale,
+    val retenues: Map<String, ListeRevocations>,
+    val ecartees: Map<String, ErreurFederationProtocole>,
+)
+
+/**
+ * Listes de révocation signées par chaque organisation (§ 2, `revocations.py`).
+ *
+ * - Une révocation est définitive : ce qu'une liste a écarté le reste même si la suivante ne le redit pas,
+ *   et même après l'expiration du certificat signataire (jugé alors à `emis` pour `revoques` et `groupes`).
+ * - Jugement déterministe indépendant de l'ordre d'arrivée : secours d'abord (jugés ensemble),
+ *   puis contrôleurs, puis sous-contrôleurs.
+ */
+object Revocations {
+    const val MAX_REVOCATIONS = 1024 * 1024
+    const val MAX_EMPREINTES = 10_000
+    val SILENCE_MAX: Duration = Duration.ofDays(30)
+    private val PREFIXE_REVOCATIONS = "agentbus-revocations-v1\n".toByteArray(Charsets.UTF_8)
+    private val CLES_ENVELOPPE = setOf("corps", "cert_pem", "sig")
+    private val CLES_CORPS_BASE = setOf(
+        "v", "organisation", "mandat", "version", "emis",
+        "revoques", "groupes", "pour_zone", "documents_gardes",
+    )
+
+    private fun sha256Hex(texte: String): String =
+        MessageDigest.getInstance("SHA-256").digest(texte.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun lireListeEmpreintes(valeur: Any?, maxItems: Int, nom: String): Set<String> {
+        val raw = valeur as? List<*> ?: LectureStricteProtocole.refus("$nom : liste attendue")
+        if (raw.size > maxItems) {
+            LectureStricteProtocole.refus("$nom : $maxItems éléments au plus attendus")
+        }
+        return raw.mapIndexed { i, item ->
+            LectureStricteProtocole.empreinteSha256(item, "$nom[$i]")
+        }.toSet()
+    }
+
+    private fun lireGroupes(valeur: Any?, nom: String): Set<String> {
+        val raw = valeur as? List<*> ?: LectureStricteProtocole.refus("$nom : liste attendue")
+        if (raw.size > 1000) {
+            LectureStricteProtocole.refus("$nom : 1000 éléments au plus attendus")
+        }
+        return raw.mapIndexed { i, item ->
+            if (item == LectureStricteProtocole.PRINCIPAL) {
+                LectureStricteProtocole.refus("$nom : le groupe principal ne se révoque pas en bloc", "champ_invalide")
+            }
+            LectureStricteProtocole.machineOrigine(item, "$nom[$i]")
+        }.toSet()
+    }
+
+    fun lireCorps(corps: String): ListeRevocations {
+        val obj = LectureStricteProtocole.lireObjetJsonStrict(corps, MAX_REVOCATIONS)
+        val clesAttendues = if (obj.containsKey("listes_levees")) {
+            CLES_CORPS_BASE + "listes_levees"
+        } else {
+            CLES_CORPS_BASE
+        }
+        val c = LectureStricteProtocole.exigerChampsExacts(obj, clesAttendues, "révocations")
+        LectureStricteProtocole.version1(c["v"], "révocations.v")
+        val organisation = LectureStricteProtocole.identifiant(c["organisation"], "révocations.organisation")
+        val mandat = LectureStricteProtocole.entierPositif(c["mandat"], "révocations.mandat")
+        val version = LectureStricteProtocole.entierPositif(c["version"], "révocations.version")
+        val emis = LectureStricteProtocole.dateUtcStrict(c["emis"], "révocations.emis")
+        val revoques = lireListeEmpreintes(c["revoques"], MAX_EMPREINTES, "révocations.revoques")
+        val groupes = lireGroupes(c["groupes"], "révocations.groupes")
+        val pourZone = c["pour_zone"]?.let { LectureStricteProtocole.identifiant(it, "révocations.pour_zone") }
+        val documentsGardes = lireListeEmpreintes(c["documents_gardes"], 1000, "révocations.documents_gardes")
+        val listesLevees = if (c.containsKey("listes_levees")) {
+            lireListeEmpreintes(c["listes_levees"], 1000, "révocations.listes_levees")
+        } else emptySet()
+        return ListeRevocations(
+            organisation = organisation,
+            mandat = mandat,
+            version = version,
+            emis = emis,
+            revoques = revoques,
+            groupes = groupes,
+            pourZone = pourZone,
+            documentsGardes = documentsGardes,
+            listesLevees = listesLevees,
+            empreinte = sha256Hex(corps),
+        )
+    }
+
+    fun lireSansVerifier(brut: String): ListeRevocations {
+        val env = LectureStricteProtocole.exigerChampsExacts(
+            LectureStricteProtocole.lireObjetJsonStrict(brut, MAX_REVOCATIONS),
+            CLES_ENVELOPPE,
+            "liste de révocation",
+        )
+        val corps = LectureStricteProtocole.chaine(env["corps"], MAX_REVOCATIONS, "liste de révocation.corps")
+        return lireCorps(corps)
+    }
+
+    fun verifier(brut: String, confiance: ConfianceLocale, maintenant: Instant): ListeRevocations {
+        val env = LectureStricteProtocole.exigerChampsExacts(
+            LectureStricteProtocole.lireObjetJsonStrict(brut, MAX_REVOCATIONS),
+            CLES_ENVELOPPE,
+            "liste de révocation",
+        )
+        val corps = LectureStricteProtocole.chaine(env["corps"], MAX_REVOCATIONS, "liste de révocation.corps")
+        val certPem = LectureStricteProtocole.chaine(env["cert_pem"], LectureStricteProtocole.MAX_CERT_PEM, "liste de révocation.cert_pem")
+        val sig = LectureStricteProtocole.base64Strict(env["sig"], LectureStricteProtocole.MAX_SIGNATURE, "liste de révocation.sig")
+
+        var liste = lireCorps(corps)
+        var expire = false
+        val cert = try {
+            confiance.verifierCertificat(certPem, liste.organisation, maintenant, document = liste.empreinte)
+        } catch (e: ErreurFederationProtocole) {
+            if (e.code != "certificat_expire" || liste.emis.isAfter(maintenant)) throw e
+            expire = true
+            confiance.verifierCertificat(certPem, liste.organisation, liste.emis, document = liste.empreinte)
+        }
+
+        if (!confiance.revoquePour(cert, liste.pourZone, liste.mandat)) {
+            LectureStricteProtocole.refus("ce signataire ne publie pas cette liste", "revocations_non_signees")
+        }
+        if (expire) {
+            liste = liste.copy(documentsGardes = emptySet(), listesLevees = emptySet())
+        }
+        if (liste.groupes.isNotEmpty() && liste.pourZone == null && cert.membre.type == TypeMembre.SOUSCONTROLEUR) {
+            LectureStricteProtocole.refus("un sous-contrôleur ne révoque aucun groupe", "revocations_non_signees")
+        }
+        if (liste.documentsGardes.isNotEmpty() && !confiance.gardeDesDocuments(cert, liste.pourZone, liste.mandat)) {
+            LectureStricteProtocole.refus("un sous-contrôleur ne garde aucun document", "revocations_non_signees")
+        }
+        if (liste.listesLevees.isNotEmpty() && (liste.pourZone == null || cert.membre.type != TypeMembre.CONTROLEUR)) {
+            LectureStricteProtocole.refus("seul le principal lève la liste d'un intérimaire", "revocations_non_signees")
+        }
+        ConfianceLocale.verifierSignatureEcdsa(cert.clePublique, sig, PREFIXE_REVOCATIONS + corps.toByteArray(Charsets.UTF_8))
+        LectureStricteProtocole.controlerDates(liste.emis, maintenant, liste.version, liste.mandat)
+        return liste.copy(signataire = cert.cn, garde = cert.garde)
+    }
+
+    private data class CleGroupeAcquise(
+        val organisation: String,
+        val signataire: String,
+        val pourZone: String?,
+        val agit: Boolean,
+    )
+
+    private fun acquises(
+        listes: Iterable<ListeRevocations>,
+        agit: (ListeRevocations) -> Boolean,
+    ): List<ListeRevocations> {
+        val groupes = linkedMapOf<CleGroupeAcquise, MutableList<ListeRevocations>>()
+        for (x in listes) {
+            val cle = CleGroupeAcquise(x.organisation, x.signataire, x.pourZone, agit(x))
+            groupes.getOrPut(cle) { mutableListOf() }.add(x)
+        }
+        val out = mutableListOf<ListeRevocations>()
+        for (xs in groupes.values) {
+            xs.sortWith(compareByDescending<ListeRevocations> { it.mandat }.thenByDescending { it.version })
+            val plusRecente = xs.first()
+            out += plusRecente
+            val dejaDit = plusRecente.contenu()
+            for (x in xs.drop(1)) {
+                val reste = x.contenu() - dejaDit
+                if (reste.isNotEmpty()) {
+                    out += x.copy(
+                        revoques = reste.filter { it.first == "certificat" }.mapTo(mutableSetOf()) { it.second },
+                        groupes = reste.filter { it.first == "groupe" }.mapTo(mutableSetOf()) { it.second },
+                        documentsGardes = plusRecente.documentsGardes,
+                        listesLevees = emptySet(),
+                        ancienne = true,
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    private fun appliquerListes(
+        base: ConfianceLocale,
+        listes: Iterable<ListeRevocations>,
+        agit: (ListeRevocations) -> Boolean,
+    ): ConfianceLocale {
+        var conf = base
+        for (x in acquises(listes, agit)) {
+            val lieu = if (x.ancienne) "${x.pourZone}/${x.empreinte}" else x.pourZone
+            conf = conf.avecRevocations(
+                organisation = x.organisation,
+                signataire = x.signataire,
+                revoques = x.revoques,
+                groupes = x.groupes,
+                gardes = x.documentsGardes,
+                pourZone = lieu,
+                agit = agit(x),
+                limitee = x.limitee,
+            )
+        }
+        return conf
+    }
+
+    fun juger(
+        confiance: ConfianceLocale,
+        documents: Iterable<String>,
+        maintenant: Instant,
+    ): JugementRevocations {
+        var conf = confiance
+        var restants = documents.distinct()
+        val raisons = linkedMapOf<String, ErreurFederationProtocole>()
+        val toutes = linkedMapOf<String, ListeRevocations>()
+
+        fun lire(textes: List<String>, c: ConfianceLocale, type: TypeMembre): LinkedHashMap<String, ListeRevocations> {
+            val lues = linkedMapOf<String, ListeRevocations>()
+            for (brut in textes) {
+                val liste = try {
+                    verifier(brut, c, maintenant)
+                } catch (e: ErreurFederationProtocole) {
+                    raisons[brut] = e
+                    continue
+                }
+                val typeEffectif = if (liste.pourZone != null) TypeMembre.CONTROLEUR else {
+                    LectureStricteProtocole.lireCnMembre(liste.signataire).type
+                }
+                if (typeEffectif == type) {
+                    lues[brut] = liste
+                }
+            }
+            return lues
+        }
+
+        for (type in listOf(TypeMembre.ADMIN, TypeMembre.CONTROLEUR, TypeMembre.SOUSCONTROLEUR)) {
+            var retenues = lire(restants, conf, type)
+            restants = restants.filter { it !in retenues }
+            if (type == TypeMembre.ADMIN) {
+                val lues = retenues
+                retenues = lire(lues.keys.toList(), appliquerListes(conf, lues.values) { true }, type)
+                val actives = retenues.values.mapTo(mutableSetOf()) { it.empreinte }
+                conf = appliquerListes(conf, lues.values) { it.empreinte in actives }
+                restants = restants + lues.keys.filter { it !in retenues }
+            } else {
+                conf = appliquerListes(conf, retenues.values) { true }
+            }
+            toutes.putAll(retenues)
+        }
+        val ecartees = linkedMapOf<String, ErreurFederationProtocole>()
+        for (b in restants) {
+            raisons[b]?.let { ecartees[b] = it }
+        }
+        return JugementRevocations(conf, toutes, ecartees)
+    }
+
+    fun appliquer(
+        confiance: ConfianceLocale,
+        documents: Iterable<String>,
+        maintenant: Instant,
+    ): Pair<ConfianceLocale, Map<String, ErreurFederationProtocole>> {
+        val j = juger(confiance, documents, maintenant)
+        return j.confiance to j.ecartees
+    }
+}
+
+/**
+ * Magasin persistant des listes de révocation retenues sur disque (`agentbus-revocations.json`),
+ * survivant au redémarrage de l'application et gardant la date de la dernière liste reçue (§ 2).
+ */
+class MagasinRevocations(private val fichier: File? = null) {
+    private val verrou = Any()
+    private val documents = linkedMapOf<String, String>()
+    private var derniereEmission: Instant? = null
+    private var derniereReception: Instant? = null
+
+    init {
+        chargerSiPresent()
+    }
+
+    companion object {
+        private const val MAX_ANCIENNES = 16
+        private val TYPES_ECARTES = setOf("certificat_revoque", "groupe_revoque")
+    }
+
+    private fun cleDocument(liste: ListeRevocations): String =
+        "revocations/${liste.organisation}/${liste.signataire}/${liste.pourZone ?: ""}"
+
+    private fun chargerSiPresent() {
+        val f = fichier ?: return
+        if (!f.isFile) return
+        val obj = CanonicalJson.parseStrictObject(f.readText(Charsets.UTF_8), 8 * 1024 * 1024)
+        @Suppress("UNCHECKED_CAST")
+        val docs = obj["documents"] as? Map<String, Any?> ?: emptyMap()
+        for ((k, v) in docs) {
+            if (v is String) documents[k] = v
+        }
+        (obj["derniere_emission"] as? String)?.takeIf { it.isNotEmpty() }?.let {
+            derniereEmission = Instant.parse(it)
+        }
+        (obj["derniere_reception"] as? String)?.takeIf { it.isNotEmpty() }?.let {
+            derniereReception = Instant.parse(it)
+        }
+    }
+
+    private fun sauvegarderAtomique() {
+        val f = fichier ?: return
+        f.parentFile?.mkdirs()
+        val tmp = File(f.parentFile, "${f.name}.tmp")
+        val payload = CanonicalJson.compact(
+            linkedMapOf(
+                "v" to 1,
+                "documents" to documents,
+                "derniere_emission" to (derniereEmission?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""),
+                "derniere_reception" to (derniereReception?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""),
+            ),
+        )
+        tmp.writeText(payload, Charsets.UTF_8)
+        check(tmp.renameTo(f)) { "écriture atomique de ${f.name} impossible" }
+    }
+
+    fun documentsGardes(): List<String> = synchronized(verrou) { documents.values.toList() }
+
+    fun derniereEmission(): Instant? = synchronized(verrou) { derniereEmission }
+
+    fun appliquerSur(base: ConfianceLocale, maintenant: Instant = Instant.now()): ConfianceLocale {
+        val docs = documentsGardes()
+        if (docs.isEmpty()) return base
+        return Revocations.appliquer(base, docs, maintenant).first
+    }
+
+    fun recevoir(
+        brut: String,
+        base: ConfianceLocale,
+        maintenant: Instant = Instant.now(),
+    ): ConfianceLocale {
+        synchronized(verrou) {
+            val candidats = (documents.values.toList() + brut).distinct()
+            val j = Revocations.juger(base, candidats, maintenant)
+            val liste = j.retenues[brut] ?: run {
+                val lu = Revocations.verifier(brut, base, maintenant)
+                if (LectureStricteProtocole.lireCnMembre(lu.signataire).type != TypeMembre.ADMIN) {
+                    throw (j.ecartees[brut] ?: IllegalStateException("liste écartée"))
+                }
+                lu
+            }
+            val docCle = cleDocument(liste)
+            val prefixe = "$docCle:ancienne:"
+            val gardeActuel = documents[docCle]
+            val derniere = gardeActuel?.let { Revocations.lireSansVerifier(it) }
+            val revoqueParSecours = j.ecartees[gardeActuel]?.code in TYPES_ECARTES
+
+            val apres = LinkedHashMap(documents)
+            if (derniere != null &&
+                (liste.mandat < derniere.mandat || (liste.mandat == derniere.mandat && liste.version < derniere.version)) &&
+                !(liste.garde && revoqueParSecours)
+            ) {
+                if (!derniere.contenu().containsAll(liste.contenu())) {
+                    val cleAncienne = "$prefixe${liste.empreinte}"
+                    if (cleAncienne !in apres) {
+                        val nbAnciennes = apres.keys.count { it.startsWith(prefixe) }
+                        if (nbAnciennes >= MAX_ANCIENNES) {
+                            LectureStricteProtocole.refus(
+                                "la dernière liste de ce signataire doit d'abord redire tout ce qu'il a révoqué",
+                                "trop_de_listes",
+                            )
+                        }
+                        apres[cleAncienne] = brut
+                    }
+                }
+            } else {
+                val nouveau = liste.contenu()
+                val reprises = apres.entries
+                    .filter { (k, v) -> k.startsWith(prefixe) && nouveau.containsAll(Revocations.lireSansVerifier(v).contenu()) }
+                    .map { it.key }
+                reprises.forEach { apres.remove(it) }
+                if (derniere != null && !nouveau.containsAll(derniere.contenu())) {
+                    val cleAncienne = "$prefixe${derniere.empreinte}"
+                    if (cleAncienne !in apres) {
+                        val nbAnciennes = apres.keys.count { it.startsWith(prefixe) }
+                        if (nbAnciennes >= MAX_ANCIENNES) {
+                            LectureStricteProtocole.refus(
+                                "cette liste doit redire tout ce que ce signataire a déjà révoqué",
+                                "trop_de_listes",
+                            )
+                        }
+                        apres[cleAncienne] = gardeActuel
+                    }
+                }
+                if (derniere != null && liste.mandat == derniere.mandat && liste.version == derniere.version &&
+                    liste.empreinte != derniere.empreinte && !(liste.garde && revoqueParSecours)
+                ) {
+                    LectureStricteProtocole.refus("deux listes différentes portent la même version", "document_contradictoire")
+                }
+                apres[docCle] = brut
+            }
+
+            documents.clear()
+            documents.putAll(apres)
+            if (derniereEmission == null || liste.emis.isAfter(derniereEmission)) {
+                derniereEmission = liste.emis
+            }
+            derniereReception = maintenant
+            sauvegarderAtomique()
+            return Revocations.appliquer(base, documents.values, maintenant).first
+        }
+    }
+
+    fun effacer(): Boolean = synchronized(verrou) {
+        documents.clear()
+        derniereEmission = null
+        derniereReception = null
+        val f = fichier ?: return@synchronized true
+        File(f.parentFile, "${f.name}.tmp").delete()
+        !f.exists() || f.delete()
+    }
+}

@@ -17,6 +17,7 @@ import ca.technomagniaque.agentbus.bus.Address
 import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZoneStore
+import ca.technomagniaque.agentbus.federation.MagasinRevocations
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import ca.technomagniaque.agentbus.provisionnement.PlanificateurWorkManager
 import ca.technomagniaque.agentbus.ui.MainActivity
@@ -82,6 +83,9 @@ class BusService : Service() {
             val f = java.io.File(context.filesDir, "agentbus-rejeu.tsv")
             return !f.exists() || f.delete()
         }
+
+        fun effacerRevocations(context: Context): Boolean =
+            MagasinRevocations(java.io.File(context.filesDir, "agentbus-revocations.json")).effacer()
 
         fun address(): Address? = client?.address
 
@@ -287,6 +291,7 @@ class BusService : Service() {
         if (client == null) {
             val endpoints = NetworkEndpoints(this)
             val rejeu = RegistreAntiRejeu(java.io.File(filesDir, "agentbus-rejeu.tsv"))
+            val magasinRevocations = MagasinRevocations(java.io.File(filesDir, "agentbus-revocations.json"))
             val c = BusClient(
                 ca = zone.caCertificate(),
                 identiteMachine = zone.identiteMachine,
@@ -304,6 +309,7 @@ class BusService : Service() {
                     }
                 },
                 antiRejeu = rejeu,
+                magasinRevocations = magasinRevocations,
             )
             client = c
             c.connect()

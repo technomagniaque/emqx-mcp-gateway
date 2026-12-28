@@ -259,31 +259,93 @@ object EnveloppeMessage {
         deposant: String? = null,
         maintenant: Instant,
         antiRejeu: RegistreAntiRejeu? = null,
+    ): EnveloppeVerifiee = verifierEnveloppe(
+        brut = brut,
+        confiance = confiance,
+        moi = moi,
+        zone = zone,
+        deposant = deposant,
+        maintenant = maintenant,
+        antiRejeu = antiRejeu,
+        restreintTelephone = true,
+    )
+
+    internal fun verifierPourTestVecteur(
+        brut: String,
+        confiance: ConfianceLocale,
+        moi: String,
+        zone: String?,
+        deposant: String? = null,
+        maintenant: Instant,
+        antiRejeu: RegistreAntiRejeu? = null,
+        versTelephone: Boolean = false,
+    ): EnveloppeVerifiee = verifierEnveloppe(
+        brut = brut,
+        confiance = confiance,
+        moi = moi,
+        zone = zone,
+        deposant = deposant,
+        maintenant = maintenant,
+        antiRejeu = antiRejeu,
+        restreintTelephone = moi.substringAfter('/').startsWith("telephone-"),
+        versTelephone = versTelephone,
+    )
+
+    private fun verifierEnveloppe(
+        brut: String,
+        confiance: ConfianceLocale,
+        moi: String,
+        zone: String?,
+        deposant: String?,
+        maintenant: Instant,
+        antiRejeu: RegistreAntiRejeu?,
+        restreintTelephone: Boolean,
+        versTelephone: Boolean = false,
     ): EnveloppeVerifiee {
         val b = lireBrut(brut)
         val m = lireCorpsStrict(b.corps)
         val monOrganisation = moi.substringBefore('/')
         val monCn = moi.substringAfter('/', "")
-        val recepteur = LectureStricteProtocole.lireCnMembre(monCn, setOf(TypeMembre.TELEPHONE))
-        if (m.zoneDestination != zone) {
-            LectureStricteProtocole.refus("ce message n'est pas pour cette zone", "zone_non_representee")
+        val permis = if (restreintTelephone) setOf(TypeMembre.TELEPHONE) else setOf(
+            TypeMembre.TELEPHONE,
+            TypeMembre.PASSERELLE,
+            TypeMembre.CONNECTEUR,
+            TypeMembre.AGENT,
+            TypeMembre.CONTROLEUR,
+            TypeMembre.SOUSCONTROLEUR,
+        )
+        val recepteur = LectureStricteProtocole.lireCnMembre(monCn, permis)
+        val chezUnTelephone = recepteur.type == TypeMembre.TELEPHONE
+        val cibleTelephone = if (recepteur.type == TypeMembre.PASSERELLE) versTelephone else chezUnTelephone
+        if (recepteur.type != TypeMembre.PASSERELLE) {
+            val zoneAttendue = if (chezUnTelephone) zone else recepteur.nom
+            if (m.zoneDestination != zoneAttendue) {
+                LectureStricteProtocole.refus("ce message n'est pas pour cette zone", "zone_non_representee")
+            }
         }
-        if (m.nature == "ordre") {
+        if (cibleTelephone && m.nature == "ordre") {
             LectureStricteProtocole.refus("un téléphone ne reçoit jamais d'ordre", "pas_controleur")
         }
         confiance.zone(m.zoneDestination)
 
-        val auteur = auteurSiConnu(b, m, confiance, maintenant)
+        val auteur = if (chezUnTelephone) {
+            auteurSiConnu(b, m, confiance, maintenant)
+        } else {
+            confiance.exigerGestion(m.organisation, m.zoneOrigine)
+            verifierSignatureAuteur(b, m, confiance, maintenant)
+        }
         verifierDates(m, maintenant)
         val sauts = verifierSauts(b, m, confiance, maintenant)
         verifierPremierSaut(sauts.first(), m, auteur, confiance)
         verifierForme(sauts, moi, deposant)
 
-        if (!sauts.last().nom.startsWith("$monOrganisation/passerelle-")) {
-            LectureStricteProtocole.refus("un téléphone n'écoute que les passerelles de son organisation", "chemin_incoherent")
-        }
-        if (recepteur.nom != m.vers.machine) {
-            LectureStricteProtocole.refus("ce message est destiné à un autre téléphone", "mauvais_destinataire")
+        if (restreintTelephone) {
+            if (!sauts.last().nom.startsWith("$monOrganisation/passerelle-")) {
+                LectureStricteProtocole.refus("un téléphone n'écoute que les passerelles de son organisation", "chemin_incoherent")
+            }
+            if (recepteur.nom != m.vers.machine) {
+                LectureStricteProtocole.refus("ce message est destiné à un autre téléphone", "mauvais_destinataire")
+            }
         }
         antiRejeu?.verifierEtEnregistrer(m.organisation, m.zoneOrigine, m.id, m.expire, maintenant)
         return EnveloppeVerifiee(m, auteur, sauts, origineVerifiee = auteur != null)

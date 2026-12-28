@@ -136,6 +136,7 @@ object BusProtocol {
         antiRejeu: RegistreAntiRejeu? = null,
         onRejetEnveloppe: ((ErreurFederationProtocole) -> Unit)? = null,
         estMessageEnvoyeRecemment: ((String) -> Boolean)? = null,
+        onRevocationsRecues: ((List<String>) -> Unit)? = null,
     ): BusMessage? {
         val brut = payload.toString(Charsets.UTF_8)
         val avis = try {
@@ -235,7 +236,24 @@ object BusProtocol {
                 (data["revocations_de_panne"] == null || data["revocations_de_panne"] is List<*>) &&
                 (data.keys - setOf("v", "revocations", "revocations_de_panne")).isEmpty()
             if (estRevocations) {
-                // Annonce reconnue sans erreur pour la bêta (vérification/application complète : étape P1).
+                val rawList = data["revocations"] as List<*>
+                if (rawList.size > 256 || rawList.any { it !is String }) {
+                    onRejetEnveloppe?.invoke(
+                        ErreurFederationProtocole("champ_invalide", "liste de révocations invalide"),
+                    )
+                    return null
+                }
+                val textes = rawList.filterIsInstance<String>()
+                try {
+                    if (onRevocationsRecues != null) {
+                        onRevocationsRecues(textes)
+                    } else if (confiance != null) {
+                        val (_, ecartees) = ca.technomagniaque.agentbus.federation.Revocations.appliquer(confiance, textes, now)
+                        ecartees.values.firstOrNull()?.let { throw it }
+                    }
+                } catch (e: ErreurFederationProtocole) {
+                    onRejetEnveloppe?.invoke(e)
+                }
                 return null
             }
             onRejetEnveloppe?.invoke(

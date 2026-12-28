@@ -48,21 +48,38 @@ data class CertificatMembreVerifie(
     val clePublique: PublicKey,
     val ou: String? = null,
     val acAppareils: Set<String> = emptySet(),
+    val garde: Boolean = false,
 ) {
     val groupe: String? get() = ou?.let { "$organisation/$it" }
     val nom: String get() = "$organisation/$cn"
     val membre: MembreProtocole get() = LectureStricteProtocole.lireCnMembre(cn)
 }
 
+data class CleListeRevocation(
+    val organisation: String,
+    val signataire: String,
+    val pourZone: String?,
+)
+
+data class ExclusionsRevocation(
+    val revoques: Set<String>,
+    val groupes: Set<String>,
+    val gardes: Set<String> = emptySet(),
+    val agit: Boolean = true,
+    val limitee: Boolean = false,
+    val dePanne: Boolean = false,
+)
+
 /**
  * Confiance locale du téléphone (§ 2, `confiance.py`), jamais reçue dynamiquement sur le bus :
  * - ancre les AC hors ligne (`ac_pem`) et éventuellement les AC appareils (`ac_appareils_pem`) par organisation ;
- * - écarte les clés faibles, extensions critiques inconnues, révocations locales et organisations révoquées.
+ * - écarte les clés faibles, extensions critiques inconnues, révocations locales, listes signées et organisations révoquées.
  */
 class ConfianceLocale(
     val organisations: Map<String, OrganisationConfiance>,
     val zones: Map<String, ZoneConfiance>,
     val certificatsRevoques: Set<String>,
+    val listes: Map<CleListeRevocation, ExclusionsRevocation> = emptyMap(),
 ) {
     companion object {
         private const val MAX_CONFIANCE = 1024 * 1024
@@ -309,6 +326,32 @@ class ConfianceLocale(
         private fun valideA(cert: X509Certificate, instant: Instant): Boolean =
             !instant.isBefore(cert.notBefore.toInstant()) && !instant.isAfter(cert.notAfter.toInstant())
 
+        private fun ecarteParListe(
+            cert: CertificatMembreVerifie,
+            signataire: String,
+            pourZone: String?,
+            liste: ExclusionsRevocation,
+        ): Boolean {
+            if (liste.dePanne && cert.membre.type in setOf(TypeMembre.CONTROLEUR, TypeMembre.ADMIN)) {
+                return false
+            }
+            if (liste.limitee) {
+                return cert.membre.type in TypeMembre.DE_GROUPE && cert.empreinte in liste.revoques
+            }
+            val auteur = LectureStricteProtocole.lireCnMembre(signataire)
+            if (auteur.type == TypeMembre.SOUSCONTROLEUR && pourZone == null) {
+                val grpAuteur = IdentifiantsZone.separerNumero(auteur.nom).first
+                return cert.ou == grpAuteur && cert.empreinte in liste.revoques
+            }
+            val chef = if (cert.membre.type == TypeMembre.SOUSCONTROLEUR) {
+                IdentifiantsZone.separerNumero(cert.membre.nom).first
+            } else null
+            return cert.empreinte in liste.revoques ||
+                (cert.acAppareils intersect liste.revoques).isNotEmpty() ||
+                (cert.ou != null && cert.ou in liste.groupes) ||
+                (chef != null && chef in liste.groupes)
+        }
+
         fun verifierSignatureEcdsa(clePublique: PublicKey, sigDer: ByteArray, donnees: ByteArray) {
             val ok = try {
                 Signature.getInstance("SHA256withECDSA", BC_PROVIDER).run {
@@ -344,6 +387,76 @@ class ConfianceLocale(
         return if (o.ancresAppareils.any { empreinte(it) == marque }) true else null
     }
 
+    fun avecRevocations(
+        organisation: String,
+        signataire: String,
+        revoques: Set<String>,
+        groupes: Set<String> = emptySet(),
+        gardes: Set<String> = emptySet(),
+        pourZone: String? = null,
+        agit: Boolean = true,
+        limitee: Boolean = false,
+        dePanne: Boolean = false,
+    ): ConfianceLocale {
+        val copies = LinkedHashMap(listes)
+        copies[CleListeRevocation(organisation, signataire, pourZone)] = ExclusionsRevocation(
+            revoques = revoques.toSet(),
+            groupes = groupes.toSet(),
+            gardes = gardes.toSet(),
+            agit = agit,
+            limitee = limitee,
+            dePanne = dePanne,
+        )
+        return ConfianceLocale(organisations, zones, certificatsRevoques, copies)
+    }
+
+    fun revoquePour(cert: CertificatMembreVerifie, pourZone: String?, @Suppress("UNUSED_PARAMETER") mandat: Long): Boolean {
+        if (pourZone == null) {
+            return LectureStricteProtocole.estSecours(cert.cn, cert.organisation) ||
+                cert.membre.type == TypeMembre.SOUSCONTROLEUR
+        }
+        val z = zones[pourZone] ?: return false
+        return cert.organisation in z.organisations && cert.cn == "controleur-$pourZone"
+    }
+
+    fun gardeDesDocuments(cert: CertificatMembreVerifie, pourZone: String?, @Suppress("UNUSED_PARAMETER") mandat: Long): Boolean =
+        LectureStricteProtocole.estSecours(cert.cn, cert.organisation) ||
+            (pourZone != null && cert.cn == "controleur-$pourZone")
+
+    private fun verifierGarde(cert: CertificatMembreVerifie, document: String?): Boolean {
+        val listesOrg = listes.entries.filter { it.key.organisation == cert.organisation }
+        val duSecours = listesOrg.filter { LectureStricteProtocole.estSecours(it.key.signataire, cert.organisation) }
+        val contre: List<ExclusionsRevocation>
+        var docVerif = document
+        if (LectureStricteProtocole.estSecours(cert.cn, cert.organisation)) {
+            val voixContre = duSecours.filter { it.key.signataire != cert.cn && cert.empreinte in it.value.revoques }
+            if (voixContre.map { it.key.signataire }.distinct().size < 2) {
+                return false
+            }
+            contre = voixContre.map { it.value }
+        } else {
+            val parSecours = duSecours.filter { it.value.agit && ecarteParListe(cert, it.key.signataire, it.key.pourZone, it.value) }
+            if (parSecours.isNotEmpty()) {
+                contre = parSecours.map { it.value }
+            } else {
+                val parAutres = listesOrg.filter { it.value.agit && ecarteParListe(cert, it.key.signataire, it.key.pourZone, it.value) }
+                if (parAutres.isNotEmpty() && cert.membre.type != TypeMembre.SOUSCONTROLEUR) {
+                    docVerif = null
+                }
+                contre = parAutres.map { it.value }
+            }
+        }
+        for (liste in contre) {
+            if (docVerif == null || docVerif !in liste.gardes) {
+                if (cert.empreinte in liste.revoques || (cert.acAppareils intersect liste.revoques).isNotEmpty()) {
+                    LectureStricteProtocole.refus("certificat révoqué par son organisation", "certificat_revoque")
+                }
+                LectureStricteProtocole.refus("sous-contrôleur révoqué, avec tout son groupe", "groupe_revoque")
+            }
+        }
+        return contre.isNotEmpty()
+    }
+
     private fun verifierFeuille(
         pem: String,
         organisation: String,
@@ -351,6 +464,7 @@ class ConfianceLocale(
         ancresAppareils: List<X509Certificate>,
         maintenant: Instant,
         serveur: Boolean,
+        document: String? = null,
     ): CertificatMembreVerifie {
         val cert = lireCertificatUnique(pem)
         val horsLigne = ancres.filter { emisPar(cert, it) }
@@ -371,7 +485,7 @@ class ConfianceLocale(
         if (!valideA(cert, maintenant) || emetteurs.none { valideA(it, maintenant) }) {
             LectureStricteProtocole.refus("certificat expiré ou pas encore valide", "certificat_expire")
         }
-        return CertificatMembreVerifie(
+        val verifie = CertificatMembreVerifie(
             cn = cn,
             organisation = organisation,
             empreinte = marque,
@@ -380,6 +494,8 @@ class ConfianceLocale(
             ou = lireGroupeOu(cert, cn),
             acAppareils = if (horsLigne.isEmpty()) marquesAc else emptySet(),
         )
+        val garde = verifierGarde(verifie, document)
+        return verifie.copy(garde = garde)
     }
 
     private fun exigerOrganisationActive(organisation: String): OrganisationConfiance {
@@ -391,9 +507,14 @@ class ConfianceLocale(
         return org
     }
 
-    fun verifierCertificat(pem: String, organisation: String, maintenant: Instant): CertificatMembreVerifie {
+    fun verifierCertificat(
+        pem: String,
+        organisation: String,
+        maintenant: Instant,
+        document: String? = null,
+    ): CertificatMembreVerifie {
         val org = exigerOrganisationActive(organisation)
-        return verifierFeuille(pem, organisation, org.ancres, org.ancresAppareils, maintenant, serveur = false)
+        return verifierFeuille(pem, organisation, org.ancres, org.ancresAppareils, maintenant, serveur = false, document = document)
     }
 
     /**
@@ -402,7 +523,7 @@ class ConfianceLocale(
      */
     fun verifierServeur(pem: String, organisation: String, maintenant: Instant): String {
         val org = exigerOrganisationActive(organisation)
-        val cert = verifierFeuille(pem, organisation, org.ancres, emptyList(), maintenant, serveur = true)
+        val cert = verifierFeuille(pem, organisation, org.ancres, emptyList(), maintenant, serveur = true, document = null)
         if (cert.membre.type != TypeMembre.PASSERELLE) {
             LectureStricteProtocole.refus("ce serveur n'est pas une passerelle", "type_refuse")
         }

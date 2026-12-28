@@ -69,6 +69,8 @@ class EnveloppeVecteursTest {
     @Test
     fun vecteurs_enveloppesTelephoneEtInventaireCompletDes173Cas() {
         val confiances = obj(vecteurs["confiances"])
+        val revocationsByNom = list(vecteurs["revocations"]).map { obj(it) }.associateBy { it["nom"] as String }
+        val maintenantRef = LectureStricteProtocole.dateUtcStrict(vecteurs["maintenant"], "maintenant")
         val allEnvs = list(vecteurs["enveloppes"]).map { obj(it) }
         assertEquals(173, allEnvs.size)
 
@@ -83,7 +85,7 @@ class EnveloppeVecteursTest {
             val rev = c["revocations"] as? String
 
             val raisonEcart = when {
-                rev != null -> "liste de révocations signée ($rev) hors périmètre lot 4d-1"
+                rev != null -> null
                 reception == "depot" && (telephone != null || nom == "depot_d_un_telephone_au_connecteur") -> null
                 reception == "chemin" && moi?.contains("/telephone-") == true -> null
                 reception == "depot" -> "dépôt non-téléphone (agent/sous-contrôleur : telephone=null)"
@@ -96,7 +98,13 @@ class EnveloppeVecteursTest {
             }
 
             joues += nom
-            val conf = ConfianceLocale.depuisJson(confiances[c["confiance"] as String] as String)
+            var conf = ConfianceLocale.depuisJson(confiances[c["confiance"] as String] as String)
+            if (rev != null) {
+                val revDoc = revocationsByNom.getValue(rev)["document"] as String
+                val (appl, ecartees) = Revocations.appliquer(conf, listOf(revDoc), maintenantRef)
+                assertTrue("liste de révocations '$rev' devait être retenue : $ecartees", ecartees.isEmpty())
+                conf = appl
+            }
             val envBrut = c["enveloppe"] as String
             val maintenant = LectureStricteProtocole.dateUtcStrict(c["maintenant"], "maintenant")
             val rejeu = RegistreAntiRejeu()
@@ -118,14 +126,15 @@ class EnveloppeVecteursTest {
                         antiRejeu = rejeu,
                     )
                 } else {
-                    EnveloppeMessage.verifierReceptionTelephone(
+                    EnveloppeMessage.verifierPourTestVecteur(
                         brut = envBrut,
                         confiance = conf,
                         moi = moi!!,
-                        zone = c["zone"] as String,
-                        deposant = c["deposant"] as String,
+                        zone = c["zone"] as? String,
+                        deposant = c["deposant"] as? String,
                         maintenant = maintenant,
                         antiRejeu = rejeu,
+                        versTelephone = c["vers_telephone"] as? Boolean ?: false,
                     )
                 }
                 val origAttendue = (attendu["origine_verifiee"] as? Boolean) ?: true
@@ -144,14 +153,15 @@ class EnveloppeVecteursTest {
                             antiRejeu = rejeu,
                         )
                     } else {
-                        EnveloppeMessage.verifierReceptionTelephone(
+                        EnveloppeMessage.verifierPourTestVecteur(
                             brut = envBrut,
                             confiance = conf,
                             moi = moi!!,
-                            zone = c["zone"] as String,
-                            deposant = c["deposant"] as String,
+                            zone = c["zone"] as? String,
+                            deposant = c["deposant"] as? String,
                             maintenant = maintenant,
                             antiRejeu = rejeu,
+                            versTelephone = c["vers_telephone"] as? Boolean ?: false,
                         )
                     }
                     fail("vecteur '$nom' devait être refusé avec '$codeAttendu'")
@@ -163,7 +173,7 @@ class EnveloppeVecteursTest {
 
         val totalEcartes = ecartesParRaison.values.sumOf { it.size }
         assertEquals(173, joues.size + totalEcartes)
-        assertEquals(35, joues.size)
+        assertEquals(47, joues.size)
         println("ENVELOPPES_VECTEURS: joues=${joues.size}/173, ecartes=$totalEcartes")
         ecartesParRaison.forEach { (raison, noms) ->
             println("ECARTE ($raison) [${noms.size}]: ${noms.joinToString(", ")}")
