@@ -605,9 +605,10 @@ class BusClient(
             .qos(MqttQos.AT_LEAST_ONCE)
             .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
             .send()
-            .whenComplete { _, err ->
-                if (err != null) update { it.copy(lastError = "ordre : ${err.message}") }
-                onDone(err?.message)
+            .whenComplete { result, err ->
+                val erreurReelle = err ?: result?.error?.orElse(null)
+                if (erreurReelle != null) update { it.copy(lastError = "ordre : ${erreurReelle.message}") }
+                onDone(erreurReelle?.message)
             }
     }
 

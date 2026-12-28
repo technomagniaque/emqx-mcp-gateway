@@ -736,12 +736,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val payload = OrdreSigne.build(me, dest, body, zone, cert, sig)
                     val id = CanonicalJson.parseStrictObject(payload["corps"] as String)["id"] as String
-                    val sent = BusService.sendSignedOrder(payload) { err ->
-                        runOnUiThread {
-                            orderStatus.text = if (err == null) "Ordre $id envoyé à $dest (signé)." else "Ordre $id NON envoyé : $err"
-                        }
-                    }
-                    if (sent) orderText.setText("") else toast("service non démarré")
+                    envoyerPayloadOrdreSigne(payload, id, dest, body)
                 } catch (e: Exception) {
                     toast("ordre : ${e.message}")
                 }
@@ -762,6 +757,31 @@ class MainActivity : AppCompatActivity() {
             prompt.authenticate(info, BiometricPrompt.CryptoObject(km.signature(ordresAlias)))
         } catch (e: Exception) {
             toast("clé des ordres : ${e.message}")
+        }
+    }
+
+    private fun envoyerPayloadOrdreSigne(
+        payload: Map<String, Any?>,
+        id: String,
+        dest: String,
+        body: String,
+    ) {
+        val sent = BusService.sendSignedOrder(payload) { err ->
+            runOnUiThread {
+                if (err == null) {
+                    orderStatus.text = "Ordre $id envoyé à $dest (signé)."
+                    if (orderText.text.toString() == body) {
+                        orderText.setText("")
+                    }
+                } else {
+                    orderStatus.text = "Ordre $id NON envoyé : $err"
+                }
+            }
+        }
+        if (!sent) {
+            val msg = "Ordre $id NON envoyé : service non démarré"
+            orderStatus.text = msg
+            toast(msg)
         }
     }
 
