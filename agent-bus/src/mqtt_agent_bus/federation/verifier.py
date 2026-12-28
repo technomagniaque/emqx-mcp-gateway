@@ -19,8 +19,10 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from .bloquer import faire
 from .demandes import ROLES, _chemin
+from .documents import comptent, lire_fichier
 from .erreurs import ErreurFederation
 from .liens_admin import ACTUEL, LIENS, _age
+from .reglages import lire_reglages
 from .reseau import maintenant_utc
 
 RAPPEL, BIENTOT, GRAVE = range(3)
@@ -77,6 +79,8 @@ class _Tournee:
         self.maintenant, self.avant = maintenant, timedelta(days=jours)
         self.constats: list[Constat] = []
         self.feuilles: list[tuple[Path, x509.Certificate]] = []
+        self.administrateurs: list[Path] = []
+        self.zone = False                          # un dossier de zone, avec ses réglages, est parmi ceux donnés
 
     def dossier(self, racine: Path) -> None:
         if not racine.is_dir():
@@ -118,6 +122,8 @@ class _Tournee:
             self.dire(GRAVE, chemin, f"illisible : {exc.strerror}")
             return True
         surs = self._droits(chemin, mode)
+        if cle and chemin.name.startswith("administrateur-"):
+            self.administrateurs.append(chemin)
         if chemin.suffix == ".json":
             if chemin.name != "confiance.json":     # un document signé garde le certificat de son signataire, même expiré
                 return True
@@ -175,6 +181,27 @@ class _Tournee:
             if trous:
                 self.dire(GRAVE, dossier, f"{_propre(genre)} : version(s) signée(s) absente(s) : {', '.join(trous)}. Les recopier depuis une autre copie avant de signer la suivante")
 
+        if "reglages" in genres:
+            self._reglages(dossier / f"reglages-{max(genres['reglages'])}.json")
+
+    def _reglages(self, chemin: Path) -> None:
+        self.zone |= (chemin.parent.parent / "confiance.json").is_file()
+        try:
+            r = lire_reglages(lire_fichier(chemin))
+        except ErreurFederation as exc:
+            self.dire(GRAVE, chemin, f"réglages illisibles ({exc.code})")
+            return
+        if not comptent(r):
+            raison = "ceux qui y sont nommés ne comptent pas (d'un groupe, ou d'un genre absent de « genres »)" if r.administrateurs else "personne n'y est nommé"
+            self.dire(BIENTOT, chemin, f"zone {_propre(r.zone)} : aucun administrateur, {raison}. Sans lui, pas de machine bloquée à remplacer, ni de vol à lever, ni de "
+                                       "successeur aux pleins pouvoirs pendant une panne. « reglages --administrateur » en nomme un (signature non vérifiée ici)")
+
+    def dossiers_de_zone(self) -> None:
+        if not self.zone:
+            for chemin in self.administrateurs:
+                self.dire(RAPPEL, chemin, "pour déclarer un vol dans l'urgence, ce poste doit aussi garder une copie à jour du dossier de la zone (confiance.json et "
+                                          "documents/) ; il n'est pas parmi les dossiers donnés")
+
     def remplaces(self) -> None:
         recents: dict[tuple[object, ...], tuple[Path, x509.Certificate]] = {}
         for p, c in sorted(self.feuilles, key=lambda f: (_age(f[1]), LIENS in f[0].parts)):      # émis à la même seconde : celui en service dans l'identité fait foi
@@ -221,6 +248,7 @@ def examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, cop
     for d in dossiers:
         t.dossier(d)
     t.remplaces()
+    t.dossiers_de_zone()
     if copie is not None:
         t.constats += _comparer(dossiers[0], copie)
     return sorted(t.constats, key=lambda c: (-c.niveau, str(c.chemin)))

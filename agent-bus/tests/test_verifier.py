@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from federation_outils import DEBUT, Autorite, pem_cle
 from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
+from test_documents_admin import PREMIER, regler, zone  # noqa: F401
 from test_liens_admin import P1, certifier, demander, l2, paire  # noqa: F401
 from test_preparer import connecteur, passerelle, preparer, pret  # noqa: F401
 
@@ -93,7 +94,7 @@ def test_plusieurs_autorites_dans_un_fichier(ici):
 def test_autorites_reconnues_par_confiance(ici):
     """Celle d'un partenaire expire sans bruit ailleurs. Le certificat gardé dans un document signé, lui, a le droit d'être ancien."""
     ecrire(ici.d / "confiance.json", json.dumps({"organisations": [{"ac": [ici.ac.pem, Autorite("organisation-b").pem]}]}))
-    ecrire(ici.d / "documents" / "reglages-1.json", json.dumps({"cert_pem": ici.ac.pem}))
+    ecrire(ici.d / "documents" / "droits-1.json", json.dumps({"cert_pem": ici.ac.pem}))
     assert not examiner(ici)
     constats = [c for c in examiner(ici, 3300) if c.niveau == v.BIENTOT]
     assert dits(constats) == [(v.BIENTOT, "confiance.json")] * 2 + [(v.BIENTOT, "organisation.crt")] and "organisation-b" in constats[1].texte
@@ -197,7 +198,7 @@ def test_versions_manquantes(ici):
 
 def test_une_seule_version_manque(ici):
     for n in (1, 3):
-        ecrire(ici.d / "documents" / f"reglages-{n}.json", "{}")
+        ecrire(ici.d / "documents" / f"droits-{n}.json", "{}")
     (c,) = examiner(ici)
     assert "absente(s) : 2." in c.texte
 
@@ -207,14 +208,14 @@ def test_copie(ici):
     autre = ici.racine / "copie"
     shutil.copytree(ici.d, autre)
     assert not examiner(ici, copie=autre)
-    ecrire(ici.d / "documents" / "reglages-1.json", "{}")
+    ecrire(ici.d / "documents" / "droits-1.json", "{}")
     ecrire(autre / "organisation.crt", ici.ac.pem + "\n")
     ecrire(autre / "de-trop.json", "{}")
     ecrire(autre / "._organisation.crt", "laissé par un Mac")
     constats = examiner(ici, copie=autre)
-    assert sorted(dits(constats)) == [(v.BIENTOT, "de-trop.json"), (v.BIENTOT, "organisation.crt"), (v.BIENTOT, "reglages-1.json")]
+    assert sorted(dits(constats)) == [(v.BIENTOT, "de-trop.json"), (v.BIENTOT, "droits-1.json"), (v.BIENTOT, "organisation.crt")]
     par = {c.chemin: c.texte for c in constats}
-    assert par[autre / "de-trop.json"] == f"absent de {ici.d}" and par[ici.d / "documents" / "reglages-1.json"] == f"absent de {autre}"
+    assert par[autre / "de-trop.json"] == f"absent de {ici.d}" and par[ici.d / "documents" / "droits-1.json"] == f"absent de {autre}"
     assert dits(examiner(ici, copie=ici.racine / "absente")) == [(v.GRAVE, "absente")]
     assert dits(examiner(ici, copie=ici.d)) == [(v.GRAVE, "ici")]
 
@@ -272,3 +273,46 @@ def test_lien_symbolique_ne_fait_pas_tourner_en_rond(ici):
     (ici.d / "x.json").write_text(json.dumps({}))
     (ici.d / "x.json").chmod(0o666)
     assert dits(examiner(ici)) == [(v.GRAVE, "x.json")]
+
+
+# --- administrateurs ----------------------------------------------------------------------------------
+def des_reglages(x):
+    return [c for c in v.examiner([x.z], maintenant_utc()) if c.chemin.name.startswith("reglages-")]
+
+
+def test_une_zone_sans_administrateur_se_dit(zone, capsys):  # noqa: F811
+    assert des_reglages(zone) == []                                                 # pas encore de réglages : rien à en dire
+    assert regler(zone, *PREMIER) == 0
+    (c,) = des_reglages(zone)
+    assert c.niveau == v.BIENTOT and "aucun administrateur" in c.texte and "zone-a" in c.texte and "signature" in c.texte
+    assert regler(zone, "--administrateur", zone.fiche[0]) == 0
+    assert des_reglages(zone) == []                                                 # seule la dernière version compte
+    capsys.readouterr()
+
+
+def test_un_administrateur_qui_ne_compte_pas_ne_rassure_pas(zone, capsys):  # noqa: F811
+    fiche = json.loads(zone.fiche[0].read_text())
+    fiche["admin-1"]["groupe"] = "serveur-b"
+    zone.fiche[0].write_text(json.dumps(fiche))
+    assert regler(zone, *PREMIER, "--administrateur", zone.fiche[0]) == 0
+    (c,) = des_reglages(zone)
+    assert c.niveau == v.BIENTOT and "genres" in c.texte
+    capsys.readouterr()
+
+
+def test_reglages_illisibles(zone):  # noqa: F811
+    ecrire(zone.z / "documents" / "reglages-1.json", "{}")
+    (c,) = des_reglages(zone)
+    assert c.niveau == v.GRAVE
+
+
+def test_la_cle_d_un_administrateur_sans_le_dossier_de_la_zone(zone, capsys):  # noqa: F811
+    def rappels(*dossiers):
+        return [c for c in v.examiner(list(dossiers), maintenant_utc()) if "déclarer un vol" in c.texte]
+    adm = zone.cle[0].parent
+    (c,) = rappels(adm)
+    assert c.niveau == v.RAPPEL and c.chemin == zone.cle[0]
+    assert rappels(adm, zone.z)                                                     # sans réglages, ce dossier ne suffit pas
+    assert regler(zone, *PREMIER, "--administrateur", zone.fiche[0]) == 0
+    assert not rappels(adm, zone.z) and not rappels(zone.z)
+    capsys.readouterr()

@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Any
 
 from . import lecture as l
 from .certificats import MAX_CERT_PEM, MAX_SIGNATURE, Signataire, verifier_signature
@@ -43,6 +44,7 @@ class Revocations:
     tardive: bool = False         # reçue après la fin de l'acte : téléphones et agents seulement, et elle s'ajoute sans rien remplacer
     laissee: bool = False         # son signataire a rendu le rôle : elle compte encore, sans écarter un contrôleur ni un secours
     listes_levees: tuple[str, ...] = ()      # listes d'un intérimaire que le principal, revenu, écarte en les citant
+    ancienne: bool = False        # ce qu'une liste plus récente du même signataire ne redit pas
 
     def silencieuse(self, maintenant: datetime) -> bool:
         """Vraie si l'organisation n'a rien republié depuis 30 jours : une passerelle retient peut-être la suite."""
@@ -81,7 +83,14 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
         "corps": l.chaine(MAX_REVOCATIONS), "cert_pem": l.chaine(MAX_CERT_PEM),
         "sig": l.base64_strict(MAX_SIGNATURE)}, "liste de révocation")
     liste = _lire_corps(c["corps"])
-    cert = confiance.verifier(c["cert_pem"], liste.organisation, maintenant, liste.empreinte)
+    expire = False
+    try:
+        cert = confiance.verifier(c["cert_pem"], liste.organisation, maintenant, liste.empreinte)
+    except ErreurFederation as exc:
+        if exc.code != "certificat_expire" or liste.emis > maintenant:
+            raise
+        # Une révocation est définitive : elle dure plus que le certificat qui l'a signée. Rien d'autre dans ce texte ne lui survit.
+        cert, expire = confiance.verifier(c["cert_pem"], liste.organisation, liste.emis, liste.empreinte), True
     if not confiance.revoque_pour(cert, liste.pour_zone, liste.mandat):
         raise ErreurFederation("revocations_non_signees", "ce signataire ne publie pas cette liste")
     relais = confiance.relais_de(cert, liste.pour_zone, liste.mandat) if liste.pour_zone is not None else None
@@ -90,7 +99,7 @@ def verifier_revocations(brut: str | bytes, confiance: Confiance, maintenant: da
         liste = replace(liste, groupes=(), documents_gardes=())
     role = confiance.role(cert, liste.pour_zone, liste.mandat) if liste.pour_zone is not None else None
     laisse = confiance.laisse(cert, liste.pour_zone, liste.mandat) if liste.pour_zone is not None and role is None else None
-    if laisse:
+    if laisse or expire:
         liste = replace(liste, documents_gardes=(), listes_levees=())        # garder ou lever ouvre : seul le titulaire le fait
     limitee = tardive or LIMITE in (role, laisse)
     if liste.groupes and (limitee or liste.pour_zone is None and cert.membre.type is Type.SOUSCONTROLEUR):
@@ -118,9 +127,31 @@ class Jugement:
     ecartees: dict[str, ErreurFederation]
 
 
+def contenu(liste: Revocations) -> frozenset[tuple[str, str]]:
+    """Ce que cette liste écarte."""
+    return frozenset({*(("certificat", x) for x in liste.revoques), *(("groupe", x) for x in liste.groupes)})
+
+
+def _acquises(listes: Iterable[Revocations], agit: Callable[[Revocations], bool]) -> Iterator[Revocations]:
+    """La plus récente de chaque signataire, en entier ; des autres, seulement ce qu'elle ne dit pas : une révocation est définitive. Pour ce qui
+    ouvre (documents gardés, listes levées), seule la plus récente a la parole. Le principal rendu, lui, n'hérite pas des listes que
+    l'ancien certificat de ce nom a laissées."""
+    groupes = dict[tuple[Any, ...], list[Revocations]]()
+    for x in listes:
+        seule = x.empreinte if x.tardive or x.laissee and lire_cn(x.signataire).type is not Type.CONTROLEUR else None
+        groupes.setdefault((x.organisation, x.signataire, x.pour_zone, x.mandat if x.de_panne else None, agit(x), seule), []).append(x)
+    for xs in groupes.values():
+        xs.sort(key=lambda x: (x.mandat, x.version), reverse=True)
+        yield xs[0]
+        for x in xs[1:]:
+            if reste := contenu(x) - contenu(xs[0]) if x.laissee == xs[0].laissee else None:
+                yield replace(x, revoques=frozenset(v for g, v in reste if g == "certificat"), groupes=frozenset(v for g, v in reste if g == "groupe"),
+                              documents_gardes=xs[0].documents_gardes, listes_levees=(), ancienne=True)
+
+
 def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[Revocations], bool]) -> Confiance:
     """Celle d'un intérimaire dure après son relais, et ne remplace pas celle d'un relais précédent."""
-    listes = list(listes)
+    listes = list(_acquises(listes, agit))                            # d'abord : seule la dernière liste de chacun lève
     levees = {(x.organisation, x.pour_zone, e) for x in listes for e in x.listes_levees}
     for x in listes:
         if (x.de_panne or x.laissee) and (x.organisation, x.pour_zone, x.empreinte) in levees:
@@ -131,7 +162,7 @@ def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[R
             lieu = f"{x.pour_zone}/{x.empreinte}"
             if x.empreinte not in confiance.cites(x.organisation, x.pour_zone):
                 epargnes = confiance.epargnes(x.organisation, x.pour_zone)
-        if x.tardive:
+        if x.tardive or x.ancienne:
             lieu = f"{lieu}/{x.empreinte}"
         confiance = confiance.avec_revocations(x.organisation, x.signataire, x.revoques, x.groupes, gardes=x.documents_gardes,
                                                pour_zone=lieu, agit=agit(x), limitee=x.limitee, de_panne=x.de_panne or x.laissee, epargnes=epargnes)

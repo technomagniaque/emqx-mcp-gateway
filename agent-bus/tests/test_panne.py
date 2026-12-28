@@ -33,6 +33,7 @@ from mqtt_agent_bus.federation import revocations as r
 from mqtt_agent_bus.federation.adresses import lire_adresse
 from mqtt_agent_bus.federation.enveloppe import creer, verifier_depot
 from mqtt_agent_bus.federation.numeros import Identifiants
+from mqtt_agent_bus.federation.remise import Registre, inventaire
 
 ARBITRE = "passerelle-relais-a"
 ARBITRE_CERT, AUTRE_ARBITRE = AC.signataire(ARBITRE), AC.signataire("passerelle-autre")
@@ -467,7 +468,7 @@ def test_document_du_principal_arrive_apres_l_acte():
     assert code_de(lambda: m.droits(MAITRE, 1)) == "mandat_depasse"           # jamais par-dessus celui de l'intérimaire
     m.relayer(rang="secondaire", mandat=3)
     m.exclure(MAITRE, mandat=1)
-    assert not m.exclu(AGENT)
+    assert m.exclu(AGENT)                                                     # une révocation est définitive
     assert code_de(lambda: m.droits(PRIMAIRE, 2)) == "droits_non_signes"
 
 
@@ -701,3 +702,55 @@ def test_un_relais_en_cours_finit_au_premier_texte_du_principal_rendu(pouvoirs):
     assert (m.tient(NEUF), m.tient(PRIMAIRE), m.tient(SECONDAIRE)) == ("complet", None, None)
     conf = m.etat.confiance(m.locale, DEBUT)
     assert conf.role(conf.verifier(CERTS[PRIMAIRE].cert_pem, O, DEBUT), Z, 2) is None
+
+
+def test_l_interimaire_ne_bloque_pas_la_machine_d_un_controleur():
+    p = Panne("complet")
+    p.relayer()
+    assert code_de(lambda: p.bruler(PRIMAIRE, 2, machine_a=1)) == "champ_invalide"
+    p.bruler(PRIMAIRE, 2, agent_x=1)
+
+
+@pytest.mark.parametrize("ordre", [(0, 1), (1, 0)])
+def test_seule_la_derniere_liste_du_principal_leve(ordre, tmp_path):
+    """Lever ouvre : une ancienne liste, gardée pour ce qu'elle révoque, ne lève plus rien."""
+    p, autre = Panne("complet"), AC_APPAREILS.signataire("agent-machine-f")
+    p.relayer()
+    de_l_interim = p.exclure(PRIMAIRE, AGENT)
+    p.vivre(mandat=3, quand=DEBUT + H)
+    textes = []
+    for vises, levees in (([autre], [de_l_interim]), ([], None)):
+        corps = l.ecrire_json({"v": 1, "organisation": O, "mandat": 3, "version": p.suite(), "emis": l.ecrire_date(DEBUT + H), "revoques": [marque(c) for c in vises],
+                               "groupes": [], "pour_zone": Z, "documents_gardes": [], **({} if levees is None else {"listes_levees": levees})})
+        textes.append(r.signer_revocations(corps, CERTS[MAITRE]))
+    p.etat.recevoir_revocations(textes[0], p.locale, DEBUT + H)
+    assert not p.exclu(AGENT, DEBUT + H) and p.exclu(autre, DEBUT + H)              # la levée vaut tant que cette liste est la dernière
+    p = p if ordre == (0, 1) else _sans_les_listes_de(p, MAITRE)
+    for i in ordre:
+        p.etat.recevoir_revocations(textes[i], p.locale, DEBUT + H)
+    assert p.exclu(AGENT, DEBUT + H) and p.exclu(autre, DEBUT + H)
+    p.etat._base.execute("VACUUM INTO ?", (str(tmp_path / "e.sqlite"),))
+    (tmp_path / "e.sqlite").chmod(0o600)
+    conf = type(p.etat)(tmp_path / "e.sqlite").confiance(p.locale, DEBUT + H)      # après un redémarrage
+    assert {code_de(lambda c=c: conf.verifier(c.cert_pem, O, DEBUT + H)) for c in (AGENT, autre)} == {"certificat_revoque"}
+
+
+def _sans_les_listes_de(p, cn):
+    p.etat._base.execute("DELETE FROM documents WHERE document LIKE ?", (f"revocations/{O}/{cn}/%",))
+    return p
+
+
+def test_un_meme_interimaire_n_oublie_rien():
+    p, autre = Panne("complet"), AC_APPAREILS.signataire("agent-machine-f")
+    p.relayer()
+    p.exclure(PRIMAIRE, AGENT)
+    p.exclure(PRIMAIRE, autre)
+    p.exclure(PRIMAIRE)
+    assert p.exclu(AGENT) and p.exclu(autre)
+    neuf = Panne("complet")                                                       # les anciennes voyagent avec l'acte
+    recu = Registre(neuf.etat, p.locale).recevoir("x", [(x.genre, x.texte) for x in inventaire(p.etat, DEBUT).values()], DEBUT)
+    assert not recu.refus
+    conf = neuf.etat.confiance(p.locale, DEBUT)
+    assert {code_de(lambda c=c: conf.verifier(c.cert_pem, O, DEBUT)) for c in (AGENT, autre)} == {"certificat_revoque"}
+    p.vivre(mandat=3, quand=DEBUT + H)
+    assert p.exclu(AGENT, DEBUT + H) and p.exclu(autre, DEBUT + H)

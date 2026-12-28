@@ -5,6 +5,7 @@ import itertools
 import json
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from test_demandes import lieu, modele  # noqa: F401
@@ -16,10 +17,14 @@ from test_voler import attente, declarer, lire, neuf, prouver, renouveler, v, vo
 
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import releve as rv
+from mqtt_agent_bus.federation import revocations as rvc
 from mqtt_agent_bus.federation import vues
-from mqtt_agent_bus.federation.confiance import Confiance
+from mqtt_agent_bus.federation.confiance import Confiance, Exclusions, _ecarte
 from mqtt_agent_bus.federation.droits import signer_droits
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
+from mqtt_agent_bus.federation.etat import Etat
+from mqtt_agent_bus.federation.membres import lire_cn
+from mqtt_agent_bus.federation.remise import inventaire, visibles
 from mqtt_agent_bus.federation.reseau import maintenant_utc
 from mqtt_agent_bus.federation.revocations import signer_revocations
 
@@ -212,7 +217,8 @@ def test_tous_les_ordres_sans_rien_perdre(interim):
 
 # --- plusieurs vols, plusieurs titulaires (banc ``Monde``) ---------------------------------------------------------------------
 from test_releve import COMPLICE as ENCORE  # noqa: E402
-from test_releve import ADMIN, CERTS, DATE, MAINTENANT, MAITRE, NEUF, PRIMAIRE, S1, SECONDAIRE, Monde, code_de  # noqa: E402
+from federation_outils import DEBUT as NAISSANCE
+from test_releve import AC, ADMIN, CERTS, DATE, MAINTENANT, MAITRE, NEUF, PRIMAIRE, S1, SECONDAIRE, Monde, code_de  # noqa: E402
 from test_releve import Z as ZONE  # noqa: E402
 
 from mqtt_agent_bus.federation import identifiants as idf  # noqa: E402
@@ -222,8 +228,8 @@ BORNE = int(l.date_utc(DATE, "emis").timestamp())
 AUTRE = CERTS["souscontroleur-machine-d"]
 
 
-def bloc(m, qui, *noms, mandat=1, suspendus=()):
-    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": ZONE, "groupe": None, "mandat": mandat, "version": m.suite(), "emis": TARD if mandat > BORNE else DATE,
+def bloc(m, qui, *noms, mandat=1, suspendus=(), groupe=None):
+    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": ZONE, "groupe": groupe, "mandat": mandat, "version": m.suite(), "emis": TARD if mandat > BORNE else DATE,
                            "brules": dict.fromkeys(noms, 1), "suspendus": sorted(suspendus), "preuves": []})
     return idf.signer_identifiants(corps, qui)
 
@@ -721,3 +727,317 @@ def test_le_vol_d_un_successeur_ne_date_pas_celui_du_principal():
     m.voler(admin=ADMIN, gardes=[m.reglages, TEXTE])
     m.voler([S1], admin=ADMIN, accuse=(PRIMAIRE, CERTS[PRIMAIRE]), gardes=[TEXTE])
     assert _ouvre(m, ENCORE) and not _ouvre(m, ENCORE, BORNE + 5)
+
+
+# --- qu'une liste n'écarte que ce qu'elle nomme, et que chaque question se limite à sa zone et à son organisation ------------------------
+def _membre(cn, marque_="a" * 64, groupe=None):
+    return SimpleNamespace(membre=lire_cn(cn), empreinte=marque_, ou=groupe, ac_appareils=frozenset())
+
+
+def test_une_liste_n_ecarte_que_ce_qu_elle_nomme():
+    nommee, vide = "a" * 64, frozenset()
+    limitee = Exclusions(frozenset({nommee}), vide, limitee=True)
+    d_un_groupe = Exclusions(frozenset({nommee}), vide)
+    for liste, auteur, zone_ in ((limitee, "souscontroleur-machine-b", ZONE), (d_un_groupe, "souscontroleur-machine-c", None)):
+        assert _ecarte(_membre("agent-machine-e", nommee, "machine-c"), auteur, zone_, liste)
+        assert not _ecarte(_membre("agent-machine-e", "b" * 64, "machine-c"), auteur, zone_, liste)
+    assert not _ecarte(_membre("agent-machine-e", nommee, "machine-d"), "souscontroleur-machine-c", None, d_un_groupe)
+
+
+def test_un_agent_n_est_pas_le_sous_controleur_du_meme_nom():
+    exclu, epargne = Exclusions(frozenset(), frozenset({"machine-b"})), Exclusions(frozenset({"a" * 64}), frozenset(), epargnes=frozenset({"machine-b"}))
+    assert _ecarte(_membre("souscontroleur-machine-b"), MAITRE, ZONE, exclu) and not _ecarte(_membre("agent-machine-b"), MAITRE, ZONE, exclu)
+    assert not _ecarte(_membre("souscontroleur-machine-b"), MAITRE, ZONE, epargne) and _ecarte(_membre("agent-machine-b"), MAITRE, ZONE, epargne)
+    m = Monde()
+    m.voler(admin=ADMIN)
+    cert = m.conf.verifier(CERTS[PRIMAIRE].cert_pem, "organisation-a", MAINTENANT)
+    assert m.conf.a_tenu(cert, ZONE) == "complet" and m.conf.a_tenu(replace(cert, cn="agent-machine-b"), ZONE) is None
+
+
+def test_un_vol_ne_parle_que_de_sa_zone_et_de_son_organisation():
+    m = Monde()
+    assert m.conf.epargnes("organisation-a", ZONE) == frozenset()
+    m.voler(admin=ADMIN, gardes=[m.reglages, TEXTE])
+    c = m.conf
+    assert c.histoire("organisation-a", ZONE) and not c.histoire("organisation-a", "zone-z") and not c.histoire("organisation-b", ZONE)
+    assert TEXTE in c.cites("organisation-a", ZONE) and TEXTE in c.cites("organisation-a")
+    assert not c.cites("organisation-a", "zone-z") and not c.cites("organisation-b", ZONE)
+
+
+def test_le_bon_nom_dans_une_autre_organisation_ne_signe_rien():
+    m = Monde()
+    cert = m.conf.verifier(CERTS[MAITRE].cert_pem, "organisation-a", MAINTENANT)
+    autre = replace(cert, organisation="organisation-z")
+    assert m.conf.signe_pour(cert, ZONE, 1) and m.conf.revoque_pour(cert, ZONE, 1)
+    assert not m.conf.signe_pour(autre, ZONE, 1) and not m.conf.revoque_pour(autre, ZONE, 1)
+
+
+# --- ce qui reste à côté, et ce que chaque document doit reprendre -------------------------------------------------------------
+def _a_cote(m, genre):
+    return [nom for nom, _, _ in m.etat.pieces() if nom.startswith(genre) and ":" in nom]
+
+
+def test_la_zone_et_un_groupe_ne_se_doivent_rien():
+    m = Monde()
+    recevoir(m, bloc(m, AUTRE, "mobile-x", mandat=5, groupe="machine-d"), bloc(m, CERTS[MAITRE], "agent-x"))        # ni son mandat, ni ses blocages
+    m.voler(admin=ADMIN)
+    cite = bloc(m, CERTS[PRIMAIRE], "agent-y", "agent-x")
+    m.rendre([PRIMAIRE], gardes=[rv.empreinte_du_corps(cite)])
+    recevoir(m, cite, bloc(m, AUTRE, "mobile-x", mandat=6, groupe="machine-d"))
+    assert _a_cote(m, "identifiants/") and brule(m, "agent-x", "agent-y") == [True, True]
+
+
+def test_une_suspension_citee_du_secours_se_leve_encore():
+    m = Monde()
+    cite = bloc(m, CERTS[S1], "agent-x", suspendus=["agent-y"])
+    recevoir(m, cite)
+    m.voler(admin=ADMIN, gardes=[m.reglages, rv.empreinte_du_corps(cite)])
+    recevoir(m, cite, bloc(m, CERTS[PRIMAIRE], "agent-x", mandat=BORNE + 1))
+    assert not m.etat.identifiants(m.conf, MAINTENANT).suspendu(ZONE, "organisation-a", "agent-y") and brule(m, "agent-x") == [True]
+
+
+def test_le_secours_n_est_jamais_un_ancien_titulaire():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    assert not idf.verifier_identifiants(bloc(m, CERTS[S1], "machine-b"), m.conf, MAINTENANT).laisse
+    assert idf.verifier_identifiants(bloc(m, NEUF, "machine-b"), m.conf, MAINTENANT).laisse
+
+
+def test_le_document_d_un_groupe_ne_leve_pas_une_suspension_de_la_zone():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    recevoir(m, bloc(m, NEUF, "agent-x", suspendus=["agent-y"]), bloc(m, AUTRE, "mobile-x", groupe="machine-d"))
+    assert m.etat.identifiants(m.conf, MAINTENANT).suspendu(ZONE, "organisation-a", "agent-y")
+
+
+def test_un_ancien_titulaire_ne_remplit_pas_la_base():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    for _ in range(3):
+        recevoir(m, bloc(m, NEUF, "agent-x"), exclusion(m, NEUF, AUTRE))
+    assert not _a_cote(m, "identifiants/") and not _a_cote(m, "revocations/")
+
+
+def test_une_liste_citee_du_titulaire_reste_definitive():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    cite = exclusion(m, CERTS[PRIMAIRE], AUTRE, mandat=BORNE + 1)
+    recevoir(m, cite)
+    m.voler([S1], admin=ADMIN, accuse=(SECONDAIRE, CERTS[SECONDAIRE]), gardes=[m.reglages, rv.empreinte_du_corps(cite)])
+    recevoir(m, cite)
+    assert not m.vivant("souscontroleur-machine-d")
+    recevoir(m, exclusion(m, CERTS[PRIMAIRE], mandat=BORNE + 1))
+    assert not m.vivant("souscontroleur-machine-d")
+
+
+def test_le_successeur_en_titre_exclut_un_groupe():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    recevoir(m, exclusion(m, CERTS[PRIMAIRE], groupes=["machine-d"], mandat=BORNE + 1))
+    assert m.role("souscontroleur-machine-d") == "groupe_revoque"
+
+
+def test_le_principal_rendu_garde_et_leve():
+    m = Monde()
+    m.voler(admin=ADMIN)
+    laissee = exclusion(m, CERTS[PRIMAIRE], AUTRE)
+    recevoir(m, laissee)
+    m.rendre([PRIMAIRE])
+    assert not m.vivant("souscontroleur-machine-d")
+    levee = exclusion(m, NEUF, listes_levees=[rv.empreinte_du_corps(laissee)], documents_gardes=["cd" * 32])
+    lue = rvc.verifier_revocations(levee, m.conf, MAINTENANT)
+    assert lue.documents_gardes and lue.listes_levees and not lue.laissee
+    recevoir(m, levee)
+    assert m.vivant("souscontroleur-machine-d")
+
+
+def test_deux_secours_ont_chacun_leur_mandat():
+    m = Monde()
+    recevoir(m, exclusion(m, CERTS[S1], AUTRE, mandat=5, pour_zone=None), exclusion(m, CERTS["admin-organisation-a-2"], CERTS[SECONDAIRE], pour_zone=None))
+    assert not m.vivant("souscontroleur-machine-d") and not m.vivant(SECONDAIRE)
+
+
+# --- une révocation est définitive -------------------------------------------------------------------------------------------------
+SIGNATAIRES = {"secours": (CERTS[S1], None), "principal": (CERTS[MAITRE], ZONE), "sous-controleur": (AUTRE, None)}
+APPAREILS = [AC.signataire(f"agent-appareil-{n}", groupes=["machine-d"]) for n in "abc"]
+
+
+def _code(action):
+    try:
+        action()
+    except ErreurFederation as exc:
+        return exc.code
+    return None
+
+
+def _coupes(conf, *certs, quand=MAINTENANT):
+    return [_code(lambda c=c: conf.verifier(c.cert_pem, "organisation-a", quand)) for c in certs]
+
+
+@pytest.mark.parametrize("qui", SIGNATAIRES)
+def test_une_revocation_est_definitive_dans_tous_les_ordres(qui, tmp_path):
+    signataire, zone_ = SIGNATAIRES[qui]
+    m, groupe = Monde(), [] if qui == "sous-controleur" else ["machine-c"]
+    textes = [exclusion(m, signataire, *vises, pour_zone=zone_, **plus) for vises, plus in (
+        (APPAREILS[:1], {}), (APPAREILS[1:2], {"groupes": groupe}), ((), {}), (APPAREILS[2:], {"mandat": 2}))]
+    vus = set()
+    for n, ordre in enumerate(itertools.permutations(textes)):
+        chemin = tmp_path / f"{n}.sqlite"
+        etat = Etat(chemin)
+        for t in ordre:
+            _code(lambda t=t: etat.recevoir_revocations(t, m.locale, MAINTENANT))
+        relu = Etat(chemin)                                                     # après un redémarrage
+        autre = Etat(tmp_path / f"{n}-autre.sqlite")                            # un membre neuf, servi par celui-ci
+        for piece in reversed(list(inventaire(relu, MAINTENANT).values())):
+            autre.recevoir_revocations(piece.texte, m.locale, MAINTENANT)
+        for e in (relu, autre):
+            conf = e.confiance(m.locale, MAINTENANT)
+            assert _coupes(conf, *APPAREILS) == ["certificat_revoque"] * 3, ordre
+            assert not groupe or _coupes(conf, CERTS[SECONDAIRE]) == ["groupe_revoque"]
+        vus.add(tuple(sorted(x[:2] for x in relu.pieces())))
+        assert relu.pieces() == autre.pieces()
+    assert len(vus) == 1
+
+
+def test_une_liste_complete_remplace_les_anciennes_et_passe_toujours(monkeypatch):
+    monkeypatch.setattr("mqtt_agent_bus.federation.etat.MAX_ANCIENNES", 2)
+    m = Monde()
+    recevoir(m, *(exclusion(m, CERTS[MAITRE], c) for c in APPAREILS))
+    assert len(_a_cote(m, "revocations/")) == 2
+    tardive = exclusion(m, CERTS[MAITRE], CERTS[SECONDAIRE])
+    assert code_de(lambda: recevoir(m, exclusion(m, CERTS[MAITRE]))) == "trop_de_listes" and len(_a_cote(m, "revocations/")) == 2
+    assert _coupes(m.conf, *APPAREILS) == ["certificat_revoque"] * 3
+    recevoir(m, exclusion(m, CERTS[MAITRE], *APPAREILS))
+    assert not _a_cote(m, "revocations/")
+    recevoir(m, tardive)
+    assert _coupes(m.conf, *APPAREILS, CERTS[SECONDAIRE]) == ["certificat_revoque"] * 4
+
+
+def test_une_revocation_dure_plus_que_le_certificat_qui_l_a_signee():
+    m, jour = Monde(), timedelta(days=1)
+    bref = AC.signataire(S1, duree=MAINTENANT - NAISSANCE + jour)
+    recevoir(m, exclusion(m, bref, *APPAREILS, pour_zone=None, groupes=["machine-c"], documents_gardes=["cd" * 32]))
+    assert m.conf.listes["organisation-a", S1, None].gardes
+    apres = m.etat.confiance(m.locale, MAINTENANT + 2 * jour)
+    assert _coupes(apres, *APPAREILS, CERTS[SECONDAIRE], quand=MAINTENANT + 2 * jour) == ["certificat_revoque"] * 3 + ["groupe_revoque"]
+    assert not apres.listes["organisation-a", S1, None].gardes                    # garder un document ouvre : cela s'arrête avec le signataire
+
+
+def test_ce_qu_un_ancien_certificat_a_revoque_tombe_quand_il_est_revoque():
+    m = Monde()
+    recevoir(m, exclusion(m, CERTS[MAITRE], APPAREILS[0]), exclusion(m, NEUF, APPAREILS[1]))
+    assert _coupes(m.conf, *APPAREILS[:2]) == ["certificat_revoque"] * 2
+    recevoir(m, exclusion(m, CERTS[S1], CERTS[MAITRE], pour_zone=None))
+    assert _coupes(m.conf, *APPAREILS[:2]) == [None, "certificat_revoque"]
+
+
+def test_les_anciennes_listes_voyagent_avec_leur_zone():
+    m = Monde()
+    recevoir(m, *(exclusion(m, CERTS[MAITRE], c) for c in APPAREILS[:2]), exclusion(m, CERTS[S1], APPAREILS[2], pour_zone=None), exclusion(m, CERTS[S1], pour_zone=None))
+    pieces = inventaire(m.etat, MAINTENANT)
+    listes = {x for x in pieces if x.startswith("revocations/")}
+    assert len(listes) == 4 and listes <= visibles(pieces, [ZONE], ["organisation-a"], m.conf).keys()
+    assert not visibles(pieces, ["zone-z"], ["organisation-z"], m.conf)
+
+
+@pytest.mark.parametrize("genre", ["secours", "principal", "sous-controleur"])
+def test_revoquer_un_certificat_expire_arrete_ses_listes_antidatees(genre):
+    """Sa clé retrouvée plus tard peut encore écarter, jamais ouvrir ; le révoquer y met fin."""
+    m, jour = Monde(), timedelta(days=1)
+    cn, zone_ = {"secours": (S1, None), "principal": (MAITRE, ZONE), "sous-controleur": ("souscontroleur-machine-d", None)}[genre]
+    vieux, tard = AC.signataire(cn, duree=MAINTENANT - NAISSANCE + jour), MAINTENANT + 2 * jour
+    conf = m.etat.recevoir_revocations(exclusion(m, vieux, APPAREILS[0], pour_zone=zone_), m.locale, tard)
+    assert _coupes(conf, APPAREILS[0], quand=tard) == ["certificat_revoque"]
+    for juge in ("admin-organisation-a-2", "admin-organisation-a-3"):               # deux secours en valent un
+        conf = m.etat.recevoir_revocations(exclusion(m, CERTS[juge], vieux, pour_zone=None), m.locale, tard)
+    assert _coupes(conf, APPAREILS[0], quand=tard) == [None]
+
+
+def test_une_base_de_la_version_precedente_se_relit_sans_perte(tmp_path):
+    """Elle ne tenait que la dernière liste de chaque signataire, sous le même nom."""
+    m, chemin = Monde(), tmp_path / "e.sqlite"
+    brut = exclusion(m, CERTS[MAITRE], APPAREILS[0])
+    base = Etat(chemin)._base
+    base.execute("INSERT INTO documents (document, mandats, version, empreinte, brut) VALUES (?, ?, ?, ?, ?)",
+                 (f"revocations/organisation-a/{MAITRE}/{ZONE}", json.dumps({f"{ZONE}/organisation-a": 1}), json.loads(json.loads(brut)["corps"])["version"], rv.empreinte_du_corps(brut), brut))
+    base.execute("INSERT INTO mandats (titulaire, mandat) VALUES (?, 1)", (f"{ZONE}/organisation-a",))
+    etat = Etat(chemin)
+    assert _coupes(etat.confiance(m.locale, MAINTENANT), APPAREILS[0]) == ["certificat_revoque"]
+    assert _coupes(etat.recevoir_revocations(exclusion(m, CERTS[MAITRE], APPAREILS[1]), m.locale, MAINTENANT), *APPAREILS[:2]) == ["certificat_revoque"] * 2
+
+
+@pytest.mark.parametrize("redit", [True, False])
+def test_le_certificat_revoque_d_un_signataire_reste_dans_la_liste_meme_expire(redit):
+    """Pourquoi l'outil ne l'enlève jamais : un membre neuf qui ne le verrait pas révoqué accepterait ses listes antidatées."""
+    m, jour = Monde(), timedelta(days=1)
+    vieux, tard = AC.signataire("souscontroleur-machine-d", duree=MAINTENANT - NAISSANCE + jour), MAINTENANT + 2 * jour
+    textes = [exclusion(m, CERTS[S1], *([vieux] if redit else []), pour_zone=None), exclusion(m, vieux, APPAREILS[0], pour_zone=None)]
+    for ordre in itertools.permutations(textes):
+        etat = Monde().etat
+        for t in ordre:
+            _code(lambda t=t: etat.recevoir_revocations(t, m.locale, tard))
+        assert _coupes(etat.confiance(m.locale, tard), APPAREILS[0], quand=tard) == [None if redit else "certificat_revoque"]
+
+
+def _une(n, *revoques, qui=MAITRE, mandat=1, **champs):
+    return rvc.Revocations("organisation-a", mandat, n, MAINTENANT, revoques, (), ZONE, (f"garde-{n}",), f"e{n}", signataire=qui, **champs)
+
+
+def _rend(*listes, agit=lambda x: True):
+    return {x.empreinte: (sorted(x.revoques), x.documents_gardes, x.ancienne) for x in rvc._acquises(listes, agit)}
+
+
+def test_ce_qui_s_ajoute_a_la_derniere_liste():
+    assert _rend(_une(1, "a", "b"), _une(2, "b")) == {"e2": (["b"], ("garde-2",), False), "e1": (["a"], ("garde-2",), True)}
+    assert _rend(_une(9, "a"), _une(1, "b", mandat=2))["e1"] == (["b"], ("garde-1",), False)        # le mandat compte avant la version
+    assert _rend(_une(1, "a", laissee=True), _une(2, "b")) == {"e2": (["b"], ("garde-2",), False)}  # le principal rendu n'hérite pas de l'ancien
+
+
+@pytest.mark.parametrize("deux", [
+    [_une(1, "a", qui=PRIMAIRE, laissee=True), _une(2, "b", qui=PRIMAIRE, laissee=True)], [_une(1, "a", tardive=True), _une(2, "b", tardive=True)],
+    [_une(1, "a", mandat=2, de_panne=True), _une(2, "b", mandat=3, de_panne=True)], [_une(1, "a"), _une(2, "b")]],
+    ids=["laissées", "tardives", "deux relais", "l'une n'agit pas"])
+def test_des_listes_qui_ne_se_remplacent_pas(deux):
+    une_seule_agit = not (deux[0].laissee or deux[0].tardive or deux[0].de_panne)       # les autres se séparent sans cela
+    assert _rend(*deux, agit=lambda x: x.empreinte == "e2" or not une_seule_agit) == {"e1": (["a"], ("garde-1",), False), "e2": (["b"], ("garde-2",), False)}
+
+
+def _derniere(m):
+    (texte,) = [b for d, _, b in m.etat.pieces() if d == f"revocations/organisation-a/{MAITRE}/{ZONE}"]
+    return texte
+
+
+def test_un_mandat_plus_grand_passe_avant_une_version_plus_grande():
+    m = Monde()
+    recevoir(m, exclusion(m, CERTS[MAITRE], APPAREILS[0], version=9))
+    nouvelle = exclusion(m, CERTS[MAITRE], APPAREILS[1], mandat=2, version=1)
+    recevoir(m, nouvelle)
+    assert _derniere(m) == nouvelle and _coupes(m.conf, *APPAREILS[:2]) == ["certificat_revoque"] * 2
+
+
+def test_les_listes_en_retard_ont_aussi_une_borne(monkeypatch):
+    monkeypatch.setattr("mqtt_agent_bus.federation.etat.MAX_ANCIENNES", 2)
+    m = Monde()
+    a, b, c, vide = (exclusion(m, CERTS[MAITRE], *x) for x in ([APPAREILS[0]], [APPAREILS[1]], [APPAREILS[2]], []))
+    recevoir(m, vide, a, a, b)                                                      # la même deux fois : sans effet
+    assert len(_a_cote(m, "revocations/")) == 2
+    assert code_de(lambda: recevoir(m, c)) == "trop_de_listes" and len(_a_cote(m, "revocations/")) == 2
+    suivante = exclusion(m, CERTS[MAITRE], APPAREILS[0], APPAREILS[2])              # redit a : sa place se libère
+    recevoir(m, suivante)
+    assert _derniere(m) == suivante and len(_a_cote(m, "revocations/")) == 1
+    recevoir(m, exclusion(m, CERTS[MAITRE], APPAREILS[1]))                          # b s'efface, « suivante » passe à côté
+    assert len(_a_cote(m, "revocations/")) == 1 and _coupes(m.conf, *APPAREILS) == ["certificat_revoque"] * 3
+
+
+def test_une_place_liberee_sert_a_la_liste_remplacee(monkeypatch):
+    monkeypatch.setattr("mqtt_agent_bus.federation.etat.MAX_ANCIENNES", 1)
+    m = Monde()
+    recevoir(m, *(exclusion(m, CERTS[MAITRE], x) for x in (APPAREILS[0], APPAREILS[1], APPAREILS[0])))
+    assert len(_a_cote(m, "revocations/")) == 1 and _coupes(m.conf, *APPAREILS[:2]) == ["certificat_revoque"] * 2
+
+
+def test_un_certificat_pas_encore_valide_ne_revoque_rien():
+    m, bientot = Monde(), timedelta(minutes=1)
+    futur = AC.signataire(S1, debut=MAINTENANT + bientot)
+    liste_ = exclusion(m, futur, APPAREILS[0], pour_zone=None, emis=l.ecrire_date(MAINTENANT + bientot))
+    assert code_de(lambda: recevoir(m, liste_)) == "certificat_expire"
