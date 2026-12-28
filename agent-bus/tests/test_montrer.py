@@ -2,19 +2,30 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import timedelta
 
 import pytest
+import test_remplacer as rp
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from test_bloquer import publier
-from test_demandes import admin, lieu, modele  # noqa: F401
+from test_bloquer import signer as bloquer
+from test_configuration_admin import CONNECTEUR
+from test_configuration_admin import signer as configurer
+from test_demandes import PHRASE, admin, lieu, modele  # noqa: F401
 from test_documents_admin import PREMIER, regler, zone  # noqa: F401
 from test_droits_admin import accorder, accords, droits, regle, signer, z  # noqa: F401
 from test_retraits import interim, marque, rendre  # noqa: F401
-from test_voler import v  # noqa: F401
+from test_voler import v, voler  # noqa: F401
 
 from mqtt_agent_bus.federation import documents as do
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import montrer as mo
+from mqtt_agent_bus.federation import nominations as nm
+from mqtt_agent_bus.federation import phrase as ph
+from mqtt_agent_bus.federation import vues
+from mqtt_agent_bus.federation.preuves import preuve
 from mqtt_agent_bus.federation.reseau import maintenant_utc
 from mqtt_agent_bus.federation.revocations import signer_revocations
 
@@ -36,6 +47,11 @@ def test_une_zone_neuve(zone, capsys):  # noqa: F811
     dit = voir(zone, capsys, "--zone", "zone-a")
     assert "le contrôleur principal" in dit and "aucun réglage en vigueur" in dit and "rien ne passe vers une autre zone" in dit
     assert admin("montrer", zone.z, "--zone", "zone-inconnue") != 0
+    assert regler(zone, *PREMIER) == 0
+    assert "AUCUN administrateur de toute la zone ne compte" in voir(zone, capsys)
+    c = json.loads((zone.z / "confiance.json").read_text())
+    (zone.z / "confiance.json").write_text(json.dumps({**c, "certificats_revoques": ["ab" * 32]}))
+    assert "écrits dans confiance.json : abab abab" in voir(zone, capsys)
 
 
 def test_sans_terminal_sans_cle_et_sans_rien_changer(v, capsys):  # noqa: F811
@@ -44,7 +60,7 @@ def test_sans_terminal_sans_cle_et_sans_rien_changer(v, capsys):  # noqa: F811
     dit = voir(v, capsys)
     assert photo(v.racine) == avant
     assert "le contrôleur principal" in dit and "primaire : serveur-g" in dit and "secondaire : serveur-h" in dit
-    assert "admin-1 : toute la zone" in dit and "NE COMPTE PAS" not in dit and "(seuil : 1)" in dit and "ATTENTION, moins sûr" not in dit
+    assert "admin-1 : toute la zone" in dit and "NE COMPTE PAS" not in dit and "AUCUN administrateur" not in dit and "(seuil : 1)" in dit and "ATTENTION, moins sûr" not in dit
 
 
 def test_droits(z, capsys):  # noqa: F811
@@ -100,3 +116,118 @@ def test_ce_qui_expire(v, capsys):  # noqa: F811
     texte, code = mo.lignes([v.z], maintenant_utc() + timedelta(days=700))
     dit = "\n".join(texte)
     assert "a signé" in dit.partition("EXPIRENT")[2] and "PASSÉ" not in dit and code == 0
+
+
+def test_remplace_puis_leve(z, capsys):  # noqa: F811
+    bloquer(z, capsys, "mobile-g", "mobile-h")
+    assert rp.remplacer(z, "mobile-g", "--voir") == 0 and rp.accorder(z) == 0
+    rp.finir(z, capsys)
+    assert rp.remplacer(z, "mobile-h", "--lever", "--voir") == 0 and rp.accorder(z) == 0
+    rp.finir(z, capsys)
+    dit = voir(z, capsys)
+    assert "mobile-g : bloqué ; mobile-g.r2 a repris ses droits" in dit and "mobile-h : blocage levé, la machine compte de nouveau" in dit
+
+
+def test_administrateur_nomme_a_deux_puis_bloque(z, capsys):  # noqa: F811
+    z.terminal = True
+    assert regler(z, "--regler", "nomination=principal_et_administrateur") == 0
+    fiche, cle = json.loads(z.fiche[1].read_text())["admin-2"], ph.ouvrir(z.cle[0].read_text(), PHRASE)
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": "zone-a", "nom": "admin-2", "genre": fiche["genre"], "cle": fiche["cle"], "groupe": None,
+                           "emis": l.ecrire_date(maintenant_utc())})
+    accord = preuve(texte, cle.public_key(), cle.sign(nm.octets_nomination(texte), ec.ECDSA(hashes.SHA256())))
+    corps = l.ecrire_json({"v": 1, "organisation": "organisation-a", "zone": "zone-a", "mandat": 1, "version": 1, "emis": l.ecrire_date(maintenant_utc()), "nominations": [accord]})
+    (z.z / "documents" / "nominations-1.json").write_text(nm.signer_nominations(corps, vues.controleur(z.racine / "c", "zone-a"), []))
+    dit = voir(z, capsys)
+    assert "admin-1 : toute la zone" in dit and "admin-2 : toute la zone" in dit and "NE COMPTE PAS" not in dit
+    publier(z, 1, {"admin-1": 1})
+    dit = voir(z, capsys)
+    (ligne,) = [x for x in dit.splitlines() if x.startswith("    admin-1 : toute")]
+    assert "NE COMPTE PAS" in ligne
+
+
+def test_configuration(z, capsys):  # noqa: F811
+    configurer(z, capsys, CONNECTEUR)
+    assert "configuration-passerelle-1-1.json : version 1" in voir(z, capsys)
+
+
+def test_autre_zone(v, capsys):  # noqa: F811
+    """Le dossier d'une autre zone sert à juger, et se montre avec elle."""
+    c = json.loads((v.z / "confiance.json").read_text())
+    c["zones"]["zone-c"] = json.loads(json.dumps(c["zones"]["zone-a"]))
+    (v.z / "confiance.json").write_text(json.dumps(c))
+    autre = v.racine / "zc"
+    (autre / "documents").mkdir(parents=True)
+    (autre / "confiance.json").write_text(json.dumps(c))
+    assert admin("reglages", "zone-c", "--dossier", autre, "--secours", v.racine / "s1", "--administrateur", v.fiche[1], "--regler", "genres=phrase") == 0
+    assert "Aucun document ici pour : zone-c" in voir(v, capsys)
+    dit = voir(v, capsys, "--autre-zone", autre)
+    assert "ZONE zone-c" in dit and "admin-2 : toute la zone" in dit.partition("ZONE zone-c")[2] and "Aucun document ici" not in dit
+    assert "Aucun document ici" not in voir(v, capsys, "--zone", "zone-a")
+    signer(v, capsys, sortie=[regle()])
+    un, _, deux = voir(v, capsys, "--autre-zone", autre).partition("ZONE zone-c")
+    assert "avec zone-b, version 1" in un and "aucun document en vigueur" in deux
+    v.terminal = True
+    voler(v)
+    un, _, deux = voir(v, capsys, "--autre-zone", autre, code=1).partition("ZONE zone-c")      # les droits signés par l'accusé tombent
+    assert "certificat déclaré volé" in un and "volé" not in deux.partition("Successeurs")[0]
+
+
+def test_deux_organisations(v, capsys):  # noqa: F811
+    """Une partie par organisation ; ce que l'une a signé ne passe pas pour l'autre."""
+    c = json.loads((v.z / "confiance.json").read_text())
+    c["organisations"]["organisation-b"] = json.loads(json.dumps(c["organisations"]["organisation-a"]))
+    from federation_outils import Autorite
+    for k in ("ac_pem", "ac_appareils_pem"):
+        if k in c["organisations"]["organisation-b"]:
+            c["organisations"]["organisation-b"][k] = Autorite("organisation-b").pem
+    c["zones"]["zone-a"]["organisations"] = ["organisation-a", "organisation-b"]
+    c["zones"]["zone-a"]["controleurs"]["organisation-b"] = "claude@serveur-b"
+    (v.z / "confiance.json").write_text(json.dumps(c))
+    dit = voir(v, capsys)
+    a, _, b = dit.partition("ZONE zone-a, gérée par organisation-b")
+    b = b.partition("LISTES DE")[0]
+    assert "admin-1" in a and "primaire : serveur-g" in a and "claude@serveur-b" in b and "aucun réglage en vigueur" in b and "admin-1" not in b and "primaire" not in b
+
+
+SALE = "\x1b]0;titre\x07\x1b[2J\u202e"
+MAUVAIS = {
+    "vide": "", "liste": "[]", "sans corps": "{}", "corps liste": {"corps": "[]"}, "sans certificat": {}, "signatures en texte": {"signatures": "x"}, "signature vide": {"signatures": [{}]},
+    "certificat faux": {"cert_pem": SALE, "sig": ""}, "certificats faux": {"signatures": [{"cert_pem": SALE, "sig": "", "organisation": SALE}]},
+    "zone sale": {"corps": {"zone": SALE, "organisation": SALE}}, "champ sale": {"corps": {SALE: SALE}}, "date sale": {"corps": {"emis": SALE}}, "date absente": {"corps": {"emis": None}},
+    "nombre": {"corps": {"zone": 7, "mandat": "x"}}}
+
+
+@pytest.mark.parametrize("cas", MAUVAIS)
+def test_document_hostile(v, capsys, cas):  # noqa: F811
+    """Quel que soit le genre annoncé par le nom du fichier : dit, jamais suivi, et le terminal ne reçoit aucune commande."""
+    m, date = MAUVAIS[cas], {"emis": "2026-12-01T00:00:00Z", "v": 1}
+    if isinstance(m, dict):
+        m = {"corps": {}, **m}
+        m = json.dumps({**m, "corps": m["corps"] if isinstance(m["corps"], str) else json.dumps({**date, **m["corps"]})})
+    genres = ("reglages", "nominations", "succession", "revocations", "identifiants", "droits-zone-b", "configuration-passerelle-1", "vol", "retour")
+    for g in genres:
+        (v.z / "documents" / f"{g}-90.json").write_text(m)
+    (v.z / "documents" / f"droits-{SALE}-1.json").write_text(m)
+    (v.z / "faux.crt").write_text(SALE)
+    avant = photo(v.racine)
+    dit = voir(v, capsys, code=1)
+    assert photo(v.racine) == avant
+    assert all(x.isprintable() for x in dit.splitlines()) and all(f"{g}-90.json : " in dit for g in genres)
+    assert "primaire : serveur-g" in dit and "admin-1 : toute la zone" in dit and dit.splitlines()[-1] == mo.LIMITE
+
+
+def test_la_plus_longue_liste_admise_se_lit(v, capsys):  # noqa: F811
+    """Une révocation est définitive : la liste grandit. Au plus long, l'outil doit encore déclarer un vol et montrer le dossier."""
+    from mqtt_agent_bus.federation.rejeu import Rejeu
+    from mqtt_agent_bus.federation.revocations import MAX_EMPREINTES
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": 1, "version": 1, "emis": l.ecrire_date(maintenant_utc()), "pour_zone": None,
+                           "revoques": [f"{n:064x}" for n in range(1, MAX_EMPREINTES)] + [marque(v, "h")], "groupes": [], "documents_gardes": []})
+    (v.z / "documents" / "revocations-s1-1.json").write_text(signer_revocations(texte, do._signataire(v.racine / "s1")))
+    r = Rejeu([v.z], maintenant_utc())
+    r.fermer()
+    assert not r.refus and len(r.confiance.listes["organisation-a", "admin-organisation-a-1", None].revoques) == MAX_EMPREINTES
+    dit = voir(v, capsys)
+    assert "10000 autres certificats, inconnus ici" in dit and len(dit) < 10000
+    assert "souscontroleur-serveur-h" not in dit                                     # rien d'admis ici ne porte ce certificat : son nom ne s'invente pas
+    (v.z / "h.crt").write_text((v.racine / "h" / "souscontroleur-serveur-h.crt").read_text())
+    assert "souscontroleur-serveur-h" in (dit := voir(v, capsys)) and "9999 autres" in dit

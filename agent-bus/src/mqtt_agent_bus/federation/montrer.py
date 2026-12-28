@@ -22,6 +22,7 @@ from .verifier import JOURS, _propre
 from .voler import VERIFIER
 
 LIMITE = "D'après ce dossier seulement : une version plus récente peut exister ailleurs."
+DETAIL = 20                        # au-delà, les certificats que ce dossier ne connaît pas sont seulement comptés
 
 
 class _Vue:
@@ -34,7 +35,7 @@ class _Vue:
         gardes = {b for _, _, b in self.etat.pieces()}
         self.en_place = {p: b for p, b in self.r.textes.items() if b in gardes}
         self.tombes = {p: exc for p, b in self.en_place.items() if (exc := self._refus(p, b))}
-        self.noms = {e: cn for b in self.r.textes.values() for cn, e in rv.signataires(b)}
+        self.noms = {e: cn for b in self.en_place.values() for cn, e in rv.signataires(b)}      # jamais d'un texte refusé : il peut mentir
         for d in dossiers:
             for p in d.glob("*.crt"):
                 try:
@@ -132,7 +133,9 @@ class _Vue:
     # --- tout le dossier ------------------------------------------------------------------------------------------------
     def listes(self) -> Iterator[str]:
         for (o, signataire, _), x in sorted(self.confiance.listes.items(), key=str):
-            quoi = [*(f"{self.noms.get(e, 'certificat inconnu ici')} {courte(bytes.fromhex(e))}" for e in sorted(x.revoques)), *(f"tout le groupe {g}" for g in sorted(x.groupes))]
+            dits = sorted(x.revoques) if len(x.revoques) <= DETAIL else sorted(e for e in x.revoques if e in self.noms)
+            quoi = [*(f"{self.noms.get(e, 'certificat inconnu ici')} {courte(bytes.fromhex(e))}" for e in dits),
+                    *([f"{n} autres certificats, inconnus ici"] if (n := len(x.revoques) - len(dits)) else []), *(f"tout le groupe {g}" for g in sorted(x.groupes))]
             yield f"{signataire} de {o} : {' ; '.join(quoi) or 'rien'}" + (f" ; garde {len(x.gardes)} document(s) d'un signataire révoqué" if x.gardes else "") + (
                 "" if x.agit else " — SIGNATAIRE RÉVOQUÉ, sa liste n'écarte plus personne")
         if ailleurs := self.confiance.revoques:
