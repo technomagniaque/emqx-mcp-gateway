@@ -467,7 +467,7 @@ def test_document_du_principal_arrive_apres_l_acte():
     assert code_de(lambda: m.droits(MAITRE, 1)) == "mandat_depasse"           # jamais par-dessus celui de l'intérimaire
     m.relayer(rang="secondaire", mandat=3)
     m.exclure(MAITRE, mandat=1)
-    assert not m.exclu(AGENT)
+    assert m.exclu(AGENT)                                                     # une révocation est définitive
     assert code_de(lambda: m.droits(PRIMAIRE, 2)) == "droits_non_signes"
 
 

@@ -86,7 +86,8 @@ def visibles(pieces: Mapping[str, Piece], zones: Collection[str], organisations:
         if p[0] == "attributions":
             return p[1] in miennes
         if p[0] == "revocations":
-            return p[3] in toutes if p[3] else p[1] in voisines
+            zone = p[3].partition(":")[0]                              # « : » : gardée à côté de la dernière
+            return zone in toutes if zone else p[1] in voisines
         return p[2] in toutes
     return {lieu: piece for lieu, piece in pieces.items() if permis(lieu)}
 

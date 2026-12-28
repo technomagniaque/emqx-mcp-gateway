@@ -136,6 +136,12 @@ ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
   révoque que dans `confiance.json`, chez chacun ; tant qu'il ne l'est pas, il garde tous ses pouvoirs.
 - Révoquer un appareil invalide son **certificat**. Son identifiant redevient libre, **sauf en cas de vol** : il est alors bloqué (§ 3).
   Un seul certificat actif par identifiant.
+- **Une révocation est définitive.** Ce qu'une liste a écarté le reste, même si la suivante du même signataire ne le redit pas, et même après la fin du certificat qui
+  l'a signée (jugé alors à la date `emis`, pour `revoques` et `groupes` seulement). Révoqué par erreur : faire un certificat neuf. Pour une coupure réversible : `suspendus` (§ 3).
+  - Elle reste attachée à son signataire : elle tombe s'il est révoqué, et suit les règles du § 12 s'il est déclaré volé. Qui révoque un signataire recopie donc ce qui doit rester.
+  - Le membre garde, à côté de la dernière liste, celles qui disent encore quelque chose qu'elle ne redit pas. Une liste plus ancienne arrivée en retard y entre
+    aussi : l'ordre d'arrivée ne compte pas. Une ancienne liste entièrement redite s'efface. `documents_gardes` : seule la plus récente a la parole.
+  - *Coût* : un ancien certificat de contrôleur, ni révoqué ni volé, peut encore écarter des membres sous un vieux mandat, jamais rien ouvrir. Le révoquer l'arrête.
 - Version croissante, conservée avec le texte au redémarrage. Avertissement si une organisation n'a rien republié depuis
   **30 jours** : une passerelle retient peut-être une nouvelle liste.
 - Un certificat expiré peut quitter la liste.
@@ -921,7 +927,7 @@ Ajouter une zone ne demande **aucun** changement aux zones qui n'échangent pas 
 | Documents de droits | couples de zones qui échangent, deux par couple | 512 Kio, 500 règles par sens | rien pour une zone ; la passerelle les garde tous |
 | `confiance.json` d'un connecteur | ses partenaires seulement | 1 Mio | rien |
 | `confiance.json` de la passerelle | toutes ses zones et organisations | 1 Mio, soit de l'ordre de 1 000 organisations | la taille du fichier, à découper alors par organisation |
-| Listes de révocation | certificats révoqués **et non expirés** | 10 000 par liste | la durée de 90 jours borne la liste |
+| Listes de révocation | tout ce qui a été révoqué, sans fin | 10 000 par liste ; par signataire, la dernière et 16 anciennes au plus (`trop_de_listes` ensuite, sauf pour une liste qui redit tout) | rien ; l'outil n'enlève qu'un certificat qu'il sait expiré |
 | Anti-rejeu | messages des 12 dernières minutes | aucune | **l'écriture sur disque à chaque message** : sans doute la première limite |
 | Attributions | téléphones et agents des sous-contrôleurs | 1 Mio et 10 000 identifiants par sous-contrôleur | rien |
 | Présence | membres (une seule lectrice, la passerelle) | aucune | rien |

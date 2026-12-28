@@ -48,7 +48,7 @@ from .releve import (
     verifier_retour,
     verifier_succession,
 )
-from .revocations import Revocations, appliquer, juger, lire_revocations, verifier_revocations
+from .revocations import Revocations, appliquer, contenu, juger, lire_revocations, verifier_revocations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vus (cle TEXT PRIMARY KEY, fin INTEGER NOT NULL);
@@ -89,6 +89,8 @@ def _titulaires(zone: str, mandats: Mapping[str, int]) -> dict[str, int]:
 
 MAX_TARDIVES = 16                 # listes d'un même acte reçues après lui
 _TARDIVE = "tardive"
+MAX_ANCIENNES = 16                # listes d'un même signataire qui disent encore quelque chose que sa dernière ne redit pas
+_ANCIENNE = "ancienne"
 _AVANT, _RELAYE = "avant-relais/", "relais/"          # dans ``mandats`` : dernier mandat du principal, et celui de l'acte qui a suivi
 MAX_ALERTES = 100                            # par contrôleur, à part de ses messages
 MAX_FILE, MAX_FILE_OCTETS = 1000, 16 * 1024 * 1024      # par destinataire : un membre absent ne remplit pas le disque
@@ -412,8 +414,32 @@ class Etat:
             self._accepter(f"{document}:{liste.empreinte}", {}, liste.version, liste.empreinte, brut)
             return
         titulaire = f"{liste.pour_zone}/{liste.organisation}" if liste.pour_zone else document
-        self._accepter(document, {titulaire: liste.mandat}, liste.version, liste.empreinte, brut,
-                       revoque, liste.garde)
+        separe = "/" if liste.de_panne else ":"
+        prefixe = f"{document}{separe}{_ANCIENNE}{separe}"
+        with self._verrou:
+            gardees = {n: (e, b) for n, e, b in self._base.execute("SELECT document, empreinte, brut FROM documents WHERE document = ? OR substr(document, 1, ?) = ?",
+                                                                    (document, len(prefixe), prefixe))}
+            place = gardees.pop(document, None)
+            derniere = place and lire_revocations(place[1])
+            if derniere and (liste.mandat, liste.version) < (derniere.mandat, derniere.version) and not (liste.garde and revoque and revoque(place[1])):
+                # Arrivée en retard : ce qu'elle révoque compte autant que si elle était venue à son heure.
+                if not contenu(liste) <= contenu(derniere):
+                    if f"{prefixe}{liste.empreinte}" not in gardees:
+                        if len(gardees) >= MAX_ANCIENNES:
+                            raise ErreurFederation("trop_de_listes", "la dernière liste de ce signataire doit d'abord redire tout ce qu'il a révoqué")
+                        self._ecrire([("INSERT INTO documents (document, mandats, version, empreinte, brut) VALUES (?, '{}', ?, ?, ?)",
+                                       [(f"{prefixe}{liste.empreinte}", liste.version, liste.empreinte, brut)])])
+                    return
+            nouveau, connue = contenu(liste), bool(place) and place[0] == liste.empreinte
+            reprises = [(n,) for n, (_, b) in gardees.items() if contenu(lire_revocations(b)) <= nouveau]
+            ancienne = [] if not derniere or connue or contenu(derniere) <= nouveau else [(f"{prefixe}{place[0]}", derniere.version, *place)]
+            if len(gardees) - len(reprises) + len(ancienne) > MAX_ANCIENNES:
+                raise ErreurFederation("trop_de_listes", "cette liste doit redire tout ce que ce signataire a déjà révoqué")
+
+            def ranger() -> None:
+                self._base.executemany("DELETE FROM documents WHERE document = ?", reprises)
+                self._base.executemany("INSERT OR IGNORE INTO documents (document, mandats, version, empreinte, brut) VALUES (?, '{}', ?, ?, ?)", ancienne)
+            self._accepter(document, {titulaire: liste.mandat}, liste.version, liste.empreinte, brut, revoque, liste.garde, avec=ranger)
 
     def recevoir_identifiants(self, brut: str, confiance: Confiance, maintenant: datetime) -> Identifiants:
         """Garde le document, puis rend tout ce qui est en vigueur. Contrôleur et secours partagent une même suite de versions

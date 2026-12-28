@@ -445,12 +445,12 @@ def test_document_du_voleur_remplace_par_le_document_garde(tmp_path):
 
 
 def test_liste_du_voleur_remplacee_par_la_liste_gardee(tmp_path):
-    """Le voleur vide la liste de révocation du principal : celle d'avant revient."""
+    """Une liste vide ne rouvre rien, et la liste gardée par le secours reprend sa place."""
     etat = Etat(tmp_path / "e.sqlite")
     bonne, brut = _liste(1, "controleur_a", revoques=[_marque("agent_revoque")])
     etat.recevoir_revocations(brut, confiance(), MAINTENANT)
     conf = etat.recevoir_revocations(_liste(2, "controleur_a", revoques=())[1], confiance(), MAINTENANT)
-    assert _refus_de(conf, "agent_revoque") is None
+    assert _refus_de(conf, "agent_revoque") == "certificat_revoque"
     etat.recevoir_revocations(_secours_garde(bonne.empreinte), confiance(), MAINTENANT)
     conf = etat.recevoir_revocations(brut, confiance(), MAINTENANT)
     assert _refus_de(conf, "agent_revoque") == "certificat_revoque"
