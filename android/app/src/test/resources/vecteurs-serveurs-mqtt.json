@@ -1,0 +1,90 @@
+{
+  "v": 1,
+  "protocole": "agent-bus/docs/PROTOCOLE-PASSERELLE.md",
+  "maintenant": "2026-12-22T15:00:00Z",
+  "confiances": {
+    "telephone_a": "{\"v\":1,\"organisations\":{\"organisation-a\":{\"ac_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBmjCCASCgAwIBAgIUMdzv2oXhdztUvdd2HjdIGSLdtCQwCgYIKoZIzj0EAwMw\\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\\nNTAwMDBaFw0zNjExMjgxNTAwMDBaMCQxIjAgBgNVBAMMGUFDIGpldGFibGUgb3Jn\\nYW5pc2F0aW9uLWEwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAARcaDjFXuz8bux6KRtJ\\njGn82r4cqbZaSIfmfiAbBw+6CCsvRysUJVAUCmZAfrGm9FoTwWYlLWvkyrDHW7mx\\nCqZ38y4DH0/ioQj/VGNEH9g3gZlN5tIQxKpnQt0rLlrI4MajEzARMA8GA1UdEwEB\\n/wQFMAMBAf8wCgYIKoZIzj0EAwMDaAAwZQIxAM89H2TUqVD7LK+Ze/X3v3fAN3gX\\n2xh0N+1yiacOXUXVb9P8TKaAR9ySJ6tvuvM5UAIwDuRSYDnGNk0UYgIr2ngrtaye\\neAlhnojwklh0ePqrU3s3PdbzOb/1EjwdR2jx/cle\\n-----END CERTIFICATE-----\\n\",\"ac_appareils_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIBcTCCARegAwIBAgIUfq0iI1Okw0nWIMI+qlV5+fmdc1UwCgYIKoZIzj0EAwMw\\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\\nHhcNMjYxMjAxMTUwMDAwWhcNMzYxMTI4MTUwMDAwWjAuMSwwKgYDVQQDDCNBQyBq\\nZXRhYmxlIGFwcGFyZWlscyBvcmdhbmlzYXRpb24tYTBZMBMGByqGSM49AgEGCCqG\\nSM49AwEHA0IABNpPlPYa880B7otozqZjfYl7tpj+wLA7rx1CuIoGebSVIohk/DpW\\nneU2HRs3wszrEq2r0Pp+Y/M3UDE/EdyUIPujEzARMA8GA1UdEwEB/wQFMAMBAf8w\\nCgYIKoZIzj0EAwMDSAAwRQIgJdEE4hg8Ki0UDRK2OGvRjsypYgOOeROf3DyU/NfZ\\nRPACIQCo8SqlC96Q+g5W5LWqXOjiFda4oXJeLMXY+reU653GfQ==\\n-----END CERTIFICATE-----\\n\",\"revoquee\":false}},\"zones\":{\"zone-a\":{\"organisations\":[\"organisation-a\"],\"criticite\":\"standard\",\"controleurs\":{\"organisation-a\":\"claude@serveur-a\"}}},\"certificats_revoques\":[]}"
+  },
+  "serveurs_mqtt": [
+    {
+      "nom": "passerelle",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBojCCASmgAwIBAgIUcC6LBE8OSveRkaFwZCwrIAu6se0wCgYIKoZIzj0EAwMw\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMBcxFTATBgNVBAMMDHBhc3NlcmVsbGUtMTBZ\nMBMGByqGSM49AgEGCCqGSM49AwEHA0IABF1ceigTWRpYY9aW3CoEl0ELwN/KozqG\nDiNzbCl0VGc2FEjC9Wt7MtTUV100BbzcM9XIp6wV9fz/Dh8nppIUijCjRjBEMAwG\nA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAU/hpcmtSzzpuLUq6pmJ8I49oh+n4wEwYD\nVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwMDZwAwZAIweD6EwM26wK+hKBBh\n1P+0fwkCsBIJOEDoD+iwlVtec++i9sD1ykxTFQKq1uccQo9QAjA8WNPpY91VD14I\nSGsTtHPAwv5Bo3n4CUrqkmKYR7bfN00POtpkkQrKUDQCnttrkVA=\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": true,
+        "nom": "organisation-a/passerelle-1"
+      }
+    },
+    {
+      "nom": "certificat_qui_signe_les_sauts",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBgzCCAQigAwIBAgIUK/+IWu3lmx6PjWnaNntlSBCsX2YwCgYIKoZIzj0EAwMw\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMBcxFTATBgNVBAMMDHBhc3NlcmVsbGUtMTBZ\nMBMGByqGSM49AgEGCCqGSM49AwEHA0IABF9J4EMsQMv1NMBoaY+t1AyQT5Rw5Dpn\nvu6VjP4802A5jeTbCgw2KuBgzmYIkk/2icgCkY3GitXoNfx0tWPc9/ajJTAjMAwG\nA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwMDaQAw\nZgIxAIc/kmB7ZDDn627QqGFLVVTrWYWogDjRvp2RdDaFqSXDRYuVMgCQKZLjTEgi\nTK+ivgIxAP+7s1E43VkV4Cl6LatCwtCWn/NOgVhqQ8i7ZntbzkZzifwXKlZwvzW6\nFi+RxeREAQ==\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": false,
+        "code": "certificat_invalide"
+      }
+    },
+    {
+      "nom": "sans_usage",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBjjCCARSgAwIBAgIUZUis3DDnc/W1mKyh95cEgjZK+bAwCgYIKoZIzj0EAwMw\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMBcxFTATBgNVBAMMDHBhc3NlcmVsbGUtMTBZ\nMBMGByqGSM49AgEGCCqGSM49AwEHA0IABKiEpz1oGXmTGhvtCaDFdh2vbxo5j2zn\n5l4c8LAtxmIXydib/z0OHB/YlSst+oqHMKR3vRuv6TdEUFIMh8SLhJOjMTAvMAwG\nA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAU/hpcmtSzzpuLUq6pmJ8I49oh+n4wCgYI\nKoZIzj0EAwMDaAAwZQIwGPBmGW5qquTokSegh63jY9LdQ0E2CZg7+ZVN4YgO8LEE\nzRXTPA6PVUXTZBqOzLBuAjEA50EY6ADyR9IuTgboYoK5pT9HXubkfuqLtlRqTnS0\nMQ/M/3G5Oe6LpS2irN0qfiGv\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": false,
+        "code": "certificat_invalide"
+      }
+    },
+    {
+      "nom": "emis_en_ligne",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBjDCCATOgAwIBAgIUGJtqrlfttCqyzr4mniweaI36VEYwCgYIKoZIzj0EAwMw\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAXMRUwEwYDVQQDDAxwYXNz\nZXJlbGxlLTEwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQ300IvVwwQlUsn874v\nJQ19LcOZUTKcZDohS8K/l7j+k6yFSBwshNwBBY+qSrKdy13xFFYxmkvz/khEtBF/\naV8Po0YwRDAMBgNVHRMBAf8EAjAAMB8GA1UdIwQYMBaAFGrJfMNsx3uArNYldYH4\nyEYt63I4MBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMDA0cAMEQCIETq\nMZB26ozCgkvS6mnrc+dYgzAp8NvTptSOYRwFt5/rAiAypfg39PQ4y00sSCw5xL20\nNZTRV8G/6lQh1ccuSo50LQ==\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": false,
+        "code": "certificat_non_reconnu"
+      }
+    },
+    {
+      "nom": "service_d_inscription",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBizCCATKgAwIBAgIUBPo7rmqDXhU3j60kwWJCNgGLuRQwCgYIKoZIzj0EAwMw\nLjEsMCoGA1UEAwwjQUMgamV0YWJsZSBhcHBhcmVpbHMgb3JnYW5pc2F0aW9uLWEw\nHhcNMjYxMjAxMTUwMDAwWhcNMjcxMjAxMTUwMDAwWjAWMRQwEgYDVQQDDAtpbnNj\ncmlwdGlvbjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABPIlHhiUaT52sr5TSh7H\nPI054aqdAJwVN7bLbvMz5o1uF8DoZ/QUDELfOuM+LdyyFxJziXUhvkIG3syyo7IC\nRkKjRjBEMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUasl8w2zHe4Cs1iV1gfjI\nRi3rcjgwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwMDRwAwRAIgMqIf\nlPl4HkLJbgcA0N8m58I94l0CtoT0ZmmjBay9bCkCIArXH4T07y2OgqYF1mxqio9B\ntJAP+70f40kfZsIzBbsB\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": false,
+        "code": "certificat_non_reconnu"
+      }
+    },
+    {
+      "nom": "autre_organisation",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBozCCASmgAwIBAgIUWft7Sjb7YnS2QcxyB/nrSh4jGiswCgYIKoZIzj0EAwMw\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYjAeFw0yNjEyMDEx\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMBcxFTATBgNVBAMMDHBhc3NlcmVsbGUtMjBZ\nMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLtdJzbaUevwmV+UZFmgwUVgwuo2dO1L\n4Fsfy3PM68ePoCY9W6tDApF0MoUOn7rhuDl+OZj6eadP0W8KyRjS8UGjRjBEMAwG\nA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUmYmB0aU9IzavaXhTE0XNYl7Bq3owEwYD\nVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwMDaAAwZQIwNk+KZ0mO6ezRPDL2\nocuPI89Ehqgi32JkpagtMJV9nULeBEZYKedA8lSI+VG+WjzIAjEA1IQ2Wky+x4a1\njXb+fMlvuP8bMOMjbNbmfA3mpWL8MXY/87SK+LDQ37v2nOG+2Y6g\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": false,
+        "code": "certificat_non_reconnu"
+      }
+    },
+    {
+      "nom": "connecteur",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBqTCCAS6gAwIBAgIUTHZIp8ECq+ZQ9zY9ZxNkeH4jA9MwCgYIKoZIzj0EAwMw\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\nNTAwMDBaFw0yNzEyMDExNTAwMDBaMBwxGjAYBgNVBAMMEWNvbm5lY3RldXItem9u\nZS1hMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEh5VNrzNulaG2xJenPuHprRRd\nBwbSLIz7BoXNRW2owv8qnF02ws7/AV4SoBLDMal5xjwvxBygCbk0RSlfj1g+oqNG\nMEQwDAYDVR0TAQH/BAIwADAfBgNVHSMEGDAWgBT+Glya1LPOm4tSrqmYnwjj2iH6\nfjATBgNVHSUEDDAKBggrBgEFBQcDATAKBggqhkjOPQQDAwNpADBmAjEAjQLiKODE\n1qrR+w/SbQN18rLKEvIQnb6B3OM7NgpsiuYla8o/SLdinuwHTm9hP57jAjEA0z3/\nxSRGN5xPPpam6V4EPb0WjlMPi7FcuekDRae5auFGqDFNrzD/mK04HHPZIFnA\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": false,
+        "code": "type_refuse"
+      }
+    },
+    {
+      "nom": "expire",
+      "confiance": "telephone_a",
+      "organisation": "organisation-a",
+      "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBojCCASmgAwIBAgIUFNmjJb/6A7Y97pEDD0p6vZFx7gEwCgYIKoZIzj0EAwMw\nJDEiMCAGA1UEAwwZQUMgamV0YWJsZSBvcmdhbmlzYXRpb24tYTAeFw0yNjEyMDEx\nNTAwMDBaFw0yNjEyMDIxNTAwMDBaMBcxFTATBgNVBAMMDHBhc3NlcmVsbGUtMTBZ\nMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMaW/Tv+FYwe3JL7OLMeR6U0SCc678oD\nDMBVjLSzl8nWN4+cDFH8XqVYeED4QMOKghgnQ0OO13MLIGOix7oKrjWjRjBEMAwG\nA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAU/hpcmtSzzpuLUq6pmJ8I49oh+n4wEwYD\nVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwMDZwAwZAIwKkmsGvDCvXix+8q9\nqNIPbHw2nlwmshXolUfenzaquTUBFPFqJfScHPLSlPUT9VsEAjAPBNTRq8xlzIj0\n3rlPyZYJZEL0/0godoyDPzUwAkWY3YF0xQsiznXkCyOJOEN9cfk=\n-----END CERTIFICATE-----\n",
+      "attendu": {
+        "valide": false,
+        "code": "certificat_expire"
+      }
+    }
+  ]
+}
