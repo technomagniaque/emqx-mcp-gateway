@@ -263,12 +263,15 @@ def test_le_serveur_d_une_zone_n_admet_qu_une_organisation(l2):
     assert admin("creer-zone", "zone-a", "--autorites", l2.org, "--criticite", "standard", "--controleur", "claude@serveur-a", "--dossier", l2.racine / "z") == 0
     texte = json.loads((l2.racine / "z" / "confiance.json").read_text())
     b = (l2.org_b / "ac" / "organisation.crt").read_text()
-    texte["organisations"]["organisation-b"] = {"ac_pem": b, "ac_appareils_pem": "", "revoquee": False}
+    appareils_b = (l2.org_b / "ac" / "appareils-1.crt").read_text()
+    texte["organisations"]["organisation-b"] = {"ac_pem": b, "ac_appareils_pem": appareils_b, "revoquee": False}
     texte["zones"]["zone-a"] = {**texte["zones"]["zone-a"], "organisations": ["organisation-a", "organisation-b"],
                                 "controleurs": {"organisation-a": "claude@serveur-a", "organisation-b": "claude@serveur-b"}}
     c = Confiance.lire(json.dumps(texte))          # le protocole, lui, permet deux organisations dans une zone
-    admises = x509.load_pem_x509_certificates(mosquitto.autorites_zone(c.organisations["organisation-a"]).encode())
-    assert admises == [ad.lire_autorite(l2.org, n)[0] for n in ("organisation", "appareils-1", "appareils-2")] and lire_certificat(b) not in admises
+    # Une écoute par autorité, et sur aucune des deux celle de l'autre organisation.
+    hors_ligne, en_ligne = (x509.load_pem_x509_certificates(pem.encode()) for pem in (mosquitto.autorites_zone(c.organisations["organisation-a"]), c.pem_des_appareils("organisation-a")))
+    assert hors_ligne == [ad.lire_autorite(l2.org, "organisation")[0]] and en_ligne == [ad.lire_autorite(l2.org, n)[0] for n in ("appareils-1", "appareils-2")]
+    assert not {lire_certificat(x) for x in (b, appareils_b)} & {*hors_ligne, *en_ligne}
 
 
 def test_une_organisation_neuve_a_un_registre_vide_dans_ses_deux_copies(l2, capsys):
