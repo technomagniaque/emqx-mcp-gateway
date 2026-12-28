@@ -185,10 +185,10 @@ def _journaliser(etat_dir_fd: int, ligne: str) -> None:
     ajouter_ligne_sur(etat_dir_fd, "installateur.log", entree, mode=0o600)
 
 
-def _charger_etat_etapes(etat_dir: Path, empreinte: str) -> list[str]:
+def _charger_etat_etapes(etat_dir: Path, empreinte: str) -> dict[str, Any]:
     fichier = etat_dir / "etapes.json"
     if not os.path.lexists(fichier):
-        return []
+        return {"fait": [], "unites": []}
     dfd = ouvrir_dossier_sur(etat_dir)
     try:
         ffd, _ = ouvrir_fichier_sur(dfd, "etapes.json")
@@ -198,13 +198,27 @@ def _charger_etat_etapes(etat_dir: Path, empreinte: str) -> list[str]:
             os.close(ffd)
     finally:
         os.close(dfd)
-    if donnees.get("empreinte_plan") != empreinte:
-        return []
-    return list(donnees.get("fait", []))
+    if not isinstance(donnees, dict) or donnees.get("empreinte_plan") != empreinte:
+        return {"fait": [], "unites": []}
+    return {
+        "fait": list(donnees.get("fait", [])),
+        "unites": list(donnees.get("unites", [])),
+    }
 
 
-def _sauver_etat_etapes(etat_dir_fd: int, fait: list[str], empreinte: str) -> None:
-    contenu = (json.dumps({"empreinte_plan": empreinte, "fait": fait}, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+def _sauver_etat_etapes(
+    etat_dir_fd: int,
+    *,
+    fait: list[str],
+    empreinte: str,
+    unites: list[str],
+) -> None:
+    payload = {
+        "empreinte_plan": empreinte,
+        "fait": fait,
+        "unites": unites,
+    }
+    contenu = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     ecrire_fichier_sur(etat_dir_fd, "etapes.json", contenu, mode=0o600)
 
 
@@ -237,23 +251,23 @@ def _executer_etape_comptes(plan: PlanInstallation, executer_systeme: Callable[[
                 raise ErreurParcours("creation_groupe", f"Impossible d'ajouter {membre} à {grp} : {res_mem.stderr.strip()}")
 
 
-def _services_a_activer(plan: PlanInstallation, resultat: ResultatInstallation) -> list[ServiceAActiver]:
+def _services_a_activer(plan: PlanInstallation, noms_unites: list[str]) -> list[ServiceAActiver]:
     ext = ".plist" if plan.profil is Profil.MAC else ".service"
     sep = "." if plan.profil is Profil.MAC else "-"
     liste: list[ServiceAActiver] = []
-    for nom_unite in sorted(resultat.unites):
+    for nom_unite in sorted(noms_unites):
         role = "autre"
         for candidat in ("passerelle", "connecteur", "inscription"):
             if f"{sep}{candidat}{ext}" in nom_unite:
                 role = candidat
                 break
-        cfg = resultat.etc_dir / role / f"{role}.json" if role != "autre" else resultat.etc_dir
+        cfg = plan.etc_dir / role / f"{role}.json" if role != "autre" else plan.etc_dir
         liste.append(
             ServiceAActiver(
                 role=role,
                 unite=nom_unite,
                 fichier_config=cfg,
-                fichier_unite=resultat.unites_dir / nom_unite,
+                fichier_unite=plan.unites_dir / nom_unite,
             )
         )
     return liste
@@ -308,7 +322,9 @@ def executer_lancement(
     plan.etat_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     etat_fd = ouvrir_dossier_sur(plan.etat_dir, creer=True)
     try:
-        fait = _charger_etat_etapes(plan.etat_dir, plan.empreinte)
+        etat_etapes = _charger_etat_etapes(plan.etat_dir, plan.empreinte)
+        fait: list[str] = etat_etapes["fait"]
+        unites_ecrites: list[str] = etat_etapes["unites"]
         source_dir = Path(__file__).resolve().parents[1]
         binaire = plan.venv_dir / "bin" / "mqtt-agent-bus"
         resultat_zone: ResultatInstallation | None = None
@@ -326,7 +342,7 @@ def executer_lancement(
                 _journaliser(etat_fd, f"ECHEC {nom} : {exc}")
                 raise
             fait.append(nom)
-            _sauver_etat_etapes(etat_fd, fait, plan.empreinte)
+            _sauver_etat_etapes(etat_fd, fait=fait, empreinte=plan.empreinte, unites=unites_ecrites)
             _journaliser(etat_fd, f"OK {nom}")
 
         faire_geste("comptes", "Création des comptes dédiés aux services...", lambda: _executer_etape_comptes(plan, executer_systeme))
@@ -369,22 +385,24 @@ def executer_lancement(
                 binaire=binaire,
             )
             resultat_zone = installer_zone_fn(params, dev_fn=dev_fn)
+            unites_ecrites.clear()
+            unites_ecrites.extend(sorted(resultat_zone.unites.keys()))
 
         faire_geste("installation", "Configuration des services et certificats...", _etape_install)
 
         def _etape_activation() -> None:
             if reponse.role == "poste":
                 return
-            res = resultat_zone
-            if res is None:
-                # Reprise après coupure : relire les unités déjà générées dans unites_dir
-                unites_exist = {
-                    p.name: p.read_text(encoding="utf-8")
-                    for p in sorted(plan.unites_dir.iterdir())
-                    if p.is_file()
-                } if plan.unites_dir.is_dir() else {}
-                res = ResultatInstallation(plan.etc_dir, plan.var_dir, plan.unites_dir, unites_exist, True)
-            services = _services_a_activer(plan, res)
+            if resultat_zone is not None:
+                noms_unites = sorted(resultat_zone.unites.keys())
+            else:
+                noms_unites = sorted(unites_ecrites)
+                if not noms_unites:
+                    raise ErreurParcours(
+                        "etat_incomplet",
+                        "Liste exacte des unités absente dans etapes.json : impossible de reprendre l'activation.",
+                    )
+            services = _services_a_activer(plan, noms_unites)
             activer_services(init=plan.init, binaire=binaire, services=services, runner=lambda cmd, **kw: executer_systeme(cmd))
 
         faire_geste("activation", "Vérification et activation des services...", _etape_activation)
