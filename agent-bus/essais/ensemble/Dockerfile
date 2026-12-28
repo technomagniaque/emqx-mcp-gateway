@@ -3,7 +3,7 @@ FROM agentbus-passerelle-essais:1
 RUN groupadd -g 10001 ensemble \
     && useradd -u 10001 -g 10001 -m -s /bin/sh ensemble \
     && mkdir -p /app/src /srv /volumes/admin /volumes/mosquitto-p /volumes/passerelle \
-       /volumes/mosquitto-a /volumes/connecteur-a /volumes/hub-a \
+       /volumes/mosquitto-a /volumes/connecteur-a /volumes/hub-a /volumes/hub-a2 /volumes/hub-a2-rempl \
        /volumes/mosquitto-b /volumes/connecteur-b /volumes/hub-b \
     && chown -R 10001:10001 /app /srv /volumes \
     && chmod 0700 /srv /volumes /volumes/*

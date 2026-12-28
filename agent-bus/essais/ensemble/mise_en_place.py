@@ -130,6 +130,7 @@ def main() -> int:
         ("connecteur-a", ["connecteur", "zone-a"], False),
         ("controleur-a", ["controleur", "zone-a"], False),
         ("agent-a", ["agent", "serveur-a"], False),
+        ("agent-poste-a", ["agent", "poste-a"], False),
         ("secours-a", ["secours", "organisation-a"], True),
     ]
     demandes_b = [
@@ -198,7 +199,7 @@ def main() -> int:
           "--hote", "ensemble-mosquitto-p", "--gestion", "zone-a"], "prep passerelle"),
         (["serveur-de-zone", "zone-a", "--dossier", str(id_dir / "serveur-a"),
           "--confiance", str(ADM / "zone-a" / "confiance.json"), "--sortie", str(prep / "srv-a"),
-          "--final", "/srv", "--port", "8883", "--machine", "serveur-a"], "prep srv-a"),
+          "--final", "/srv", "--port", "8883", "--machine", "serveur-a", "--machine", "poste-a"], "prep srv-a"),
         (["connecteur", "zone-a", "--dossier", str(id_dir / "connecteur-a"),
           "--confiance", str(ADM / "zone-a" / "confiance.json"), "--sortie", str(prep / "conn-a"),
           "--final", "/srv", "--base", "/srv/connecteur.db", "--serveur", "ensemble-mosquitto-a:8883",
@@ -224,6 +225,8 @@ def main() -> int:
 
     _preparer_hub(id_dir / "agent-a", "agent-serveur-a", "serveur-a", "ensemble-mosquitto-a",
                   "organisation-a/zone-a", "connecteur-zone-a", VOL / "hub-a")
+    _preparer_hub(id_dir / "agent-poste-a", "agent-poste-a", "poste-a", "ensemble-mosquitto-a",
+                  "organisation-a/zone-a", "connecteur-zone-a", VOL / "hub-a2")
     _preparer_hub(id_dir / "agent-b", "agent-serveur-b", "serveur-b", "ensemble-mosquitto-b",
                   "organisation-b/zone-b", "connecteur-zone-b", VOL / "hub-b")
 

@@ -15,21 +15,21 @@ dc() {
 }
 
 nettoyer() {
-  dc --profile outils down -v --remove-orphans >/dev/null 2>&1 || true
+  dc --profile outils --profile e2 --profile e2-rempl down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
 sauver_journaux() {
   horodatage="$(date +%Y%m%d-%H%M%S)"
   dest="$ICI/journaux-echec-$horodatage"
   mkdir -p "$dest"
-  services="$(dc ps -a --services 2>/dev/null || true)"
+  services="$(dc --profile e2 --profile e2-rempl ps -a --services 2>/dev/null || true)"
   for srv in $services; do
-    dc logs --no-color "$srv" >"$dest/$srv.log" 2>&1 || true
+    dc --profile e2 --profile e2-rempl logs --no-color "$srv" >"$dest/$srv.log" 2>&1 || true
   done
   printf 'Journaux conservés dans : %s\n' "$dest" >&2
 }
 
-action="${1:-e1}"
+action="${1:-e2}"
 case "$action" in
   nettoyer)
     nettoyer
@@ -37,9 +37,13 @@ case "$action" in
     exit 0
     ;;
   e1)
+    script_py="$ICI/scenarios_e1.py"
+    ;;
+  e2)
+    script_py="$ICI/scenarios_e2.py"
     ;;
   *)
-    printf 'Usage : %s [e1|nettoyer]\n' "$0" >&2
+    printf 'Usage : %s [e1|e2|nettoyer]\n' "$0" >&2
     exit 2
     ;;
 esac
@@ -72,8 +76,8 @@ if ! dc up -d --wait --wait-timeout 45; then
   exit 1
 fi
 
-printf 'Exécution des scénarios E1...\n'
-if ! nice -n 10 python3 "$ICI/scenarios_e1.py"; then
+printf 'Exécution des scénarios (%s)...\n' "$action"
+if ! nice -n 10 python3 "$script_py"; then
   echec=1
   exit 1
 fi

@@ -33,6 +33,8 @@ volumes:
   mosquitto-a:
   connecteur-a:
   hub-a:
+  hub-a2:
+  hub-a2-rempl:
   mosquitto-b:
   connecteur-b:
   hub-b:
@@ -65,6 +67,8 @@ services:
       - mosquitto-a:/volumes/mosquitto-a
       - connecteur-a:/volumes/connecteur-a
       - hub-a:/volumes/hub-a
+      - hub-a2:/volumes/hub-a2
+      - hub-a2-rempl:/volumes/hub-a2-rempl
       - mosquitto-b:/volumes/mosquitto-b
       - connecteur-b:/volumes/connecteur-b
       - hub-b:/volumes/hub-b
@@ -142,11 +146,55 @@ services:
   hub-a:
     <<: *securite
     container_name: ensemble-hub-a
-    cpus: "0.50"
+    cpus: "0.35"
     networks:
       - zone-a
     volumes:
       - hub-a:/srv:ro
+    environment:
+      MQTT_AGENT_BUS_CONFIG: /srv/hub.env
+      MQTT_AGENT_BUS_SOCKET: /tmp/hub/hub.sock
+    depends_on:
+      mosquitto-a:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "hub", "--socket", "/tmp/hub/hub.sock"]
+    healthcheck:
+      test: ["CMD", "mqtt-agent-bus", "check", "--socket", "/tmp/hub/hub.sock"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+
+  hub-a2:
+    <<: *securite
+    container_name: ensemble-hub-a2
+    profiles: ["e2"]
+    cpus: "0.30"
+    networks:
+      - zone-a
+    volumes:
+      - hub-a2:/srv:ro
+    environment:
+      MQTT_AGENT_BUS_CONFIG: /srv/hub.env
+      MQTT_AGENT_BUS_SOCKET: /tmp/hub/hub.sock
+    depends_on:
+      mosquitto-a:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "hub", "--socket", "/tmp/hub/hub.sock"]
+    healthcheck:
+      test: ["CMD", "mqtt-agent-bus", "check", "--socket", "/tmp/hub/hub.sock"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+
+  hub-a2-rempl:
+    <<: *securite
+    container_name: ensemble-hub-a2-rempl
+    profiles: ["e2-rempl"]
+    cpus: "0.30"
+    networks:
+      - zone-a
+    volumes:
+      - hub-a2-rempl:/srv:ro
     environment:
       MQTT_AGENT_BUS_CONFIG: /srv/hub.env
       MQTT_AGENT_BUS_SOCKET: /tmp/hub/hub.sock
@@ -199,7 +247,7 @@ services:
   hub-b:
     <<: *securite
     container_name: ensemble-hub-b
-    cpus: "0.50"
+    cpus: "0.35"
     networks:
       - zone-b
     volumes:
