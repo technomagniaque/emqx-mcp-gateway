@@ -164,12 +164,17 @@ def cmd_federation(args) -> int:
 
 
 def cmd_admin(args) -> int:
+    from .federation import lecture as l
     from .federation.erreurs import ErreurFederation
 
     try:
+        # Presque tout argument finit à l'écran, souvent juste avant un « oui » : un nom de dossier ne doit rien y effacer.
+        for x in (y for v in vars(args).values() for y in (v if isinstance(v, (list, tuple)) else [v])):
+            if isinstance(x, (str, Path)) and not str(x).isprintable():
+                raise ErreurFederation("champ_invalide", f"{x} : caractère invisible ou de commande dans un nom ; le renommer")
         args.faire(args)
     except ErreurFederation as exc:
-        print(f"{exc.code} : {exc.message}", file=sys.stderr)
+        print("\n".join(map(l.propre, f"{exc.code} : {exc.message}".split("\n"))), file=sys.stderr)
         return 78
     except (KeyboardInterrupt, EOFError):
         print("\nArrêté.", file=sys.stderr)

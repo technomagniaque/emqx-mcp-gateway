@@ -36,7 +36,7 @@ def _confier(a: argparse.Namespace) -> None:
     ad.exiger_neufs([vers])
     nom = f"appareils-{a.rang}"
     cert, coffre = ad.lire_autorite(source, nom)
-    print(f"Clé à confier au service d'inscription : {cert.subject.rfc4514_string()[3:]}, {empreinte_montree(cert)}")
+    print(f"Clé à confier au service d'inscription : {l.propre(cert.subject.rfc4514_string()[3:])}, {empreinte_montree(cert)}")
     phrase = ad.phrase_tapee("Phrase de l'organisation (rien ne s'affiche) : ", lambda p: ph.ouvrir(coffre, p))
     _, cle = ad.ouvrir_autorite(source, nom, phrase)
     print("Voici une phrase neuve, pour ce voyage seulement. La phrase de l'organisation ne se tape jamais sur la passerelle.")

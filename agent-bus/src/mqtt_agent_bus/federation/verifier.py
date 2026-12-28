@@ -17,6 +17,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from . import lecture as l
 from .bloquer import faire
 from .demandes import ROLES, _chemin
 from .documents import comptent, lire_fichier
@@ -43,9 +44,7 @@ class Constat(NamedTuple):
     texte: str
 
 
-def _propre(texte: str) -> str:
-    """Un nom venu d'une clé USB ne commande pas le terminal."""
-    return texte if texte.isprintable() else ascii(texte)
+_propre = l.propre
 
 
 def _nom(nom: x509.Name) -> str:

@@ -142,6 +142,7 @@ def _inviter(a: argparse.Namespace) -> None:
         ad.exiger_neufs([vers, vers.with_name(vers.name + ".svg")])
     if not DUREE_MIN_S <= a.minutes * 60 <= DUREE_MAX_S:
         raise ErreurFederation("champ_invalide", "--minutes : de 5 à 10080 (7 jours)")
+    l.libelle(80, vide=True)(a.proprietaire, "--proprietaire")
     inv.creer_lien(a.serveur, inv.nouveau_code(), page=a.page)                       # jugés avant de signer quoi que ce soit
     dossier, maintenant = dm._chemin(a.dossier), maintenant_utc()
     confiance = vues.confiance_du_dossier(dossier, maintenant)

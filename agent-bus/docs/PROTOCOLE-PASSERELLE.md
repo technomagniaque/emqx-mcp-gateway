@@ -1522,11 +1522,11 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 **Retenir sa clé d'ordres** (`inscription/retenir.py`, essais `test_retenir.py`) : `retenir <zone> <4 caractères>… --voir`, puis `--confirmer <empreinte>`. Avant, un téléphone inscrit envoie des
 messages, mais aucun ordre n'est accepté de lui (§ 3).
 
-- **Accord** : `--voir` écrit d'abord une demande dans `a-confirmer/cles-….json`. Un administrateur fait `accorder <ce fichier> --cle <clé>`, au terminal : l'outil lui montre la machine, le propriétaire que dit
-  le contrôleur et l'empreinte courte. Puis `retenir <zone> --voir --accord <fichier rendu>`, et `--confirmer`. Une clé sans accord n'entre pas dans le document ; `--oublier` n'attend rien.
+- **Accord** : `--voir` écrit d'abord une demande dans `a-confirmer/cles-….json`. Un administrateur fait `accorder <ce fichier> --cle <clé>`, au terminal : l'outil lui montre la machine et l'empreinte courte, puis, à
+  part, le libellé écrit par le contrôleur, qui peut mentir. Puis `retenir <zone> --voir --accord <fichier rendu>`, et `--confirmer`. Une clé sans accord n'entre pas dans le document ; `--oublier` n'attend rien.
 - L'outil redemande au service ce que l'appareil a envoyé (§ 7, point 5) et le juge lui-même : témoin, machine, clés, attestation. Il lui faut donc aussi `--application`, `--racines`, et la liste de Google
   (téléchargée, ou `--liste-google`). Témoin faux : **alerte**, avec la commande pour bloquer ce nom ; rien n'est écrit.
-- **`--confirmer` se fait par une personne, au terminal** : la clé prouvera ensuite qu'un humain commande. L'outil montre la machine, le propriétaire et l'empreinte courte de chaque clé, puis attend « oui ».
+- **`--confirmer` se fait par une personne, au terminal** : la clé prouvera ensuite qu'un humain commande. L'outil montre la machine, l'empreinte courte et le propriétaire de chaque clé, puis attend « oui ».
   **L'application montre la même empreinte**, à comparer à l'œil : les 24 premiers chiffres hexadécimaux du SHA-256 de la clé publique (DER, SubjectPublicKeyInfo), par groupes de 4.
 - Une clé qui en remplace une autre est montrée à côté de l'ancienne. `--oublier <nom>` en retire une.
 - Le document `cles_ordres-<version>.json` (`cles_ordres-<groupe>-<version>.json` pour un sous-contrôleur) reprend toutes les autres clés ; il se dépose comme les autres. Sa signature efface la note : une
@@ -1604,6 +1604,8 @@ rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'au
 - Une copie se relit depuis le support, pas depuis la mémoire de la machine ; seul `verifier-copie`, support débranché puis rebranché, la prouve. FAT32 et exFAT conviennent,
   mais ils n'ont pas de droits par fichier : la phrase y est la seule protection, et l'outil le dit.
 - `tmux`, `screen` et `zellij` gardent ce qui s'affiche : l'outil prévient avant de montrer une phrase. Un enregistrement du terminal ne se détecte pas.
+- **Rien de ce qui s'affiche ne commande le terminal** : un libellé, un nom affiché ou un argument qui contient un caractère de commande, invisible, ou qui change le sens de lecture est refusé dès la lecture
+  (`champ_invalide`) ; le reste, comme le nom d'une autorité, est montré échappé.
 - Une phrase se tape au terminal ; jamais en argument, en variable, dans un tube ou au journal.
 - Noms neutres à suffixe aléatoire proposés ; aucun nom d'hôte ni d'utilisateur repris de la machine.
 

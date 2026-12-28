@@ -159,6 +159,20 @@ def chaine(maximum: int, *, vide: bool = False) -> Validateur:
     return valider
 
 
+def libelle(maximum: int, *, vide: bool = False) -> Validateur:
+    """Texte libre qu'une personne lira : ni commande de terminal, ni retour à la ligne, ni caractère invisible ou qui change le sens de lecture."""
+    def valider(valeur: Any, nom: str) -> str:
+        if not chaine(maximum, vide=vide)(valeur, nom).isprintable():
+            raise _refus(f"{nom} : caractère invisible ou de commande interdit")
+        return valeur
+    return valider
+
+
+def propre(texte: str) -> str:
+    """À l'affichage : un texte venu d'ailleurs ne commande pas le terminal."""
+    return texte if texte.isprintable() else ascii(texte)
+
+
 def facultatif(valider: Validateur) -> Validateur:
     return lambda valeur, nom: None if valeur is None else valider(valeur, nom)
 

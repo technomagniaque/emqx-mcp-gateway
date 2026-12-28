@@ -41,10 +41,10 @@ from .service import MAX_REQUETE, signer_recuperation
 from .temoin import Attendue, verifier_inscription
 
 A_ACCORDER = "cles-"                    # dans a-confirmer/
-_DEMANDEE = fl._objet({"machine": l.machine, "cle": l.empreinte_sha256, "proprietaire": l.chaine(80, vide=True)})
+_DEMANDEE = fl._objet({"machine": l.machine, "cle": l.empreinte_sha256, "proprietaire": l.libelle(80, vide=True)})
 _NOTE = {"v": l.version_1, "invitation": inv.identifiant_public, "cle_temoin": l.base64_strict(32, exact=32), "organisation": l.identifiant, "zone": l.identifiant,
          "type": l.chaine(16), "groupe": l.machine_origine, "identifiant": l.facultatif(l.machine_origine), "fin": l.date_utc, "service": inv.valider_serveur,
-         "proprietaire": l.chaine(80, vide=True), "machine": l.facultatif(l.machine), "retenue": l.facultatif(l.empreinte_sha256)}
+         "proprietaire": l.libelle(80, vide=True), "machine": l.facultatif(l.machine), "retenue": l.facultatif(l.empreinte_sha256)}
 
 
 @dataclass(frozen=True)
@@ -116,8 +116,9 @@ def _differences(avant: dict[str, dict[str, Any]], apres: dict[str, dict[str, An
             if vieille["accords"] != c["accords"]:
                 lignes.append(f"ACCORD AJOUTÉ {m} : même clé, {_courte(c)}")
             continue
-        lignes.append(f"{'REMPLACÉE' if vieille else 'RETENUE'} {m}, {a_qui.get(c['cle']) or 'propriétaire non précisé'} : clé d'ordres {_courte(c)}"
-                      + (f"\n      avant : {_courte(vieille)}, depuis le {vieille['depuis']}" if vieille else ""))
+        lignes.append(f"{'REMPLACÉE' if vieille else 'RETENUE'} {m} : clé d'ordres {_courte(c)}"
+                      + (f"\n      avant : {_courte(vieille)}, depuis le {vieille['depuis']}" if vieille else "")
+                      + f"\n      propriétaire noté à l'invitation : « {a_qui.get(c['cle']) or 'aucun'} »")
     return lignes
 
 
@@ -174,7 +175,7 @@ def accorder_cles(chemin: Path, dossier: Path, cle: Path | None) -> None:
     if vues.organisation_de(confiance, d["zone"]) != d["organisation"] or reglages is None or not d["cles"]:
         raise ErreurFederation("reglages_absents", f"{dossier} : pas de réglages en vigueur pour {d['zone']}, qui disent qui peut accorder")
     print(f"Ces téléphones pourront donner des ordres dans {d['zone']}, au nom de la personne qui les tient :\n   " + "\n   ".join(
-        f"{c['machine']}, {c['proprietaire'] or 'propriétaire non précisé'} (dit le contrôleur) : clé d'ordres {_courte(c)}" for c in d["cles"]))
+        f"{c['machine']} : clé d'ordres {_courte(c)}\n      libellé écrit par le contrôleur, à ne pas croire sur parole : « {c['proprietaire'] or 'aucun'} »" for c in d["cles"]))
     do.demander_oui("Comparez chaque empreinte avec celle que montre l'application de ce téléphone, le téléphone sous les yeux ou de vive voix avec son propriétaire. Donner votre accord ?")
     ouverte = do.ouvrir_cle(cle.expanduser(), "Phrase de votre clé (rien ne s'affiche) : ")
     if empreinte_cle(ouverte.public_key()) not in do.comptent(reglages[0]):

@@ -79,7 +79,7 @@ def _table(cle: l.Validateur, valeur: l.Validateur, maximum: int) -> l.Validateu
 _ANDROID = {"applications": _table(l.chaine(255), l.liste(l.empreinte_sha256, 10), MAX_APPLICATIONS), "niveaux": l.liste(_parmi(*_NIVEAUX), len(_NIVEAUX)),
             "racines": fl._CHEMIN, "liste": fl._CHEMIN}
 _SCHEMA = {
-    "v": l.version_1, "organisation": l.identifiant, "nom_organisation": l.chaine(80), "noms_zones": _table(l.identifiant, l.chaine(80), MAX_ZONES),
+    "v": l.version_1, "organisation": l.identifiant, "nom_organisation": l.libelle(80), "noms_zones": _table(l.identifiant, l.libelle(80), MAX_ZONES),
     "confiance": fl._CHEMIN, "base": fl._CHEMIN, "documents": fl._CHEMIN, "autorite": fl._objet(fl._PAIRE),
     "ecoute": fl._objet({"hote": l.chaine(253), "port": fl._port}), "noms": l.liste(_hote, MAX_NOMS),
     "acces": l.liste(fl._objet({"hote": _hote, "port": fl._port, "chemin": _parmi(*CHEMINS), "priorite": l.entier_positif}), MAX_ACCES),

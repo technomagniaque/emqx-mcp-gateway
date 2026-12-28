@@ -73,7 +73,7 @@ _TABLE = ("membres", "coupures", "limites")
 
 def _date_de(liste: str) -> str:
     crl = x509.load_pem_x509_crl(liste.encode("ascii"))
-    return f"{sum(1 for _ in crl)} lien(s) révoqué(s), signée le {crl.last_update_utc:%Y-%m-%d à %H:%M} UTC par {crl.issuer.rfc4514_string()[3:]}"
+    return f"{sum(1 for _ in crl)} lien(s) révoqué(s), signée le {crl.last_update_utc:%Y-%m-%d à %H:%M} UTC par {l.propre(crl.issuer.rfc4514_string()[3:])}"
 
 
 def membre_en_clair(i: Inscrit) -> str:

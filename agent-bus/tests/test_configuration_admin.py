@@ -193,3 +193,12 @@ def test_la_passerelle_la_pose_pour_entree(tmp_path):
     s._p.vigueur = object()                                            # relue chaque minute
     s._battement(None)
     assert f.read_text() == "LISTE"
+
+
+def test_le_nom_dans_une_liste_ne_commande_pas_le_terminal(z, capsys):  # noqa: F811
+    from test_entree import liste
+    signer(z, capsys, CONNECTEUR)
+    f = z.racine / "revoques.crl"
+    f.write_text(liste(Autorite("liens\033[2J\r\u202e")))
+    assert configurer(z, "--voir", "--liste", f) == 0
+    assert all(x.isprintable() for x in capsys.readouterr().out.split("\n"))

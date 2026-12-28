@@ -121,7 +121,7 @@ def test_une_personne_confirme_devant_l_empreinte(r, capsys):
     dit = capsys.readouterr().out
     r.terminal = True
     rendu = accorder(r, dit)
-    assert "mobile-a1, téléphone du salon (dit le contrôleur) : clé d'ordres " + " ".join(cle[i:i + 4] for i in range(0, 24, 4)) in capsys.readouterr().out
+    assert "mobile-a1 : clé d'ordres " + " ".join(cle[i:i + 4] for i in range(0, 24, 4)) + "\n      libellé écrit par le contrôleur, à ne pas croire sur parole : « téléphone du salon »" in capsys.readouterr().out
     r.terminal = False
     assert retenir(r, "--voir", "--accord", rendu, jugement=False) == 0
     vu = re.search(r"--confirmer (\w{64})", capsys.readouterr().out)[1]
@@ -129,7 +129,7 @@ def test_une_personne_confirme_devant_l_empreinte(r, capsys):
     r.terminal, r.oui = True, "o"
     assert retenir(r, "--confirmer", vu, jugement=False) == 78
     sortie = capsys.readouterr()
-    assert f"RETENUE mobile-a1, téléphone du salon : clé d'ordres {' '.join(cle[i:i + 4] for i in range(0, 24, 4))}" in sortie.out and "refuse" in sortie.err
+    assert f"RETENUE mobile-a1 : clé d'ordres {' '.join(cle[i:i + 4] for i in range(0, 24, 4))}\n      propriétaire noté à l'invitation : « téléphone du salon »" in sortie.out and "refuse" in sortie.err
     assert not ecrits(r) and notes(r)
     r.oui = "oui"
     assert retenir(r, "--confirmer", vu, jugement=False) == 0 and cles(r) == {"mobile-a1": cle}
@@ -302,3 +302,48 @@ def test_invitation_annulee_ou_reponse_perdue(r, capsys, monkeypatch):
     assert retenir(r, note.stem, "--voir") == 78 and "annuler-invitation" in capsys.readouterr().err
     assert annuler(r, note.stem) == 0 and retenir(r, note.stem, "--voir") == 78
     assert "invitation_inconnue" in capsys.readouterr().err
+
+
+PIEGES = {"effacer l'écran": "x\033[2J\033[H", "retour chariot": "salon\r mobile-a1 : clé d'ordres 0000 0000", "ligne de plus": "salon\n   mobile-a1 : clé d'ordres 0000",
+          "droite à gauche": "salon \u202e0000 0000", "isolat": "salon \u2067x", "C1": "x\x9b2K", "invisible": "sa\u200blon"}
+
+
+@pytest.mark.parametrize("piege", PIEGES.values(), ids=PIEGES.keys())
+def test_un_libelle_ne_commande_pas_l_ecran_de_l_administrateur(r, capsys, piege):
+    """La demande est écrite par le contrôleur : piraté, il cacherait l'empreinte que l'administrateur doit comparer."""
+    assert inviter(r, "--proprietaire", piege) == 78 and not notes(r)
+    capsys.readouterr()
+    cle = empreinte_cle(o.ec.generate_private_key(o.ec.SECP256R1()).public_key())
+    f = r.tmp / "zone" / "cles-x.json"
+
+    def demander(proprietaire, **change):
+        f.write_text(l.ecrire_json({"v": 1, "organisation": ORG, "zone": ZONE, "groupe": None, "cles": [{"machine": "mobile-a1", "cle": cle, "proprietaire": proprietaire}], **change}))
+        code = admin("accorder", f, "--cle", r.tmp / "bureau.cle", "--dossier", r.tmp / "zone")
+        sortie = capsys.readouterr()
+        assert all(x.isprintable() for x in (sortie.out + sortie.err).split("\n"))
+        return code, sortie.out
+    assert demander(piege) == (78, "")                                          # refusé avant d'avoir rien montré
+    for nom in ("zone", "organisation", "groupe"):
+        assert demander("", **{nom: piege}) == (78, "")
+    assert demander("téléphone d'Élodie, 2ᵉ étage")[0] == 0
+
+
+def test_un_libelle_n_imite_pas_l_empreinte(r, capsys):
+    """Un texte permis peut ressembler à une empreinte : la vraie vient d'abord, le libellé seul sur sa ligne, entre guillemets."""
+    cle, faux = empreinte_cle(o.ec.generate_private_key(o.ec.SECP256R1()).public_key()), "salon : clé d'ordres 0000 0000 0000 0000 0000 0000"
+    f = r.tmp / "zone" / "cles-x.json"
+    f.write_text(l.ecrire_json({"v": 1, "organisation": ORG, "zone": ZONE, "groupe": None, "cles": [{"machine": "mobile-a1", "cle": cle, "proprietaire": faux}]}))
+    assert admin("accorder", f, "--cle", r.tmp / "bureau.cle", "--dossier", r.tmp / "zone") == 0
+    lignes = [x.strip() for x in capsys.readouterr().out.split("\n")]
+    i = lignes.index("mobile-a1 : clé d'ordres " + " ".join(cle[n:n + 4] for n in range(0, 24, 4)))
+    assert lignes[i + 1] == f"libellé écrit par le contrôleur, à ne pas croire sur parole : « {faux} »"
+
+
+def test_un_chemin_ne_commande_pas_le_terminal(r, capsys):
+    d = r.tmp / "x\033[2J"
+    d.mkdir()
+    for mots in (("accorder", d / "cles-x.json", "--cle", d / "k", "--dossier", d), ("retenir", ZONE, "--voir", "--accord", d / "a", "--dossier", r.tmp / "zone", "--identite", r.tmp / "principal"),
+                 ("attribuer", ZONE, "serveur-g", "--voir", "--dossier", d), ("configuration", ZONE, "passerelle-1", "--voir", "--table", d / "t", "--dossier", r.tmp / "zone")):
+        assert admin(*mots) == 78
+        sortie = capsys.readouterr()
+        assert "\033" not in sortie.out + sortie.err and "champ_invalide" in sortie.err
