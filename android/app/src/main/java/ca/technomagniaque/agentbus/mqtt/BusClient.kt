@@ -297,7 +297,7 @@ class BusClient(
             .keepAlive(30)
             .willPublish()
                 .topic(presenceTopic)
-                .payload(ByteArray(0))
+                .payload(chargePresenceDepart())
                 .qos(MqttQos.AT_LEAST_ONCE)
                 .retain(true)
                 .applyWillPublish()
@@ -382,7 +382,7 @@ class BusClient(
                     val remPresence = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
                         .coerceIn(1L, presenceAckMs.coerceAtLeast(1L))
                     try {
-                        entry.client.publishWith().topic(presenceTopic).payload(ByteArray(0))
+                        entry.client.publishWith().topic(presenceTopic).payload(chargePresenceDepart())
                             .qos(MqttQos.AT_LEAST_ONCE).retain(true).send().get(remPresence, TimeUnit.MILLISECONDS)
                     } catch (_: Exception) {
                         // LWT prend le relais
@@ -422,8 +422,20 @@ class BusClient(
         return synchronized(closeLock) { current == null && pendingCloses.isEmpty() }
     }
 
+    internal fun chargePresenceDepart(): ByteArray =
+        if (zone != null) "0".toByteArray(Charsets.UTF_8) else ByteArray(0)
+
     fun publishPresence(status: String) {
         val c = current ?: return
+        if (zone != null) {
+            c.publishWith()
+                .topic(presenceTopic)
+                .payload("1".toByteArray(Charsets.UTF_8))
+                .qos(MqttQos.AT_LEAST_ONCE)
+                .retain(true)
+                .send()
+            return
+        }
         val payload = CanonicalJson.compact(BusProtocol.buildPresence(me, status, DESCRIPTION, startedAt))
         c.publishWith()
             .topic(presenceTopic)

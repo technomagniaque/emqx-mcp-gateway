@@ -230,6 +230,14 @@ object BusProtocol {
         }
 
         if (zone != null) {
+            val estRevocations = data["v"] == java.math.BigInteger.ONE &&
+                data["revocations"] is List<*> &&
+                (data["revocations_de_panne"] == null || data["revocations_de_panne"] is List<*>) &&
+                (data.keys - setOf("v", "revocations", "revocations_de_panne")).isEmpty()
+            if (estRevocations) {
+                // Annonce reconnue sans erreur pour la bêta (vérification/application complète : étape P1).
+                return null
+            }
             onRejetEnveloppe?.invoke(
                 ErreurFederationProtocole("format_invalide", "message refusé : une enveloppe § 4 est obligatoire dans une zone")
             )
