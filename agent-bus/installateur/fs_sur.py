@@ -234,6 +234,20 @@ def ecrire_fichier_sur(
             os.close(d)
 
 
+def ajouter_ligne_sur(dir_fd: int, nom: str, ligne: bytes, *, mode: int = 0o600) -> None:
+    """Ajoute une ligne en fin de fichier journal sans suivre de lien symbolique."""
+    fd = os.open(nom, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=dir_fd)
+    try:
+        os.fchmod(fd, mode)
+        view = memoryview(ligne)
+        total = 0
+        while total < len(view):
+            total += os.write(fd, view[total:])
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def copier_arbre_sur(
     src: Path,
     dst: Path,

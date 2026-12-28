@@ -17,8 +17,7 @@ def test_point_1_aucune_capture_de_phrase_ni_pty_dans_code_livre() -> None:
         assert "capturer_phrase" not in txt, f"{py.name} capture une phrase"
         assert "import pty" not in txt, f"{py.name} importe pty"
         assert "os.write(" not in txt or py.name == "fs_sur.py", f"{py.name} écrit sur un descripteur brut"
-        if py.name != "securite_fs.py":
-            assert "Tapez « oui »" not in txt, f"{py.name} répond lui-même aux confirmations"
+        assert 'b"oui\\n"' not in txt, f"{py.name} répond lui-même aux confirmations"
 
 
 def test_point_1_commande_interactive_herite_du_terminal(monkeypatch: pytest.MonkeyPatch) -> None:

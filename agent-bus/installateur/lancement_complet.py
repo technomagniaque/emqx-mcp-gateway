@@ -1,0 +1,324 @@
+"""Planification, confirmation explicite, journalisation et reprise après coupure."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .detection import ErreurParcours, EtatSysteme, detecter_systeme
+from .execution import ParametresZone, ResultatInstallation, executer_installation_zone
+from .fs_sur import ajouter_ligne_sur, ecrire_fichier_sur, ouvrir_dossier_sur, ouvrir_fichier_sur
+from .parcours import Profil, ReponseParcours, executer_parcours
+from .securite_fs import PlanComptes, comptes_pour_os
+from .unites import ServiceAActiver, activer_services
+from .venv_outil import appeler_install_sh, chemins_venv, preparer_venv
+
+
+@dataclass(frozen=True)
+class PlanInstallation:
+    """Description lisible de tout ce que l'installateur va faire."""
+
+    profil: Profil
+    init: str
+    reponse: ReponseParcours
+    comptes: PlanComptes
+    racine: Path
+    etc_dir: Path
+    var_dir: Path
+    unites_dir: Path
+    venv_dir: Path
+    etat_dir: Path
+    services: tuple[str, ...]
+    ports: tuple[int, ...]
+
+    @property
+    def empreinte(self) -> str:
+        donnees = {
+            "profil": self.profil.value,
+            "role": self.reponse.role,
+            "telephones": self.reponse.avec_telephones,
+            "racine": str(self.racine),
+            "services": self.services,
+            "ports": self.ports,
+        }
+        return hashlib.sha256(json.dumps(donnees, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def construire_plan(
+    reponse: ReponseParcours,
+    *,
+    init: str,
+    racine: Path,
+) -> PlanInstallation:
+    """Construit le plan détaillé (comptes, dossiers, services, ports)."""
+    os_nom = "darwin" if reponse.profil is Profil.MAC else "linux"
+    comptes = comptes_pour_os(os_nom)
+    est_racine_sys = racine == Path("/")
+    if est_racine_sys:
+        if os_nom == "darwin":
+            etc_dir = Path("/usr/local/etc/mqtt-agent-bus")
+            var_dir = Path("/usr/local/var/lib/mqtt-agent-bus")
+            unites_dir = Path("/Library/LaunchDaemons")
+        else:
+            etc_dir = Path("/etc/mqtt-agent-bus")
+            var_dir = Path("/var/lib/mqtt-agent-bus")
+            unites_dir = Path("/etc/systemd/system")
+        venv_dir = chemins_venv(os_nom, systeme=reponse.role != "poste")
+        etat_dir = Path("/var/lib/mqtt-agent-bus/etat") if reponse.role != "poste" else Path.home() / ".local/state/mqtt-agent-bus"
+    else:
+        etc_dir = racine / "etc"
+        var_dir = racine / "var"
+        unites_dir = racine / "unites"
+        venv_dir = racine / "opt" / "venv"
+        etat_dir = racine / "etat"
+
+    if reponse.role == "poste":
+        services: tuple[str, ...] = ("hub",)
+        ports: tuple[int, ...] = ()
+    elif reponse.role == "passerelle":
+        liste_srv = ["mosquitto-passerelle", "passerelle"]
+        liste_ports = [8883]
+        if reponse.avec_telephones:
+            liste_srv.append("inscription")
+            liste_ports.extend([8884, 8443])
+        services = tuple(liste_srv)
+        ports = tuple(liste_ports)
+    else:
+        liste_srv = ["mosquitto-passerelle", "passerelle", "mosquitto-zone", "connecteur"]
+        liste_ports = [8883, 8885]
+        if reponse.avec_telephones:
+            liste_srv.append("inscription")
+            liste_ports.extend([8884, 8443])
+        services = tuple(liste_srv)
+        ports = tuple(liste_ports)
+
+    return PlanInstallation(
+        profil=reponse.profil,
+        init=init,
+        reponse=reponse,
+        comptes=comptes,
+        racine=racine,
+        etc_dir=etc_dir,
+        var_dir=var_dir,
+        unites_dir=unites_dir,
+        venv_dir=venv_dir,
+        etat_dir=etat_dir,
+        services=services,
+        ports=ports,
+    )
+
+
+def formater_plan(plan: PlanInstallation) -> list[str]:
+    """Formate le plan en phrases simples et courtes sans jargon technique."""
+    if plan.reponse.role == "poste":
+        comptes_txt = "compte utilisateur courant"
+    else:
+        liste = [plan.comptes.passerelle, plan.comptes.mosquitto]
+        if plan.reponse.role == "petite-zone":
+            liste.append(plan.comptes.connecteur)
+        if plan.reponse.avec_telephones:
+            liste.append(plan.comptes.inscription)
+        comptes_txt = ", ".join(liste)
+
+    ports_txt = ", ".join(str(p) for p in plan.ports) if plan.ports else "aucun port ouvert"
+    return [
+        "PLAN D'INSTALLATION",
+        f"  Système : {plan.profil.value} (services : {plan.init})",
+        f"  Comptes utilisés : {comptes_txt}",
+        f"  Dossiers : {plan.etc_dir}, {plan.var_dir}, {plan.venv_dir}",
+        f"  Services : {', '.join(plan.services)}",
+        f"  Ports : {ports_txt}",
+    ]
+
+
+def _cmd_creation_compte(profil: Profil, compte: str) -> list[str]:
+    if profil is Profil.MAC:
+        return ["sysadminctl", "-addUser", compte]
+    return ["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", compte]
+
+
+def _journaliser(etat_dir_fd: int, ligne: str) -> None:
+    horodatage = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    entree = f"[{horodatage}] {ligne}\n".encode("utf-8")
+    ajouter_ligne_sur(etat_dir_fd, "installateur.log", entree, mode=0o600)
+
+
+def _charger_etat_etapes(etat_dir: Path, empreinte: str) -> list[str]:
+    fichier = etat_dir / "etapes.json"
+    if not os.path.lexists(fichier):
+        return []
+    dfd = ouvrir_dossier_sur(etat_dir)
+    try:
+        ffd, _ = ouvrir_fichier_sur(dfd, "etapes.json")
+        try:
+            donnees = json.loads(os.read(ffd, 65536).decode("utf-8"))
+        finally:
+            os.close(ffd)
+    finally:
+        os.close(dfd)
+    if donnees.get("empreinte_plan") != empreinte:
+        return []
+    return list(donnees.get("fait", []))
+
+
+def _sauver_etat_etapes(etat_dir_fd: int, fait: list[str], empreinte: str) -> None:
+    contenu = (json.dumps({"empreinte_plan": empreinte, "fait": fait}, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    ecrire_fichier_sur(etat_dir_fd, "etapes.json", contenu, mode=0o600)
+
+
+def _executer_etape_comptes(plan: PlanInstallation, executer_systeme: Callable[[list[str]], subprocess.CompletedProcess[str]]) -> None:
+    if plan.reponse.role == "poste":
+        return
+    a_creer = [plan.comptes.passerelle, plan.comptes.mosquitto]
+    if plan.reponse.role == "petite-zone":
+        a_creer.append(plan.comptes.connecteur)
+    if plan.reponse.avec_telephones:
+        a_creer.append(plan.comptes.inscription)
+    for compte in a_creer:
+        res = executer_systeme(_cmd_creation_compte(plan.profil, compte))
+        if res.returncode not in (0, 9):
+            raise ErreurParcours("creation_compte", f"Impossible de créer le compte {compte} : {res.stderr.strip()}")
+
+
+def _services_a_activer(plan: PlanInstallation, resultat: ResultatInstallation) -> list[ServiceAActiver]:
+    ext = ".plist" if plan.profil is Profil.MAC else ".service"
+    sep = "." if plan.profil is Profil.MAC else "-"
+    liste: list[ServiceAActiver] = []
+    for nom_unite in sorted(resultat.unites):
+        role = "autre"
+        for candidat in ("passerelle", "connecteur", "inscription"):
+            if f"{sep}{candidat}{ext}" in nom_unite:
+                role = candidat
+                break
+        cfg = resultat.etc_dir / role / f"{role}.json" if role != "autre" else resultat.etc_dir
+        liste.append(
+            ServiceAActiver(
+                role=role,
+                unite=nom_unite,
+                fichier_config=cfg,
+                fichier_unite=resultat.unites_dir / nom_unite,
+            )
+        )
+    return liste
+
+
+def executer_lancement(
+    *,
+    profil_voulu: str | None = None,
+    init_voulu: str = "auto",
+    racine: Path = Path("/"),
+    mode_plan: bool = False,
+    autoriser_essai_vps: bool = False,
+    demander: Callable[[str], str] = input,
+    afficher: Callable[[str], None] = print,
+    executer_systeme: Callable[..., subprocess.CompletedProcess[str]] = lambda cmd, **_kw: subprocess.run(cmd, capture_output=True, text=True, check=False),
+    installer_zone_fn: Callable[..., ResultatInstallation] = executer_installation_zone,
+    preparer_venv_fn: Callable[..., Path] = preparer_venv,
+    dev_fn: Callable[[Path], int] | None = None,
+) -> int:
+    """Orchestre questions -> PLAN -> confirmation « oui » -> gestes journalisés et relançables."""
+    etat = detecter_systeme()
+    profil = Profil(profil_voulu) if profil_voulu else (Profil.MAC if etat.os == "darwin" else Profil.LINUX)
+    init = etat.init if init_voulu == "auto" else init_voulu
+
+    reponse = executer_parcours(
+        etat,
+        profil=profil,
+        demander=demander,
+        afficher=afficher,
+        dev_fn=dev_fn,
+        autoriser_essai_vps=autoriser_essai_vps,
+    )
+    plan = construire_plan(reponse, init=init, racine=racine)
+
+    for ligne in formater_plan(plan):
+        afficher(ligne)
+
+    if mode_plan:
+        return 0
+
+    if demander("Tapez « oui » pour lancer ces opérations : ").strip() != "oui":
+        afficher("Installation annulée : rien n'a été modifié.")
+        return 1
+
+    plan.etat_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    etat_fd = ouvrir_dossier_sur(plan.etat_dir, creer=True)
+    try:
+        fait = _charger_etat_etapes(plan.etat_dir, plan.empreinte)
+        source_dir = Path(__file__).resolve().parents[1]
+        binaire = plan.venv_dir / "bin" / "mqtt-agent-bus"
+        resultat_zone: ResultatInstallation | None = None
+
+        def faire_geste(nom: str, message: str, action: Callable[[], None]) -> None:
+            if nom in fait:
+                afficher(f"Déjà fait : {nom}")
+                _journaliser(etat_fd, f"REPRISE {nom} (déjà fait)")
+                return
+            afficher(message)
+            _journaliser(etat_fd, f"DEBUT {nom} : {message}")
+            try:
+                action()
+            except Exception as exc:
+                _journaliser(etat_fd, f"ECHEC {nom} : {exc}")
+                raise
+            fait.append(nom)
+            _sauver_etat_etapes(etat_fd, fait, plan.empreinte)
+            _journaliser(etat_fd, f"OK {nom}")
+
+        faire_geste("comptes", "Création des comptes dédiés aux services...", lambda: _executer_etape_comptes(plan, executer_systeme))
+
+        def _etape_venv() -> None:
+            nonlocal binaire
+            binaire = preparer_venv_fn(plan.venv_dir, source_dir, runner=executer_systeme)
+
+        faire_geste("venv", f"Préparation de l'environnement Python dans {plan.venv_dir}...", _etape_venv)
+
+        def _etape_install() -> None:
+            nonlocal resultat_zone
+            if reponse.role == "poste":
+                appeler_install_sh(source_dir / "install.sh", ["--skip-check"], runner=executer_systeme)
+                return
+            suf = secrets.token_hex(3)
+            hote = reponse.hote_public or "localhost"
+            params = ParametresZone(
+                profil=profil.value,
+                organisation=f"org-{suf}",
+                zone=f"zone-{suf}",
+                passerelle_nom=f"site-{suf}",
+                adresses_passerelle=(hote,),
+                hote_connexion=f"{hote}:8883",
+                port_passerelle=8883,
+                port_zone=8885,
+                avec_telephones=reponse.avec_telephones,
+                racine=plan.racine,
+            )
+            resultat_zone = installer_zone_fn(params, dev_fn=dev_fn)
+
+        faire_geste("installation", "Configuration des services et certificats...", _etape_install)
+
+        def _etape_activation() -> None:
+            if reponse.role == "poste":
+                return
+            res = resultat_zone
+            if res is None:
+                # Reprise après coupure : relire les unités déjà générées dans unites_dir
+                unites_exist = {
+                    p.name: p.read_text(encoding="utf-8")
+                    for p in sorted(plan.unites_dir.iterdir())
+                    if p.is_file()
+                } if plan.unites_dir.is_dir() else {}
+                res = ResultatInstallation(plan.etc_dir, plan.var_dir, plan.unites_dir, unites_exist, True)
+            services = _services_a_activer(plan, res)
+            activer_services(init=plan.init, binaire=binaire, services=services, runner=lambda cmd, **kw: executer_systeme(cmd))
+
+        faire_geste("activation", "Vérification et activation des services...", _etape_activation)
+        afficher("Installation terminée avec succès.")
+        return 0
+    finally:
+        os.close(etat_fd)
