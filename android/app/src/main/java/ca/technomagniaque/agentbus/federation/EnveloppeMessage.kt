@@ -49,13 +49,30 @@ data class AvisRefusPasserelle(
     val code: String,
     val raison: String,
 ) {
-    fun messageLisible(): String = when (code) {
-        "cle_ordres_inconnue" ->
+    fun estPassager(): Boolean = code in PASSAGERS
+
+    fun messageLisible(): String = when {
+        code == "cle_ordres_inconnue" ->
             "Clé d'ordres en attente de l'accord d'un administrateur ($id) : aucun administrateur de la zone n'a encore confirmé votre clé d'ordres."
+        code == "service_en_reprise" ->
+            "Passerelle en reprise ($id) : refus passager, le message reste en attente et sera représenté."
+        estPassager() ->
+            "Refus passager passerelle ($id) [$code] : $raison (le message reste en attente)."
         else -> "Refus passerelle ($id) [$code] : $raison"
     }
 
     companion object {
+        val PASSAGERS: Set<String> = setOf(
+            "file_pleine",
+            "debit_depasse",
+            "droits_absents",
+            "droits_refuses",
+            "identifiant_non_attribue",
+            "identifiant_indetermine",
+            "cle_ordres_inconnue",
+            "destinataire_refuse",
+            "service_en_reprise",
+        )
         private val CLES_RACINE = setOf("v", "avis")
         private val CLES_AVIS = setOf("id", "code", "raison")
 

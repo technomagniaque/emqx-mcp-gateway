@@ -45,6 +45,7 @@ data class BusState(
     val derniereRevocation: String? = null,
     val revocationSilencieuse: Boolean = false,
     val cleOrdresEnAttenteAccord: Boolean = true,
+    val messagesEnAttenteIds: List<String> = emptyList(),
 )
 
 /** Accès Internet : prêt, ou indisponible avec la raison. */
@@ -84,7 +85,19 @@ class BusClient(
         private const val MIN_RETRY_S = 1L
         private const val MAX_RETRY_S = 60L
         private const val PRESENCE_DISCONNECT_ACK_MS = 400L
+        private const val RENVOI_INITIAL_S = 60L
+        private const val RENVOI_MAX_S = 240L
+        private const val MAX_MESSAGES_ATTENTE = 200
     }
+
+    private class MessageEnAttente(
+        val id: String,
+        val topic: String,
+        val payload: ByteArray,
+        val expireA: Instant,
+        var delaiSec: Long = RENVOI_INITIAL_S,
+        var prochainEssai: Instant = Instant.now().plusSeconds(RENVOI_INITIAL_S),
+    )
 
     val me = Address(BusProtocol.KIND, Addressing.sanitizeSegment(identiteMachine), Addressing.sanitizeSegment(instance))
     private val clientId = "${me.host}-${me.instance}"
@@ -93,6 +106,7 @@ class BusClient(
     private val inbox = ArrayDeque<BusMessage>()
     private val seen = LinkedHashSet<String>()
     private val recentSentIds = ArrayDeque<String>()
+    private val messagesEnAttente = linkedMapOf<String, MessageEnAttente>()
     @Volatile private var confianceActive: ConfianceLocale? =
         if (confiance != null && magasinRevocations != null) {
             magasinRevocations.appliquerSur(confiance)
@@ -126,6 +140,7 @@ class BusClient(
     @Volatile private var activeConnectCancel: (() -> Unit)? = null
     @Volatile private var currentEndpoint: Endpoint? = null
     private var retry: ScheduledFuture<*>? = null
+    private var renvoiPlanifie: ScheduledFuture<*>? = null
     private var retryDelayS = MIN_RETRY_S
     @Volatile private var stopped = false
 
@@ -365,6 +380,7 @@ class BusClient(
             client.subscribeWith().topicFilter(f).qos(MqttQos.AT_LEAST_ONCE).send()
         }
         publishPresence("en ligne")
+        representerMessagesEnAttente(tous = true)
     }
 
     private fun scheduleRetry() {
@@ -528,10 +544,17 @@ class BusClient(
                 update { it.copy(lastError = "envoi refusé : ${e.message}") }
                 return false
             }
+            val bytesEnv = envJson.toByteArray(Charsets.UTF_8)
             enregistrerMessageEnvoye(msgId)
+            enregistrerMessageEnAttente(
+                id = msgId,
+                topic = monteeTopic!!,
+                payload = bytesEnv,
+                expireA = Instant.now().plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S),
+            )
             c.publishWith()
-                .topic(monteeTopic!!)
-                .payload(envJson.toByteArray(Charsets.UTF_8))
+                .topic(monteeTopic)
+                .payload(bytesEnv)
                 .qos(MqttQos.AT_LEAST_ONCE)
                 .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
                 .send()
@@ -562,16 +585,23 @@ class BusClient(
 
     fun sendSignedOrder(payload: Map<String, Any?>, onDone: (String?) -> Unit) {
         val c = current ?: return onDone("envoi impossible : pas connecté")
-        extraireIdPayload(payload)?.let { enregistrerMessageEnvoye(it) }
-        val topic = if (monteeTopic != null && payload.containsKey("corps") && payload.containsKey("chemin")) {
-            monteeTopic
+        val msgId = extraireIdPayload(payload)
+        msgId?.let { enregistrerMessageEnvoye(it) }
+        val enZone = monteeTopic != null && payload.containsKey("corps") && payload.containsKey("chemin")
+        val topic = if (enZone) {
+            monteeTopic!!
         } else {
             val target = Addressing.parseAddress(payload["to"] as String)
             Addressing.messageTopic(prefix, target, me.host)
         }
+        val payloadBytes = CanonicalJson.compact(payload).toByteArray(Charsets.UTF_8)
+        if (enZone && msgId != null) {
+            val expireA = extraireExpirePayload(payload) ?: Instant.now().plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
+            enregistrerMessageEnAttente(msgId, topic, payloadBytes, expireA)
+        }
         c.publishWith()
             .topic(topic)
-            .payload(CanonicalJson.compact(payload).toByteArray(Charsets.UTF_8))
+            .payload(payloadBytes)
             .qos(MqttQos.AT_LEAST_ONCE)
             .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
             .send()
@@ -590,6 +620,7 @@ class BusClient(
         val cancelHook = synchronized(closeLock) {
             stopped = true
             retry?.cancel(false)
+            renvoiPlanifie?.cancel(false)
             activeConnectCancel
         }
         cancelHook?.invoke()
@@ -618,6 +649,7 @@ class BusClient(
         val cancelHook = synchronized(closeLock) {
             stopped = true
             retry?.cancel(false)
+            renvoiPlanifie?.cancel(false)
             activeConnectCancel
         }
         cancelHook?.invoke()
@@ -656,6 +688,117 @@ class BusClient(
 
     internal fun traiterPublicationPourTest(p: Mqtt5Publish, deposantConnexion: String? = null) =
         onPublish(p, deposantConnexion)
+
+    internal fun representerEnAttentePourTest(): Int = representerMessagesEnAttente(tous = true)
+
+    private fun idsMessagesEnAttente(): List<String> = synchronized(messagesEnAttente) {
+        messagesEnAttente.keys.toList()
+    }
+
+    private fun enregistrerMessageEnAttente(id: String, topic: String, payload: ByteArray, expireA: Instant) {
+        val now = Instant.now()
+        synchronized(messagesEnAttente) {
+            val it = messagesEnAttente.entries.iterator()
+            while (it.hasNext()) {
+                if (!it.next().value.expireA.isAfter(now)) it.remove()
+            }
+            messagesEnAttente[id] = MessageEnAttente(id, topic, payload, expireA)
+            while (messagesEnAttente.size > MAX_MESSAGES_ATTENTE) {
+                val oldest = messagesEnAttente.keys.firstOrNull() ?: break
+                messagesEnAttente.remove(oldest)
+            }
+        }
+        val ids = idsMessagesEnAttente()
+        updateIfRunning { it.copy(messagesEnAttenteIds = ids) }
+        planifierProchainRenvoi()
+    }
+
+    private fun traiterAvisRefus(avis: AvisRefusPasserelle) {
+        val now = Instant.now()
+        var modifie = false
+        synchronized(messagesEnAttente) {
+            val it = messagesEnAttente.entries.iterator()
+            while (it.hasNext()) {
+                if (!it.next().value.expireA.isAfter(now)) {
+                    it.remove()
+                    modifie = true
+                }
+            }
+            if (!avis.estPassager()) {
+                if (messagesEnAttente.remove(avis.id) != null) modifie = true
+            } else {
+                messagesEnAttente[avis.id]?.let { entree ->
+                    if (!entree.prochainEssai.isAfter(now)) {
+                        entree.prochainEssai = now.plusSeconds(entree.delaiSec)
+                    }
+                }
+            }
+        }
+        if (avis.estPassager()) {
+            planifierProchainRenvoi()
+        } else if (modifie) {
+            val ids = idsMessagesEnAttente()
+            updateIfRunning { it.copy(messagesEnAttenteIds = ids) }
+        }
+    }
+
+    private fun representerMessagesEnAttente(tous: Boolean): Int {
+        val c = current ?: return 0
+        val now = Instant.now()
+        val aEnvoyer = mutableListOf<Pair<String, ByteArray>>()
+        var expireRetire = false
+        synchronized(messagesEnAttente) {
+            val it = messagesEnAttente.entries.iterator()
+            while (it.hasNext()) {
+                val entree = it.next().value
+                if (!entree.expireA.isAfter(now)) {
+                    it.remove()
+                    expireRetire = true
+                } else if (tous || !entree.prochainEssai.isAfter(now)) {
+                    entree.delaiSec = (entree.delaiSec * 2).coerceAtMost(RENVOI_MAX_S)
+                    entree.prochainEssai = now.plusSeconds(entree.delaiSec)
+                    aEnvoyer += entree.topic to entree.payload
+                }
+            }
+        }
+        for ((topic, payload) in aEnvoyer) {
+            c.publishWith()
+                .topic(topic)
+                .payload(payload)
+                .qos(MqttQos.AT_LEAST_ONCE)
+                .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
+                .send()
+                .whenComplete { _, err ->
+                    if (err != null) updateIfRunning { it.copy(lastError = "renvoi : ${err.message}") }
+                }
+        }
+        if (expireRetire) {
+            val ids = idsMessagesEnAttente()
+            updateIfRunning { it.copy(messagesEnAttenteIds = ids) }
+        }
+        planifierProchainRenvoi()
+        return aEnvoyer.size
+    }
+
+    private fun planifierProchainRenvoi() {
+        if (stopped || exec.isShutdown) return
+        val delaiMs = synchronized(messagesEnAttente) {
+            val prochain = messagesEnAttente.values.minOfOrNull { it.prochainEssai } ?: return@synchronized null
+            java.time.Duration.between(Instant.now(), prochain).toMillis().coerceAtLeast(1_000L)
+        } ?: return
+        renvoiPlanifie?.cancel(false)
+        runCatching {
+            renvoiPlanifie = exec.schedule({
+                if (!stopped) representerMessagesEnAttente(tous = false)
+            }, delaiMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun extraireExpirePayload(payload: Map<String, Any?>): Instant? {
+        val corps = payload["corps"] as? String ?: return null
+        val expireStr = runCatching { CanonicalJson.parseStrictObject(corps)["expire"] as? String }.getOrNull() ?: return null
+        return runCatching { LectureStricteProtocole.dateUtcStrict(expireStr, "expire") }.getOrNull()
+    }
 
     private fun enregistrerMessageEnvoye(id: String) {
         synchronized(recentSentIds) {
@@ -743,12 +886,15 @@ class BusClient(
                 inbox.addFirst(msg)
                 while (inbox.size > MAX_INBOX) inbox.removeLast()
             }
+            msg.avisRefus?.let { traiterAvisRefus(it) }
+            val idsAttente = idsMessagesEnAttente()
             updateIfRunning {
                 val attenteCle = if (msg.avisRefus?.code == "cle_ordres_inconnue") true else it.cleOrdresEnAttenteAccord
                 it.copy(
                     inbox = synchronized(inbox) { inbox.toList() },
                     dernierAvisRefus = msg.avisRefus ?: it.dernierAvisRefus,
                     cleOrdresEnAttenteAccord = attenteCle,
+                    messagesEnAttenteIds = idsAttente,
                 )
             }
         } catch (t: Throwable) {

@@ -643,6 +643,9 @@ class MainActivity : AppCompatActivity() {
                 append("\ndernière liste de révocation : ").append(date)
                 if (s.revocationSilencieuse) append(" (attention : plus de 30 jours sans nouvelle liste)")
             }
+            if (s.messagesEnAttenteIds.isNotEmpty()) {
+                append("\nen attente de remise : ").append(s.messagesEnAttenteIds.size).append(" message(s)")
+            }
             s.lastError?.let { append("\nerreur : ").append(it) }
         }
         agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
