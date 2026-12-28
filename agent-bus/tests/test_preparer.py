@@ -222,3 +222,17 @@ def test_paire_de_zone_refusee(ailleurs, capsys):
     cle.write_text(pem_cle(k))
     assert connecteur(ailleurs, "s-x", *ailleurs.paire_zone) == 78 and "certificat_du_lien" in capsys.readouterr().err
     assert not (ailleurs.racine / "s-x").exists() and not restes(ailleurs)
+
+
+def test_ecoute_des_telephones(pret, capsys):
+    """À part, avec les seules autorités des appareils ; sans l'option, aucune."""
+    assert passerelle(pret, "s-p1", "--port-telephones", 8884) == 0 and "port 8884" in capsys.readouterr().out
+    d = pret.racine / "s-p1" / "mosquitto"
+    liens, telephones = (d / "mosquitto.conf").read_text().split("listener 8884")
+    assert "ac-appareils.pem" in telephones and "/ac.pem" not in telephones and "use_subject_as_username true" in telephones
+    assert "ac-appareils.pem" not in liens and "use_subject_as_username" not in liens
+    du_support = [(pret.org / "ac" / f"appareils-{n}.crt").read_text() for n in (1, 2)]
+    assert (d / "ac-appareils.pem").read_text() == "".join(du_support) and (d / "ac.pem").read_text() not in du_support
+    assert passerelle(pret, "s-p2") == 0 and "ils n'entreront pas" in capsys.readouterr().out
+    assert "listener 888" in (pret.racine / "s-p2" / "mosquitto" / "mosquitto.conf").read_text() and not (pret.racine / "s-p2" / "mosquitto" / "ac-appareils.pem").exists()
+    assert passerelle(pret, "s-p3", "--port-telephones", 8883) == 78 and "champ_invalide" in capsys.readouterr().err

@@ -34,7 +34,7 @@ from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
 from .membres import Type, lire_cn
-from .mosquitto import nom_de_service
+from .mosquitto import lire_telephone, nom_de_service, nom_de_telephone
 from .partage import deposer
 from .remise import MAX_REMISE
 
@@ -69,7 +69,9 @@ class _Lien:
     """Une connexion MQTT. ``juger_serveur`` lève si le certificat du serveur n'est pas celui attendu : rien n'est alors lu ni publié."""
 
     def __init__(self, service: _Service, nom: str, cn: str, adresse: Adresse, tls: ssl.SSLContext, abonnements: list[str],
-                 testament: str | None = None, juger_serveur: Callable[[str], None] | None = None):
+                 testament: str | None = None, juger_serveur: Callable[[str], None] | None = None, traduire: Callable[[str], str] = str):
+        """``traduire`` : de notre sujet à celui du serveur."""
+        self._traduire = traduire
         self.nom, self.connecte, self.en_cours = nom, False, dict[int, int]()
         self._service, self._adresse, self._abonnements, self._juger = service, adresse, abonnements, juger_serveur
         self.client = c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cn, protocol=mqtt.MQTTv5, manual_ack=True)
@@ -93,7 +95,7 @@ class _Lien:
         self.client.loop_stop()
 
     def publier(self, sujet: str, texte: str | bytes, retenu: bool = False) -> int:
-        return self.client.publish(sujet, texte, qos=1, retain=retenu).mid
+        return self.client.publish(self._traduire(sujet), texte, qos=1, retain=retenu).mid
 
     def _socket_ouvert(self, _c: Any, _u: Any, prise: Any) -> None:
         """TLS est établi, CONNECT n'est pas encore parti : un serveur au mauvais nom n'apprend même pas qui se connecte."""
@@ -265,7 +267,7 @@ class ServicePasserelle(_Service):
         self._p, self._presents = passerelle, dict[str, bool]()           # présent -> dit ``pris``
         self._partage, self._deposee = partage, None                      # ``Vigueur`` du dernier dépôt
         cn = passerelle.nom.partition("/")[2]
-        self._lien = _Lien(self, passerelle.nom, nom_de_service(cn), adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"])
+        self._lien = _Lien(self, passerelle.nom, nom_de_service(cn), adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"], traduire=self._vers_le_serveur)
         self._cn, self._vers = cn, dict[str, _Lien]()
         for nom, (ou, contexte) in (voisines or {}).items():
             voisine = lire_cn(nom.partition("/")[2], (Type.PASSERELLE,)).cn
@@ -276,6 +278,24 @@ class ServicePasserelle(_Service):
             self._vers[voisine] = _Lien(self, voisine, cn, ou, contexte, [DESCENTE + cn], PRESENCE + cn, _juge(locale, nom, horloge))
         self._liens += [self._lien, *self._vers.values()]
         self._table, self._annonces = passerelle.table, dict[str, str]()          # CN -> dernière présence lue, même d'un non-inscrit
+
+    def _vers_le_serveur(self, sujet: str) -> str:
+        """Partout ailleurs, un téléphone est désigné par son CN, comme les autres membres."""
+        i = self._p.table.ligne(sujet.removeprefix(DESCENTE))
+        return DESCENTE + nom_de_telephone(i.cn, (i.groupe or "").partition("/")[2]) if i and i.type is Type.TELEPHONE else sujet
+
+    def _du_serveur(self, sujet: str) -> str | None:
+        """Le même sujet, avec le CN. ``None`` : un téléphone hors de son écoute, ou un nom de l'écoute des téléphones qui n'est pas celui du téléphone
+        inscrit, dans son groupe et dans l'organisation de cette passerelle."""
+        debut = PRESENCE if sujet.startswith(PRESENCE) else MONTEE
+        nom = sujet.removeprefix(debut)
+        if "=" not in nom:
+            return None if not nom or nom.startswith(f"{Type.TELEPHONE.value}-") else sujet
+        if (lu := lire_telephone(nom)) is None:
+            return None
+        cn, groupe = lu
+        i, moi = self._p.table.ligne(cn), self._p.nom.partition("/")[0]
+        return debut + cn if i is None or (i.nom, i.groupe) == (f"{moi}/{cn}", f"{moi}/{groupe}") else None
 
     def _inscrit(self, cn: str) -> bool:
         return self._p.table.ligne(cn) is not None
@@ -339,6 +359,15 @@ class ServicePasserelle(_Service):
         self._publier(self._p.annoncer())
 
     def _lire(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
+        if lien is self._lien:
+            if (traduit := self._du_serveur(sujet)) is None:
+                journal.info("%s : nom refusé sur cette écoute", sujet)
+                return
+            sujet = traduit
+        self._traiter(lien, sujet, texte, maintenant)
+
+    def _traiter(self, lien: _Lien, sujet: str, texte: str, maintenant: datetime) -> None:
+        """``sujet`` : avec le CN de son auteur."""
         if sujet.startswith(PRESENCE):
             cn = sujet.removeprefix(PRESENCE)
             self._annonces[cn] = texte
@@ -377,7 +406,7 @@ class ServicePasserelle(_Service):
                 self._arrive(cn)
         for cn, texte in [*self._annonces.items()]:
             if cn not in self._presents:
-                self._lire(self._lien, PRESENCE + cn, texte, maintenant)
+                self._traiter(self._lien, PRESENCE + cn, texte, maintenant)
         self._publier(self._p.annoncer())
 
     def _dit_pris(self, sujet: str) -> bool:

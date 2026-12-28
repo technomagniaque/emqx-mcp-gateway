@@ -88,9 +88,11 @@ def _nommees(identite: Path, moi: str, textes: list[str], fichiers: Fichiers) ->
     return [{"nom": nom, **_liaison(identite, li.Lien(moi, nom), ou, fichiers)} for nom, ou in map(_nommee, textes)]
 
 
-def _serveur(base: Path, ac: str, acl: str, port: int, final: Path, liste: str | None, maintenant: datetime) -> Fichiers:
-    """Dossier du Mosquitto. ``final`` : là où il vivra, car il lui faut des chemins entiers."""
-    fichiers: Fichiers = {"ac.pem": ac, "acl": acl, "mosquitto.conf": mosquitto.configuration(port, str(final), liste is not None)}
+def _serveur(base: Path, ac: str, acl: str, port: int, final: Path, liste: str | None, maintenant: datetime, telephones: tuple[int, str] | None = None) -> Fichiers:
+    """Dossier du Mosquitto. ``final`` : là où il vivra, car il lui faut des chemins entiers. ``telephones`` : port de leur écoute, et leurs autorités."""
+    fichiers: Fichiers = {"ac.pem": ac, "acl": acl, "mosquitto.conf": mosquitto.configuration(port, str(final), liste is not None, telephones and telephones[0])}
+    if telephones:
+        fichiers[mosquitto.AC_APPAREILS] = telephones[1]
     _paire(base, "serveur", fichiers, "key", "pem")
     if not valide_a(lire_certificat(fichiers["serveur.pem"]), maintenant):
         raise ErreurFederation("certificat_expire", f"{base}.crt : certificat du serveur hors de ses dates")
@@ -134,8 +136,15 @@ def _passerelle(a: argparse.Namespace, identite: Path, confiance: Path, final: P
              "gestion": list(dict.fromkeys(a.gestion)), "voisines": _nommees(identite, moi, a.voisine, fichiers),
              "inscription": str(a.inscription) if a.inscription else None}
     liste = do.lire_fichier(a.liste.expanduser(), MAX_LISTE) if a.liste else None
+    telephones = None
+    if a.port_telephones is not None:
+        if a.port_telephones == a.port:
+            raise ErreurFederation("champ_invalide", "--port-telephones : un autre port que --port, car les deux écoutes n'admettent pas les mêmes autorités")
+        if not (autorites := Confiance.charger(confiance).pem_des_appareils(organisation)):
+            raise ErreurFederation("autorite_non_permise", f"--port-telephones : confiance.json ne donne aucune autorité des appareils à {organisation}")
+        telephones = a.port_telephones, autorites
     return {"passerelle": {**fichiers, "passerelle.json": l.ecrire_json(corps)},
-            "mosquitto": _serveur(serveur, do.lire_fichier(ac, MAX_CERT_PEM), mosquitto.acl_passerelle(cn), a.port, final / "mosquitto", liste, maintenant)}
+            "mosquitto": _serveur(serveur, do.lire_fichier(ac, MAX_CERT_PEM), mosquitto.acl_passerelle(cn), a.port, final / "mosquitto", liste, maintenant, telephones)}
 
 
 def _hote(voulu: str | None, pem: str) -> str:
@@ -237,6 +246,8 @@ def _preparer(a: argparse.Namespace) -> None:
         print(f"   {final / service}   → le compte de {COMPTES.get(service, 'mqtt-agent-bus')}")
     if a.role == "passerelle":
         print(f"Au départ, seuls entrent les connecteurs de : {', '.join(dict.fromkeys(a.gestion))}. Tout autre membre s'ajoute par « configuration », signée.")
+        print(f"Téléphones : écoute à part, port {a.port_telephones}, à ouvrir vers l'extérieur comme le port {a.port}." if a.port_telephones else
+              "Téléphones : aucune écoute, ils n'entreront pas (--port-telephones).")
         if a.liste is None:
             print("Aucune liste de révocation : un lien révoqué entrerait encore. Après « revoquer-lien », préparer de nouveau avec --liste.")
     if a.role == "inscription":
@@ -262,6 +273,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--final", type=Path, help="où ce dossier vivra, s'il est déplacé ensuite")
     c.add_argument("--base", type=Path, help="base du service, sur un disque de cette machine")
     c.add_argument("--port", type=int, help="port d'écoute du Mosquitto de cette machine")
+    c.add_argument("--port-telephones", type=int, help="passerelle : port de l'écoute à part des téléphones (sans lui, aucun téléphone n'entre)")
     c.add_argument("--hote", help="passerelle : nom de son propre serveur, parmi ceux de son certificat (sans lui, localhost)")
     c.add_argument("--gestion", action="append", default=[], metavar="ZONE", help="passerelle : zone dont le contrôleur la configure")
     c.add_argument("--voisine", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="passerelle qu'elle appelle")

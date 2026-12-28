@@ -76,7 +76,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
     le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
   - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : rien ne porte encore une nouvelle liste sur la passerelle tout seul, et `verifier`
     prévient avant qu'elle expire.
-- **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part, qui n'admet que
+- **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part (§ 5), qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
 - **Certificat du serveur MQTT d'une passerelle** : CN `passerelle-<id>`, usage `serverAuth` **seul**, émis **hors ligne** par `ac_pem`, avec
   une autre clé que celle qui signe les sauts. Volée, la clé du serveur ne signe donc aucun saut. Pour couper une passerelle, l'outil
@@ -516,6 +516,15 @@ révocations (§ 7).
 | `federation/v1/descente/<cn>` | la passerelle | le membre `<cn>` seulement |
 | `federation/v1/presence/<cn>` | le membre `<cn>` (retenu, testament) : `1`, `1 pris` (§ 9) ou `0` | **la passerelle seulement** |
 
+**Téléphone** : dans ces trois sujets, `<cn>` est le sujet entier de son certificat `tls`, écrit `OU=<groupe>,CN=telephone-<machine>`, par exemple
+`federation/v1/descente/OU=principal,CN=telephone-mobile-g`. Partout ailleurs (enveloppes, `chemin`, configuration), c'est son CN. Essais `test_telephone_ailleurs.py`.
+
+- Les téléphones entrent par une écoute **à part**, avec son propre port, qui n'admet que les autorités des appareils de l'organisation. Mosquitto y prend pour nom le sujet entier
+  (`use_subject_as_username`), et le CN seul sur l'écoute des liens. Les deux formes ne se confondent jamais : l'autorité des appareils ne peut donner à personne le nom d'un connecteur, d'une
+  voisine ou du service. **Un nom dit donc aussi quelle autorité l'a donné.**
+- La passerelle n'écoute un téléphone que sous ce nom, avec le groupe inscrit dans sa table et dans sa propre organisation. Un nom nu `telephone-…` est ignoré.
+- L'identifiant MQTT est imposé, comme pour tous : celui que l'application propose ne compte pas.
+
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
 
@@ -652,8 +661,8 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 - **Journal** : table `configurations` de la base (date, version, signataire, membres ajoutés, retirés, modifiés, coupés, rétablis), jamais effacée.
 - *Limites* : l'adresse et le certificat d'une voisine appelée restent dans le fichier local. Inscrire un téléphone demande une nouvelle configuration.
 
-**Le type se lie aussi à l'autorité sur les serveurs MQTT — PRÉVU, NON CODÉ** (étapes 3 à 5, avec un essai sur un vrai serveur). Une ACL par `%u`
-ne regarde que le CN, pas l'autorité qui l'a donné. Donc :
+**Le type se lie aussi à l'autorité sur les serveurs MQTT**. Une ACL par `%u` ne regarde que le nom, pas l'autorité qui l'a donné. Sur le serveur d'une passerelle, c'est **codé** : les
+téléphones y ont leur écoute et leur forme de nom (plus haut). Sur celui d'une zone, **prévu, non codé** :
 
 - un serveur MQTT de zone n'accepte jamais les deux autorités sur la même écoute avec les mêmes droits : une écoute par autorité, et celle des
   appareils n'admet que les CN `agent-*` et `telephone-*` ;
@@ -939,7 +948,6 @@ toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même :
 - **Passerelles voisines** (essais `test_deux_passerelles.py` : appel simple, appel mutuel, trois en chaîne) : l'une se connecte au serveur MQTT de l'autre avec un certificat de lien, comme un membre ordinaire, et le
   lien sert dans les deux sens. Il suffit donc qu'une seule des deux soit joignable de l'extérieur. Si chacune appelle l'autre, chacune envoie par le lien
   qu'elle a ouvert, et repasse par son propre serveur s'il tombe.
-- *Prévu, non codé* : écoute à part des téléphones.
 
 ## 10. Ce qui grandit avec la fédération
 
@@ -1424,6 +1432,8 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
 - **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
 - L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
+- **Téléphones** : `--port-telephones <port>` ajoute leur écoute (§ 5), avec les autorités des appareils de `confiance.json`. Sans elle, aucun n'entre. Ce port s'ouvre vers l'extérieur comme
+  l'autre, et c'est celui à donner à `preparer inscription --acces`.
 - **La passerelle joint son propre serveur par `localhost`**, que `demander passerelle` ajoute toujours à son certificat : beaucoup de routeurs ne renvoient pas vers l'intérieur une connexion
   qui en part. `--hote` en choisit un autre, parmi les noms de ce certificat seulement. *Limite* : sur une même machine, `localhost` ne distingue pas deux passerelles de l'organisation ; il ne protège
   pas d'un programme déjà installé là avec la clé de l'une d'elles.
