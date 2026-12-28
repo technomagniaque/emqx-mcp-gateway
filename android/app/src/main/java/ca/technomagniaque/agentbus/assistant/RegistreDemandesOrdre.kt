@@ -44,11 +44,24 @@ object RegistreDemandesOrdre {
         return jeton
     }
 
+    sealed class ResultatConsommation {
+        data class Valide(val demande: DemandeConfirmationBiometrique) : ResultatConsommation()
+        data object Expiree : ResultatConsommation()
+        data object Introuvable : ResultatConsommation()
+    }
+
     /** Retire et renvoie la demande si [jeton] existe et n'a pas expiré ; `null` sinon. */
-    fun consommer(jeton: String?): DemandeConfirmationBiometrique? {
-        if (jeton.isNullOrBlank()) return null
-        val entree = entrees.remove(jeton) ?: return null
-        return if (!clock.instant().isAfter(entree.expireA)) entree.demande else null
+    fun consommer(jeton: String?): DemandeConfirmationBiometrique? =
+        (consommerAvecRaison(jeton) as? ResultatConsommation.Valide)?.demande
+
+    fun consommerAvecRaison(jeton: String?): ResultatConsommation {
+        if (jeton.isNullOrBlank()) return ResultatConsommation.Introuvable
+        val entree = entrees.remove(jeton) ?: return ResultatConsommation.Introuvable
+        return if (!clock.instant().isAfter(entree.expireA)) {
+            ResultatConsommation.Valide(entree.demande)
+        } else {
+            ResultatConsommation.Expiree
+        }
     }
 
     fun viderPourTest() {

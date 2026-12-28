@@ -332,7 +332,23 @@ class MainActivity : AppCompatActivity() {
         if (estRecreation || intent?.action != ACTION_PREPARER_ORDRE_BIOMETRIQUE) return
         val jeton = intent.getStringExtra(EXTRA_ORDRE_JETON)
         intent.removeExtra(EXTRA_ORDRE_JETON)
-        val demande = ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.consommer(jeton) ?: return
+        ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
+        if (jeton.isNullOrBlank()) return
+        val demande = when (val res = ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.consommerAvecRaison(jeton)) {
+            is ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Valide -> res.demande
+            ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Expiree -> {
+                val msg = "Demande d'ordre expirée (délai de 2 minutes dépassé) — aucune action effectuée."
+                orderStatus.text = msg
+                toast(msg)
+                return
+            }
+            ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Introuvable -> {
+                val msg = "Demande d'ordre introuvable (application redémarrée ou demande déjà traitée) — veuillez redemander l'ordre."
+                orderStatus.text = msg
+                toast(msg)
+                return
+            }
+        }
         val zone = zoneCourante ?: run {
             toast("aucune zone configurée")
             return

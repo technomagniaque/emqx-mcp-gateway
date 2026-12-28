@@ -204,6 +204,12 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
             return false
         }
 
+        internal fun annulerNotificationOrdre(context: Context) {
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ORDRE_ID)
+            }
+        }
+
         private fun notifierDemandeOrdre(
             context: Context,
             intent: Intent,
