@@ -249,7 +249,7 @@ def test_configuration_appliquee_en_marche(r):
     def configurer(version, membres=("connecteur-zone-a", "passerelle-2"), coupures=()):
         noms = {"connecteur-zone-a": (f"{A}/connecteur-zone-a", "zone-a"), "passerelle-2": (P2, "zone-b")}
         corps = json.dumps({"v": 1, "organisation": A, "passerelle": "passerelle-1", "zone": "zone-a", "mandat": 1, "version": version,
-                            "emis": reseau.l.ecrire_date(reseau.maintenant_utc()), "coupures": list(coupures), "limites": {"reserve": 1000, "par_seconde": 30},
+                            "emis": reseau.l.ecrire_date(reseau.maintenant_utc()), "coupures": list(coupures), "limites": {"reserve": 1000, "par_seconde": 30}, "liste_des_liens": None,
                             "membres": [{"nom": noms[m][0], "zones": [noms[m][1]], "groupe": None, "par": None} for m in membres]})
         s = r.services["a"]
         assert s._c.publier("configuration", signer_configuration(corps, r.ac[A].signataire("controleur-zone-a")), reseau.maintenant_utc()) is None

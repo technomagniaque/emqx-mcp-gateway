@@ -18,7 +18,7 @@ from .revocations import MAX_REVOCATIONS
 
 RECEVOIR = {"reglages": Etat.recevoir_reglages, "nominations": Etat.recevoir_nominations, "succession": Etat.recevoir_succession, "revocations": Etat.recevoir_revocations,
             "identifiants": Etat.recevoir_identifiants, "droits": Etat.recevoir_droits, "configuration": Etat.recevoir_configuration, "vol": Etat.recevoir_vol,
-            "retour": Etat.recevoir_retour}
+            "retour": Etat.recevoir_retour, "attributions": Etat.recevoir_attribution, "cles_ordres": Etat.recevoir_cles_ordres}
 MAX_TEXTE = max(MAX_REVOCATIONS, MAX_IDENTIFIANTS, MAX_CONFIGURATION, MAX_REGLAGES, MAX_DOCUMENT)
 DE_CONFIANCE = ("revocations", "vol", "retour")            # ceux-là changent la confiance : jugés avec celle du fichier
 

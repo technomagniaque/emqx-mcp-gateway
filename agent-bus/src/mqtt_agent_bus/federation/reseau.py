@@ -34,8 +34,8 @@ from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
 from .membres import Type, lire_cn
-from .mosquitto import lire_telephone, nom_de_service, nom_de_telephone
-from .partage import deposer
+from .mosquitto import REVOQUES, lire_telephone, nom_de_service, nom_de_telephone
+from .partage import deposer, ecrire
 from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
@@ -130,6 +130,8 @@ class _Service:
     def __init__(self, etat: Etat, horloge: Callable[[], datetime]):
         self.file: queue.Queue[tuple[str, _Lien | None, Any]] = queue.Queue()
         self._etat, self._horloge, self._liens = etat, horloge, list[_Lien]()
+        self._partage: Path | None = None
+        self._deposee: Any = None                  # ``Vigueur`` du dernier dépôt
         self._fil = threading.Thread(target=self._travailler, name=type(self).__name__, daemon=True)
         self._arret = threading.Event()
         self._attente: dict[int, tuple[_Lien, str, float, int]] = {}     # numéro -> lien, sujet, prochain envoi, essais
@@ -234,6 +236,16 @@ class _Service:
         self._attente = {n: (*a[:2], 0.0, a[3]) if lesquels(a) else a for n, a in self._attente.items()}
         self._lu = 0
 
+    def _deposer(self, vigueur: Any, moi: str, maintenant: datetime, autorites: bool = True) -> None:
+        """Dépose à chaque document accepté, et chaque minute : ``vigueur`` est relue dans les deux cas."""
+        if self._partage is None or self._deposee is vigueur:
+            return
+        self._deposee = vigueur
+        try:
+            deposer(self._partage, self._etat, moi.partition("/")[0], vigueur.confiance, maintenant, autorites)
+        except OSError as exc:
+            journal.error("%s : dépôt impossible (%s) ; ce qui s'en sert ne saura plus rien de neuf", self._partage, exc.strerror)
+
     def _dit_pris(self, sujet: str) -> bool:
         raise NotImplementedError
 
@@ -260,12 +272,13 @@ class ServicePasserelle(_Service):
     """La passerelle, cliente de son propre serveur MQTT."""
 
     def __init__(self, passerelle: Passerelle, etat: Etat, adresse: Adresse, tls: ssl.SSLContext, horloge: Callable[[], datetime] = maintenant_utc,
-                 locale: Confiance | None = None, voisines: Mapping[str, tuple[Adresse, ssl.SSLContext]] | None = None, partage: Path | None = None):
-        """``partage`` : fichier où déposer les documents signés pour le service d'inscription. ``voisines`` : par nom qualifié, celles chez qui cette passerelle se connecte, comme un membre ordinaire. Il suffit que l'une des deux
+                 locale: Confiance | None = None, voisines: Mapping[str, tuple[Adresse, ssl.SSLContext]] | None = None, partage: Path | None = None,
+                 listes: Path | None = None):
+        """``partage`` : fichier où déposer les documents signés pour le service d'inscription. ``listes`` : dossier où poser la liste des liens, pour ``entree``. ``voisines`` : par nom qualifié, celles chez qui cette passerelle se connecte, comme un membre ordinaire. Il suffit que l'une des deux
         appelle l'autre : le lien sert dans les deux sens. ``locale`` : pour juger leurs certificats."""
         super().__init__(etat, horloge)
         self._p, self._presents = passerelle, dict[str, bool]()           # présent -> dit ``pris``
-        self._partage, self._deposee = partage, None                      # ``Vigueur`` du dernier dépôt
+        self._partage, self._listes = partage, listes
         cn = passerelle.nom.partition("/")[2]
         self._lien = _Lien(self, passerelle.nom, nom_de_service(cn), adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"], traduire=self._vers_le_serveur)
         self._cn, self._vers = cn, dict[str, _Lien]()
@@ -333,12 +346,14 @@ class ServicePasserelle(_Service):
 
     def _battement(self, maintenant: datetime) -> None:
         """Dépose à chaque document accepté, et chaque minute : ``vigueur`` est relue dans les deux cas."""
-        if self._partage and self._deposee is not self._p.vigueur:
-            self._deposee = self._p.vigueur
+        if self._deposee is not self._p.vigueur and self._listes and self._p.configuration and (liste := self._p.configuration.liste_des_liens):
             try:
-                deposer(self._partage, self._etat, self._p.nom.partition("/")[0], self._p.vigueur.confiance, maintenant)
+                ecrire(self._listes / REVOQUES, liste)
             except OSError as exc:
-                journal.error("%s : dépôt impossible (%s) ; le service d'inscription va se fermer", self._partage, exc.strerror)
+                journal.error("%s : liste des liens non posée (%s)", self._listes, exc.strerror)
+        if self._partage is None:
+            self._deposee = self._p.vigueur
+        self._deposer(self._p.vigueur, self._p.nom, maintenant)
 
     def _arrive(self, cn: str) -> None:
         self._p.presences.arrive(self._p.table.membre(cn))
@@ -429,10 +444,11 @@ class ServiceConnecteur(_Service):
 
     def __init__(self, connecteur: Connecteur, etat: Etat, locale: Confiance, zone: tuple[Adresse, ssl.SSLContext],
                  passerelles: Mapping[str, tuple[Adresse, ssl.SSLContext]], signataire_bus: SignataireMessages, prefixe: str = DEFAULT_PREFIX,
-                 horloge: Callable[[], datetime] = maintenant_utc):
+                 horloge: Callable[[], datetime] = maintenant_utc, partage: Path | None = None):
         """``signataire_bus`` : certificat du connecteur dans sa zone, celui que les hubs déclarent. ``passerelles`` : par nom qualifié. Le premier lien ouvert dans l'ordre de préférence du connecteur sert aux messages ; les documents
         vont à toutes."""
         super().__init__(etat, horloge)
+        self._partage = partage
         self._c, self._cn = connecteur, connecteur.nom.partition("/")[2]
         self._bus, self._prefixe = signataire_bus, prefixe
         self._local = _Lien(self, "zone", self._cn, *zone, [f"{DEPOT}+", f"{DOCUMENTS}+"])
@@ -480,6 +496,7 @@ class ServiceConnecteur(_Service):
         return True                                # une passerelle, ou le hub de l'agent
 
     def _battement(self, maintenant: datetime) -> None:
+        self._deposer(self._c.vigueur, self._c.nom, maintenant, autorites=False)
         self._c.echoir([nom for nom, lien in self._vers.items() if lien.connecte], maintenant)
         self._suites()
 

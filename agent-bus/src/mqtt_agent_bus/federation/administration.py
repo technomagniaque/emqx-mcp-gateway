@@ -249,7 +249,7 @@ def _verifier_copie(args: argparse.Namespace) -> None:
         ouvrir_autorite(dossier, nom, phrase)
     print(f"{dossier} : les {len(certs)} autorités s'ouvrent avec votre papier. Les empreintes doivent être les mêmes sur l'autre copie.")
     for cert in certs.values():
-        print(f"   {cert.subject.rfc4514_string()[3:]} : {empreinte_montree(cert)}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
+        print(f"   {l.propre(cert.subject.rfc4514_string()[3:])} : {empreinte_montree(cert)}, jusqu'au {cert.not_valid_after_utc:%Y-%m-%d}")
     print(f"   registre des liens : {len(liens)} émis, {sum(1 for e in liens if e.revoque)} révoqué(s) ; les mêmes nombres sont attendus sur l'autre copie.")
 
 

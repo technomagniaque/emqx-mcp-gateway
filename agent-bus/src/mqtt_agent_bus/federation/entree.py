@@ -33,9 +33,11 @@ from cryptography.x509.oid import NameOID
 from . import lecture as l
 from . import mosquitto as mq
 from .administration import remplacer
+from .confiance import Confiance
 from .enveloppe import TOLERANCE_HORLOGE
 from .erreurs import ErreurFederation
-from .lancement import _CHEMIN, _Dossier, _champs, _port
+from .etat import Etat
+from .lancement import _CHEMIN, _Dossier, _champs, _exiger_base, _ouvrir, _port
 from .partage import ecrire, lire
 from .reseau import maintenant_utc
 
@@ -46,6 +48,7 @@ ORIGINE, FERMEE, ETAT = "ac-appareils.origine.pem", "ac-fermee.pem", "entree-eta
 POSEE = "telephones.posee.crl"
 _CRL = re.compile(r"-----BEGIN X509 CRL-----\n[A-Za-z0-9+/=\n]+-----END X509 CRL-----\n?")
 _SCHEMA = {"v": l.version_1, "depot": _CHEMIN, "port": _port, "telephones": l.facultatif(_port), "final": _CHEMIN}
+_SCHEMA_ZONE = {"v": l.version_1, "depot": _CHEMIN, "organisation": l.identifiant, "zone": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN}
 
 
 def porte_fermee() -> tuple[str, str]:
@@ -83,10 +86,46 @@ def _certificats(pem: str) -> dict[bytes, x509.Certificate]:
     return {c.fingerprint(hashes.SHA256()): c for c in x509.load_pem_x509_certificates(pem.encode("ascii"))} if pem.strip() else {}
 
 
-class Entree:
-    def __init__(self, dossier: Path, c: dict[str, Any], horloge: Callable[[], datetime] = maintenant_utc):
-        self._ici, self._depot, self._c, self._horloge = dossier, dossier / c["depot"], c, horloge
+class Gardien:
+    """Un tour toutes les ``PAS`` secondes, sous le compte de Mosquitto, dans son dossier."""
+
+    def __init__(self, dossier: Path):
+        self._ici = dossier
         self._arret, self._fil = threading.Event(), threading.Thread(target=self._suivre, name="entree", daemon=True)
+
+    def tour(self) -> None:
+        raise NotImplementedError
+
+    def _pid(self) -> tuple[int, int] | None:
+        """(processus, quand il a démarré), s'il vit."""
+        chemin = self._ici / mq.PID
+        try:
+            pid, quand = int(chemin.read_text()), chemin.stat().st_mtime_ns
+            os.kill(pid, 0)
+        except (OSError, ValueError):
+            return None
+        return (pid, quand) if pid > 1 else None
+
+    def _suivre(self) -> None:
+        while not self._arret.is_set():
+            try:
+                self.tour()
+            except Exception:                      # disque plein : les listes en place restent, et leur fin finit par fermer
+                journal.exception("tour non fini")
+            self._arret.wait(PAS)
+
+    def demarrer(self) -> None:
+        self._fil.start()
+
+    def arreter(self) -> None:
+        self._arret.set()
+        self._fil.join(10)
+
+
+class Entree(Gardien):
+    def __init__(self, dossier: Path, c: dict[str, Any], horloge: Callable[[], datetime] = maintenant_utc):
+        super().__init__(dossier)
+        self._depot, self._c, self._horloge = dossier / c["depot"], c, horloge
         self._coupe, self._refus = float("-inf"), dict[str, str]()
 
     # --- poser ce qui est déposé ----------------------------------------------------------------------------
@@ -148,16 +187,6 @@ class Entree:
         return self._poser(mq.AC_APPAREILS, "".join(restent) or self._lu(FERMEE))
 
     # --- le faire savoir au serveur --------------------------------------------------------------------------
-    def _pid(self) -> tuple[int, int] | None:
-        """(processus, quand il a démarré), s'il vit."""
-        chemin = self._ici / mq.PID
-        try:
-            pid, quand = int(chemin.read_text()), chemin.stat().st_mtime_ns
-            os.kill(pid, 0)
-        except (OSError, ValueError):
-            return None
-        return (pid, quand) if pid > 1 else None
-
     def _fichiers(self) -> list[Path]:
         return [p for nom in (mq.CONF, mq.AC_APPAREILS, mq.REVOQUES, mq.TELEPHONES) if (p := self._ici / nom).exists()]
 
@@ -207,27 +236,27 @@ class Entree:
         except (OSError, ErreurFederation, UnicodeDecodeError):
             return None
 
-    def _suivre(self) -> None:
-        while not self._arret.is_set():
-            try:
-                self.tour()
-            except Exception:                      # disque plein : les listes en place restent, et leur fin finit par fermer
-                journal.exception("listes non posées")
-            self._arret.wait(PAS)
 
-    def demarrer(self) -> None:
-        self._fil.start()
-
-    def arreter(self) -> None:
-        self._arret.set()
-        self._fil.join(10)
-
-
-def preparer(fichier: Path, essai: bool = False) -> Entree:
+def preparer(fichier: Path, essai: bool = False) -> Gardien:
+    """Le fichier du serveur d'une zone nomme cette zone ; celui d'une passerelle, ses ports."""
     d = _Dossier(fichier.absolute().parent)
-    c = _champs(l.lire_objet(d.lire(fichier.name), 65536), _SCHEMA, str(fichier))
+    lu = l.lire_objet(d.lire(fichier.name), 65536)
+    if "zone" in lu:
+        return _de_zone(d, _champs(lu, _SCHEMA_ZONE, str(fichier)), essai)
+    c = _champs(lu, _SCHEMA, str(fichier))
     for nom in (mq.CONF, "ac.pem", *((mq.AC_APPAREILS, ORIGINE, FERMEE, mq.TELEPHONES) if c["telephones"] is not None else ())):
         d.lire(nom)
     if not essai and not d.chemin(c["depot"]).is_dir():
         raise ErreurFederation("fichier_illisible", f"{d.chemin(c['depot'])} : dossier de dépôt absent")
     return Entree(d.chemin("."), c)
+
+
+def _de_zone(d: _Dossier, c: dict[str, Any], essai: bool) -> Gardien:
+    from . import entree_zone as ez
+
+    for nom in (mq.CONF, "acl", ez.ACL_ORIGINE, c["confiance"]):
+        d.lire(nom)
+    _exiger_base(d, c)
+    locale = Confiance.charger(d.chemin(c["confiance"]))
+    locale.exiger_gestion(c["organisation"], c["zone"])
+    return ez.EntreeZone(d.chemin("."), c, locale, Etat(":memory:") if essai else _ouvrir(d.chemin(c["base"])))

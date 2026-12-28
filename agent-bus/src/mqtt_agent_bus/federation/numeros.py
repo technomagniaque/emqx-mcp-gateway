@@ -9,8 +9,8 @@ signataire ne peut pas déclarer « remplaçante » la machine d'un autre groupe
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Set
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -147,6 +147,8 @@ class ClesOrdres:
     empreinte: str
     signataire: str = ""
     garde: bool = False
+    accords: Mapping[str, tuple[Accord, ...]] = field(default_factory=dict)      # nom exact -> accords donnés pour cette clé-là
+    cle_signataire: str = ""      # il ne se donne jamais l'accord, même nommé administrateur avec la même clé
 
 
 _Place = tuple[str, str, "str | None", str]        # organisation, zone, groupe du document, nom d'origine
@@ -164,20 +166,16 @@ class Identifiants:
     def __init__(self, documents: Iterable[Document] = (), reglages: Iterable[Reglages] = (),
                  deja_admises: Iterable[tuple[str, str, str, str]] = (), nominations: Iterable[Nominations] = (),
                  cles_ordres: Iterable[ClesOrdres] = (),
-                 telephones_attribues: Iterable[tuple[str, str, str]] = ()):
+                 telephones_attribues: Iterable[tuple[str, str, str]] = (), accords_morts: Set[str] = frozenset()):
         """``deja_admises`` : (organisation, zone, empreinte, portée) des preuves acceptées avant la perte de leur
         administrateur. Portée : son groupe, vide pour toute la zone ; sans elle, recopier la preuve d'un responsable perdu
         l'étendrait à toute la zone. ``telephones_attribues`` : (zone, groupe qualifié, nom d'origine). Le document de clés d'un
-        sous-contrôleur est ignoré pour tout autre téléphone."""
+        sous-contrôleur est ignoré pour tout autre téléphone. ``accords_morts`` : retirés d'un document de clés (``etat.py``)."""
         self.documents = tuple(documents)
         self.reglages = {(r.organisation, r.zone): r for r in reglages}
         self._deja_admises: dict[tuple[str, str, str], set[str | None]] = {}
         for organisation, zone, empreinte, portee in deja_admises:
             self._deja_admises.setdefault((organisation, zone, empreinte), set()).add(portee or None)
-        attribues = set(telephones_attribues)
-        self._cles_ordres: dict[_Place, tuple[str, str]] = {             # ici le nom exact -> (clé, signataire)
-            (k.organisation, k.zone, k.groupe, m): (cle, k.signataire) for k in cles_ordres for m, cle in k.cles.items()
-            if k.groupe is None or (k.zone, f"{k.organisation}/{k.groupe}", separer_numero(m)[0]) in attribues}
         self._nominations = {(n.organisation, n.zone): n for n in nominations}
         # Tables faites une fois : chaque message ne coûte que quelques recherches, quel que soit le nombre de documents.
         self._brules: dict[_Place, int] = {}
@@ -202,6 +200,13 @@ class Identifiants:
             self._cles[lieu] = {**cles, **self._cles_en_regle(r, nommes)}
             self._noms_de_cle |= {(*lieu, separer_numero(nom)[0]) for nom, a in (*r.administrateurs.items(), *nommes.items())
                                   if a.genre != TELEPHONE}
+        # Chaque clé d'ordres compte par son accord, jugé comme celui d'un droit sensible ; les autres du document restent.
+        attribues, cles_ordres = set(telephones_attribues), tuple(cles_ordres)
+        self._accords_de_cles = [(k.organisation, k.zone, m, k, a) for k in cles_ordres for m in k.cles for a in k.accords.get(m, ()) if a.cle != k.cle_signataire]
+        accordees = {(id(k), m) for o, z, m, k, a in self._accords_de_cles if a.empreinte not in accords_morts and self.admise(o, z, a)}
+        self._cles_ordres: dict[_Place, tuple[str, str]] = {             # ici le nom exact -> (clé, signataire)
+            (k.organisation, k.zone, k.groupe, m): (cle, k.signataire) for k in cles_ordres for m, cle in k.cles.items()
+            if (id(k), m) in accordees and (k.groupe is None or (k.zone, f"{k.organisation}/{k.groupe}", separer_numero(m)[0]) in attribues)}
         for d in self.documents:
             r = self.reglages.get((d.organisation, d.zone))
             for p in d.preuves:
@@ -310,7 +315,7 @@ class Identifiants:
         """(empreinte de la preuve, portée, nomination, empreinte des réglages) admises aujourd'hui grâce à un administrateur
         en règle. Nomination : empreinte de celle qui l'a ajouté, vide s'il vient du secours ; la preuve tombe avec elle.
         ``ouvertures`` : (organisation, zone, accord) des documents de droits."""
-        toutes = [*((d.organisation, d.zone, p) for d in self.documents for p in d.preuves), *ouvertures]
+        toutes = [*((d.organisation, d.zone, p) for d in self.documents for p in d.preuves), *((o, z, a) for o, z, _, _, a in self._accords_de_cles), *ouvertures]
         retenues = {(p.empreinte, self._cles[o, z][p.cle] or "", self._nommes_en_vigueur[o, z].get(p.cle, ""), self.reglages[o, z].empreinte) for o, z, p in toutes
                     if p.cle is not None and p.cle in self._cles.get((o, z), {})}
         return retenues | {(x.empreinte, "", "", r.empreinte) for lieu, n in self._nominations.items()
@@ -334,7 +339,7 @@ class Identifiants:
             return
         if du_groupe == empreinte:
             raise ErreurFederation("cle_ordres_inconnue", "le contrôleur nomme encore une autre clé ; il doit retirer ce téléphone de son document")
-        raise ErreurFederation("cle_ordres_inconnue", "le contrôleur n'a pas retenu cette clé d'ordres pour ce téléphone")
+        raise ErreurFederation("cle_ordres_inconnue", "le contrôleur n'a pas retenu cette clé d'ordres pour ce téléphone, ou aucun administrateur n'a donné son accord")
 
     def desaccords_de_cles(self) -> list[tuple[str, str, str, str, str]]:
         """(organisation, zone, téléphone, signataire qui l'emporte, sous-contrôleur) : à signaler, jamais à taire."""

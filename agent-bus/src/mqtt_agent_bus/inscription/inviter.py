@@ -29,7 +29,7 @@ from ..federation.reseau import maintenant_utc
 from .service import CODES_PUBLICS, DUREE_MAX_S, DUREE_MIN_S, signer_annulation, signer_demande
 
 NOTES = "invitations"                  # dans le dossier d'identité : ce qui servira à juger les clés de l'appareil
-ESSAIS, DELAI_S, MAX_REPONSE = 5, 20, 256 * 1024
+ESSAIS, DELAI_S, MAX_REPONSE, MAX_NOTE = 5, 20, 256 * 1024, 4096
 MINUTES = 60
 _GENRES = {"telephone": "téléphone", "agent": "agent"}
 
@@ -65,6 +65,23 @@ def envoyer(adresse: str, chemin: str, corps: str, ac_pem: str) -> dict[str, Any
         return objet
     code = objet.get("erreur")                     # la passerelle peut être volée : son texte libre ne se montre pas
     raise ErreurFederation(code if code in CODES_PUBLICS | {"erreur_interne"} else "reponse_invalide", f"le service d'inscription refuse (HTTP {r.status}) ; le détail est dans son journal")
+
+
+def _identite(a: argparse.Namespace) -> Path:
+    return dm._chemin(a.secours or a.identite)
+
+
+def _groupe_de(a: argparse.Namespace, zone: str) -> str | None:
+    """Groupe du sous-contrôleur qui tient ce dossier ; ``None`` pour le contrôleur ou un secours. Aucune clé n'est ouverte."""
+    if a.secours or (_identite(a) / f"controleur-{zone}.crt").exists():
+        return None
+    membre = lire_cn(vues.controleur(a.identite, zone).cn)
+    return l.separer_numero(membre.nom)[0] if membre.type is Type.SOUSCONTROLEUR else None
+
+
+def _certificat(a: argparse.Namespace, zone: str) -> str:
+    """De qui signera, sans ouvrir sa clé si c'est un secours."""
+    return do._secours(dm._chemin(a.secours))[1] if a.secours else vues.controleur(a.identite, zone).cert_pem
 
 
 def _signataire(a: argparse.Namespace, zone: str) -> tuple[Signataire, Path]:
@@ -125,6 +142,7 @@ def _inviter(a: argparse.Namespace) -> None:
         ad.exiger_neufs([vers, vers.with_name(vers.name + ".svg")])
     if not DUREE_MIN_S <= a.minutes * 60 <= DUREE_MAX_S:
         raise ErreurFederation("champ_invalide", "--minutes : de 5 à 10080 (7 jours)")
+    l.libelle(80, vide=True)(a.proprietaire, "--proprietaire")
     inv.creer_lien(a.serveur, inv.nouveau_code(), page=a.page)                       # jugés avant de signer quoi que ce soit
     dossier, maintenant = dm._chemin(a.dossier), maintenant_utc()
     confiance = vues.confiance_du_dossier(dossier, maintenant)
@@ -159,7 +177,8 @@ def _inviter(a: argparse.Namespace) -> None:
     else:
         _montrer(qr, dit)
     if a.type == "telephone":
-        print(f"Une fois inscrit, il reste à l'ajouter aux membres de la passerelle (« configuration ») : {organisation}/telephone-{r['machine']}")
+        print(f"Une fois inscrit, il reste à l'ajouter aux membres de la passerelle (« configuration ») : {organisation}/telephone-{r['machine']}\n"
+              f"et, pour qu'il puisse donner des ordres, à retenir sa clé avant 7 jours : retenir {a.zone} {code[:4]} --voir")
 
 
 def _montrer(qr: Any, dit: str) -> None:
@@ -182,9 +201,10 @@ def _demander(a: argparse.Namespace, identite: Path, signataire: Signataire, org
         "confiance": texte, "sceau": ca.sceller(cle_temoin, organisation, chef, texte)}), signataire)
     note = _note(identite, public)
     note.parent.mkdir(mode=0o700, exist_ok=True)
-    dm.ecrire_tous({note: l.ecrire_json({
+    contenu = {
         "v": 1, "invitation": public, "cle_temoin": base64.b64encode(cle_temoin).decode("ascii"), "organisation": organisation, "zone": a.zone, "type": a.type, "groupe": groupe,
-        "identifiant": a.machine, "fin": l.ecrire_date(maintenant + timedelta(seconds=duree)), "service": a.par or a.serveur})})
+        "identifiant": a.machine, "proprietaire": a.proprietaire, "fin": l.ecrire_date(maintenant + timedelta(seconds=duree)), "service": a.par or a.serveur}
+    dm.ecrire_tous({note: l.ecrire_json(contenu)})
     try:
         r = envoyer(a.par or a.serveur, "/v1/invitation/creer", demande, confiance.pem_des_appareils(organisation))
     except SansReponse as exc:
@@ -195,6 +215,7 @@ def _demander(a: argparse.Namespace, identite: Path, signataire: Signataire, org
     c = l.lire_champs(r, {"machine": l.machine, "expire": l.date_utc, "ac": l.empreinte_sha256}, "réponse")
     if confiance.ancre_des_appareils(organisation, c["ac"]) is not True or a.machine and l.separer_numero(c["machine"])[0] != a.machine:
         raise ErreurFederation("reponse_invalide", f"le service annonce une autre machine ou une autre autorité que prévu. Ne pas donner de code ; annuler-invitation {public}, et vérifier la passerelle")
+    ad.remplacer(note, l.ecrire_json({**contenu, "machine": c["machine"]}))
     return code, c, c["expire"]
 
 

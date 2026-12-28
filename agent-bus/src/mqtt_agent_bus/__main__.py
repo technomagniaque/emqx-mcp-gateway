@@ -164,12 +164,17 @@ def cmd_federation(args) -> int:
 
 
 def cmd_admin(args) -> int:
+    from .federation import lecture as l
     from .federation.erreurs import ErreurFederation
 
     try:
+        # Presque tout argument finit à l'écran, souvent juste avant un « oui » : un nom de dossier ne doit rien y effacer.
+        for x in (y for v in vars(args).values() for y in (v if isinstance(v, (list, tuple)) else [v])):
+            if isinstance(x, (str, Path)) and not str(x).isprintable():
+                raise ErreurFederation("champ_invalide", f"{x} : caractère invisible ou de commande dans un nom ; le renommer")
         args.faire(args)
     except ErreurFederation as exc:
-        print(f"{exc.code} : {exc.message}", file=sys.stderr)
+        print("\n".join(map(l.propre, f"{exc.code} : {exc.message}".split("\n"))), file=sys.stderr)
         return 78
     except (KeyboardInterrupt, EOFError):
         print("\nArrêté.", file=sys.stderr)
@@ -209,12 +214,13 @@ def main(argv: list[str] | None = None) -> int:
         p_fed.add_argument("--launchd", action="store_true",
                            help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
-    from .federation import administration, bloquer, configuration_admin, demandes, deposer, documents, droits_admin, liens_admin, montrer, nommer, preparer, rendre, remplacer, revoquer, verifier, voler, zones
-    from .inscription import inviter, preparation
+    from .federation import administration, attribuer, bloquer, configuration_admin, demandes, deposer, documents, droits_admin, liens_admin, montrer, nommer, preparer, rendre, remplacer, revoquer, verifier, voler, zones
+    from .inscription import inviter, preparation, retenir
 
     commandes = administration.ajouter_commandes(sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau"))
     demandes.ajouter_commandes(commandes)
     bloquer.ajouter_commandes(commandes)
+    attribuer.ajouter_commandes(commandes)
     remplacer.ajouter_commandes(commandes)
     configuration_admin.ajouter_commandes(commandes)
     nommer.ajouter_commandes(commandes)
@@ -223,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     preparer.ajouter_commandes(commandes)
     preparation.ajouter_commandes(commandes)
     inviter.ajouter_commandes(commandes)
+    retenir.ajouter_commandes(commandes)
     verifier.ajouter_commandes(commandes)
     montrer.ajouter_commandes(commandes)
     deposer.ajouter_commandes(commandes)

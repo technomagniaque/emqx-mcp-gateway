@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from federation_outils import Autorite
+from test_demandes import PHRASE
 from test_bloquer import publier
 from test_demandes import admin, lieu, modele, porter  # noqa: F401
 from test_documents_admin import zone  # noqa: F401
@@ -343,3 +344,16 @@ def test_les_listes_d_un_secours_vole_ne_passent_pas_a_son_remplacant(z):  # noq
     assert revoquer(z, crt(z, "s1"), secours="s2") == 0 and revoquer(z, crt(z, "s1"), "--laisser-tomber", INCONNU, secours="s3") == 0
     assert revoquer(z, AUTRE, secours="s1b") == 0
     assert set(lue(z, 2).revoques) == {AUTRE}
+
+
+def test_un_agent_est_aussi_a_bloquer(z, capsys):  # noqa: F811
+    """Le serveur de la zone ne connaît que des noms : l'outil donne la commande qui l'y arrête."""
+    d = z.racine / "poste-z"
+    assert admin("demander", "agent", "poste-z", "--dossier", d) == 0
+    z.terminal, z.oui, z.phrases = True, "oui", [PHRASE]
+    assert admin("certifier", d / "a-certifier", "--autorites", z.org) == 0 and admin("installer", d / "a-certifier", "--dossier", d) == 0
+    capsys.readouterr()
+    z.phrases = [PHRASE]
+    assert revoquer(z, d / "agent-poste-z.crt") == 0 and "bloquer <zone> poste-z --voir" in capsys.readouterr().out
+    z.phrases = [PHRASE]
+    assert revoquer(z, INCONNU) == 0 and "bloquer <zone> <machine> --voir" in capsys.readouterr().out

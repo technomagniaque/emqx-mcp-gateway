@@ -21,7 +21,9 @@ from . import droits_admin as da
 from . import lecture as l
 from . import releve as rv
 from . import vues
+from .attributions import verifier_attribution
 from .certificats import empreinte, lire_certificat
+from .cles_ordres import verifier_cles_ordres
 from .confiance import Confiance, Releve
 from .configuration import MAX_CONFIGURATION
 from .demandes import ecrire_tous
@@ -40,7 +42,7 @@ GARDER, LAISSER = "garder", "laisser"
 _FICHIER = re.compile(r"vol-([1-9]\d{0,9})\.json")
 INCOMPLET = ("vol_non_prouve", "second_juge_manquant")
 VERIFIER: dict[str, Callable[..., Any]] = {"droits": verifier_droits, "identifiants": verifier_identifiants, "reglages": verifier_reglages, "revocations": verifier_revocations,
-                                         "nominations": verifier_nominations}
+                                         "nominations": verifier_nominations, "attributions": verifier_attribution, "cles_ordres": verifier_cles_ordres}
 
 
 class Cas:
