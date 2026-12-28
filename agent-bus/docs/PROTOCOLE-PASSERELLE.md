@@ -140,8 +140,10 @@ ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
   l'a signée (jugé alors à la date `emis`, pour `revoques` et `groupes` seulement). Révoqué par erreur : faire un certificat neuf. Pour une coupure réversible : `suspendus` (§ 3).
   - Elle reste attachée à son signataire : elle tombe s'il est révoqué, et suit les règles du § 12 s'il est déclaré volé. Qui révoque un signataire recopie donc ce qui doit rester.
   - Le membre garde, à côté de la dernière liste, celles qui disent encore quelque chose qu'elle ne redit pas. Une liste plus ancienne arrivée en retard y entre
-    aussi : l'ordre d'arrivée ne compte pas. Une ancienne liste entièrement redite s'efface. `documents_gardes` : seule la plus récente a la parole.
-  - *Coût* : un ancien certificat de contrôleur, ni révoqué ni volé, peut encore écarter des membres sous un vieux mandat, jamais rien ouvrir. Le révoquer l'arrête.
+    aussi : l'ordre d'arrivée ne compte pas. Une ancienne liste entièrement redite s'efface. `documents_gardes` et `listes_levees` ouvrent : seule la plus récente a la parole.
+  - *Coût* : la clé d'un ancien certificat de secours, de contrôleur ou de sous-contrôleur, même **expiré**, peut encore signer une liste antidatée et écarter des
+    membres, jamais rien ouvrir. Remède, à chaque renouvellement : redire tout dans une liste neuve, révoquer l'ancien certificat (ses listes s'arrêtent), détruire
+    l'ancienne clé.
 - Version croissante, conservée avec le texte au redémarrage. Avertissement si une organisation n'a rien republié depuis
   **30 jours** : une passerelle retient peut-être une nouvelle liste.
 - Un certificat expiré peut quitter la liste.

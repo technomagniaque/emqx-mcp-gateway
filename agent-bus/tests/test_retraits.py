@@ -936,3 +936,29 @@ def test_les_anciennes_listes_voyagent_avec_leur_zone():
     recevoir(m, *(exclusion(m, CERTS[MAITRE], c) for c in APPAREILS[:2]), exclusion(m, CERTS[S1], APPAREILS[2], pour_zone=None), exclusion(m, CERTS[S1], pour_zone=None))
     pieces = inventaire(m.etat, MAINTENANT)
     assert len(visibles(pieces, [ZONE], ["organisation-a"], m.conf)) >= 4 and not visibles(pieces, ["zone-z"], ["organisation-z"], m.conf)
+
+
+@pytest.mark.parametrize("genre", ["secours", "principal", "sous-controleur"])
+def test_revoquer_un_certificat_expire_arrete_ses_listes_antidatees(genre):
+    """Sa clé retrouvée plus tard peut encore écarter, jamais ouvrir ; le révoquer y met fin."""
+    m, jour = Monde(), timedelta(days=1)
+    cn, zone_ = {"secours": (S1, None), "principal": (MAITRE, ZONE), "sous-controleur": ("souscontroleur-machine-d", None)}[genre]
+    vieux, tard = AC.signataire(cn, duree=MAINTENANT - DEBUT + jour), MAINTENANT + 2 * jour
+    conf = m.etat.recevoir_revocations(exclusion(m, vieux, APPAREILS[0], pour_zone=zone_), m.locale, tard)
+    assert _coupes(conf, APPAREILS[0], quand=tard) == ["certificat_revoque"]
+    for juge in ("admin-organisation-a-2", "admin-organisation-a-3"):               # deux secours en valent un
+        conf = m.etat.recevoir_revocations(exclusion(m, CERTS[juge], vieux, pour_zone=None), m.locale, tard)
+    assert _coupes(conf, APPAREILS[0], quand=tard) == [None]
+
+
+def test_une_base_de_la_version_precedente_se_relit_sans_perte(tmp_path):
+    """Elle ne tenait que la dernière liste de chaque signataire, sous le même nom."""
+    m, chemin = Monde(), tmp_path / "e.sqlite"
+    brut = exclusion(m, CERTS[MAITRE], APPAREILS[0])
+    base = Etat(chemin)._base
+    base.execute("INSERT INTO documents (document, mandats, version, empreinte, brut) VALUES (?, ?, ?, ?, ?)",
+                 (f"revocations/organisation-a/{MAITRE}/{ZONE}", json.dumps({f"{ZONE}/organisation-a": 1}), json.loads(json.loads(brut)["corps"])["version"], rv.empreinte_du_corps(brut), brut))
+    base.execute("INSERT INTO mandats (titulaire, mandat) VALUES (?, 1)", (f"{ZONE}/organisation-a",))
+    etat = Etat(chemin)
+    assert _coupes(etat.confiance(m.locale, MAINTENANT), APPAREILS[0]) == ["certificat_revoque"]
+    assert _coupes(etat.recevoir_revocations(exclusion(m, CERTS[MAITRE], APPAREILS[1]), m.locale, MAINTENANT), *APPAREILS[:2]) == ["certificat_revoque"] * 2

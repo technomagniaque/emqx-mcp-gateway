@@ -133,8 +133,9 @@ def contenu(liste: Revocations) -> frozenset[tuple[str, str]]:
 
 
 def _acquises(listes: Iterable[Revocations], agit: Callable[[Revocations], bool]) -> Iterator[Revocations]:
-    """La plus récente de chaque signataire, en entier ; des autres, seulement ce qu'elle ne dit pas : une révocation est définitive. Pour les documents
-    gardés, seule la plus récente a la parole. Le principal rendu, lui, n'hérite pas des listes que l'ancien certificat de ce nom a laissées."""
+    """La plus récente de chaque signataire, en entier ; des autres, seulement ce qu'elle ne dit pas : une révocation est définitive. Pour ce qui
+    ouvre (documents gardés, listes levées), seule la plus récente a la parole. Le principal rendu, lui, n'hérite pas des listes que
+    l'ancien certificat de ce nom a laissées."""
     groupes = dict[tuple[Any, ...], list[Revocations]]()
     for x in listes:
         seule = x.empreinte if x.tardive or x.laissee and lire_cn(x.signataire).type is not Type.CONTROLEUR else None
@@ -150,9 +151,9 @@ def _acquises(listes: Iterable[Revocations], agit: Callable[[Revocations], bool]
 
 def _avec(confiance: Confiance, listes: Iterable[Revocations], agit: Callable[[Revocations], bool]) -> Confiance:
     """Celle d'un intérimaire dure après son relais, et ne remplace pas celle d'un relais précédent."""
-    listes = list(listes)
+    listes = list(_acquises(listes, agit))                            # d'abord : seule la dernière liste de chacun lève
     levees = {(x.organisation, x.pour_zone, e) for x in listes for e in x.listes_levees}
-    for x in _acquises(listes, agit):
+    for x in listes:
         if (x.de_panne or x.laissee) and (x.organisation, x.pour_zone, x.empreinte) in levees:
             continue
         lieu = f"{x.pour_zone}/{x.mandat}" if x.de_panne else x.pour_zone
