@@ -131,6 +131,8 @@ def main() -> int:
         ("controleur-a", ["controleur", "zone-a"], False),
         ("agent-a", ["agent", "serveur-a"], False),
         ("agent-poste-a", ["agent", "poste-a"], False),
+        ("agent-rejeu-a", ["agent", "rejeu-a"], False),
+        ("relais-a", ["souscontroleur", "relais-a"], False),
         ("secours-a", ["secours", "organisation-a"], True),
     ]
     demandes_b = [
@@ -199,7 +201,7 @@ def main() -> int:
           "--hote", "ensemble-mosquitto-p", "--gestion", "zone-a"], "prep passerelle"),
         (["serveur-de-zone", "zone-a", "--dossier", str(id_dir / "serveur-a"),
           "--confiance", str(ADM / "zone-a" / "confiance.json"), "--sortie", str(prep / "srv-a"),
-          "--final", "/srv", "--port", "8883", "--machine", "serveur-a", "--machine", "poste-a"], "prep srv-a"),
+          "--final", "/srv", "--port", "8883", "--machine", "serveur-a", "--machine", "poste-a", "--machine", "rejeu-a"], "prep srv-a"),
         (["connecteur", "zone-a", "--dossier", str(id_dir / "connecteur-a"),
           "--confiance", str(ADM / "zone-a" / "confiance.json"), "--sortie", str(prep / "conn-a"),
           "--final", "/srv", "--base", "/srv/connecteur.db", "--serveur", "ensemble-mosquitto-a:8883",

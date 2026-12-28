@@ -1,0 +1,25 @@
+networks:
+  zone-a: !override
+    driver: bridge
+    internal: true
+    enable_ipv4: false
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd00:e15e:1a::/64
+  zone-b: !override
+    driver: bridge
+    internal: true
+    enable_ipv4: false
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd00:e15e:1b::/64
+  federation: !override
+    driver: bridge
+    internal: true
+    enable_ipv4: false
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd00:e15e:1f::/64
