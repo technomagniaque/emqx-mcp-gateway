@@ -166,6 +166,10 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
     finalizedBy(verifierProduitNeutreReleaseApk)
 }
 
+tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
+    dependsOn("processReleaseMainManifest")
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")

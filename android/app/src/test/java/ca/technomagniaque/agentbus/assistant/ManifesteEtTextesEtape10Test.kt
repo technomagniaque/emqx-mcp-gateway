@@ -47,13 +47,49 @@ class ManifesteEtTextesEtape10Test {
             "ca.technomagniaque.agentbus.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
 
-        val EXPORTES_FERMES = setOf(
-            "ca.technomagniaque.agentbus.ui.MainActivity",
-            "ca.technomagniaque.agentbus.mqtt.DemarrageReceiver",
-            "ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsService",
-            "androidx.work.impl.background.systemjob.SystemJobService",
-            "androidx.work.impl.diagnostics.DiagnosticsReceiver",
-            "androidx.profileinstaller.ProfileInstallReceiver",
+        val PERMISSIONS_FERMEES_RELEASE = PERMISSIONS_FERMEES_DEBUG - "android.permission.CHANGE_NETWORK_STATE"
+
+        val EXPORTES_AVEC_PERMISSION: Map<String, String?> = mapOf(
+            "ca.technomagniaque.agentbus.ui.MainActivity" to null,
+            "ca.technomagniaque.agentbus.mqtt.DemarrageReceiver" to null,
+            "ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsService" to "android.permission.BIND_APP_FUNCTION_SERVICE",
+            "androidx.work.impl.background.systemjob.SystemJobService" to "android.permission.BIND_JOB_SERVICE",
+            "androidx.work.impl.diagnostics.DiagnosticsReceiver" to "android.permission.DUMP",
+            "androidx.profileinstaller.ProfileInstallReceiver" to "android.permission.DUMP",
+        )
+
+        val EXPORTES_FERMES = EXPORTES_AVEC_PERMISSION.keys
+    }
+
+    private fun verifierManifesteXmlFusionne(
+        mergedFile: File,
+        variante: String,
+        permissionsAttendues: Set<String>,
+    ) {
+        assertTrue("le manifeste fusionné $variante doit exister (${mergedFile.path})", mergedFile.isFile)
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(mergedFile)
+        val permsXml = (0 until doc.getElementsByTagName("uses-permission").length)
+            .map { doc.getElementsByTagName("uses-permission").item(it).attributes.getNamedItem("android:name").nodeValue }
+            .toSet()
+        assertEquals("uses-permission du XML fusionné ($variante)", permissionsAttendues, permsXml)
+
+        val exportesCouples = linkedMapOf<String, String?>()
+        for (tag in listOf("activity", "service", "receiver", "provider")) {
+            val nodes = doc.getElementsByTagName(tag)
+            for (i in 0 until nodes.length) {
+                val attrs = nodes.item(i).attributes
+                val exported = attrs.getNamedItem("android:exported")?.nodeValue == "true"
+                if (!exported) continue
+                val nom = attrs.getNamedItem("android:name")?.nodeValue
+                    ?: error("composant $tag exporté sans android:name dans $variante")
+                val perm = attrs.getNamedItem("android:permission")?.nodeValue
+                exportesCouples[nom] = perm
+            }
+        }
+        assertEquals(
+            "couples (composant exporté, permission) du XML fusionné ($variante)",
+            EXPORTES_AVEC_PERMISSION,
+            exportesCouples,
         )
     }
 
@@ -84,21 +120,32 @@ class ManifesteEtTextesEtape10Test {
             PERMISSIONS_FERMEES_DEBUG,
             pkg.requestedPermissions?.toSet().orEmpty(),
         )
-        val exportes = buildSet {
-            pkg.activities?.filter { it.exported }?.forEach { add(it.name) }
-            pkg.services?.filter { it.exported }?.forEach { add(it.name) }
-            pkg.receivers?.filter { it.exported }?.forEach { add(it.name) }
-            pkg.providers?.filter { it.exported }?.forEach { add(it.name) }
+        val exportes = buildMap<String, String?> {
+            pkg.activities?.filter { it.exported }?.forEach { put(it.name, it.permission) }
+            pkg.services?.filter { it.exported }?.forEach { put(it.name, it.permission) }
+            pkg.receivers?.filter { it.exported }?.forEach { put(it.name, it.permission) }
+            pkg.providers?.filter { it.exported }?.forEach { put(it.name, it.readPermission ?: it.writePermission) }
         }
-        assertEquals("liste fermée des composants exportés dans le manifeste fusionné", EXPORTES_FERMES, exportes)
+        assertEquals("liste fermée des couples (composant exporté, permission) dans le manifeste fusionné debug", EXPORTES_AVEC_PERMISSION, exportes)
 
-        val mergedFile = File("build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml")
-        assertTrue("le manifeste fusionné doit exister après processDebugMainManifest", mergedFile.isFile)
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(mergedFile)
-        val permsXml = (0 until doc.getElementsByTagName("uses-permission").length)
-            .map { doc.getElementsByTagName("uses-permission").item(it).attributes.getNamedItem("android:name").nodeValue }
-            .toSet()
-        assertEquals("uses-permission du XML fusionné", PERMISSIONS_FERMEES_DEBUG, permsXml)
+        verifierManifesteXmlFusionne(
+            File("build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"),
+            "debug",
+            PERMISSIONS_FERMEES_DEBUG,
+        )
+    }
+
+    @Test
+    fun manifesteReleaseFermeSansChangeNetworkStateEtCouplesPermissionVerifies() {
+        assertFalse(
+            "A78 : la variante release ne doit jamais demander CHANGE_NETWORK_STATE",
+            PERMISSIONS_FERMEES_RELEASE.contains("android.permission.CHANGE_NETWORK_STATE"),
+        )
+        verifierManifesteXmlFusionne(
+            File("build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"),
+            "release",
+            PERMISSIONS_FERMEES_RELEASE,
+        )
     }
 
     @Test
