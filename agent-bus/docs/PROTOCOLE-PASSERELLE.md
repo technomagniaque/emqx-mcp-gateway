@@ -1312,7 +1312,7 @@ Relevé dans le code, rien n'est essayé sur un Mac.
 | Endroit | Sous Linux | Sur un Mac |
 |---|---|---|
 | Socket local (`ipc.py`) | `$XDG_RUNTIME_DIR`, sinon `/run/user/<uid>` | se replie sur `/tmp/mqtt-agent-bus-<uid>`, que le système nettoie ; à placer dans le dossier de l'utilisateur, chemin de 103 octets au plus |
-| **Contrôle de l'utilisateur au bout du socket** | `SO_PEERCRED` | **aucun contrôle** : la fonction rend « inconnu », accepté. Il ne reste que les droits du dossier. À corriger avec `LOCAL_PEERCRED` avant tout usage |
+| **Contrôle de l'utilisateur au bout du socket** | `SO_PEERCRED` | `LOCAL_PEERCRED` (`ipc.py`, essais `test_ipc_pair.py`), *non essayé sur un vrai Mac*. Identité inconnue, ou autre système : **refusé** |
 | Service du hub | unités systemd, `systemctl --user` | rien ; à écrire pour launchd |
 | `install.sh` | Bash, `cp -a`, `install`, `systemctl` | à revoir : bash **et** zsh, sans outils GNU |
 | Docker (`mcp_docker.py`) | `/var/run/docker.sock` | dépend du logiciel installé |
