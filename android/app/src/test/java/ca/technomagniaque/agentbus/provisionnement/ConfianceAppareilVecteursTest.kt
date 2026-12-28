@@ -7,6 +7,7 @@ import ca.technomagniaque.agentbus.bus.TestVectors.obj
 import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.NiveauMaterielCle
 import ca.technomagniaque.agentbus.federation.ConfianceAppareil
+import ca.technomagniaque.agentbus.federation.ConfianceLocale
 import ca.technomagniaque.agentbus.federation.ErreurFederationProtocole
 import ca.technomagniaque.agentbus.tls.ClientIdentity
 import ca.technomagniaque.agentbus.tls.TestPki
@@ -25,8 +26,8 @@ import java.time.ZoneOffset
 import java.util.Base64
 
 /**
- * Vérification des vecteurs partagés `confiance_appareil` (20 réponses) et `serveurs_mqtt` (8 cas)
- * repris de `federation-v1.json`.
+ * Vérification des vecteurs partagés `confiance_appareil` (30 réponses + 5 cas `certificats`,
+ * sceau v2 avec `controleur_groupe`) et `serveurs_mqtt` (8 cas) repris de `federation-v1.json` (`cd5d63b`).
  */
 class ConfianceAppareilVecteursTest {
 
@@ -43,30 +44,32 @@ class ConfianceAppareilVecteursTest {
     @Test
     fun vecteursConfianceAppareilEtServeursMqttSontPresents() {
         val ca = obj(docConfiance["confiance_appareil"])
-        assertEquals(20, list(ca["reponses"]).size)
+        assertEquals(30, list(ca["reponses"]).size)
+        assertEquals(5, list(ca["certificats"]).size)
         assertEquals(8, list(docServeurs["serveurs_mqtt"]).size)
     }
 
     @Test
-    fun verifierOuvertureRespecteLes20VecteursConfianceAppareil() {
+    fun verifierOuvertureRespecteLes30VecteursEtLes5Certificats() {
         val ca = obj(docConfiance["confiance_appareil"])
         val sceauAttendu = ca["sceau"] as String
         val org = ca["organisation"] as String
+        val chef = ca["controleur_groupe"] as? String
         val confTexte = ca["confiance"] as String
-        val sceauReel = Base64.getEncoder().encodeToString(InvitationCrypto.sceauConfiance(cleTemoin, org, confTexte))
-        assertEquals("sceau_confiance exact", sceauAttendu, sceauReel)
+        val sceauReel = Base64.getEncoder().encodeToString(InvitationCrypto.sceauConfiance(cleTemoin, org, chef, confTexte))
+        assertEquals("sceau_confiance v2 exact", sceauAttendu, sceauReel)
 
         val reponses = list(ca["reponses"]).map { obj(it) }
-        assertEquals(20, reponses.size)
+        assertEquals(30, reponses.size)
         for (cas in reponses) {
             val nom = cas["nom"] as String
             val corpsBrut = cas["corps"] as String
             val attendu = obj(cas["attendu"])
             val valide = attendu["valide"] as Boolean
             if (valide) {
-                val (texte, conf) = ConfianceAppareil.verifierOuverture(corpsBrut, cleTemoin)
-                assertTrue("cas '$nom' texte non vide", texte.isNotBlank())
-                assertTrue("cas '$nom' zone présente", conf.zones.size == 1)
+                val verif = ConfianceAppareil.verifierOuverture(corpsBrut, cleTemoin)
+                assertTrue("cas '$nom' texte non vide", verif.confianceJson.isNotBlank())
+                assertTrue("cas '$nom' zone présente", verif.confiance.zones.size == 1)
             } else {
                 val codeAttendu = attendu["code"] as String
                 try {
@@ -74,6 +77,30 @@ class ConfianceAppareilVecteursTest {
                     fail("cas '$nom' devait être refusé avec '$codeAttendu'")
                 } catch (e: ErreurFederationProtocole) {
                     assertEquals("cas '$nom' : code attendu '$codeAttendu', reçu '${e.code}' (${e.message})", codeAttendu, e.code)
+                }
+            }
+        }
+
+        val confianceBase = ConfianceLocale.depuisJson(confTexte)
+        val certificats = list(ca["certificats"]).map { obj(it) }
+        assertEquals(5, certificats.size)
+        for (cas in certificats) {
+            val nom = cas["nom"] as String
+            val orgCas = cas["organisation"] as String
+            val chefCas = cas["controleur_groupe"] as? String
+            val pem = cas["cert_pem"] as String
+            val attendu = obj(cas["attendu"])
+            val valide = attendu["valide"] as Boolean
+            if (valide) {
+                val cert = ConfianceAppareil.verifierCertificat(pem, confianceBase, orgCas, chefCas, maintenant)
+                assertEquals("cas cert '$nom'", orgCas, cert.organisation)
+            } else {
+                val codeAttendu = attendu["code"] as String
+                try {
+                    ConfianceAppareil.verifierCertificat(pem, confianceBase, orgCas, chefCas, maintenant)
+                    fail("cas cert '$nom' devait être refusé avec '$codeAttendu'")
+                } catch (e: ErreurFederationProtocole) {
+                    assertEquals("cas cert '$nom'", codeAttendu, e.code)
                 }
             }
         }
@@ -163,9 +190,14 @@ class ConfianceAppareilVecteursTest {
             return res to appelsCreationCle
         }
 
-        fun corpsValide(confiance: String = confianceJson(), sceau: String? = null, caPem: String = caAppPem): LinkedHashMap<String, Any?> {
+        fun corpsValide(
+            confiance: String = confianceJson(),
+            sceau: String? = null,
+            caPem: String = caAppPem,
+            controleurGroupe: String? = null,
+        ): LinkedHashMap<String, Any?> {
             val s = sceau ?: Base64.getEncoder().encodeToString(
-                InvitationCrypto.sceauConfiance(cleTemoin, "organisation-a", confiance)
+                InvitationCrypto.sceauConfiance(cleTemoin, "organisation-a", controleurGroupe, confiance)
             )
             return linkedMapOf(
                 "id" to "ABCD",
@@ -181,6 +213,7 @@ class ConfianceAppareilVecteursTest {
                 "nom_organisation" to "Org A",
                 "criticite" to "standard",
                 "controleur" to "claude@serveur-a",
+                "controleur_groupe" to controleurGroupe,
                 "acces" to listOf(linkedMapOf("hote" to "passerelle.exemple.org", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
                 "attestations" to listOf("android"),
                 "roles" to listOf("tls", "ordres"),
@@ -190,9 +223,13 @@ class ConfianceAppareilVecteursTest {
         }
 
         val (okRes, okCles) = ouvrirAvec(corpsValide(), certServeurTls)
-        assertTrue("ouverture valide avec confiance scellée attendue, reçu : $okRes", okRes is ResultatOuverture.Pret)
+        assertTrue("ouverture valide avec confiance scellée v2 attendue, reçu : $okRes", okRes is ResultatOuverture.Pret)
         assertEquals(0, okCles)
         assertTrue((okRes as ResultatOuverture.Pret).ouverte.confianceJson.isNotBlank())
+
+        // Ouverture valide pour un sous-contrôleur
+        val (okSous, _) = ouvrirAvec(corpsValide(controleurGroupe = "claude@serveur-g"), certServeurTls)
+        assertEquals("claude@serveur-g", (okSous as? ResultatOuverture.Pret)?.ouverte?.controleurGroupe)
 
         // Mauvais sceau : refus sceau_invalide et 0 clé créée
         val mauvaisSceau = Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
@@ -205,8 +242,7 @@ class ConfianceAppareilVecteursTest {
         assertEquals("confiance_incoherente", (refHl as? ResultatOuverture.Refus)?.erreur?.code)
         assertEquals(0, clesHl)
 
-        // Confiance trop grande (> 32 Kio) : champ_invalide dans verifier_ouverture (conforme à Python),
-        // et confiance_trop_grande dans ConfianceAppareil.lire ; 0 clé créée.
+        // Confiance trop grande (> 32 Kio) : champ_invalide dans verifier_ouverture et confiance_trop_grande dans lire
         val tropGrande = confianceJson() + " ".repeat(33 * 1024)
         val (refGrande, clesGrande) = ouvrirAvec(corpsValide(confiance = tropGrande), certServeurTls)
         assertEquals("champ_invalide", (refGrande as? ResultatOuverture.Refus)?.erreur?.code)
@@ -218,7 +254,7 @@ class ConfianceAppareilVecteursTest {
             assertEquals("confiance_trop_grande", e.code)
         }
 
-        // Champs confiance ou sceau absents : refus champ_invalide et 0 clé créée
+        // Champs confiance, sceau ou controleur_groupe absents : champ_invalide et 0 clé créée
         val sansConfiance = corpsValide().apply { remove("confiance") }
         val (refSansConf, clesSansConf) = ouvrirAvec(sansConfiance, certServeurTls)
         assertEquals("champ_invalide", (refSansConf as? ResultatOuverture.Refus)?.erreur?.code)
@@ -228,5 +264,10 @@ class ConfianceAppareilVecteursTest {
         val (refSansSceau, clesSansSceau) = ouvrirAvec(sansSceau, certServeurTls)
         assertEquals("champ_invalide", (refSansSceau as? ResultatOuverture.Refus)?.erreur?.code)
         assertEquals(0, clesSansSceau)
+
+        val sansCtrlGrp = corpsValide().apply { remove("controleur_groupe") }
+        val (refSansCtrl, clesSansCtrl) = ouvrirAvec(sansCtrlGrp, certServeurTls)
+        assertEquals("champ_invalide", (refSansCtrl as? ResultatOuverture.Refus)?.erreur?.code)
+        assertEquals(0, clesSansCtrl)
     }
 }

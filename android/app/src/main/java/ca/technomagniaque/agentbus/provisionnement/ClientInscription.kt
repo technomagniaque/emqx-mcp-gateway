@@ -63,6 +63,7 @@ data class InvitationOuverte(
     val caSha256: String,
     val confianceJson: String = "",
     val confiance: ConfianceLocale? = null,
+    val controleurGroupe: String? = null,
 ) {
     /** Conservée uniquement en mémoire vive tant que l'issue réseau est incertaine (A37). */
     @Transient
@@ -127,7 +128,7 @@ class ClientInscription(
         private val CLES_OUVRIR_CORPS = setOf(
             "id", "nonce", "defi", "expire", "type", "machine", "ca_pem",
             "zone", "nom_zone", "organisation", "nom_organisation", "criticite",
-            "controleur", "acces", "attestations", "roles", "confiance", "sceau",
+            "controleur", "controleur_groupe", "acces", "attestations", "roles", "confiance", "sceau",
         )
         private val CLES_ACCES = setOf("hote", "port", "chemin", "priorite")
         private val CLES_INSCRIRE_REPONSE = setOf("machine", "ca_pem", "certificats", "expire")
@@ -197,7 +198,11 @@ class ClientInscription(
             }
             if (!corps.keys.containsAll(CLES_OUVRIR_CORPS) || (corps.keys - CLES_OUVRIR_CORPS).isNotEmpty()) {
                 val manquants = CLES_OUVRIR_CORPS - corps.keys
-                val codeForme = if ("confiance" in manquants || "sceau" in manquants) "champ_invalide" else "requete_invalide"
+                val codeForme = if ("confiance" in manquants || "sceau" in manquants || "controleur_groupe" in manquants) {
+                    "champ_invalide"
+                } else {
+                    "requete_invalide"
+                }
                 return ResultatOuverture.Refus(
                     ErreursInscription.expliquer(codeForme),
                     "champs exacts attendus dans ouvrir (manquants : $manquants)",
@@ -239,9 +244,9 @@ class ClientInscription(
                 return ResultatOuverture.Refus(ErreursInscription.expliquer("ac_invalide"), e.message ?: "TLS non émis par l'AC")
             }
 
-            // 3b) Confiance scellée par K2 avant toute création de clé ou écriture locale (§ 7).
+            // 3b) Confiance scellée v2 (K2 + organisation + controleur_groupe + confiance) avant toute création de clé (§ 7).
             val cleTemoin = lien.deriverCleTemoin()
-            val (confianceJson, confianceLocale) = try {
+            val verifOuverture = try {
                 ConfianceAppareil.verifierOuverture(corpsBrut, cleTemoin)
             } catch (e: ErreurFederationProtocole) {
                 return ResultatOuverture.Refus(ErreursInscription.expliquer(e.code, e.message), e.message)
@@ -306,8 +311,9 @@ class ClientInscription(
                     caPem = caPem,
                     caCert = caCert,
                     caSha256 = caSha256,
-                    confianceJson = confianceJson,
-                    confiance = confianceLocale,
+                    confianceJson = verifOuverture.confianceJson,
+                    confiance = verifOuverture.confiance,
+                    controleurGroupe = verifOuverture.controleurGroupe,
                 )
             )
         } catch (e: ErreurFederationProtocole) {
@@ -464,11 +470,15 @@ class ClientInscription(
             val nowDate = Date.from(nowInstant)
             val confiance = ouverte.confiance
                 ?: throw IllegalStateException("confiance scellée absente de l'invitation ouverte")
-            val verifTls = confiance.verifierCertificat(tlsPemStr, ouverte.organisationId, nowInstant)
+            val verifTls = ConfianceAppareil.verifierCertificat(
+                tlsPemStr, confiance, ouverte.organisationId, ouverte.controleurGroupe, nowInstant,
+            )
             require(verifTls.cn == KeyAliases.cnTls(machine)) {
                 "CN TLS '${verifTls.cn}' ≠ '${KeyAliases.cnTls(machine)}'"
             }
-            val verifOrdres = confiance.verifierCertificat(ordresPemStr, ouverte.organisationId, nowInstant)
+            val verifOrdres = ConfianceAppareil.verifierCertificat(
+                ordresPemStr, confiance, ouverte.organisationId, ouverte.controleurGroupe, nowInstant,
+            )
             require(verifOrdres.cn == KeyAliases.cnOrdres(machine)) {
                 "CN ordres '${verifOrdres.cn}' ≠ '${KeyAliases.cnOrdres(machine)}'"
             }
@@ -510,8 +520,8 @@ class ClientInscription(
                 typeClient = TypeClientZone.TELEPHONE,
                 groupe = RattachementGroupe(
                     groupeId = ouTls,
-                    typeControleur = if (ouTls == "principal") TypeControleur.PRINCIPAL else TypeControleur.SOUS_CONTROLEUR,
-                    controleurAdresse = ouverte.controleurAdresse,
+                    typeControleur = if (ouverte.controleurGroupe == null) TypeControleur.PRINCIPAL else TypeControleur.SOUS_CONTROLEUR,
+                    controleurAdresse = ouverte.controleurGroupe ?: ouverte.controleurAdresse,
                 ),
                 criticite = ouverte.criticite,
                 acces = ouverte.acces,
@@ -519,6 +529,7 @@ class ClientInscription(
                 aliasCleOrdres = aliasOrdres,
                 inscritLe = now.toString(),
                 confianceJson = ouverte.confianceJson,
+                controleurGroupe = ouverte.controleurGroupe,
             )
 
             fournisseur.importerChaine(aliasTls, chaineTls)
@@ -529,6 +540,8 @@ class ClientInscription(
             val expMin = minOf(leafTls.notAfter.toInstant(), leafOrdres.notAfter.toInstant())
             planificateur.planifier(aliasTls, expMin.minus(FENETRE_RENOUVELLEMENT))
             ResultatInscriptionReseau.Inscrit(zone, niveaux, expMin)
+        } catch (e: ErreurFederationProtocole) {
+            ResultatInscriptionReseau.Refus(ErreursInscription.expliquer(e.code, e.message), e.message)
         } catch (e: Exception) {
             ResultatInscriptionReseau.Refus(
                 ErreursInscription.expliquer("requete_invalide", e.message),
@@ -673,11 +686,15 @@ class ClientInscription(
             val confiance = zone.confianceLocale()
             val tlsPemStr = (certs["tls"] as? String).orEmpty()
             val ordresPemStr = (certs["ordres"] as? String).orEmpty()
-            val verifTls = confiance.verifierCertificat(tlsPemStr, zone.organisationId, nowInstant)
+            val verifTls = ConfianceAppareil.verifierCertificat(
+                tlsPemStr, confiance, zone.organisationId, zone.controleurGroupe, nowInstant,
+            )
             require(verifTls.cn == zone.cnCertificat) {
                 "CN TLS renouvelé '${verifTls.cn}' ≠ '${zone.cnCertificat}'"
             }
-            val verifOrdres = confiance.verifierCertificat(ordresPemStr, zone.organisationId, nowInstant)
+            val verifOrdres = ConfianceAppareil.verifierCertificat(
+                ordresPemStr, confiance, zone.organisationId, zone.controleurGroupe, nowInstant,
+            )
             require(verifOrdres.cn == KeyAliases.cnOrdres(zone.identiteMachine)) {
                 "CN ordres renouvelé '${verifOrdres.cn}' ≠ '${KeyAliases.cnOrdres(zone.identiteMachine)}'"
             }
@@ -696,6 +713,8 @@ class ClientInscription(
             val nouvExp = minOf(leafTls.notAfter.toInstant(), leafOrdres.notAfter.toInstant())
             planificateur.planifier(zone.aliasCleTls, nouvExp.minus(FENETRE_RENOUVELLEMENT))
             ResultatRenouvellement.AJour(nouvExp, renouvele = true)
+        } catch (e: ErreurFederationProtocole) {
+            ResultatRenouvellement.Refus(ErreursInscription.expliquer(e.code, e.message), e.message)
         } catch (e: Exception) {
             ResultatRenouvellement.Refus(ErreursInscription.expliquer("requete_invalide", e.message), e.message ?: "")
         }

@@ -8,6 +8,7 @@ import ca.technomagniaque.agentbus.crypto.CertificateChainValidator
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.mqtt.Endpoint
 import ca.technomagniaque.agentbus.mqtt.EndpointSelector
+import ca.technomagniaque.agentbus.provisionnement.InvitationCrypto
 import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.net.URI
@@ -226,6 +227,8 @@ data class MaZone(
     val inscritLe: String,
     /** Texte JSON exact de la confiance scellée remise avec l'invitation (§ 7). */
     val confianceJson: String,
+    /** Adresse du sous-contrôleur du groupe, ou `null` pour le groupe `principal`. */
+    val controleurGroupe: String? = null,
 ) {
     init {
         IdentifiantsZone.validerSlug(zoneId, "zoneId")
@@ -259,8 +262,11 @@ data class MaZone(
             "criticité de confiance '${zConf.criticite}' ≠ '${criticite.name.lowercase()}'"
         }
         val ctrlConf = zConf.controleurs[organisationId]?.toString()
-        require(ctrlConf == groupe.controleurAdresse) {
-            "contrôleur de confiance '$ctrlConf' ≠ '${groupe.controleurAdresse}'"
+        val ctrlAttendu = if (controleurGroupe == null) ctrlConf else {
+            InvitationCrypto.controleurGroupe(controleurGroupe)
+        }
+        require(groupe.controleurAdresse == ctrlAttendu) {
+            "contrôleur de confiance '$ctrlAttendu' ≠ '${groupe.controleurAdresse}'"
         }
         require(conf.ancreDesAppareils(organisationId, caSha256.lowercase()) == true) {
             "ca_pem doit être épinglé dans ac_appareils_pem (jamais dans ac_pem)"
@@ -301,6 +307,7 @@ data class MaZone(
             "alias_cle_ordres" to aliasCleOrdres,
             "inscrit_le" to inscritLe,
             "confiance_json" to confianceJson,
+            "controleur_groupe" to controleurGroupe,
         )
     )
 
@@ -366,6 +373,7 @@ data class MaZone(
                 inscritLe = reqStr(obj, "inscrit_le"),
                 confianceJson = (obj["confiance_json"] as? String)?.takeIf { it.isNotEmpty() }
                     ?: throw IllegalArgumentException("champ 'confiance_json' manquant ou vide"),
+                controleurGroupe = obj["controleur_groupe"] as? String,
             )
         }
 

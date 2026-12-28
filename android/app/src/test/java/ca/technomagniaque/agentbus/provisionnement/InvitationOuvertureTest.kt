@@ -72,6 +72,7 @@ class InvitationOuvertureTest {
                     "nom_organisation" to "Org A",
                     "criticite" to "standard",
                     "controleur" to "claude@serveur-a",
+                    "controleur_groupe" to null,
                     "acces" to listOf(linkedMapOf("hote" to "gw.zone-a.example", "port" to 8883, "chemin" to "WAN_SANS_VPN", "priorite" to 1)),
                     "attestations" to listOf("android"),
                     "roles" to listOf("tls", "ordres"),

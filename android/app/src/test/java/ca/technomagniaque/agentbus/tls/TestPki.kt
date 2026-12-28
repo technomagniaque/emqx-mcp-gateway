@@ -117,7 +117,7 @@ class TestPki(
             )
         }
 
-        /** Construit `(confianceJson, sceauB64)` scellés avec `K2` pour un faux serveur d'ouverture. */
+        /** Construit `(confianceJson, sceauB64)` scellés en v2 avec `K2` pour un faux serveur d'ouverture. */
         fun confianceScelleePourTest(
             codeInvitation: String,
             organisation: String,
@@ -126,12 +126,15 @@ class TestPki(
             criticite: String,
             caAppareils: X509Certificate,
             caHorsLigne: X509Certificate = TestPki("CA Hors Ligne $organisation", organisation).caCert,
+            controleurGroupe: String? = null,
         ): Pair<String, String> {
             val conf = confianceJsonPourTest(organisation, zone, controleur, criticite, caAppareils, caHorsLigne)
             val cleTemoin = ca.technomagniaque.agentbus.provisionnement.InvitationCrypto.deriverCleTemoin(codeInvitation)
             val sceau = try {
                 java.util.Base64.getEncoder().encodeToString(
-                    ca.technomagniaque.agentbus.provisionnement.InvitationCrypto.sceauConfiance(cleTemoin, organisation, conf)
+                    ca.technomagniaque.agentbus.provisionnement.InvitationCrypto.sceauConfiance(
+                        cleTemoin, organisation, controleurGroupe, conf,
+                    )
                 )
             } finally {
                 cleTemoin.fill(0)

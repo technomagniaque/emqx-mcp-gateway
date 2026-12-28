@@ -126,6 +126,11 @@ object ErreursInscription {
             quoiFaire = "Inscription interrompue : vérifiez l'invitation auprès de votre administrateur.",
         ),
         ExplicationErreurInscription(
+            code = "destinataire_joker",
+            messageSimple = "L'adresse de contrôleur de groupe ne peut pas contenir de joker.",
+            quoiFaire = "Demandez une nouvelle invitation à votre administrateur.",
+        ),
+        ExplicationErreurInscription(
             code = "reponse_trop_longue",
             messageSimple = "La réponse reçue du serveur dépasse la taille maximale autorisée.",
             quoiFaire = "Vérifiez l'adresse saisie et contactez votre administrateur.",
