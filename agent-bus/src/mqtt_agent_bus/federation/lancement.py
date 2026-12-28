@@ -7,12 +7,13 @@ Passerelle :
      "serveur": {"hote": "::1", "port": 8883, "ac": "…", "certificat": "…", "cle": "…"},
      "membres": [{"nom": "organisation-a/connecteur-zone-a", "zones": ["zone-a"], "groupe": null, "par": null}],
      "gestion": [], "voisines": [{"nom": "organisation-b/passerelle-2", "hote": "…", "port": 8883, "ac": "…", "certificat": "…", "cle": "…"}],
-     "inscription": null}
+     "inscription": null, "listes": null}
 
 ``inscription`` : fichier où déposer ses documents signés pour le service d'inscription de cette machine (``partage.py``), ``null`` sans ce service.
+``listes`` : dossier commun où poser, pour ``entree``, la liste des liens reçue dans sa configuration signée, ``null`` sans ce programme.
 
 Connecteur : ``zone`` (serveur MQTT de la zone, même forme que ``serveur``) et ``passerelles`` (même forme que ``voisines``, par ordre de préférence)
-remplacent ``serveur``, ``membres``, ``gestion``, ``voisines`` et ``inscription`` ; s'y ajoutent ``prefixe`` et les réglages de la zone, avec leur départ le plus sûr :
+remplacent ``serveur``, ``membres``, ``gestion``, ``voisines``, ``inscription`` et ``listes`` ; s'y ajoutent ``prefixe`` et les réglages de la zone, avec leur départ le plus sûr :
 ``avis_non_lu`` (``true`` : aux zones qui ont un accord dans les deux sens), ``avis_de_relais`` (``["administrateurs", "controleurs"]``), ``presence``
 (``"accords"``). ``entree`` : où déposer ses documents signés pour le Mosquitto de la zone (``entree_zone.py``), ``null`` sans ce programme.
 
@@ -92,7 +93,7 @@ _COMMUN = {"v": l.version_1, "organisation": l.identifiant, "confiance": _CHEMIN
 _NOMMEES = l.liste(_objet({"nom": l.nom_qualifie, **_LIAISON}), MAX_LIENS)
 _SCHEMAS = {
     "passerelle": {**_COMMUN, "serveur": _objet(_LIAISON), "membres": l.liste(lire_membre, MAX_MEMBRES), "gestion": l.liste(l.identifiant, MAX_ZONES),
-                   "voisines": _NOMMEES, "inscription": l.facultatif(_CHEMIN)},
+                   "voisines": _NOMMEES, "inscription": l.facultatif(_CHEMIN), "listes": l.facultatif(_CHEMIN)},
     "connecteur": {**_COMMUN, "zone": _objet(_LIAISON), "passerelles": _NOMMEES, "prefixe": l.chaine(200), "avis_non_lu": l.booleen,
                    "avis_de_relais": l.liste(l.identifiant, len(CONTROLEURS)),
                    "presence": _choix("accords", "personne"), "entree": l.facultatif(_CHEMIN)}}
@@ -228,7 +229,7 @@ def preparer(role: str, fichier: Path, essai: bool = False) -> ServicePasserelle
         table, serveur, voisines = Table(c["membres"]), lien(c["serveur"], moi, nom_de_service(moi)), nommees("voisines")
         etat = base()
         return ServicePasserelle(Passerelle(identite, organisation, etat, locale, table, maintenant, c["gestion"]), etat, *serveur, locale=locale, voisines=voisines,
-                                 partage=d.chemin(c["inscription"]) if c["inscription"] else None)
+                                 partage=d.chemin(c["inscription"]) if c["inscription"] else None, listes=d.chemin(c["listes"]) if c["listes"] else None)
     if not set(c["avis_de_relais"]) <= set(CONTROLEURS):
         raise ErreurFederation("champ_invalide", f"avis_de_relais : parmi {', '.join(CONTROLEURS)}")
     if "administrateurs" in c["avis_de_relais"]:

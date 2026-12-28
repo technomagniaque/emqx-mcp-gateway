@@ -34,8 +34,8 @@ from .erreurs import ErreurFederation
 from .etat import Etat, Sortie
 from .relais import DESCENTE, Passerelle
 from .membres import Type, lire_cn
-from .mosquitto import lire_telephone, nom_de_service, nom_de_telephone
-from .partage import deposer
+from .mosquitto import REVOQUES, lire_telephone, nom_de_service, nom_de_telephone
+from .partage import deposer, ecrire
 from .remise import MAX_REMISE
 
 MONTEE, PRESENCE = "federation/v1/montee/", "federation/v1/presence/"
@@ -272,12 +272,13 @@ class ServicePasserelle(_Service):
     """La passerelle, cliente de son propre serveur MQTT."""
 
     def __init__(self, passerelle: Passerelle, etat: Etat, adresse: Adresse, tls: ssl.SSLContext, horloge: Callable[[], datetime] = maintenant_utc,
-                 locale: Confiance | None = None, voisines: Mapping[str, tuple[Adresse, ssl.SSLContext]] | None = None, partage: Path | None = None):
-        """``partage`` : fichier où déposer les documents signés pour le service d'inscription. ``voisines`` : par nom qualifié, celles chez qui cette passerelle se connecte, comme un membre ordinaire. Il suffit que l'une des deux
+                 locale: Confiance | None = None, voisines: Mapping[str, tuple[Adresse, ssl.SSLContext]] | None = None, partage: Path | None = None,
+                 listes: Path | None = None):
+        """``partage`` : fichier où déposer les documents signés pour le service d'inscription. ``listes`` : dossier où poser la liste des liens, pour ``entree``. ``voisines`` : par nom qualifié, celles chez qui cette passerelle se connecte, comme un membre ordinaire. Il suffit que l'une des deux
         appelle l'autre : le lien sert dans les deux sens. ``locale`` : pour juger leurs certificats."""
         super().__init__(etat, horloge)
         self._p, self._presents = passerelle, dict[str, bool]()           # présent -> dit ``pris``
-        self._partage = partage
+        self._partage, self._listes = partage, listes
         cn = passerelle.nom.partition("/")[2]
         self._lien = _Lien(self, passerelle.nom, nom_de_service(cn), adresse, tls, [f"{MONTEE}+", f"{PRESENCE}+"], traduire=self._vers_le_serveur)
         self._cn, self._vers = cn, dict[str, _Lien]()
@@ -345,6 +346,13 @@ class ServicePasserelle(_Service):
 
     def _battement(self, maintenant: datetime) -> None:
         """Dépose à chaque document accepté, et chaque minute : ``vigueur`` est relue dans les deux cas."""
+        if self._deposee is not self._p.vigueur and self._listes and self._p.configuration and (liste := self._p.configuration.liste_des_liens):
+            try:
+                ecrire(self._listes / REVOQUES, liste)
+            except OSError as exc:
+                journal.error("%s : liste des liens non posée (%s)", self._listes, exc.strerror)
+        if self._partage is None:
+            self._deposee = self._p.vigueur
         self._deposer(self._p.vigueur, self._p.nom, maintenant)
 
     def _arrive(self, cn: str) -> None:

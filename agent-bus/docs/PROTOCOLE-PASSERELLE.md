@@ -74,7 +74,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
   - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
     le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
-  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : `entree` (§ 5) met en service une liste copiée sur la passerelle, mais rien ne l'y copie encore tout seul, et `verifier`
+  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : la liste arrive avec la configuration signée et `entree` la met en service (§ 5) ; il reste à la refaire avant sa fin, et `verifier`
     prévient avant qu'elle expire.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part (§ 5), qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
@@ -541,7 +541,7 @@ déposé dans le dossier commun, regardé toutes les 5 secondes.
 | Fichier déposé | Écrit par | Vaut par |
 |---|---|---|
 | `telephones.crl` | service d'inscription, à chaque appareil révoqué et chaque jour | signature de l'autorité des appareils |
-| `revoques.crl` | une personne, après `revoquer-lien` | signature de l'autorité `liens` |
+| `revoques.crl` | passerelle, d'après sa configuration signée (`liste_des_liens`, plus bas) | signature de l'autorité `liens` |
 | `ac-appareils.pem` | passerelle, sans une autorité des appareils révoquée | ne peut que **retirer** des autorités données par `preparer` |
 
 - Une liste fausse, expirée, datée dans le futur ou plus ancienne que celle en place ne change rien. Qui écrit dans ce dossier peut au pire fermer une porte.
@@ -551,7 +551,7 @@ déposé dans le dossier commun, regardé toutes les 5 secondes.
   plus aucun téléphone n'entre ; il aurait déjà fallu renouveler leurs certificats.
 - **`telephones.posee.crl`** : rendu au dossier une fois la liste en service et les anciennes connexions coupées. **Un nom de téléphone révoqué ne se redonne qu'ensuite** (`nom_a_liberer`, § 7), sinon l'ancien
   lirait le courrier du nouveau. Sans ce programme, il attend la fin des certificats.
-- *Limites* : un nom d'agent révoqué attend toujours la fin de son certificat, car le serveur d'une zone ne lit pas ces listes. `revoques.crl` se copie encore à la main sur la machine.
+- *Limites* : un nom d'agent révoqué attend toujours la fin de son certificat, car le serveur d'une zone ne lit pas ces listes.
 
 **Serveur MQTT d'une zone** (`entree_zone.py`, essais `test_entree_zone.py` sur un vrai Mosquitto) : le même programme `entree`, avec le dossier écrit par `preparer serveur-de-zone --entree <fichier>`. Le
 connecteur, préparé avec le même `--entree`, y dépose ses documents signés, comme la passerelle pour l'inscription (§ 9).
@@ -647,8 +647,7 @@ Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` 
 | `mosquitto`, celui de la passerelle | `mosquitto` ; `_mosquitto` | **toujours** : `entree` l'arrête pour couper une connexion | non |
 | `entree` | celui de `mosquitto` | sur erreur, sauf 78 | oui |
 
-  Dossier commun : à root, groupe `mqtt-agent-bus-partage`, mode 3770. Chaque compte n'y remplace que ses propres fichiers. Il peut être en mémoire (`/run`) : tout s'y refait seul en une minute, sauf une
-  liste `revoques.crl` déposée à la main, déjà reprise par `entree`. **Sur Mac, `--launchd` va dans les arguments de chaque programme de ce tableau, sauf `mosquitto`.**
+  Dossier commun : à root, groupe `mqtt-agent-bus-partage`, mode 3770. Chaque compte n'y remplace que ses propres fichiers. Il peut être en mémoire (`/run`) : tout s'y refait seul en une minute. **Sur Mac, `--launchd` va dans les arguments de chaque programme de ce tableau, sauf `mosquitto`.**
 
 **Service d'inscription** (`inscription/lancement.py`, essais `test_inscription_lancement.py`), sur la machine de la passerelle mais sous **son propre compte** : il parle à des inconnus et
 tient la clé en ligne des appareils ; il ne lit ni la clé de la passerelle, ni sa base, ni un message.
@@ -687,7 +686,7 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 ```json
 {"v": 1, "organisation": "organisation-a", "passerelle": "passerelle-1", "zone": "zone-a", "mandat": 1, "version": 1, "emis": "…",
  "membres": [{"nom": "organisation-a/connecteur-zone-a", "zones": ["zone-a"], "groupe": null, "par": null}],
- "coupures": ["organisation-b/passerelle-2"], "limites": {"reserve": 1000, "par_seconde": 30}}
+ "coupures": ["organisation-b/passerelle-2"], "limites": {"reserve": 1000, "par_seconde": 30}, "liste_des_liens": null}
 ```
 
 - **Qui signe** : une seule signature, de l'organisation propriétaire : le contrôleur de `zone`, ou un secours. `zone` doit être une **zone de gestion**,
@@ -698,6 +697,8 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 - **`coupures`** : membres inscrits mais suspendus. Rien n'est accepté d'eux et rien ne part vers eux, même par un autre chemin : un message
   dont l'auteur ou un saut est suspendu ici est refusé (`membre_coupe`), et une voisine n'apprend que `destinataire_refuse`. Les documents signés
   circulent toujours, car une révocation doit passer. *Limite* : la voisine peut encore annoncer présente la zone d'un membre suspendu.
+- **`liste_des_liens`** : `null`, ou la liste de révocation (PEM, 256 Kio au plus) rendue par `revoquer-lien`. La passerelle la pose dans le dossier commun (`listes` de `passerelle.json`), et `entree` la met en
+  service. Elle voyage dans ce document, mais **ne vaut que par la signature de l'autorité des liens** : un contrôleur volé peut la retenir ou en renvoyer une ancienne, ce qui ne rouvre rien.
 - **`limites`** : débit par membre. `reserve` de 10 à 100 000 messages, `par_seconde` de 1 à 10 000.
 - **Jamais s'enfermer** : refusée (`passerelle_fermee`) si aucun connecteur d'une zone de gestion ne reste en service.
 - **Signataire révoqué ou expiré** : la configuration **reste en vigueur** jusqu'à la suivante, contrairement aux droits. La faire tomber couperait tous
@@ -1471,7 +1472,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - *Limite* : pour l'instant, seul un administrateur de toute la zone donne cet accord par l'outil, et seules les machines du contrôleur principal sont prises en charge, pas celles d'un groupe.
 
 **Configurer une passerelle** : `configuration <zone de gestion> <passerelle> --table <fichier> --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le fichier donne l'état voulu en entier :
-`{"membres":[…],"coupures":[…],"limites":{…}}` (§ 5).
+`{"membres":[…],"coupures":[…],"limites":{…}}` (§ 5). `--liste <revoques.crl>`, avec ou sans `--table`, y ajoute la liste des liens rendue par `revoquer-lien` ; les versions suivantes la recopient.
 
 - L'outil montre **tous** les membres ajoutés, retirés, modifiés, coupés ou rétablis, sans abréger. La première version remplace toute la table du fichier local : il le dit.
 - Il refuse une table qui met hors service le connecteur de la zone qui signe, même si une autre zone de gestion restait : le contrôleur de celle-ci peut le faire.

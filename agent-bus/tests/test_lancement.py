@@ -52,7 +52,7 @@ class Programmes(Reseau):
         return self.ecrire("passerelle.json", json.dumps({
             "v": 1, "organisation": A, "confiance": "confiance.json", "base": "passerelle.db", "identite": self.paire("identite-p", self.identite_p),
             "serveur": self.lien_vers("lien-p", P + "+service"), "membres": membres, "gestion": ["zone-a"],
-            "voisines": [], "inscription": None, **change}))
+            "voisines": [], "inscription": None, "listes": None, **change}))
 
     def fichier_connecteur(self, x, **change):
         o, cn, ac = A if x == "a" else B, f"connecteur-zone-{x}", self.zones_ac[f"zone-{x}"]

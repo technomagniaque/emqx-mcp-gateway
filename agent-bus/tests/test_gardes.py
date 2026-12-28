@@ -203,7 +203,7 @@ def test_au_niveau_limite_seuls_les_blocages_tiennent(v, capsys):  # noqa: F811
     du_controleur = {**commun, "organisation": "organisation-a", "zone": "zone-a", "mandat": 1}
     autres = [(verifier_droits, signer_droits(l.ecrire_json({**commun, "zone": "zone-a", "avec": "zone-b", "mandats": {"organisation-a": 1}, "sortie": [], "entree": [],
                                                             "ouvertures": []}), [("organisation-a", ancien)])),
-              (verifier_configuration, signer_configuration(l.ecrire_json({**du_controleur, "passerelle": "passerelle-1", "membres": [], "coupures": [], "limites": {"reserve": 1000, "par_seconde": 30}}), ancien)),
+              (verifier_configuration, signer_configuration(l.ecrire_json({**du_controleur, "passerelle": "passerelle-1", "membres": [], "coupures": [], "limites": {"reserve": 1000, "par_seconde": 30}, "liste_des_liens": None}), ancien)),
               (verifier_cles_ordres, signer_cles_ordres(l.ecrire_json({**du_controleur, "groupe": None, "cles": {}}), ancien)),
               (verifier_nominations, signer_nominations(l.ecrire_json({**du_controleur, "nominations": []}), ancien))]
     assert declarer(v, "--certificat", crt) == 0

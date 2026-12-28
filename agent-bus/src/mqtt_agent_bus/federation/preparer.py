@@ -129,15 +129,16 @@ def _passerelle(a: argparse.Namespace, identite: Path, confiance: Path, final: P
     ac = _en_service(identite, service) / la.MEMBRES_AC
     if not ac.exists():
         raise ErreurFederation("lien_absent", f"{ac} manque : certificat de service installé par une ancienne version ; le renouveler (« demander-lien --refaire »)")
+    depot = a.listes or (a.inscription.parent if a.inscription else None)
     fichiers: Fichiers = {"confiance.json": do.lire_fichier(confiance)}
     hote = _hote(a.hote, do.lire_fichier(serveur.with_name(serveur.name + ".crt"), MAX_CERT_PEM))
     corps = {"v": 1, "organisation": organisation, "confiance": "confiance.json", "base": str(a.base), "identite": _paire(identite / cn, "identite", fichiers),
              "serveur": _liaison(identite, service, (hote, a.port), fichiers),
              "membres": [{"nom": f"{organisation}/{dm.ROLES['connecteur']}{z}", "zones": [z], "groupe": None, "par": None} for z in dict.fromkeys(a.gestion)],
              "gestion": list(dict.fromkeys(a.gestion)), "voisines": _nommees(identite, moi, a.voisine, fichiers),
-             "inscription": str(a.inscription) if a.inscription else None}
+             "inscription": str(a.inscription) if a.inscription else None, "listes": str(depot) if depot else None}
     liste = do.lire_fichier(a.liste.expanduser(), MAX_LISTE) if a.liste else None
-    telephones, depot = None, a.listes or (a.inscription.parent if a.inscription else None)
+    telephones = None
     if a.port_telephones is not None:
         if a.port_telephones == a.port:
             raise ErreurFederation("champ_invalide", "--port-telephones : un autre port que --port, car les deux écoutes n'admettent pas les mêmes autorités")
@@ -261,7 +262,7 @@ def _preparer(a: argparse.Namespace) -> None:
               "Téléphones : aucune écoute, ils n'entreront pas (--port-telephones).")
         if a.liste is None:
             print("Aucune liste de révocation : un lien révoqué entrerait encore. Après « revoquer-lien », " + (
-                f"copier la liste sous le nom revoques.crl dans {a.listes or a.inscription.parent} : « entree » la met en service." if a.listes or a.inscription else "préparer de nouveau avec --liste."))
+                f"configuration … --liste, signée puis déposée : la passerelle la pose dans {a.listes or a.inscription.parent}, et « entree » la met en service." if a.listes or a.inscription else "préparer de nouveau avec --liste."))
         if a.listes or a.inscription:
             print(f"À lancer aussi, sous le compte de Mosquitto : mqtt-agent-bus entree --fichier {final / 'mosquitto' / 'entree.json'}. Il pose les listes de révocation, puis redémarre ce serveur.")
     if a.role == "inscription":

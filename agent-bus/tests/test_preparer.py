@@ -230,7 +230,7 @@ def test_ecoute_des_telephones(pret, capsys):
     assert passerelle(pret, "s-p1", "--port-telephones", 8884) == 78 and "--inscription" in capsys.readouterr().err        # sans liste, aucun n'entrerait
     assert passerelle(pret, "s-p1", "--port-telephones", 8884, "--inscription", partage / "documents.json") == 0
     dit = capsys.readouterr().out
-    assert "port 8884" in dit and "mqtt-agent-bus entree --fichier" in dit and f"revoques.crl dans {partage}" in dit
+    assert "port 8884" in dit and "mqtt-agent-bus entree --fichier" in dit and f"la pose dans {partage}" in dit
     d = pret.racine / "s-p1" / "mosquitto"
     liens, telephones = (d / "mosquitto.conf").read_text().split("listener 8884")
     assert "ac-appareils.pem" in telephones and "/ac.pem" not in telephones and "use_subject_as_username true" in telephones

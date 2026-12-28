@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from federation_outils import Autorite
 from test_bloquer import empreinte
 from test_configuration import signee
 from test_demandes import admin, lieu, modele  # noqa: F401
@@ -146,3 +147,49 @@ def test_membre_montre_en_entier():
     i = ca.Inscrit(nom="organisation-b/passerelle-1", zones=frozenset({"zone-c", "zone-b"}), groupe="g", par="organisation-b/passerelle-2")
     assert ca.membre_en_clair(i) == "organisation-b/passerelle-1, pour zone-b, zone-c, groupe g ; il n'entre pas ici, on le joint par organisation-b/passerelle-2"
     assert ca.membre_en_clair(ca.Inscrit(nom="organisation-b/passerelle-1", zones=frozenset(), groupe=None, par=None)) == "organisation-b/passerelle-1, pour aucune zone"
+
+
+def test_liste_des_liens_portee_par_la_configuration(z, capsys):  # noqa: F811
+    """Seule, elle ne change rien d'autre ; la version suivante la recopie ; un texte qui n'est pas une liste est refusé."""
+    from test_entree import liste
+    ac = Autorite("organisation-a liens")
+    signer(z, capsys, CONNECTEUR, VOISINE)
+    f = z.racine / "revoques.crl"
+    f.write_text(liste(ac, ac.pem))
+    assert configurer(z, "--voir", "--liste", f) == 0
+    dit = capsys.readouterr().out
+    assert "LISTE DES LIENS : 1 lien(s) révoqué(s)" in dit and "organisation-a liens" in dit and "AJOUTÉ" not in dit and "RETIRÉ" not in dit
+    assert configurer(z, "--confirmer", dit.split("--confirmer ")[1].split()[0], "--identite", z.racine / "c") == 0
+    assert lue(z, 2).liste_des_liens == f.read_text() and lue(z, 2).membres == lue(z, 1).membres
+    assert "LISTE" not in signer(z, capsys, CONNECTEUR) and lue(z, 3).liste_des_liens == f.read_text()
+    f.write_text("rien")
+    assert configurer(z, "--voir", "--liste", f) == 78 and "champ_invalide" in capsys.readouterr().err
+
+
+def test_liste_sans_premiere_table(z, capsys):  # noqa: F811
+    from test_entree import liste
+    f = z.racine / "revoques.crl"
+    f.write_text(liste(Autorite("liens")))
+    assert configurer(z, "--voir", "--liste", f) == 78 and "--table" in capsys.readouterr().err
+
+
+def test_la_passerelle_la_pose_pour_entree(tmp_path):
+    """À chaque configuration, et chaque minute si le dossier commun s'est vidé."""
+    from types import SimpleNamespace as NS
+
+    from mqtt_agent_bus.federation import reseau
+    s = object.__new__(reseau.ServicePasserelle)
+    s._partage, s._listes, s._deposee, s._etat = None, tmp_path, None, None
+    s._p = NS(nom="organisation-a/passerelle-1", vigueur=object(), configuration=None)
+    s._battement(None)
+    assert not list(tmp_path.iterdir())
+    s._p.vigueur, s._p.configuration = object(), NS(liste_des_liens="LISTE")
+    s._battement(None)
+    f = tmp_path / "revoques.crl"
+    assert f.read_text() == "LISTE" and f.stat().st_mode & 0o777 == 0o640
+    f.unlink()
+    s._battement(None)
+    assert not f.exists()
+    s._p.vigueur = object()                                            # relue chaque minute
+    s._battement(None)
+    assert f.read_text() == "LISTE"
