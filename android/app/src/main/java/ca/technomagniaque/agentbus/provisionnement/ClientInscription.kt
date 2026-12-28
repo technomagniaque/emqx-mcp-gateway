@@ -133,6 +133,17 @@ class ClientInscription(
         private val CLES_ACCES = setOf("hote", "port", "chemin", "priorite")
         private val CLES_INSCRIRE_REPONSE = setOf("machine", "ca_pem", "certificats", "expire")
         private val CLES_ERREUR = setOf("erreur", "message")
+        private val CODES_ERREUR_INSCRIPTION_DEFINITIFS = setOf(
+            "invitation_inconnue",
+            "preuve_invalide",
+            "attestation_refusee",
+            "cle_refusee",
+            "appareil_revoque",
+            "requete_invalide",
+            "aucun_identifiant_libre",
+            "demande_refusee",
+            "attestation_non_prise_en_charge",
+        )
     }
 
     fun ouvrir(lien: LienInvitation): ResultatOuverture {
@@ -438,9 +449,10 @@ class ClientInscription(
         )
 
         if (reponse.statutHttp != 200) {
-            val (code, msg) = lireErreurServeur(reponse.corpsOctets)
+            val (code, msg, codeReconnu) = lireErreurServeurDetail(reponse.corpsOctets)
             val exp = ErreursInscription.expliquer(code, msg)
-            if (!exp.conserverClesEtReessayer) {
+            // A64 : une réponse d'erreur illisible ou non reconnue comme définitive conserve la demande.
+            if (codeReconnu && code in CODES_ERREUR_INSCRIPTION_DEFINITIFS && !exp.conserverClesEtReessayer) {
                 ouverte.demandeEnAttente = null
             }
             return ResultatInscriptionReseau.Refus(exp, msg)
@@ -720,12 +732,17 @@ class ClientInscription(
         }
     }
 
-    private fun lireErreurServeur(octets: ByteArray): Pair<String, String> = try {
+    private fun lireErreurServeurDetail(octets: ByteArray): Triple<String, String, Boolean> = try {
         val obj = CanonicalJson.parseStrictObject(String(octets, Charsets.UTF_8), MAX_OUVRIR_OCTETS)
-        if (!obj.keys.containsAll(CLES_ERREUR)) "requete_invalide" to "réponse d'erreur incomplète"
-        else reqStr(obj, "erreur") to reqStr(obj, "message")
+        if (!obj.keys.containsAll(CLES_ERREUR)) Triple("requete_invalide", "réponse d'erreur incomplète", false)
+        else Triple(reqStr(obj, "erreur"), reqStr(obj, "message"), true)
     } catch (_: Exception) {
-        "requete_invalide" to "réponse d'erreur illisible"
+        Triple("requete_invalide", "réponse d'erreur illisible", false)
+    }
+
+    private fun lireErreurServeur(octets: ByteArray): Pair<String, String> {
+        val (code, msg, _) = lireErreurServeurDetail(octets)
+        return code to msg
     }
 
     private fun reqStr(m: Map<*, *>, key: String): String =

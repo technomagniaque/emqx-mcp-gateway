@@ -221,7 +221,7 @@ object BusProtocol {
                 signaturePresente = true,
                 signatureVerifiee = verif.origineVerifiee,
                 receivedAt = OrderSignature.isoUtc(now),
-                organisation = zone.organisationId,
+                organisation = m.organisation,
                 zoneOrigine = m.zoneOrigine,
                 zoneDestination = m.zoneDestination,
                 cheminSauts = verif.chemin.size,

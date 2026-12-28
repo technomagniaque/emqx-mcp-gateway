@@ -623,7 +623,11 @@ class MainActivity : AppCompatActivity() {
         val body = text.text.toString()
         if (dest.isEmpty() || body.isBlank()) return
         try {
-            if (BusService.send(dest, body)) text.setText("") else toast("service non démarré")
+            if (BusService.send(dest, body)) {
+                text.setText("")
+            } else {
+                toast(BusService.state.value.lastError ?: "envoi impossible : non connecté")
+            }
         } catch (e: IllegalArgumentException) {
             toast(e.message ?: "adresse invalide")
         }

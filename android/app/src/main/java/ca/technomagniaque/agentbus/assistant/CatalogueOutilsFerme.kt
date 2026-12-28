@@ -147,8 +147,10 @@ class CatalogueOutilsFerme(
         if (dest.isEmpty() || q.isEmpty()) return ResultatOutil.Refuse("destinataire et question obligatoires")
         if (q.length > MAX_LONGUEUR_TEXTE) return ResultatOutil.Refuse("question trop longue (> $MAX_LONGUEUR_TEXTE caractères)")
         try {
-            Addressing.parseAddress(dest)
-        } catch (e: IllegalArgumentException) {
+            val target = Addressing.parseAddress(dest)
+            val destTexte = if (target.instance == Addressing.WILDCARD) "${target.kind}@${target.host}" else target.toString()
+            ca.technomagniaque.agentbus.federation.LectureStricteProtocole.lireAdresseStricte(destTexte, "destinataire")
+        } catch (e: Exception) {
             return ResultatOutil.Refuse("adresse invalide : ${e.message}")
         }
         val cibleZone = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId

@@ -452,32 +452,47 @@ class BusClient(
         thread: String? = null,
         replyTo: String? = null,
         zoneCible: String? = null,
-    ) {
-        val c = current ?: return update { it.copy(lastError = "envoi impossible : pas connecté") }
+    ): Boolean {
+        val c = current ?: run {
+            update { it.copy(lastError = "envoi impossible : pas connecté") }
+            return false
+        }
         val z = zone
         if (z != null) {
-            val pair = signataireTls?.invoke()
-                ?: return update { it.copy(lastError = "envoi impossible : clé TLS indisponible") }
-            val target = Addressing.parseAddress(to)
-            val destTexte = if (target.instance == Addressing.WILDCARD) "${target.kind}@${target.host}" else target.toString()
-            val destStricte = LectureStricteProtocole.lireAdresseStricte(destTexte, "vers")
+            val pair = signataireTls?.invoke() ?: run {
+                update { it.copy(lastError = "envoi impossible : clé TLS indisponible") }
+                return false
+            }
+            val destStricte = try {
+                val target = Addressing.parseAddress(to)
+                val destTexte = if (target.instance == Addressing.WILDCARD) "${target.kind}@${target.host}" else target.toString()
+                LectureStricteProtocole.lireAdresseStricte(destTexte, "vers")
+            } catch (e: Exception) {
+                update { it.copy(lastError = "destinataire invalide : ${e.message}") }
+                return false
+            }
             val deStricte = LectureStricteProtocole.lireAdresseStricte(me.toString(), "de")
             val msgId = BusProtocol.newId()
-            val envJson = EnveloppeMessage.creerPourTelephone(
-                id = msgId,
-                zone = z,
-                zoneDestination = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId,
-                nature = "donnee",
-                sujet = thread?.trim()?.takeIf { it.isNotEmpty() } ?: "message",
-                de = deStricte,
-                vers = destStricte,
-                texte = text,
-                fil = thread,
-                reponseA = replyTo,
-                donnees = null,
-                certificat = pair.first,
-                signature = pair.second,
-            )
+            val envJson = try {
+                EnveloppeMessage.creerPourTelephone(
+                    id = msgId,
+                    zone = z,
+                    zoneDestination = zoneCible?.trim()?.takeIf { it.isNotEmpty() } ?: z.zoneId,
+                    nature = "donnee",
+                    sujet = thread?.trim()?.takeIf { it.isNotEmpty() } ?: "message",
+                    de = deStricte,
+                    vers = destStricte,
+                    texte = text,
+                    fil = thread,
+                    reponseA = replyTo,
+                    donnees = null,
+                    certificat = pair.first,
+                    signature = pair.second,
+                )
+            } catch (e: Exception) {
+                update { it.copy(lastError = "envoi refusé : ${e.message}") }
+                return false
+            }
             enregistrerMessageEnvoye(msgId)
             c.publishWith()
                 .topic(monteeTopic!!)
@@ -488,9 +503,14 @@ class BusClient(
                 .whenComplete { _, err ->
                     if (err != null) update { it.copy(lastError = "envoi : ${err.message}") }
                 }
-            return
+            return true
         }
-        val (target, payload) = BusProtocol.buildMessage(me, to, text, thread, replyTo)
+        val (target, payload) = try {
+            BusProtocol.buildMessage(me, to, text, thread, replyTo)
+        } catch (e: Exception) {
+            update { it.copy(lastError = "envoi refusé : ${e.message}") }
+            return false
+        }
         c.publishWith()
             .topic(Addressing.messageTopic(prefix, target, me.host))
             .payload(CanonicalJson.compact(payload).toByteArray(Charsets.UTF_8))
@@ -500,6 +520,7 @@ class BusClient(
             .whenComplete { _, err ->
                 if (err != null) update { it.copy(lastError = "envoi : ${err.message}") }
             }
+        return true
     }
 
     val address: Address get() = me

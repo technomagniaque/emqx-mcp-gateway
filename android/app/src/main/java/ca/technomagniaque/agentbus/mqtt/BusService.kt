@@ -75,8 +75,7 @@ class BusService : Service() {
 
         fun send(to: String, text: String, zoneCible: String? = null): Boolean {
             val c = client ?: return false
-            c.send(to, text, zoneCible = zoneCible)
-            return true
+            return c.send(to, text, zoneCible = zoneCible)
         }
 
         fun effacerRegistreAntiRejeu(context: Context): Boolean {
