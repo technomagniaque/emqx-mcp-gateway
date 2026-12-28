@@ -7,14 +7,19 @@ from pathlib import Path
 
 from . import documents as do
 from . import lecture as l
+from .configuration import MAX_CONFIGURATION
 from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .etat import Etat
+from .identifiants import MAX_IDENTIFIANTS
+from .reglages import MAX_REGLAGES
 from .releve import MAX_DOCUMENT, lire_vol
+from .revocations import MAX_REVOCATIONS
 
 RECEVOIR = {"reglages": Etat.recevoir_reglages, "nominations": Etat.recevoir_nominations, "succession": Etat.recevoir_succession, "revocations": Etat.recevoir_revocations,
             "identifiants": Etat.recevoir_identifiants, "droits": Etat.recevoir_droits, "configuration": Etat.recevoir_configuration, "vol": Etat.recevoir_vol,
             "retour": Etat.recevoir_retour}
+MAX_TEXTE = max(MAX_REVOCATIONS, MAX_IDENTIFIANTS, MAX_CONFIGURATION, MAX_REGLAGES, MAX_DOCUMENT)
 DE_CONFIANCE = ("revocations", "vol", "retour")            # ceux-là changent la confiance : jugés avec celle du fichier
 
 
@@ -22,11 +27,20 @@ class Rejeu:
     """``dossiers`` : celui de la zone d'abord, puis ceux des autres zones de l'organisation. Un texte refusé est réessayé tant qu'un autre entre : ceux du successeur
     n'entrent qu'après la déclaration de vol."""
 
-    def __init__(self, dossiers: Sequence[Path], maintenant: datetime):
+    def __init__(self, dossiers: Sequence[Path], maintenant: datetime, tolerant: bool = False):
+        """``tolerant`` : pour regarder seulement ; un fichier illisible va dans ``illisibles`` au lieu de tout arrêter."""
         self.maintenant, self.etat = maintenant, Etat(":memory:")
         self.locale = Confiance.charger(dossiers[0] / "confiance.json")
-        self.textes = {p: do.lire_fichier(p, 2 * MAX_DOCUMENT) for d in dossiers for p in sorted((d / "documents").glob("*.json")) if p.name.partition("-")[0] in RECEVOIR}
-        emis = {p: l.date_utc(l.lire_objet(do.corps_de(b), MAX_DOCUMENT).get("emis"), str(p)) for p, b in self.textes.items()}
+        self.textes, self.illisibles, emis = dict[Path, str](), dict[Path, ErreurFederation](), dict[Path, datetime]()
+        for p in (p for d in dossiers for p in sorted((d / "documents").glob("*.json")) if p.name.partition("-")[0] in RECEVOIR):
+            try:
+                brut = do.lire_fichier(p, 2 * MAX_TEXTE + 4096)                      # ses guillemets y sont doublés
+                emis[p] = l.date_utc(l.lire_objet(do.corps_de(brut), MAX_TEXTE).get("emis"), str(p))
+                self.textes[p] = brut
+            except ErreurFederation as exc:
+                if not tolerant:
+                    raise
+                self.illisibles[p] = exc
         self.refus: dict[Path, ErreurFederation] = {}
         rang = sorted(RECEVOIR, key=lambda g: g not in ("reglages", "nominations", "succession", "vol"))      # à la même seconde, ce qui désigne qui juge et qui tient le rôle d'abord
         restent = sorted(self.textes, key=lambda p: (emis[p], rang.index(p.name.partition("-")[0]), p.name))

@@ -1,0 +1,205 @@
+"""``montrer`` : ce que dit un dossier de zone, jugé comme par une passerelle en mémoire (contrat § 15). Rien n'est écrit, aucune clé n'est lue."""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from . import documents as do
+from . import droits_admin as da
+from . import lecture as l
+from . import releve as rv
+from .bloquer import faire
+from .certificats import courte
+from .configuration import lire_configuration
+from .documents import GENRES_CLAIRS
+from .droits import ENTREE, SORTIE
+from .erreurs import ErreurFederation
+from .membres import est_secours
+from .rejeu import Rejeu
+from .reseau import maintenant_utc
+from .verifier import JOURS, _propre
+from .voler import VERIFIER
+
+LIMITE = "D'après ce dossier seulement : une version plus récente peut exister ailleurs."
+DETAIL = 20                        # au-delà, les certificats que ce dossier ne connaît pas sont seulement comptés
+
+
+class _Vue:
+    def __init__(self, dossiers: list[Path], maintenant: datetime):
+        self.dossiers, self.maintenant = dossiers, maintenant
+        self.r = Rejeu(dossiers, maintenant, tolerant=True)
+        self.confiance, self.etat = self.r.confiance, self.r.etat
+        self.identifiants = self.etat.identifiants(self.confiance, maintenant)
+        self.droits = self.etat.droits(self.confiance, maintenant)
+        gardes = {b for _, _, b in self.etat.pieces()}
+        self.en_place = {p: b for p, b in self.r.textes.items() if b in gardes}
+        self.tombes = {p: exc for p, b in self.en_place.items() if (exc := self._refus(p, b))}
+        self.noms = {e: cn for b in self.en_place.values() for cn, e in rv.signataires(b)}      # jamais d'un texte refusé : il peut mentir
+        for d in dossiers:
+            for p in d.glob("*.crt"):
+                try:
+                    self.noms.update({e: cn for cn, e in rv.signataires(l.ecrire_json({"cert_pem": do.lire_fichier(p, 1 << 16)}))})
+                except (ErreurFederation, ValueError):
+                    continue                       # une autorité, ou un fichier à dire dans « verifier »
+
+    def _refus(self, chemin: Path, brut: str) -> ErreurFederation | None:
+        """Admis à sa date, ce texte compte-t-il encore aujourd'hui ?"""
+        genre = chemin.name.partition("-")[0]
+        try:
+            if genre in VERIFIER:
+                VERIFIER[genre](brut, self.confiance, self.maintenant)
+            elif genre == "succession":
+                self.r.recevoir(genre, brut, self.maintenant)
+        except ErreurFederation as exc:
+            return exc
+        return None
+
+    def zones(self) -> list[str]:
+        vues = {v for b in self.r.textes.values() if isinstance(v := (c := l.lire_objet(do.corps_de(b), 1 << 20)).get("zone", c.get("pour_zone")), str)}
+        return [z for z in sorted(self.confiance.zones) if z in vues]
+
+    # --- une zone -----------------------------------------------------------------------------------------------------
+    def zone(self, zone: str) -> Iterator[str]:
+        for organisation in self.confiance.zone(zone).organisations:
+            yield f"\nZONE {zone}, gérée par {organisation}"
+            for titre, lignes in (("Contrôle", self._role), ("Successeurs", self._successeurs), ("Administrateurs et réglages", self._reglages),
+                                  ("Droits", self._droits), ("Machines bloquées ou suspendues", self._bloques)):
+                yield f"  {titre}"
+                yield from (f"    {_propre(x)}" for x in lignes(organisation, zone))
+
+    def _role(self, o: str, z: str) -> Iterator[str]:
+        principal, h = self.confiance.zone(z).controleurs[o], self.confiance.histoire(o, z)
+        if h is None:
+            yield f"le contrôleur principal, {principal}"
+        elif h.rendu:
+            yield f"le contrôleur principal, {principal} : le rôle lui a été rendu après un vol, avec le certificat {courte(bytes.fromhex(h.rendu))}"
+        elif h.titulaire:
+            yield f"{h.titulaire} ({h.adresse}), pouvoirs {'complets' if h.complet else 'limités'}, à la place du contrôleur principal déclaré volé"
+        else:
+            yield "PERSONNE : le contrôleur principal est déclaré volé, et aucun successeur ne peut prendre sa place"
+        for v in self.confiance.releves:
+            if (v.organisation, v.zone) == (o, z):
+                yield f"certificat déclaré volé : {v.accuse[0]}, empreinte {courte(bytes.fromhex(v.accuse[1]))}" + (
+                    f" ; secours écartés avec lui : {', '.join(sorted(cn for cn, _ in v.secours))}" if v.secours else "")
+        yield "un relais en cours pour une panne ne s'écrit pas dans un dossier : il ne se voit pas ici"
+
+    def _successeurs(self, o: str, z: str) -> Iterator[str]:
+        for brut in self.etat.documents(f"successions/{o}/{z}"):
+            s = rv.lire_succession(brut)
+            for rang, x in (("primaire", s.primaire), ("secondaire", s.secondaire)):
+                yield f"{rang} : {f'{x.nom} ({x.adresse})' if x else 'personne'}"
+            p = s.panne
+            yield (f"en cas de panne : après {int(p.delai.total_seconds())} s de silence constaté par {p.arbitre}, pouvoirs {'complets' if p.complet else 'limités'}" if p else
+                   "en cas de panne : aucun relais prévu")
+            return
+        yield "aucun : si le principal est volé ou perdu, il faut son secours"
+
+    def _reglages(self, o: str, z: str) -> Iterator[str]:
+        r = self.identifiants.reglages.get((o, z))
+        if r is None:
+            yield "aucun réglage en vigueur : aucun administrateur ne compte"
+            return
+        for nom, a, compte in self.identifiants.administrateurs(o, z):
+            yield (f"{nom} : {f'groupe {a.groupe} seulement' if a.groupe else 'toute la zone'}, {GENRES_CLAIRS[a.genre]}, clé {courte(bytes.fromhex(a.cle))}"
+                   + ("" if compte else " — NE COMPTE PAS (bloqué, ou genre de preuve non accepté)"))
+        if not self.identifiants.juges(o, z):
+            yield "AUCUN administrateur de toute la zone ne compte"
+        corps = next(l.lire_objet(do.corps_de(b), 1 << 20) for b in self.etat.documents(f"reglages/{o}/{z}"))
+        yield from (do._reglage_clair(c, corps[c], corps[c]) for c in do.REGLABLES)
+
+    def _droits(self, o: str, z: str) -> Iterator[str]:
+        vus = [d for d in self.droits if d.zone == z]                    # admis : signé par chaque organisation de la zone
+        for d in vus:
+            corps = {"zone": d.zone, "avec": d.avec}
+            regles = [(s, r) for s, rs in ((SORTIE, d.sortie), (ENTREE, d.entree)) for r in rs]
+            yield f"avec {d.avec}, version {d.version} : {f'{len(regles)} règle(s)' if regles else 'rien n’est permis'}"
+            yield from (f"  {da.en_clair(corps, s, r)}" for s, r in regles)
+            yield from (f"  SANS ACCORD VALABLE, donc fermé : {da.en_clair(corps, s, r)}" for s, r in d.en_attente)
+            if d.fin_signatures:
+                yield f"  s'arrête le {d.fin_signatures:%Y-%m-%d}, avec le premier certificat de ses signataires qui expire"
+        if not vus:
+            yield "aucun document en vigueur : rien ne passe vers une autre zone"
+
+    def _bloques(self, o: str, z: str) -> Iterator[str]:
+        lignes = []
+        for nom, groupe, n, autorise in self.identifiants.blocages(o, z):
+            dans = f" (groupe {groupe})" if groupe else ""
+            lignes.append(f"{nom}{f' et ses remplaçants jusqu’à {nom}.r{n}' if n > 1 else ''}{dans} : bloqué pour toujours" if autorise is None else
+                          f"{nom}{dans} : blocage levé, la machine compte de nouveau" if autorise <= n else f"{nom}{dans} : bloqué ; {nom}.r{autorise} a repris ses droits")
+        lignes += [f"{nom}{f' (groupe {g})' if g else ''} : suspendu, jusqu'à ce qu'une version suivante le réactive" for nom, g in self.identifiants.suspendus(o, z)]
+        yield from lignes or ["aucune"]
+
+    # --- tout le dossier ------------------------------------------------------------------------------------------------
+    def listes(self) -> Iterator[str]:
+        for (o, signataire, _), x in sorted(self.confiance.listes.items(), key=str):
+            dits = sorted(x.revoques) if len(x.revoques) <= DETAIL else sorted(e for e in x.revoques if e in self.noms)
+            quoi = [*(f"{self.noms.get(e, 'certificat inconnu ici')} {courte(bytes.fromhex(e))}{self._en_attente(o, e)}" for e in dits),
+                    *([f"{n} autres certificats, inconnus ici"] if (n := len(x.revoques) - len(dits)) else []), *(f"tout le groupe {g}" for g in sorted(x.groupes))]
+            yield f"{signataire} de {o} : {' ; '.join(quoi) or 'rien'}" + (f" ; garde {len(x.gardes)} document(s) d'un signataire révoqué" if x.gardes else "") + (
+                "" if x.agit else " — SIGNATAIRE RÉVOQUÉ, sa liste n'écarte plus personne")
+        if ailleurs := self.confiance.revoques:
+            yield f"écrits dans confiance.json : {' ; '.join(courte(bytes.fromhex(e)) for e in sorted(ailleurs))}"
+
+    def _en_attente(self, o: str, e: str) -> str:
+        """Il faut les listes de deux autres secours pour en révoquer un : une seule le nomme sans l'écarter."""
+        cn = self.noms.get(e, "")
+        contre = {s for (org, s, _), x in self.confiance.listes.items() if org == o and s != cn and est_secours(s, o) and e in x.revoques}
+        return " (PAS RÉVOQUÉ : il faut les listes de deux autres secours)" if est_secours(cn, o) and len(contre) < 2 else ""
+
+    def passerelles(self) -> Iterator[str]:
+        for p, brut in self.en_place.items():
+            if p.name.startswith("configuration-"):
+                c = lire_configuration(brut)
+                yield f"{p.name} : version {c.version}"
+
+    def expirations(self) -> Iterator[str]:
+        fins: dict[tuple[datetime, str], set[str]] = {}
+        for p, brut in self.en_place.items():
+            if p not in self.tombes:
+                for c in rv.certificats_de(brut):
+                    if c.not_valid_after_utc - self.maintenant <= timedelta(days=JOURS):
+                        fins.setdefault((c.not_valid_after_utc, rv._noms([c])[0][0]), set()).add(p.name)
+        for (fin, cn), noms in sorted(fins.items()):
+            yield f"{cn}, le {fin:%Y-%m-%d}{' (PASSÉ)' if fin <= self.maintenant else ''} : a signé {', '.join(sorted(noms))}"
+
+    def refuses(self) -> Iterator[str]:
+        for p, exc in sorted((self.r.illisibles | self.r.refus | self.tombes).items()):
+            raison = "ILLISIBLE" if p in self.r.illisibles else "NE COMPTE PLUS" if p in self.tombes else "REFUSÉ"
+            yield f"{p.name} : {raison}, {exc}"
+
+
+def lignes(dossiers: list[Path], maintenant: datetime, zone: str | None = None) -> tuple[list[str], int]:
+    """(texte, code de sortie)."""
+    v = _Vue(dossiers, maintenant)
+    try:
+        if zone is not None:
+            v.confiance.zone(zone)
+        zones, refuses = [zone] if zone else v.zones(), list(v.refuses())
+        dites = [LIMITE]
+        for z in zones:
+            dites += v.zone(z)
+        if zone is None and (muettes := sorted(set(v.confiance.zones) - set(zones))):
+            dites.append(f"\nAucun document ici pour : {', '.join(muettes)}")
+        for titre, quoi, rien in (("LISTES DE RÉVOCATION", v.listes(), "aucune"), ("CONFIGURATIONS DES PASSERELLES", v.passerelles(), "aucune"),
+                                  (f"SIGNATAIRES QUI EXPIRENT D'ICI {JOURS} JOURS", v.expirations(), "aucun"),
+                                  ("DOCUMENTS QUI NE COMPTENT PAS", refuses, "aucun")):
+            dites += [f"\n{titre}", *(f"  {_propre(x)}" for x in list(quoi) or [rien])]
+        return [*dites, f"\nDate de cette machine : {maintenant:%Y-%m-%d %H:%M} (temps universel).", LIMITE], int(bool(refuses))
+    finally:
+        v.r.fermer()
+
+
+def _montrer(a: argparse.Namespace) -> None:
+    dossiers = [d.expanduser().absolute() for d in (a.dossier, *a.autre_zone)]
+    texte, a.code = lignes(dossiers, maintenant_utc(), a.zone)
+    print("\n".join(texte))
+
+
+def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
+    c = commandes.add_parser("montrer", help="dit qui contrôle une zone, ses droits, ses blocages et ce qui n'y compte pas, sans rien changer ; sort en 0, ou 1 si un document ne compte pas")
+    c.add_argument("dossier", type=Path, help="dossier de la zone : confiance.json et documents/")
+    c.add_argument("--zone", help="cette zone seulement")
+    c.add_argument("--autre-zone", type=Path, action="append", default=[], help="dossier d'une autre zone de l'organisation, si un vol ou un secours en dépend")
+    c.set_defaults(faire=lambda a: faire(_montrer, a), code=0)

@@ -61,7 +61,10 @@ def lire_fichier(chemin: Path, maximum: int = MAX_REGLAGES) -> str:
 
 
 def corps_de(brut: str) -> str:
-    return l.lire_objet(brut, MAX_REGLAGES)["corps"]
+    corps = l.lire_objet(brut, len(brut.encode("utf-8"))).get("corps")
+    if not isinstance(corps, str):
+        raise ErreurFederation("champ_invalide", "corps : texte attendu")
+    return corps
 
 
 def versions(dossier: Path) -> dict[int, Path]:

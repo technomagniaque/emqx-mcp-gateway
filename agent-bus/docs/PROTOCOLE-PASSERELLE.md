@@ -136,9 +136,18 @@ ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
   révoque que dans `confiance.json`, chez chacun ; tant qu'il ne l'est pas, il garde tous ses pouvoirs.
 - Révoquer un appareil invalide son **certificat**. Son identifiant redevient libre, **sauf en cas de vol** : il est alors bloqué (§ 3).
   Un seul certificat actif par identifiant.
+- **Une révocation est définitive.** Ce qu'une liste a écarté le reste, même si la suivante du même signataire ne le redit pas, et même après la fin du certificat qui
+  l'a signée (jugé alors à la date `emis`, pour `revoques` et `groupes` seulement). Révoqué par erreur : faire un certificat neuf. Pour une coupure réversible : `suspendus` (§ 3).
+  - Elle reste attachée à son signataire : elle tombe s'il est révoqué, et suit les règles du § 12 s'il est déclaré volé. Qui révoque un signataire recopie donc ce qui doit rester.
+  - Le membre garde, à côté de la dernière liste, celles qui disent encore quelque chose qu'elle ne redit pas. Une liste plus ancienne arrivée en retard y entre
+    aussi : l'ordre d'arrivée ne compte pas. Une ancienne liste entièrement redite s'efface. `documents_gardes` et `listes_levees` ouvrent : seule la plus récente a la parole.
+  - *Coût* : la clé d'un ancien certificat de secours, de contrôleur ou de sous-contrôleur, même **expiré**, peut encore signer une liste antidatée et écarter des
+    membres, jamais rien ouvrir. Remède, à chaque renouvellement : redire tout dans une liste neuve, révoquer l'ancien certificat (ses listes s'arrêtent), détruire
+    l'ancienne clé.
 - Version croissante, conservée avec le texte au redémarrage. Avertissement si une organisation n'a rien republié depuis
   **30 jours** : une passerelle retient peut-être une nouvelle liste.
-- Un certificat expiré peut quitter la liste.
+- Un certificat expiré peut quitter la liste, **sauf celui d'un signataire** (secours, contrôleur, sous-contrôleur) : il y reste sans fin. Sinon, un membre neuf, qui ne l'a jamais vu
+  révoqué, accepterait de nouveau ses listes antidatées.
 
 ## 3. Droits : documents signés
 
@@ -921,7 +930,7 @@ Ajouter une zone ne demande **aucun** changement aux zones qui n'échangent pas 
 | Documents de droits | couples de zones qui échangent, deux par couple | 512 Kio, 500 règles par sens | rien pour une zone ; la passerelle les garde tous |
 | `confiance.json` d'un connecteur | ses partenaires seulement | 1 Mio | rien |
 | `confiance.json` de la passerelle | toutes ses zones et organisations | 1 Mio, soit de l'ordre de 1 000 organisations | la taille du fichier, à découper alors par organisation |
-| Listes de révocation | certificats révoqués **et non expirés** | 10 000 par liste | la durée de 90 jours borne la liste |
+| Listes de révocation | tout ce qui a été révoqué, sans fin | 10 000 par liste ; par signataire, la dernière et 16 anciennes au plus (`trop_de_listes` ensuite, sauf pour une liste qui redit tout) | rien ; l'outil n'enlève qu'un certificat qu'il sait expiré, jamais celui d'un signataire |
 | Anti-rejeu | messages des 12 dernières minutes | aucune | **l'écriture sur disque à chaque message** : sans doute la première limite |
 | Attributions | téléphones et agents des sous-contrôleurs | 1 Mio et 10 000 identifiants par sous-contrôleur | rien |
 | Présence | membres (une seule lectrice, la passerelle) | aucune | rien |
@@ -1043,7 +1052,7 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 
 *Limites*
 
-- Une liste tombe avec le certificat de son signataire, expiré ou révoqué. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
+- Une liste tombe avec le certificat de son signataire, s'il est révoqué. S'il est seulement expiré, ses révocations restent, mais ce qu'elle gardait ou levait s'arrête. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
 - Après un vol, le successeur en fonction n'a pas de relais pour panne : il faut d'abord rendre le rôle à un principal.
 - Un relais déjà en cours au moment du vol n'est pas annulé par le retour : il tient jusqu'au premier texte du principal rendu, ou jusqu'à sa `fin`.
 - L'heure du principal, de l'arbitre et des successeurs doit être juste : une horloge en retard de plus de `delai` passe pour une absence.
@@ -1251,7 +1260,8 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `revoquer-lien <membre>` | hors ligne, avec les **deux** copies | personne au terminal, puis l'autorité `liens` : signe la liste pour Mosquitto, et dit ce qu'il reste à faire pour fermer |
 | `creer-zone <zone>` | hors ligne | personne : écrit `confiance.json` (certificats publics), sans quoi aucun document ne se juge |
 | `creer-cle <nom> --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
-| `reglages`, `revoquer` | poste du secours | secours ; second accord si `seuil` vaut `2` |
+| `reglages` | poste du secours | secours ; second accord si `seuil` vaut `2` |
+| `revoquer` | poste du secours | un secours suffit, même si `seuil` vaut `2` : fermer est immédiat |
 | `droits`, `bloquer`, `remplacer`, `configuration` | machine du contrôleur | contrôleur |
 | `nommer-successeur` | machine du principal | principal, puis accord d'un administrateur selon `successeur` ; rappelle de passer `seuil` à `2`, ce que signe un secours |
 | `accorder <document>` | poste de l'administrateur | administrateur : montre le texte en clair, puis signe |
@@ -1406,7 +1416,26 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - **Rangement** : clé lisible par d'autres comptes (à prévoir seulement si une phrase la ferme), fichier ou dossier modifiable par un autre compte, clé qui n'est pas celle de son certificat.
 - **Service préparé avant un renouvellement** : dit quand l'identité et le dossier préparé sont donnés ensemble.
 - **Versions signées** : dit celles qui manquent au milieu. *Limite* : il ne sait pas qu'une version plus récente existe ailleurs ; `--copie` montre ce qui diffère entre deux copies.
-- Il ne juge ni les signatures ni les droits : c'est `montrer`, *pas encore codé*. Il ne dit pas non plus si le service en marche a relu ses fichiers.
+- **Administrateurs** : « à prévoir » si la dernière version des réglages d'une zone n'en compte aucun pour toute la zone. Il en faut un pour remplacer une machine bloquée et
+  lever un vol. Clé d'administrateur donnée sans dossier de zone avec ses réglages : simple rappel, car un vol se déclare avec les deux.
+- Il ne juge ni les signatures ni les droits : c'est `montrer`. Il ne dit pas non plus si le service en marche a relu ses fichiers.
+
+**Montrer** : `montrer <dossier de zone> [--zone z] [--autre-zone <dossier>]…`. Il lit seulement, partout, sans réseau, sans clé ni terminal, et juge le dossier comme le ferait une passerelle neuve.
+
+- Par zone : qui tient le rôle et pourquoi, successeurs, administrateurs (et ceux qui ne comptent pas), réglages, droits ouverts et droits sans accord valable, machines bloquées ou suspendues.
+- Pour tout le dossier : listes de révocation, configurations, signataires qui expirent d'ici 60 jours, et chaque document qui ne compte pas avec sa raison : illisible, refusé, ou admis à sa date puis
+  tombé. Aucun n'arrête la lecture. Code de sortie : 0, ou 1 s'il y en a un.
+- *Limites*, la première dite en tête et à la fin : il ne connaît que ce dossier, une version plus récente peut exister ailleurs. Un relais en cours pour une panne ne s'écrit pas dans un dossier : il
+  ne s'y voit pas. Un secours déclaré volé par une autre zone ne se voit qu'avec `--autre-zone`.
+
+**Déposer** : `deposer <document>… [--attendre 30] [--socket <chemin>]`, sur une machine de la zone dont le hub tourne avec un certificat. Il ne signe rien et ne demande ni clé ni terminal.
+
+- Le genre vient du nom du fichier et le contenu doit lui correspondre ; si un seul fichier ne va pas, rien ne part. Le hub publie dans `documents/<cn>` et n'écoute `refus/<cn>` que le temps du
+  dépôt, un seul à la fois. Une réponse ne vaut que pour le genre et l'empreinte qu'elle nomme ; un code hors de la liste du contrat s'affiche `code_inconnu`.
+- C'est la zone qui juge la version, pas le dossier local. Code 0 : tous acceptés par le connecteur. Code 3 : au moins un refus `document_ancien`, `mandat_depasse` ou `document_contradictoire` ; rien
+  n'a changé avec ce document, il faut récupérer la version en place, refaire `--voir` et signer de nouveau. Code 1 : autre refus, ou pas de réponse, et il dit alors « on ne sait pas ».
+- *Limites* : accepté veut dire par le connecteur ; la passerelle et les autres zones suivent, sans que la commande le vérifie. Une version dépassée se voit ici, donc après la signature. Tout
+  programme du même utilisateur peut déposer : cela ne donne aucun droit, seules les signatures comptent, et le débit du connecteur borne l'abus.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
