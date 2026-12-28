@@ -84,7 +84,13 @@ def test_i7_petite_zone_linux_ipv4_ipv6_sans_telephone_vraies_commandes(tmp_path
         port_passerelle=8883,
         port_zone=8885,
         avec_telephones=False,
-        racine=tmp_path,
+        etc_dir=tmp_path / "etc",
+        var_dir=tmp_path / "var",
+        unites_dir=tmp_path / "unites",
+        partage_dir=tmp_path / "run" / "partage",
+        travail_dir=tmp_path / "travail",
+        log_dir=tmp_path / "log",
+        copies_hors_ligne=(tmp_path / "hors_ligne" / "copie-1", tmp_path / "hors_ligne" / "copie-2"),
     )
     uid = os.geteuid()
     res = executer_installation_zone(
@@ -126,7 +132,13 @@ def test_i7_vps_ipv6_seul_sans_ac_sur_place(tmp_path: Path) -> None:
         port_passerelle=8883,
         port_zone=8885,
         avec_telephones=False,
-        racine=tmp_path,
+        etc_dir=tmp_path / "etc",
+        var_dir=tmp_path / "var",
+        unites_dir=tmp_path / "unites",
+        partage_dir=tmp_path / "run" / "partage",
+        travail_dir=tmp_path / "travail",
+        log_dir=tmp_path / "log",
+        copies_hors_ligne=(tmp_path / "hors_ligne" / "copie-1", tmp_path / "hors_ligne" / "copie-2"),
     )
     uid = os.geteuid()
     res = executer_installation_zone(
@@ -158,7 +170,13 @@ def test_i7_mac_simule_launchd_sans_tilde(tmp_path: Path) -> None:
         port_passerelle=8883,
         port_zone=8885,
         avec_telephones=False,
-        racine=tmp_path,
+        etc_dir=tmp_path / "etc",
+        var_dir=tmp_path / "var",
+        unites_dir=tmp_path / "unites",
+        partage_dir=tmp_path / "run" / "partage",
+        travail_dir=tmp_path / "travail",
+        log_dir=tmp_path / "log",
+        copies_hors_ligne=(tmp_path / "hors_ligne" / "copie-1", tmp_path / "hors_ligne" / "copie-2"),
     )
     uid = os.geteuid()
     res = executer_installation_zone(
@@ -197,7 +215,13 @@ def test_i7_plan_commandes_avec_telephone_un_seul_mosquitto(tmp_path: Path) -> N
         port_inscription=8443,
         port_zone=8885,
         avec_telephones=True,
-        racine=tmp_path,
+        etc_dir=tmp_path / "etc",
+        var_dir=tmp_path / "var",
+        unites_dir=tmp_path / "unites",
+        partage_dir=tmp_path / "run" / "partage",
+        travail_dir=tmp_path / "travail",
+        log_dir=tmp_path / "log",
+        copies_hors_ligne=(tmp_path / "hors_ligne" / "copie-1", tmp_path / "hors_ligne" / "copie-2"),
         racines_google=racines,
         applications_android=(f"net.exemple.app={_EMPREINTE_TEST}",),
         machine_telephone="mobile-essai-1",
@@ -237,7 +261,13 @@ def test_i7_avec_telephone_vraies_commandes(tmp_path: Path) -> None:
         port_inscription=port_insc,
         port_zone=8885,
         avec_telephones=True,
-        racine=tmp_path,
+        etc_dir=tmp_path / "etc",
+        var_dir=tmp_path / "var",
+        unites_dir=tmp_path / "unites",
+        partage_dir=tmp_path / "run" / "partage",
+        travail_dir=tmp_path / "travail",
+        log_dir=tmp_path / "log",
+        copies_hors_ligne=(tmp_path / "hors_ligne" / "copie-1", tmp_path / "hors_ligne" / "copie-2"),
         racines_google=racines,
         applications_android=(f"net.exemple.app={_EMPREINTE_TEST}",),
         machine_telephone="mobile-essai-1",
@@ -256,7 +286,7 @@ def test_i7_avec_telephone_vraies_commandes(tmp_path: Path) -> None:
     assert "mqtt-agent-bus-entree-passerelle.service" in res.unites
     assert "mqtt-agent-bus-mosquitto-telephones.service" not in res.unites
 
-    conf = Confiance.charger(tmp_path / "hors_ligne" / "zone" / "confiance.json")
+    conf = Confiance.charger(tmp_path / "travail" / "zone" / "confiance.json")
     partage.deposer(tmp_path / "run" / "partage" / "documents.json", Etat(":memory:"), "org-tel", conf, datetime.now(timezone.utc))
     (res.var_dir / "inscription" / "google.json").write_text(
         l.ecrire_json({"v": 1, "lue": l.ecrire_date(datetime.now(timezone.utc)), "liste": {"entries": {}}}),
@@ -272,8 +302,8 @@ def test_i7_avec_telephone_vraies_commandes(tmp_path: Path) -> None:
                 "--type", "telephone", "--machine", "mobile-essai-1",
                 "--serveur", f"https://passerelle.exemple.org:{port_insc}",
                 "--par", f"https://127.0.0.1:{port_insc}",
-                "--dossier", str(tmp_path / "hors_ligne" / "zone"),
-                "--identite", str(tmp_path / "identites" / "controleur"),
+                "--dossier", str(tmp_path / "travail" / "zone"),
+                "--identite", str(tmp_path / "travail" / "identites" / "controleur"),
                 "--vers", str(vers),
             ],
             capture_output=True, text=True, timeout=15, check=False,

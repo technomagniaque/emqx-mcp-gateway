@@ -56,7 +56,13 @@ def test_point_2_aucune_valeur_essai_et_parametres_telephones_obligatoires(tmp_p
         port_passerelle=8883,
         port_zone=8885,
         avec_telephones=True,
-        racine=tmp_path,
+        etc_dir=tmp_path / "etc",
+        var_dir=tmp_path / "var",
+        unites_dir=tmp_path / "unites",
+        partage_dir=tmp_path / "run" / "partage",
+        travail_dir=tmp_path / "travail",
+        log_dir=tmp_path / "log",
+        copies_hors_ligne=(tmp_path / "hors_ligne" / "copie-1", tmp_path / "hors_ligne" / "copie-2"),
     )
     with pytest.raises(ErreurParametre, match="racines|application|machine"):
         construire_commandes_telephone(params_incomplets, partage_doc=tmp_path / "doc.json")

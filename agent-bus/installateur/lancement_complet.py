@@ -32,6 +32,9 @@ class PlanInstallation:
     etc_dir: Path
     var_dir: Path
     unites_dir: Path
+    partage_dir: Path
+    travail_dir: Path
+    log_dir: Path
     venv_dir: Path
     etat_dir: Path
     services: tuple[str, ...]
@@ -44,10 +47,20 @@ class PlanInstallation:
             "role": self.reponse.role,
             "telephones": self.reponse.avec_telephones,
             "racine": str(self.racine),
+            "etc_dir": str(self.etc_dir),
+            "var_dir": str(self.var_dir),
+            "unites_dir": str(self.unites_dir),
+            "partage_dir": str(self.partage_dir),
             "services": self.services,
             "ports": self.ports,
         }
         return hashlib.sha256(json.dumps(donnees, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _ancrer_sous_prefixe(chemin_abs: Path, prefixe_fs: Path | None) -> Path:
+    if prefixe_fs is None:
+        return chemin_abs
+    return prefixe_fs / str(chemin_abs).lstrip("/")
 
 
 def construire_plan(
@@ -55,6 +68,7 @@ def construire_plan(
     *,
     init: str,
     racine: Path,
+    prefixe_fs: Path | None = None,
 ) -> PlanInstallation:
     """Construit le plan détaillé (comptes, dossiers, services, ports)."""
     os_nom = "darwin" if reponse.profil is Profil.MAC else "linux"
@@ -62,21 +76,35 @@ def construire_plan(
     est_racine_sys = racine == Path("/")
     if est_racine_sys:
         if os_nom == "darwin":
-            etc_dir = Path("/usr/local/etc/mqtt-agent-bus")
-            var_dir = Path("/usr/local/var/lib/mqtt-agent-bus")
-            unites_dir = Path("/Library/LaunchDaemons")
+            etc_dir = _ancrer_sous_prefixe(Path("/usr/local/etc/mqtt-agent-bus"), prefixe_fs)
+            var_dir = _ancrer_sous_prefixe(Path("/usr/local/var/lib/mqtt-agent-bus"), prefixe_fs)
+            partage_dir = _ancrer_sous_prefixe(Path("/usr/local/var/lib/mqtt-agent-bus-partage"), prefixe_fs)
+            unites_dir = _ancrer_sous_prefixe(Path("/Library/LaunchDaemons"), prefixe_fs)
+            travail_dir = _ancrer_sous_prefixe(Path("/usr/local/var/lib/mqtt-agent-bus/travail"), prefixe_fs)
+            log_dir = _ancrer_sous_prefixe(Path("/usr/local/var/log/mqtt-agent-bus"), prefixe_fs)
         else:
-            etc_dir = Path("/etc/mqtt-agent-bus")
-            var_dir = Path("/var/lib/mqtt-agent-bus")
-            unites_dir = Path("/etc/systemd/system")
-        venv_dir = chemins_venv(os_nom, systeme=reponse.role != "poste")
-        etat_dir = Path("/var/lib/mqtt-agent-bus/etat") if reponse.role != "poste" else Path.home() / ".local/state/mqtt-agent-bus"
+            etc_dir = _ancrer_sous_prefixe(Path("/etc/mqtt-agent-bus"), prefixe_fs)
+            var_dir = _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus"), prefixe_fs)
+            partage_dir = _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus-partage"), prefixe_fs)
+            unites_dir = _ancrer_sous_prefixe(Path("/etc/systemd/system"), prefixe_fs)
+            travail_dir = _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus/travail"), prefixe_fs)
+            log_dir = _ancrer_sous_prefixe(Path("/var/log/mqtt-agent-bus"), prefixe_fs)
+        venv_dir = _ancrer_sous_prefixe(chemins_venv(os_nom, systeme=reponse.role != "poste"), prefixe_fs)
+        etat_dir = (
+            _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus/etat"), prefixe_fs)
+            if reponse.role != "poste"
+            else Path.home() / ".local/state/mqtt-agent-bus"
+        )
     else:
-        etc_dir = racine / "etc"
-        var_dir = racine / "var"
-        unites_dir = racine / "unites"
-        venv_dir = racine / "opt" / "venv"
-        etat_dir = racine / "etat"
+        base = prefixe_fs / str(racine).lstrip("/") if prefixe_fs is not None else racine
+        etc_dir = base / "etc"
+        var_dir = base / "var"
+        partage_dir = base / "run" / "partage"
+        unites_dir = base / "unites"
+        travail_dir = base / "travail"
+        log_dir = base / "log"
+        venv_dir = base / "opt" / "venv"
+        etat_dir = base / "etat"
 
     if reponse.role == "poste":
         services: tuple[str, ...] = ("hub",)
@@ -107,6 +135,9 @@ def construire_plan(
         etc_dir=etc_dir,
         var_dir=var_dir,
         unites_dir=unites_dir,
+        partage_dir=partage_dir,
+        travail_dir=travail_dir,
+        log_dir=log_dir,
         venv_dir=venv_dir,
         etat_dir=etat_dir,
         services=services,
@@ -243,6 +274,13 @@ def executer_lancement(
     dev_fn: Callable[[Path], int] | None = None,
 ) -> int:
     """Orchestre questions -> PLAN -> confirmation « oui » -> gestes journalisés et relançables."""
+    # REFUS PROVISOIRE tant que le point 1 n'est pas validé par le coordinateur.
+    if racine == Path("/") or Path(os.path.abspath(str(racine))) == Path("/"):
+        raise ErreurParcours(
+            "racine_bloquee",
+            "Installation directe sur la racine « / » provisoirement refusée tant que le point 1 n'est pas accepté.",
+        )
+
     etat = detecter_systeme()
     profil = Profil(profil_voulu) if profil_voulu else (Profil.MAC if etat.os == "darwin" else Profil.LINUX)
     init = etat.init if init_voulu == "auto" else init_voulu
@@ -306,6 +344,11 @@ def executer_lancement(
                 return
             suf = secrets.token_hex(3)
             hote = reponse.hote_public or "localhost"
+            copies = (
+                reponse.copies_hors_ligne
+                if len(reponse.copies_hors_ligne) == 2
+                else (plan.travail_dir / "hors_ligne" / "copie-1", plan.travail_dir / "hors_ligne" / "copie-2")
+            )
             params = ParametresZone(
                 profil=profil.value,
                 organisation=f"org-{suf}",
@@ -316,7 +359,14 @@ def executer_lancement(
                 port_passerelle=8883,
                 port_zone=8885,
                 avec_telephones=reponse.avec_telephones,
-                racine=plan.racine,
+                etc_dir=plan.etc_dir,
+                var_dir=plan.var_dir,
+                unites_dir=plan.unites_dir,
+                partage_dir=plan.partage_dir,
+                travail_dir=plan.travail_dir,
+                log_dir=plan.log_dir,
+                copies_hors_ligne=copies,
+                binaire=binaire,
             )
             resultat_zone = installer_zone_fn(params, dev_fn=dev_fn)
 

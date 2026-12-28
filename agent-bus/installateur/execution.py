@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from .detection import verifier_supports_distincts
-from .fs_sur import copier_arbre_sur, uids_services_admis
+from .fs_sur import copier_arbre_sur, ecrire_fichier_sur, ouvrir_dossier_sur, uids_services_admis
 from .garde import verifier_absence_cles_hors_ligne
 from .securite_fs import (
     appliquer_droits_services,
@@ -30,6 +30,101 @@ class ErreurParametre(Exception):
     """Paramètre obligatoire manquant ou invalide."""
 
 
+_DOSSIERS_SYSTEME_PARENTS_UNITES = frozenset({
+    "/", "/bin", "/boot", "/dev", "/etc", "/etc/systemd", "/home", "/lib", "/lib64",
+    "/opt", "/proc", "/root", "/run", "/sbin", "/sys", "/tmp", "/usr", "/usr/bin",
+    "/usr/local", "/usr/local/etc", "/usr/local/var", "/var", "/var/lib", "/var/log",
+    "/Library", "/System", "/Applications", "/Users", "/Volumes",
+})
+_DOSSIERS_SYSTEME = _DOSSIERS_SYSTEME_PARENTS_UNITES | frozenset({
+    "/etc/systemd/system", "/usr/local/var/lib", "/usr/local/var/log", "/Library/LaunchDaemons",
+})
+_SOUS_DOSSIERS_AUTORISES = frozenset({
+    "passerelle", "connecteur", "inscription", "mosquitto-passerelle", "mosquitto-zone", "mosquitto",
+    "identites", "prep", "zone", "usb-cert", "usb-liens", "transport-appareils", "hors_ligne",
+    "copie-1", "copie-2", "revocation", "suivi",
+})
+_FICHIERS_SYSTEME_EXCLUS = frozenset({"passwd", "shadow", "group", "fstab", "hostname", "hosts", "status"})
+
+
+def _verifier_un_dossier(
+    cible: Path,
+    role: str,
+    *,
+    autoriser_existant_systeme_unites: bool = False,
+) -> None:
+    if os.path.islink(cible):
+        raise ErreurParametre(f"Dossier interdit (lien symbolique) pour {role} : {cible}")
+    norm = os.path.normpath(os.path.abspath(str(cible)))
+    if norm == "/":
+        raise ErreurParametre(f"Dossier interdit (« / ») pour {role} : {cible}")
+    interdits = _DOSSIERS_SYSTEME_PARENTS_UNITES if autoriser_existant_systeme_unites else _DOSSIERS_SYSTEME
+    if norm in interdits:
+        raise ErreurParametre(f"Dossier système interdit pour {role} : {cible}")
+    if os.path.lexists(cible):
+        if not os.path.isdir(cible):
+            raise ErreurParametre(f"Un dossier était attendu pour {role} : {cible}")
+        with os.scandir(cible) as it:
+            for entree in it:
+                if autoriser_existant_systeme_unites:
+                    if entree.is_dir(follow_symlinks=False) and not (
+                        entree.name.endswith(".wants") or entree.name.endswith(".requires")
+                    ):
+                        raise ErreurParametre(
+                            f"Dossier parent d'un autre dossier interdit pour {role} : {cible}"
+                        )
+                else:
+                    if entree.is_dir(follow_symlinks=False) and entree.name not in _SOUS_DOSSIERS_AUTORISES:
+                        raise ErreurParametre(
+                            f"Dossier déjà parent d'un sous-dossier existant ({entree.name}) interdit pour {role} : {cible}"
+                        )
+                    if entree.name in _FICHIERS_SYSTEME_EXCLUS:
+                        raise ErreurParametre(
+                            f"Dossier contenant un fichier système ({entree.name}) interdit pour {role} : {cible}"
+                        )
+
+
+def _valider_dossiers_cibles(params: ParametresZone) -> None:
+    cibles = (
+        ("etc_dir", params.etc_dir, False),
+        ("var_dir", params.var_dir, False),
+        ("unites_dir", params.unites_dir, True),
+        ("partage_dir", params.partage_dir, False),
+        ("travail_dir", params.travail_dir, False),
+        ("log_dir", params.log_dir, False),
+        ("copies_hors_ligne[0]", params.copies_hors_ligne[0], False),
+        ("copies_hors_ligne[1]", params.copies_hors_ligne[1], False),
+    )
+    for role, chemin, est_unites in cibles:
+        _verifier_un_dossier(chemin, role, autoriser_existant_systeme_unites=est_unites)
+    c1, c2 = params.copies_hors_ligne
+    if os.path.normpath(os.path.abspath(str(c1))) == os.path.normpath(os.path.abspath(str(c2))):
+        raise ErreurParametre("Les deux copies hors ligne doivent pointer vers deux dossiers distincts.")
+
+
+def _creer_dossier_si_absent(chemin: Path, *, mode: int = 0o700) -> bool:
+    """Crée chemin (et ses parents manquants) sans jamais modifier les droits de ce qui existe déjà."""
+    if os.path.lexists(chemin):
+        if os.path.islink(chemin) or not os.path.isdir(chemin):
+            raise ErreurParametre(f"Chemin existant invalide (dossier attendu) : {chemin}")
+        return False
+    manquants: list[Path] = []
+    courant = chemin
+    while not os.path.lexists(courant):
+        manquants.append(courant)
+        parent = courant.parent
+        if parent == courant:
+            break
+        courant = parent
+    if os.path.islink(courant) or not os.path.isdir(courant):
+        raise ErreurParametre(f"Parent existant invalide : {courant}")
+    for dossier in reversed(manquants):
+        m = mode if dossier == chemin else 0o755
+        os.mkdir(dossier, m)
+        os.chmod(dossier, m)
+    return True
+
+
 @dataclass(frozen=True)
 class ParametresZone:
     profil: str  # "linux" | "vps" | "mac"
@@ -41,7 +136,14 @@ class ParametresZone:
     port_passerelle: int
     port_zone: int
     avec_telephones: bool
-    racine: Path
+    etc_dir: Path
+    var_dir: Path
+    unites_dir: Path
+    partage_dir: Path
+    travail_dir: Path
+    log_dir: Path
+    copies_hors_ligne: tuple[Path, Path]
+    binaire: Path = Path("/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus")
     port_telephones: int = 8884
     port_inscription: int = 8443
     racines_google: Path | None = None
@@ -123,22 +225,22 @@ def _exiger_parametres_telephones(params: ParametresZone) -> tuple[Path, tuple[s
 def construire_commandes_telephone(params: ParametresZone, *, partage_doc: Path) -> list[list[str]]:
     """Construit la séquence exacte des commandes du service d'inscription (un seul Mosquitto)."""
     racines, apps, machine_tel = _exiger_parametres_telephones(params)
-    hl = params.racine / "hors_ligne"
-    ident = params.racine / "identites"
-    prep = params.racine / "prep"
-    transport = hl / "transport-appareils"
-    conf = hl / "zone" / "confiance.json"
+    c1, _ = params.copies_hors_ligne
+    ident = params.travail_dir / "identites"
+    prep = params.travail_dir / "prep"
+    transport = params.travail_dir / "transport-appareils"
+    conf = params.travail_dir / "zone" / "confiance.json"
 
     app_args = [x for app in apps for x in ("--application", app)]
     return [
-        ["confier-appareils", "--autorites", str(hl / "copie-1"), "--vers", str(transport), "--rang", "1"],
+        ["confier-appareils", "--autorites", str(c1), "--vers", str(transport), "--rang", "1"],
         [
             "preparer", "passerelle", params.passerelle_nom,
             "--dossier", str(ident / "passerelle"),
             "--confiance", str(conf),
             "--sortie", str(prep / "passerelle"),
-            "--final", str(params.racine / "etc"),
-            "--base", str(params.racine / "var" / "passerelle" / "passerelle.db"),
+            "--final", str(params.etc_dir),
+            "--base", str(params.var_dir / "passerelle" / "passerelle.db"),
             "--port", str(params.port_passerelle),
             "--port-telephones", str(params.port_telephones),
             "--inscription", str(partage_doc),
@@ -149,8 +251,8 @@ def construire_commandes_telephone(params: ParametresZone, *, partage_doc: Path)
             "--dossier", str(ident / "passerelle"),
             "--confiance", str(conf),
             "--sortie", str(prep / "inscription"),
-            "--final", str(params.racine / "etc"),
-            "--base", str(params.racine / "var" / "inscription" / "inscription.db"),
+            "--final", str(params.etc_dir),
+            "--base", str(params.var_dir / "inscription" / "inscription.db"),
             "--inscription", str(partage_doc),
             "--autorite", str(transport),
             "--port", str(params.port_inscription),
@@ -164,7 +266,7 @@ def construire_commandes_telephone(params: ParametresZone, *, partage_doc: Path)
             "--type", "telephone",
             "--machine", machine_tel,
             "--serveur", f"https://{params.adresses_passerelle[0]}:{params.port_inscription}",
-            "--dossier", str(hl / "zone"),
+            "--dossier", str(params.travail_dir / "zone"),
             "--identite", str(ident / "controleur"),
         ],
     ]
@@ -181,32 +283,37 @@ def executer_installation_zone(
     fchown_fn: Callable[[int, int, int], None] = fchown_reel,
 ) -> ResultatInstallation:
     """Exécute la mise en place complète ; les commandes à phrase héritent du terminal utilisateur."""
+    _valider_dossiers_cibles(params)
     interactif = executer_interactif or _admin_interactif_terminal
     racines_tel: Path | None = None
     apps_tel: tuple[str, ...] = ()
     if params.avec_telephones:
         racines_tel, apps_tel, _ = _exiger_parametres_telephones(params)
 
-    r = params.racine
-    hl = r / "hors_ligne"
-    ident = r / "identites"
-    prep = r / "prep"
-    etc_dir = r / "etc"
-    var_dir = r / "var"
-    unites_dir = r / "unites"
-    partage_dir = r / "run" / "partage"
-    for d in (r, hl, ident, prep, etc_dir, var_dir, unites_dir, partage_dir):
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(d, 0o700)
+    travail = params.travail_dir
+    ident = travail / "identites"
+    prep = travail / "prep"
+    etc_dir = params.etc_dir
+    var_dir = params.var_dir
+    unites_dir = params.unites_dir
+    partage_dir = params.partage_dir
+    c1, c2 = params.copies_hors_ligne
 
-    c1, c2 = hl / "copie-1", hl / "copie-2"
+    for d in (travail, ident, prep, etc_dir, var_dir, params.log_dir):
+        _creer_dossier_si_absent(d, mode=0o700)
+    _creer_dossier_si_absent(unites_dir, mode=0o755)
+    if params.avec_telephones:
+        _creer_dossier_si_absent(partage_dir, mode=0o700)
+
     if verifier_supports_hors_ligne:
         c1, c2 = verifier_supports_distincts(c1, c2, dev_fn=dev_fn)
+    _creer_dossier_si_absent(c1.parent, mode=0o700)
+    _creer_dossier_si_absent(c2.parent, mode=0o700)
 
     _exiger(interactif(["creer-organisation", "--nom", params.organisation, "--dossier", str(c1), "--copie", str(c2)]), "creer-organisation")
     _exiger(interactif(["verifier-copie", str(c1)]), "verifier-copie")
 
-    zone_dir = hl / "zone"
+    zone_dir = travail / "zone"
     code, out = _admin_sans_tty([
         "creer-zone", params.zone,
         "--autorites", str(c1),
@@ -217,7 +324,7 @@ def executer_installation_zone(
     _exiger(code, "creer-zone", out)
     conf = zone_dir / "confiance.json"
 
-    usb_cert = hl / "usb-cert"
+    usb_cert = travail / "usb-cert"
     demandes: list[tuple[str, list[str], bool]] = [
         ("passerelle", ["passerelle", params.passerelle_nom, *[x for a in params.adresses_passerelle for x in ("--adresse", a)]], False),
         ("secours", ["secours", params.organisation], True),
@@ -248,7 +355,7 @@ def executer_installation_zone(
         code, out = _admin_sans_tty(["installer", str(rendu), "--dossier", str(d)])
         _exiger(code, f"installer {cle_d}", out)
 
-    usb_liens = hl / "usb-liens"
+    usb_liens = travail / "usb-liens"
     passerelle_fqn = f"{params.organisation}/passerelle-{params.passerelle_nom}"
     membres_liens = ["passerelle"] + (["connecteur"] if params.profil != "vps" else [])
     for cle_d in membres_liens:
@@ -275,7 +382,7 @@ def executer_installation_zone(
         "--gestion", params.zone,
     ]
     if params.avec_telephones:
-        transport = hl / "transport-appareils"
+        transport = travail / "transport-appareils"
         _exiger(interactif(["confier-appareils", "--autorites", str(c1), "--vers", str(transport), "--rang", "1"]), "confier-appareils")
         prep_pass_args += ["--port-telephones", str(params.port_telephones), "--inscription", str(partage_dir / "documents.json")]
 
@@ -330,7 +437,7 @@ def executer_installation_zone(
                 "--final", str(etc_dir),
                 "--base", str(var_dir / "inscription" / "inscription.db"),
                 "--inscription", str(partage_dir / "documents.json"),
-                "--autorite", str(hl / "transport-appareils"),
+                "--autorite", str(travail / "transport-appareils"),
                 "--port", str(params.port_inscription),
                 *[x for a in params.adresses_passerelle for x in ("--nom-serveur", a)],
                 "--acces", f"{params.adresses_passerelle[0]}:{params.port_telephones}",
@@ -363,23 +470,27 @@ def executer_installation_zone(
         unites = generer_plists_launchd(
             roles=roles,
             instances_mosquitto=instances_mosq,
-            binaire=Path("/usr/local/mqtt-agent-bus/venv/bin/mqtt-agent-bus"),
+            binaire=params.binaire,
             etc_base=etc_dir,
-            log_dir=r / "log",
+            log_dir=params.log_dir,
             comptes=comptes,
         )
     else:
         unites = generer_unites_systemd(
             roles=roles,
             instances_mosquitto=instances_mosq,
-            binaire=Path("/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus"),
+            binaire=params.binaire,
             etc_base=etc_dir,
             partage_dir=partage_dir if params.avec_telephones else None,
             comptes=comptes,
         )
 
-    for nom, txt in unites.items():
-        (unites_dir / nom).write_text(txt, encoding="utf-8")
+    udfd = ouvrir_dossier_sur(unites_dir, uids_admis=uids_services_admis())
+    try:
+        for nom, txt in unites.items():
+            ecrire_fichier_sur(udfd, nom, txt.encode("utf-8"), mode=0o644)
+    finally:
+        os.close(udfd)
 
     return ResultatInstallation(
         etc_dir=etc_dir,

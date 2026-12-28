@@ -99,7 +99,13 @@ def test_point_a_espion_fchown_depuis_executer_installation_zone(
         port_passerelle=8883,
         port_zone=8885,
         avec_telephones=False,
-        racine=tmp_path,
+        etc_dir=tmp_path / "etc",
+        var_dir=tmp_path / "var",
+        unites_dir=tmp_path / "unites",
+        partage_dir=tmp_path / "run" / "partage",
+        travail_dir=tmp_path / "travail",
+        log_dir=tmp_path / "log",
+        copies_hors_ligne=(tmp_path / "hors_ligne" / "copie-1", tmp_path / "hors_ligne" / "copie-2"),
     )
     executer_installation_zone(
         params,
