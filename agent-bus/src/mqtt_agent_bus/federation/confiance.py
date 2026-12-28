@@ -28,7 +28,7 @@ from . import lecture as l
 from .adresses import Adresse, correspond, lire_adresse
 from .certificats import CertificatVerifie, controler_ac, empreinte, lire_certificat, verifier_feuille
 from .erreurs import ErreurFederation
-from .membres import DE_GROUPE, Type, est_secours, lire_cn
+from .membres import DE_GROUPE, PRINCIPAL, Type, est_secours, lire_cn
 
 MAX_CONFIANCE = 1024 * 1024
 CRITICITES = ("standard", "critique", "production_critique")
@@ -441,6 +441,19 @@ class Confiance:
         if marque in map(empreinte, o.ancres):
             return False
         return True if marque in map(empreinte, o.ancres_appareils) else None
+
+    def autorites_ouvertes(self, organisation: str, maintenant: datetime) -> str:
+        """Comme ``pem_des_appareils``, sans celles qu'une liste ou le fichier local a révoquées, jugées comme le serait un appareil qu'elles émettent."""
+        ouvertes = []
+        for a in self._organisation(organisation).ancres_appareils:
+            marque = empreinte(a)
+            try:
+                self._garde(CertificatVerifie("telephone-x", organisation, "", maintenant, a.public_key(), PRINCIPAL, ac_appareils=frozenset({marque})), None)      # type: ignore[arg-type]
+            except ErreurFederation:
+                continue
+            if marque not in self.revoques:
+                ouvertes.append(a.public_bytes(serialization.Encoding.PEM).decode("ascii"))
+        return "".join(ouvertes)
 
     def pem_des_appareils(self, organisation: str) -> str:
         """Toutes les autorités d'appareils épinglées : pendant le passage à la suivante, les certificats des deux sont présentés."""

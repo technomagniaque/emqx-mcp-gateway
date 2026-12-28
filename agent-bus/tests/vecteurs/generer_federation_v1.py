@@ -1615,14 +1615,16 @@ def confiances_d_appareil(at: Atelier) -> dict:
     entiere = l.ecrire_json(at.confiance())
     simple, a_deux = ca.reduire(entiere, "zone-a"), ca.reduire(entiere, "zone-ab")
 
-    def rep(texte=simple, sceau=None, pour=A, **plus) -> str:
+    chef, scelle = "claude@serveur-g", i.sceau_confiance
+
+    def rep(texte=simple, sceau=None, pour=A, scelle_pour=None, **plus) -> str:
         c = {"id": "ABCD", "nonce": b64(b"n" * 32), "defi": b64(b"d" * 32), "expire": quand(3600), "type": "telephone",
              "machine": "mobile-a", "ca_pem": at.appareils_a.pem, "zone": "zone-a", "nom_zone": "Zone A", "organisation": A,
-             "nom_organisation": "Organisation A", "criticite": "standard", "controleur": "claude@serveur-a",
+             "nom_organisation": "Organisation A", "criticite": "standard", "controleur": "claude@serveur-a", "controleur_groupe": scelle_pour,
              "acces": [{"hote": "passerelle.exemple.org", "port": 8883, "chemin": "WAN_SANS_VPN", "priorite": 1}],
              "attestations": ["android"], "roles": ["tls", "ordres"], "confiance": texte,
-             "sceau": sceau or b64(i.sceau_confiance(k2, pour, texte)), **plus}
-        return l.ecrire_json({n: v for n, v in c.items() if v is not None})
+             "sceau": sceau or b64(scelle(k2, pour, scelle_pour, texte)), **plus}
+        return l.ecrire_json({n: v for n, v in c.items() if v is not None or n == "controleur_groupe"})
 
     def modifiee(organisation=A, **champs) -> str:
         c = json.loads(simple)
@@ -1636,12 +1638,12 @@ def confiances_d_appareil(at: Atelier) -> dict:
         ("zone_a_deux", rep(**ab), OK), ("sans_confiance", rep(confiance=None), refus("champ_invalide")),
         ("sans_sceau", rep(sceau=b64(bytes(32))).replace('"sceau"', '"sceaux"'), refus("champ_invalide")),
         ("sceau_trop_court", rep(sceau=b64(bytes(31))), refus("champ_invalide")),
-        ("confiance_changee", rep(volee, b64(i.sceau_confiance(k2, A, simple))), sceau),
-        ("sceau_fait_avec_k", rep(volee, b64(i.sceau_confiance(k, A, volee))), sceau),
+        ("confiance_changee", rep(volee, b64(scelle(k2, A, None, simple))), sceau),
+        ("sceau_fait_avec_k", rep(volee, b64(scelle(k, A, None, volee))), sceau),
         ("preuve_du_serveur_comme_sceau", rep(volee, b64(i.preuve_serveur(k, volee))), sceau),
         ("temoin_comme_sceau", rep(sceau=b64(i.temoin_appareil(k2, simple))), sceau),
-        ("sceau_sans_organisation", rep(sceau=b64(i._preuve(k2, b"agentbus-confiance-v1\n", simple))), sceau),
-        ("autre_organisation_de_la_zone", rep(**ab, organisation=B, sceau=b64(i.sceau_confiance(k2, A, a_deux))), sceau),
+        ("sceau_sans_organisation", rep(sceau=b64(i._preuve(k2, b"agentbus-confiance-v2\n", simple))), sceau),
+        ("autre_organisation_de_la_zone", rep(**ab, organisation=B, sceau=b64(scelle(k2, A, None, a_deux))), sceau),
         ("organisation_etrangere_scellee", rep(pour=B, organisation=B), refus("organisation_hors_zone")),
         ("autre_zone_annoncee", rep(zone="zone-b"), incoherente), ("autre_criticite_annoncee", rep(criticite="critique"), incoherente),
         ("autre_controleur_annonce", rep(controleur="claude@serveur-x"), incoherente),
@@ -1649,9 +1651,23 @@ def confiances_d_appareil(at: Atelier) -> dict:
         ("autorite_inconnue_annoncee", rep(ca_pem=at.ac[C].pem), incoherente),
         ("deux_zones", rep(entiere), refus("champ_invalide")),
         ("organisation_en_trop", rep(l.ecrire_json({**json.loads(simple), "organisations": at.confiance()["organisations"]})),
-         refus("champ_invalide"))]
-    return {"cle_temoin_hex": k2.hex(), "cle_hex": k.hex(), "organisation": A, "confiance": simple,
-            "octets_scelles_b64": b64(f"agentbus-confiance-v1\n{A}\n{simple}".encode()), "sceau": b64(i.sceau_confiance(k2, A, simple)),
+         refus("champ_invalide")),
+        ("groupe_d_un_sous_controleur", rep(scelle_pour=chef), OK),
+        ("controleur_de_groupe_change", rep(scelle_pour=chef, controleur_groupe="claude@serveur-h"), sceau),
+        ("controleur_de_groupe_efface", rep(scelle_pour=chef, controleur_groupe=None), sceau),
+        ("controleur_de_groupe_ajoute", rep(controleur_groupe=chef), sceau),
+        ("controleur_de_groupe_absent", rep().replace('"controleur_groupe":null,', ""), refus("champ_invalide")),
+        ("controleur_de_groupe_vide", rep(controleur_groupe=""), refus("champ_invalide")),
+        ("controleur_de_groupe_avec_saut_de_ligne", rep(controleur_groupe=chef + "\n"), refus("champ_invalide")),
+        ("controleur_de_groupe_avec_joker", rep(controleur_groupe="claude@*"), refus("destinataire_joker")),
+        ("controleur_de_groupe_numerote", rep(controleur_groupe=chef + ".r2"), refus("champ_invalide")),
+        ("sceau_de_la_version_1", rep(sceau=b64(i._preuve(k2, b"agentbus-confiance-v1\n", f"{A}\n{simple}"))), sceau)]
+    recus = [("telephone_du_groupe", "telephone_g", chef, OK), ("telephone_du_groupe_principal", "telephone_a", None, OK),
+             ("autre_sous_controleur", "telephone_g", "claude@serveur-h", incoherente), ("groupe_tu", "telephone_g", None, incoherente),
+             ("groupe_principal_avec_sous_controleur", "telephone_a", chef, incoherente)]
+    return {"cle_temoin_hex": k2.hex(), "cle_hex": k.hex(), "organisation": A, "controleur_groupe": chef, "confiance": simple,
+            "octets_scelles_b64": b64(f"agentbus-confiance-v2\n{A}\n{chef}\n{simple}".encode()), "sceau": b64(scelle(k2, A, chef, simple)),
+            "certificats": [{"nom": n, "organisation": A, "controleur_groupe": c, "cert_pem": at.s(s).cert_pem, "attendu": x} for n, s, c, x in recus],
             "reponses": [{"nom": n, "corps": c, "attendu": x} for n, c, x in cas]}
 
 

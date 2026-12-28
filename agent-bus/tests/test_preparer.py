@@ -224,6 +224,29 @@ def test_paire_de_zone_refusee(ailleurs, capsys):
     assert not (ailleurs.racine / "s-x").exists() and not restes(ailleurs)
 
 
+def test_ecoute_des_telephones(pret, capsys):
+    """À part, avec les seules autorités des appareils ; sans l'option, aucune."""
+    partage = pret.racine / "partage"
+    assert passerelle(pret, "s-p1", "--port-telephones", 8884) == 78 and "--inscription" in capsys.readouterr().err        # sans liste, aucun n'entrerait
+    assert passerelle(pret, "s-p1", "--port-telephones", 8884, "--inscription", partage / "documents.json") == 0
+    dit = capsys.readouterr().out
+    assert "port 8884" in dit and "mqtt-agent-bus entree --fichier" in dit and f"revoques.crl dans {partage}" in dit
+    d = pret.racine / "s-p1" / "mosquitto"
+    liens, telephones = (d / "mosquitto.conf").read_text().split("listener 8884")
+    assert "ac-appareils.pem" in telephones and "/ac.pem" not in telephones and "use_subject_as_username true" in telephones
+    assert "ac-appareils.pem" not in liens and "use_subject_as_username" not in liens
+    du_support = [(pret.org / "ac" / f"appareils-{n}.crt").read_text() for n in (1, 2)]
+    assert json.loads((d / "entree.json").read_text()) == {"v": 1, "depot": str(partage), "port": 8883, "telephones": 8884, "final": str(d)}
+    assert "crlfile" in telephones and (d / "ac-appareils.origine.pem").read_text() == "".join(du_support)
+    assert (d / "ac-appareils.pem").read_text() == "".join(du_support) and (d / "ac.pem").read_text() not in du_support
+    assert passerelle(pret, "s-p2") == 0 and "ils n'entreront pas" in capsys.readouterr().out
+    assert "listener 888" in (pret.racine / "s-p2" / "mosquitto" / "mosquitto.conf").read_text() and not (pret.racine / "s-p2" / "mosquitto" / "ac-appareils.pem").exists()
+    assert not (pret.racine / "s-p2" / "mosquitto" / "entree.json").exists()
+    assert passerelle(pret, "s-p3", "--port-telephones", 8883, "--listes", partage) == 78 and "champ_invalide" in capsys.readouterr().err
+    assert passerelle(pret, "s-p4", "--listes", partage) == 0
+    assert json.loads((pret.racine / "s-p4" / "mosquitto" / "entree.json").read_text())["telephones"] is None
+
+
 def test_le_hub_d_une_remplacante_lit_son_courrier():
     """Son certificat est « agent-poste-a.r2 » : le serveur de zone doit pouvoir nommer cette machine-là."""
     from mqtt_agent_bus.federation import lecture as l

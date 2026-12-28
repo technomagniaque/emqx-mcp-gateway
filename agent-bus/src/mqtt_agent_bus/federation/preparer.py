@@ -1,7 +1,7 @@
 """``preparer`` : les fichiers des services, à partir de ce que ``installer`` et ``installer-lien`` ont rangé sur cette machine (contrat § 15).
 
     <sortie>/passerelle/   passerelle.json et ce qu'il nomme        <sortie>/mosquitto/   mosquitto.conf et ce qu'il nomme
-    <sortie>/connecteur/   connecteur.json et ce qu'il nomme
+    <sortie>/connecteur/   connecteur.json et ce qu'il nomme         <sortie>/inscription/ inscription.json et ce qu'il nomme
 
 Un dossier par service, complet et à donner au compte de ce service : aucun n'a à lire la clé d'un autre. Toujours un dossier neuf, jugé comme le service le jugera, puis renommé :
 rien n'est écrasé, et l'ancien reste pour revenir en arrière. Rien n'est démarré ici."""
@@ -25,7 +25,7 @@ from . import documents as do
 from . import lecture as l
 from . import liens as li
 from . import liens_admin as la
-from . import mosquitto, vues
+from . import entree, mosquitto, vues
 from .bloquer import faire
 from .certificats import MAX_CERT_PEM, lire_certificat, valide_a
 from .confiance import Confiance
@@ -33,9 +33,10 @@ from .erreurs import ErreurFederation
 from .membres import Type, lire_cn
 from .reseau import maintenant_utc
 
-ROLES = ("passerelle", "connecteur", "serveur-de-zone")
+ROLES = ("passerelle", "connecteur", "serveur-de-zone", "inscription")
 MAX_LISTE = 16 * 1024 * 1024
 Fichiers = dict[str, str]
+COMPTES = {"mosquitto": "Mosquitto", "inscription": "mqtt-agent-bus-inscription, à part de celui de la passerelle"}
 
 
 def adresse(texte: str) -> tuple[str, int]:
@@ -87,9 +88,12 @@ def _nommees(identite: Path, moi: str, textes: list[str], fichiers: Fichiers) ->
     return [{"nom": nom, **_liaison(identite, li.Lien(moi, nom), ou, fichiers)} for nom, ou in map(_nommee, textes)]
 
 
-def _serveur(base: Path, ac: str, acl: str, port: int, final: Path, liste: str | None, maintenant: datetime) -> Fichiers:
-    """Dossier du Mosquitto. ``final`` : là où il vivra, car il lui faut des chemins entiers."""
-    fichiers: Fichiers = {"ac.pem": ac, "acl": acl, "mosquitto.conf": mosquitto.configuration(port, str(final), liste is not None)}
+def _serveur(base: Path, ac: str, acl: str, port: int, final: Path, liste: str | None, maintenant: datetime, telephones: tuple[int, str] | None = None) -> Fichiers:
+    """Dossier du Mosquitto. ``final`` : là où il vivra, car il lui faut des chemins entiers. ``telephones`` : port de leur écoute, et leurs autorités."""
+    fichiers: Fichiers = {"ac.pem": ac, "acl": acl, "mosquitto.conf": mosquitto.configuration(port, str(final), liste is not None, telephones and telephones[0])}
+    if telephones:
+        fichiers[mosquitto.AC_APPAREILS] = fichiers[entree.ORIGINE] = telephones[1]
+        fichiers[entree.FERMEE], fichiers[mosquitto.TELEPHONES] = entree.porte_fermee()
     _paire(base, "serveur", fichiers, "key", "pem")
     if not valide_a(lire_certificat(fichiers["serveur.pem"]), maintenant):
         raise ErreurFederation("certificat_expire", f"{base}.crt : certificat du serveur hors de ses dates")
@@ -130,10 +134,22 @@ def _passerelle(a: argparse.Namespace, identite: Path, confiance: Path, final: P
     corps = {"v": 1, "organisation": organisation, "confiance": "confiance.json", "base": str(a.base), "identite": _paire(identite / cn, "identite", fichiers),
              "serveur": _liaison(identite, service, (hote, a.port), fichiers),
              "membres": [{"nom": f"{organisation}/{dm.ROLES['connecteur']}{z}", "zones": [z], "groupe": None, "par": None} for z in dict.fromkeys(a.gestion)],
-             "gestion": list(dict.fromkeys(a.gestion)), "voisines": _nommees(identite, moi, a.voisine, fichiers)}
+             "gestion": list(dict.fromkeys(a.gestion)), "voisines": _nommees(identite, moi, a.voisine, fichiers),
+             "inscription": str(a.inscription) if a.inscription else None}
     liste = do.lire_fichier(a.liste.expanduser(), MAX_LISTE) if a.liste else None
-    return {"passerelle": {**fichiers, "passerelle.json": l.ecrire_json(corps)},
-            "mosquitto": _serveur(serveur, do.lire_fichier(ac, MAX_CERT_PEM), mosquitto.acl_passerelle(cn), a.port, final / "mosquitto", liste, maintenant)}
+    telephones, depot = None, a.listes or (a.inscription.parent if a.inscription else None)
+    if a.port_telephones is not None:
+        if a.port_telephones == a.port:
+            raise ErreurFederation("champ_invalide", "--port-telephones : un autre port que --port, car les deux écoutes n'admettent pas les mêmes autorités")
+        if not (autorites := Confiance.charger(confiance).pem_des_appareils(organisation)):
+            raise ErreurFederation("autorite_non_permise", f"--port-telephones : confiance.json ne donne aucune autorité des appareils à {organisation}")
+        if depot is None:
+            raise ErreurFederation("champ_invalide", "--port-telephones demande --inscription : sans la liste que ce service y dépose, aucun téléphone n'entrerait")
+        telephones = a.port_telephones, autorites
+    entrant = _serveur(serveur, do.lire_fichier(ac, MAX_CERT_PEM), mosquitto.acl_passerelle(cn), a.port, final / "mosquitto", liste, maintenant, telephones)
+    if depot:
+        entrant["entree.json"] = l.ecrire_json({"v": 1, "depot": str(depot), "port": a.port, "telephones": a.port_telephones, "final": str(final / "mosquitto")})
+    return {"passerelle": {**fichiers, "passerelle.json": l.ecrire_json(corps)}, "mosquitto": entrant}
 
 
 def _hote(voulu: str | None, pem: str) -> str:
@@ -183,13 +199,23 @@ def _serveur_de_zone(a: argparse.Namespace, identite: Path, confiance: Path, fin
     return {"mosquitto": _serveur(identite / (dm.ROLES["serveur-de-zone"] + a.nom), mosquitto.autorites_zone(c.organisations[sienne]), acl, a.port, final / "mosquitto", None, maintenant)}
 
 
-FAIRE: dict[str, Callable[..., dict[str, Fichiers]]] = {"passerelle": _passerelle, "connecteur": _connecteur, "serveur-de-zone": _serveur_de_zone}
+def _inscription(*mots: Any) -> dict[str, Fichiers]:
+    from ..inscription import preparation          # elle se sert de ce module
+
+    return preparation.fichiers(*mots)
+
+
+FAIRE: dict[str, Callable[..., dict[str, Fichiers]]] = {"passerelle": _passerelle, "connecteur": _connecteur, "serveur-de-zone": _serveur_de_zone, "inscription": _inscription}
 
 
 def _juger(dossier: Path, services: dict[str, Fichiers]) -> None:
+    from ..inscription import lancement as inscription
     from .lancement import preparer as juger       # le jugement du service lui-même, sans ouvrir sa base
 
     for role in services:
+        if role == "inscription":
+            inscription.preparer(dossier / role / "inscription.json", essai=True)
+            continue
         if role != "mosquitto":
             try:
                 juger(role, dossier / role / f"{role}.json", essai=True)
@@ -197,6 +223,8 @@ def _juger(dossier: Path, services: dict[str, Fichiers]) -> None:
                 raise ErreurFederation("cle_refusee", f"certificat présenté à la zone : {exc}") from exc
             continue
         try:
+            if (dossier / role / "entree.json").exists():
+                entree.preparer(dossier / role / "entree.json", essai=True)
             ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(dossier / role / "serveur.pem", dossier / role / "serveur.key")
         except (ssl.SSLError, ValueError) as exc:
             raise ErreurFederation("cle_refusee", "la clé du serveur n'est pas celle de son certificat") from exc
@@ -205,8 +233,8 @@ def _juger(dossier: Path, services: dict[str, Fichiers]) -> None:
 def _preparer(a: argparse.Namespace) -> None:
     sortie, identite, confiance = (dm._chemin(x) for x in (a.sortie, a.dossier, a.confiance))
     final = a.final or sortie
-    if not final.is_absolute() or a.base is not None and not a.base.is_absolute():
-        raise ErreurFederation("champ_invalide", "--base et --final : des chemins entiers, qui commencent par « / »")
+    if not all(x is None or x.is_absolute() for x in (final, a.base, a.inscription, a.listes)):
+        raise ErreurFederation("champ_invalide", "--base, --final, --inscription et --listes : des chemins entiers, qui commencent par « / »")
     if sortie.exists() or sortie.is_symlink():
         raise ErreurFederation("deja_present", f"{sortie} existe déjà : rien n'est écrasé, donner un dossier neuf")
     services = FAIRE[a.role](a, identite, confiance, final, maintenant_utc())
@@ -222,11 +250,20 @@ def _preparer(a: argparse.Namespace) -> None:
         raise
     print(f"{sortie} : prêt, et rien n'est démarré. Chaque dossier appartient au compte de son service, lui seul doit le lire :")
     for service in services:
-        print(f"   {final / service}   → le compte de {'Mosquitto' if service == 'mosquitto' else 'mqtt-agent-bus'}")
+        print(f"   {final / service}   → le compte de {COMPTES.get(service, 'mqtt-agent-bus')}")
     if a.role == "passerelle":
         print(f"Au départ, seuls entrent les connecteurs de : {', '.join(dict.fromkeys(a.gestion))}. Tout autre membre s'ajoute par « configuration », signée.")
+        print(f"Téléphones : écoute à part, port {a.port_telephones}, à ouvrir vers l'extérieur comme le port {a.port}." if a.port_telephones else
+              "Téléphones : aucune écoute, ils n'entreront pas (--port-telephones).")
         if a.liste is None:
-            print("Aucune liste de révocation : un lien révoqué entrerait encore. Après « revoquer-lien », préparer de nouveau avec --liste.")
+            print("Aucune liste de révocation : un lien révoqué entrerait encore. Après « revoquer-lien », " + (
+                f"copier la liste sous le nom revoques.crl dans {a.listes or a.inscription.parent} : « entree » la met en service." if a.listes or a.inscription else "préparer de nouveau avec --liste."))
+        if a.listes or a.inscription:
+            print(f"À lancer aussi, sous le compte de Mosquitto : mqtt-agent-bus entree --fichier {final / 'mosquitto' / 'entree.json'}. Il pose les listes de révocation, puis redémarre ce serveur.")
+    if a.role == "inscription":
+        from ..inscription import preparation
+
+        preparation.dire(a)
     if a.role == "connecteur" and a.zone_certificat:
         print("Le certificat présenté à la zone signe aussi les messages remis sur son bus : les hubs de la zone doivent reconnaître son autorité.")
     if a.role == "serveur-de-zone":
@@ -246,9 +283,12 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--final", type=Path, help="où ce dossier vivra, s'il est déplacé ensuite")
     c.add_argument("--base", type=Path, help="base du service, sur un disque de cette machine")
     c.add_argument("--port", type=int, help="port d'écoute du Mosquitto de cette machine")
+    c.add_argument("--port-telephones", type=int, help="passerelle : port de l'écoute à part des téléphones (sans lui, aucun téléphone n'entre)")
     c.add_argument("--hote", help="passerelle : nom de son propre serveur, parmi ceux de son certificat (sans lui, localhost)")
     c.add_argument("--gestion", action="append", default=[], metavar="ZONE", help="passerelle : zone dont le contrôleur la configure")
     c.add_argument("--voisine", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="passerelle qu'elle appelle")
+    c.add_argument("--inscription", type=Path, metavar="FICHIER", help="passerelle et inscription : où la première dépose ses documents signés pour le service d'inscription")
+    c.add_argument("--listes", type=Path, metavar="DOSSIER", help="passerelle : où se déposent les listes de révocation (sans lui, le dossier de --inscription)")
     c.add_argument("--liste", type=Path, help="passerelle : liste rendue par « revoquer-lien »")
     c.add_argument("--serveur", metavar="HOTE:PORT", help="connecteur : serveur MQTT de sa zone")
     c.add_argument("--zone-ac", type=Path, help="connecteur : autorité du serveur de la zone, si ce n'est pas l'organisation")
@@ -257,4 +297,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--passerelle", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="connecteur : par ordre de préférence")
     c.add_argument("--machine", action="append", default=[], help="serveur de zone : machine qui a un hub, au nom de son certificat en vigueur (poste-a.r2 pour une remplaçante)")
     c.add_argument("--prefixe", default=DEFAULT_PREFIX, help="préfixe des sujets de la zone")
+    from ..inscription import preparation
+
+    preparation.ajouter_options(c)
     c.set_defaults(faire=lambda a: faire(_preparer, a))
