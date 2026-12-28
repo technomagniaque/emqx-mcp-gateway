@@ -288,6 +288,17 @@ def _services_a_activer(plan: PlanInstallation, noms_unites: list[str]) -> list[
     return liste
 
 
+_ENV_ESSAI_RACINE = "MQTT_AGENT_BUS_ESSAI_RACINE_CONTENEUR"
+
+
+def _dans_conteneur() -> bool:
+    return Path("/run/.containerenv").exists() or Path("/.dockerenv").exists()
+
+
+def _racine_autorisee_en_conteneur() -> bool:
+    return os.environ.get(_ENV_ESSAI_RACINE) == "1" and _dans_conteneur()
+
+
 def executer_lancement(
     *,
     profil_voulu: str | None = None,
@@ -303,11 +314,11 @@ def executer_lancement(
     dev_fn: Callable[[Path], int] | None = None,
 ) -> int:
     """Orchestre questions -> PLAN -> confirmation « oui » -> gestes journalisés et relançables."""
-    # REFUS PROVISOIRE tant que le point 1 n'est pas validé par le coordinateur.
-    if racine == Path("/") or Path(os.path.abspath(str(racine))) == Path("/"):
+    # REFUS PROVISOIRE tant que le point 1 n'est pas validé, levé uniquement en conteneur d'essai.
+    if (racine == Path("/") or Path(os.path.abspath(str(racine))) == Path("/")) and not _racine_autorisee_en_conteneur():
         raise ErreurParcours(
             "racine_bloquee",
-            "Installation directe sur la racine « / » provisoirement refusée tant que le point 1 n'est pas accepté.",
+            "Installation directe sur la racine « / » provisoirement refusée hors conteneur d'essai.",
         )
 
     etat = detecter_systeme()

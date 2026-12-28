@@ -38,4 +38,16 @@ nice podman run --rm --network none --memory 1g --user 1000:1000 \
   'cd /w && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/w:/w/src pytest -p no:cacheprovider -v installateur/tests/'
 ```
 
+Essai « vraie racine » (`/` en `root`, deux `tmpfs` hors ligne, aucun montage en écriture hôte) :
+
+```sh
+nice podman run --rm --network none --memory 1g \
+  --mount type=tmpfs,destination=/mnt/copie1 \
+  --mount type=tmpfs,destination=/mnt/copie2 \
+  -e HOME=/tmp -e PYTHONPYCACHEPREFIX=/tmp/pyc \
+  -e MQTT_AGENT_BUS_ESSAI_RACINE_CONTENEUR=1 \
+  -v "$PWD":/w:ro localhost/relecture-passerelle:2 sh -c \
+  'cd /w && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/w:/w/src pytest -p no:cacheprovider -v -m vraie_racine installateur/tests/'
+```
+
 Note : `zsh` est absent de l'image `localhost/relecture-passerelle:2` ; l'amorce sous `zsh` doit être essayée sur un poste équipé de `zsh`.
