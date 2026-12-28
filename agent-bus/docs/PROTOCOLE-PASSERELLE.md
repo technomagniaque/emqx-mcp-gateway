@@ -1418,7 +1418,15 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - **Versions signées** : dit celles qui manquent au milieu. *Limite* : il ne sait pas qu'une version plus récente existe ailleurs ; `--copie` montre ce qui diffère entre deux copies.
 - **Administrateurs** : « à prévoir » si la dernière version des réglages d'une zone n'en compte aucun pour toute la zone. Il en faut un pour remplacer une machine bloquée et
   lever un vol. Clé d'administrateur donnée sans dossier de zone avec ses réglages : simple rappel, car un vol se déclare avec les deux.
-- Il ne juge ni les signatures ni les droits : c'est `montrer`, *pas encore codé*. Il ne dit pas non plus si le service en marche a relu ses fichiers.
+- Il ne juge ni les signatures ni les droits : c'est `montrer`. Il ne dit pas non plus si le service en marche a relu ses fichiers.
+
+**Montrer** : `montrer <dossier de zone> [--zone z] [--autre-zone <dossier>]…`. Il lit seulement, partout, sans réseau, sans clé ni terminal, et juge le dossier comme le ferait une passerelle neuve.
+
+- Par zone : qui tient le rôle et pourquoi, successeurs, administrateurs (et ceux qui ne comptent pas), réglages, droits ouverts et droits sans accord valable, machines bloquées ou suspendues.
+- Pour tout le dossier : listes de révocation, configurations, signataires qui expirent d'ici 60 jours, et chaque document qui ne compte pas avec sa raison : illisible, refusé, ou admis à sa date puis
+  tombé. Aucun n'arrête la lecture. Code de sortie : 0, ou 1 s'il y en a un.
+- *Limites*, la première dite en tête et à la fin : il ne connaît que ce dossier, une version plus récente peut exister ailleurs. Un relais en cours pour une panne ne s'écrit pas dans un dossier : il
+  ne s'y voit pas. Un secours déclaré volé par une autre zone ne se voit qu'avec `--autre-zone`.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
