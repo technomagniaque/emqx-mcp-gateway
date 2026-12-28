@@ -225,9 +225,12 @@ def main() -> int:
         clients.append(p_ancien)
         attendre_condition(lambda: p_ancien.appeler("bus_status").get("connected"), delai=15, etiquette="connexion hub-a2")
 
-        # Droits ciblés nommément sur poste-a (aucun wildcard sur auteurs) pour prouver l'héritage vers poste-a.r2
+        # Droits ciblés nommément sur poste-a (émission + réception) pour prouver l'héritage vers poste-a.r2
         _signer_et_deposer_droits("zone-a", "zone-b", "sortie", auteurs="organisation-a/agent-poste-a")
-        _signer_et_deposer_droits("zone-b", "zone-a", "entree", auteurs="organisation-a/agent-poste-a")
+        _signer_et_deposer_droits("zone-b", "zone-a", "deux", auteurs="organisation-a/agent-poste-a,organisation-b/agent-serveur-b",
+                                  destinataires="claude@poste-a/principal,claude@serveur-b/principal")
+        _signer_et_deposer_droits("zone-a", "zone-b", "deux", auteurs="organisation-a/agent-poste-a,organisation-b/agent-serveur-b",
+                                  destinataires="claude@poste-a/principal,claude@serveur-b/principal")
         msg_av, _ = _envoyer_jusqua_livraison(p_ancien, b1, to="claude@serveur-b/principal", zone="zone-b", prefixe="e2-s5-avant")
 
         doc_bloq = _exec_admin_py("/app/essais/identifiants_admin_essai.py", "bloquer", "zone-a", "poste-a").splitlines()[-1]
@@ -240,8 +243,11 @@ def main() -> int:
         doc_rempl = _exec_admin_py("/app/essais/identifiants_admin_essai.py", "remplacer", "zone-a", "poste-a").splitlines()[-1]
         _exec_admin_py("/app/essais/depot_temp.py", "zone-a", f"identifiants={doc_rempl}")
 
-        p_ancien.fermer()
-        _dc("stop", "hub-a2")
+        # Refaire ``preparer serveur-de-zone`` avec poste-a.r2 À LA PLACE de poste-a, puis redémarrer mosquitto-a
+        _exec_admin_py("/app/essais/identifiants_admin_essai.py", "repreparer-serveur", "zone-a")
+        assert _dc("restart", "mosquitto-a").returncode == 0
+        attendre_condition(lambda: "healthy" in _dc("ps", "mosquitto-a").stdout.lower(), delai=25, etiquette="mosquitto-a healthy")
+        attendre_condition(lambda: a1.appeler("bus_status").get("connected"), delai=20, etiquette="reconnexion hub-a")
 
         up_r2 = _dc("--profile", "e2-rempl", "up", "-d", "--wait", "--wait-timeout", "30")
         if up_r2.returncode != 0:
@@ -250,18 +256,29 @@ def main() -> int:
         clients.append(p_rempl)
         attendre_condition(lambda: p_rempl.appeler("bus_status").get("connected"), delai=15, etiquette="connexion hub-a2-rempl")
 
+        # 5a : la remplaçante envoie vers B
         msg_r2, n_r2 = _envoyer_jusqua_livraison(p_rempl, b1, to="claude@serveur-b/principal", zone="zone-b", prefixe="e2-s5-rempl")
+        # 5b : B envoie vers la remplaçante (poste-a.r2 REÇOIT) et vers l'ancienne (poste-a NE REÇOIT PLUS RIEN)
+        msg_recu_r2, n_recu_r2 = _envoyer_jusqua_livraison(b1, p_rempl, to="claude@poste-a.r2/principal", zone="zone-a", prefixe="e2-s5-vers-r2")
+        e5_vers_ancien = b1.appeler("agent_send", {"to": "claude@poste-a/principal", "text": "e2-s5-vers-ancien", "zone": "zone-a", "sujet": "questions/materiel"})
+        r5_vers_ancien = _attendre_refus(b1, e5_vers_ancien["id"])
+        _verifier_absence([p_ancien, p_rempl], "e2-s5-vers-ancien")
+
         ok5 = (
             msg_av["zone"]["verifiee"]
             and bool(r5_bloq["zone"]["avis"]["code"])
             and msg_r2["zone"]["verifiee"]
             and msg_r2["zone"]["signe_par"] == "organisation-a/agent-poste-a.r2"
+            and msg_recu_r2["zone"]["verifiee"]
+            and bool(r5_vers_ancien["zone"]["avis"]["code"])
         )
         resultats.append(Resultat(
-            "Scénario 5", "Machine bloquée puis remplacée (.r2)", "Ancienne refusée ; .r2 hérite des droits sans refaire droits",
-            f"Avant OK, bloquée ({r5_bloq['zone']['avis']['code']}), .r2 livrée ({n_r2} essai, signe_par={msg_r2['zone']['signe_par']})",
+            "Scénario 5", "Machine bloquée puis remplacée (.r2)", "Ancienne refusée en émission/réception ; .r2 émet et reçoit",
+            f"Avant OK, bloquée ({r5_bloq['zone']['avis']['code']}), .r2 émet ({n_r2}), .r2 reçoit ({n_recu_r2}), vers ancienne refusé ({r5_vers_ancien['zone']['avis']['code']})",
             time.monotonic() - t0, ok5,
         ))
+        p_ancien.fermer()
+        _dc("stop", "hub-a2")
         p_rempl.fermer()
         _dc("stop", "hub-a2-rempl")
 

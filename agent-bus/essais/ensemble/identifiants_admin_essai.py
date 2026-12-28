@@ -7,7 +7,7 @@ import re
 import shutil
 from pathlib import Path
 
-from mise_en_place import _preparer_hub
+from mise_en_place import _copier_arbre, _preparer_hub
 from pty_admin import admin_sans_tty, lancer_admin
 
 VOL = Path("/volumes")
@@ -118,12 +118,37 @@ def remplacer(zone: str, machine: str) -> str:
     return str(dossier_zone / "documents" / f"identifiants-{version}.json")
 
 
+def repreparer_serveur_zone_a() -> str:
+    """Refait ``preparer serveur-de-zone`` avec ``poste-a.r2`` à la place de ``poste-a``."""
+    prep_r2 = ADM / "prep" / "srv-a-r2"
+    if prep_r2.exists():
+        shutil.rmtree(prep_r2)
+    code, out, err = admin_sans_tty([
+        "preparer", "serveur-de-zone", "zone-a",
+        "--dossier", str(ADM / "id" / "serveur-a"),
+        "--confiance", str(ADM / "zone-a" / "confiance.json"),
+        "--sortie", str(prep_r2),
+        "--final", "/srv",
+        "--port", "8883",
+        "--machine", "serveur-a",
+        "--machine", "poste-a.r2",
+        "--machine", "rejeu-a",
+    ])
+    if code != 0:
+        raise RuntimeError(f"preparer serveur-de-zone .r2 (code={code}) :\n{out}\n{err}")
+    _copier_arbre(prep_r2 / "mosquitto", VOL / "mosquitto-a" / "mosquitto")
+    return "ok"
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=("bloquer", "remplacer"))
+    p.add_argument("action", choices=("bloquer", "remplacer", "repreparer-serveur"))
     p.add_argument("zone", choices=("zone-a", "zone-b"))
-    p.add_argument("machine")
+    p.add_argument("machine", nargs="?", default="poste-a")
     args = p.parse_args()
+    if args.action == "repreparer-serveur":
+        print(repreparer_serveur_zone_a())
+        return 0
     chemin = bloquer(args.zone, args.machine) if args.action == "bloquer" else remplacer(args.zone, args.machine)
     print(chemin)
     return 0
