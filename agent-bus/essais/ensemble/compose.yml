@@ -1,0 +1,218 @@
+name: ensemble
+
+networks:
+  zone-a:
+    driver: bridge
+    internal: true
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+        - subnet: fd00:e15e:a::/64
+  zone-b:
+    driver: bridge
+    internal: true
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+        - subnet: fd00:e15e:b::/64
+  federation:
+    driver: bridge
+    internal: true
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.30.0/24
+        - subnet: fd00:e15e:f::/64
+
+volumes:
+  admin:
+  mosquitto-p:
+  passerelle:
+  mosquitto-a:
+  connecteur-a:
+  hub-a:
+  mosquitto-b:
+  connecteur-b:
+  hub-b:
+
+x-securite: &securite
+  image: agentbus-ensemble:1
+  user: "10001:10001"
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  admin:
+    <<: *securite
+    container_name: ensemble-admin
+    profiles: ["outils"]
+    cpus: "1.0"
+    networks:
+      - zone-a
+      - zone-b
+      - federation
+    volumes:
+      - admin:/volumes/admin
+      - mosquitto-p:/volumes/mosquitto-p
+      - passerelle:/volumes/passerelle
+      - mosquitto-a:/volumes/mosquitto-a
+      - connecteur-a:/volumes/connecteur-a
+      - hub-a:/volumes/hub-a
+      - mosquitto-b:/volumes/mosquitto-b
+      - connecteur-b:/volumes/connecteur-b
+      - hub-b:/volumes/hub-b
+    entrypoint: ["python3"]
+
+  mosquitto-p:
+    <<: *securite
+    container_name: ensemble-mosquitto-p
+    cpus: "0.25"
+    networks:
+      - federation
+    volumes:
+      - mosquitto-p:/srv
+    command: ["mosquitto", "-c", "/srv/mosquitto/mosquitto.conf"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8883), 1).close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  passerelle:
+    <<: *securite
+    container_name: ensemble-passerelle
+    cpus: "0.50"
+    networks:
+      - federation
+    volumes:
+      - passerelle:/srv
+    depends_on:
+      mosquitto-p:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "passerelle", "--fichier", "/srv/passerelle/passerelle.json"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import pathlib; assert pathlib.Path('/srv/passerelle.db').is_file()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  mosquitto-a:
+    <<: *securite
+    container_name: ensemble-mosquitto-a
+    cpus: "0.25"
+    networks:
+      - zone-a
+    volumes:
+      - mosquitto-a:/srv
+    command: ["mosquitto", "-c", "/srv/mosquitto/mosquitto.conf"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8883), 1).close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  connecteur-a:
+    <<: *securite
+    container_name: ensemble-connecteur-a
+    cpus: "0.50"
+    networks:
+      - zone-a
+      - federation
+    volumes:
+      - connecteur-a:/srv
+    depends_on:
+      mosquitto-a:
+        condition: service_healthy
+      mosquitto-p:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "connecteur", "--fichier", "/srv/connecteur/connecteur.json"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import pathlib; assert pathlib.Path('/srv/connecteur.db').is_file()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  hub-a:
+    <<: *securite
+    container_name: ensemble-hub-a
+    cpus: "0.50"
+    networks:
+      - zone-a
+    volumes:
+      - hub-a:/srv:ro
+    environment:
+      MQTT_AGENT_BUS_CONFIG: /srv/hub.env
+      MQTT_AGENT_BUS_SOCKET: /tmp/hub/hub.sock
+    depends_on:
+      mosquitto-a:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "hub", "--socket", "/tmp/hub/hub.sock"]
+    healthcheck:
+      test: ["CMD", "mqtt-agent-bus", "check", "--socket", "/tmp/hub/hub.sock"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+
+  mosquitto-b:
+    <<: *securite
+    container_name: ensemble-mosquitto-b
+    cpus: "0.25"
+    networks:
+      - zone-b
+    volumes:
+      - mosquitto-b:/srv
+    command: ["mosquitto", "-c", "/srv/mosquitto/mosquitto.conf"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8883), 1).close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  connecteur-b:
+    <<: *securite
+    container_name: ensemble-connecteur-b
+    cpus: "0.50"
+    networks:
+      - zone-b
+      - federation
+    volumes:
+      - connecteur-b:/srv
+    depends_on:
+      mosquitto-b:
+        condition: service_healthy
+      mosquitto-p:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "connecteur", "--fichier", "/srv/connecteur/connecteur.json"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import pathlib; assert pathlib.Path('/srv/connecteur.db').is_file()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  hub-b:
+    <<: *securite
+    container_name: ensemble-hub-b
+    cpus: "0.50"
+    networks:
+      - zone-b
+    volumes:
+      - hub-b:/srv:ro
+    environment:
+      MQTT_AGENT_BUS_CONFIG: /srv/hub.env
+      MQTT_AGENT_BUS_SOCKET: /tmp/hub/hub.sock
+    depends_on:
+      mosquitto-b:
+        condition: service_healthy
+    command: ["mqtt-agent-bus", "hub", "--socket", "/tmp/hub/hub.sock"]
+    healthcheck:
+      test: ["CMD", "mqtt-agent-bus", "check", "--socket", "/tmp/hub/hub.sock"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
