@@ -195,21 +195,27 @@ def _journaliser(etat_dir_fd: int, ligne: str) -> None:
 def _charger_etat_etapes(etat_dir: Path, empreinte: str) -> dict[str, Any]:
     fichier = etat_dir / "etapes.json"
     if not os.path.lexists(fichier):
-        return {"fait": [], "unites": []}
+        return {"fait": [], "unites": [], "noms": {}}
     dfd = ouvrir_dossier_sur(etat_dir)
     try:
         ffd, _ = ouvrir_fichier_sur(dfd, "etapes.json")
         try:
-            donnees = json.loads(os.read(ffd, 65536).decode("utf-8"))
+            brut = os.read(ffd, 65536).decode("utf-8")
         finally:
             os.close(ffd)
     finally:
         os.close(dfd)
+    try:
+        donnees = json.loads(brut)
+    except (json.JSONDecodeError, ValueError):
+        return {"fait": [], "unites": [], "noms": {}}
     if not isinstance(donnees, dict) or donnees.get("empreinte_plan") != empreinte:
-        return {"fait": [], "unites": []}
+        return {"fait": [], "unites": [], "noms": {}}
+    noms = donnees.get("noms")
     return {
         "fait": list(donnees.get("fait", [])),
         "unites": list(donnees.get("unites", [])),
+        "noms": dict(noms) if isinstance(noms, dict) else {},
     }
 
 
@@ -219,9 +225,11 @@ def _sauver_etat_etapes(
     fait: list[str],
     empreinte: str,
     unites: list[str],
+    noms: dict[str, str],
 ) -> None:
     payload = {
         "empreinte_plan": empreinte,
+        "noms": noms,
         "fait": fait,
         "unites": unites,
     }
@@ -332,6 +340,17 @@ def executer_lancement(
         etat_etapes = _charger_etat_etapes(plan.etat_dir, plan.empreinte)
         fait: list[str] = etat_etapes["fait"]
         unites_ecrites: list[str] = etat_etapes["unites"]
+        noms: dict[str, str] = etat_etapes["noms"]
+        if not all(noms.get(k) for k in ("organisation", "zone", "passerelle_nom")):
+            suf = secrets.token_hex(3)
+            noms = {
+                "organisation": f"org-{suf}",
+                "zone": f"zone-{suf}",
+                "passerelle_nom": f"site-{suf}",
+            }
+            _sauver_etat_etapes(etat_fd, fait=fait, empreinte=plan.empreinte, unites=unites_ecrites, noms=noms)
+            _journaliser(etat_fd, f"NOMS figés : {noms['organisation']} / {noms['zone']} / {noms['passerelle_nom']}")
+
         source_dir = Path(__file__).resolve().parents[1]
         binaire = plan.venv_dir / "bin" / "mqtt-agent-bus"
         resultat_zone: ResultatInstallation | None = None
@@ -349,7 +368,7 @@ def executer_lancement(
                 _journaliser(etat_fd, f"ECHEC {nom} : {exc}")
                 raise
             fait.append(nom)
-            _sauver_etat_etapes(etat_fd, fait=fait, empreinte=plan.empreinte, unites=unites_ecrites)
+            _sauver_etat_etapes(etat_fd, fait=fait, empreinte=plan.empreinte, unites=unites_ecrites, noms=noms)
             _journaliser(etat_fd, f"OK {nom}")
 
         faire_geste("comptes", "Création des comptes dédiés aux services...", lambda: _executer_etape_comptes(plan, executer_systeme))
@@ -360,12 +379,17 @@ def executer_lancement(
 
         faire_geste("venv", f"Préparation de l'environnement Python dans {plan.venv_dir}...", _etape_venv)
 
+        def _marquer_sous_etape(sous_nom: str) -> None:
+            if sous_nom not in fait:
+                fait.append(sous_nom)
+                _sauver_etat_etapes(etat_fd, fait=fait, empreinte=plan.empreinte, unites=unites_ecrites, noms=noms)
+                _journaliser(etat_fd, f"OK {sous_nom}")
+
         def _etape_install() -> None:
             nonlocal resultat_zone
             if reponse.role == "poste":
                 appeler_install_sh(source_dir / "install.sh", ["--skip-check"], runner=executer_systeme)
                 return
-            suf = secrets.token_hex(3)
             hote = reponse.hote_public or "localhost"
             if reponse.mode_autorite == "poste-hors-ligne":
                 raise ErreurParcours(
@@ -383,9 +407,9 @@ def executer_lancement(
                 copies = plan.copies_hors_ligne
             params = ParametresZone(
                 profil=profil.value,
-                organisation=f"org-{suf}",
-                zone=f"zone-{suf}",
-                passerelle_nom=f"site-{suf}",
+                organisation=noms["organisation"],
+                zone=noms["zone"],
+                passerelle_nom=noms["passerelle_nom"],
                 adresses_passerelle=(hote,),
                 hote_connexion=f"{hote}:8883",
                 port_passerelle=8883,
@@ -400,7 +424,15 @@ def executer_lancement(
                 copies_hors_ligne=copies,
                 binaire=binaire,
             )
-            resultat_zone = installer_zone_fn(params, dev_fn=dev_fn)
+            if installer_zone_fn is executer_installation_zone:
+                resultat_zone = executer_installation_zone(
+                    params,
+                    dev_fn=dev_fn,
+                    etapes_faites=fait,
+                    on_etape_faite=_marquer_sous_etape,
+                )
+            else:
+                resultat_zone = installer_zone_fn(params, dev_fn=dev_fn)
             unites_ecrites.clear()
             unites_ecrites.extend(sorted(resultat_zone.unites.keys()))
 

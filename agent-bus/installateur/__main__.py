@@ -64,7 +64,7 @@ def main(
     except (ErreurParcours, ErreurParametre) as exc:
         afficher(f"Refus : {exc.message if hasattr(exc, 'message') else exc}")
         return 78
-    except (ErreurUnite, ErreurVenv, ErreurSecuriteFs, ErreurGarde, ErreurFsSur) as exc:
+    except (ErreurUnite, ErreurVenv, ErreurSecuriteFs, ErreurGarde, ErreurFsSur, RuntimeError, OSError) as exc:
         afficher(f"Erreur : {exc}")
         return 1
     except (KeyboardInterrupt, EOFError):
