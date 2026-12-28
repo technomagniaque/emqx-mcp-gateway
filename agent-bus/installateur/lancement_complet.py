@@ -37,6 +37,7 @@ class PlanInstallation:
     log_dir: Path
     venv_dir: Path
     etat_dir: Path
+    copies_hors_ligne: tuple[Path, Path] | tuple[()]
     services: tuple[str, ...]
     ports: tuple[int, ...]
 
@@ -51,6 +52,7 @@ class PlanInstallation:
             "var_dir": str(self.var_dir),
             "unites_dir": str(self.unites_dir),
             "partage_dir": str(self.partage_dir),
+            "copies_hors_ligne": [str(p) for p in self.copies_hors_ligne],
             "services": self.services,
             "ports": self.ports,
         }
@@ -140,6 +142,7 @@ def construire_plan(
         log_dir=log_dir,
         venv_dir=venv_dir,
         etat_dir=etat_dir,
+        copies_hors_ligne=reponse.copies_hors_ligne,
         services=services,
         ports=ports,
     )
@@ -165,6 +168,10 @@ def formater_plan(plan: PlanInstallation) -> list[str]:
         f"  Services : {', '.join(plan.services)}",
         f"  Ports : {', '.join(str(p) for p in plan.ports) if plan.ports else 'aucun port ouvert'}",
     ]
+    if plan.copies_hors_ligne:
+        lignes.append(
+            f"  Copies hors ligne : {plan.copies_hors_ligne[0]}, {plan.copies_hors_ligne[1]}"
+        )
     if plan.reponse.avec_telephones:
         lignes.append(
             f"  Partage sécurisé : groupe {plan.comptes.groupe_partage} (accès restreint 3770 pour "
@@ -360,11 +367,20 @@ def executer_lancement(
                 return
             suf = secrets.token_hex(3)
             hote = reponse.hote_public or "localhost"
-            copies = (
-                reponse.copies_hors_ligne
-                if len(reponse.copies_hors_ligne) == 2
-                else (plan.travail_dir / "hors_ligne" / "copie-1", plan.travail_dir / "hors_ligne" / "copie-2")
-            )
+            if reponse.mode_autorite == "poste-hors-ligne":
+                raise ErreurParcours(
+                    "ac_hors_ligne_requise",
+                    "Sur un serveur en ligne, créez les clés maîtresses hors ligne sur votre ordinateur sûr.",
+                )
+            if reponse.mode_autorite == "essai-jetable":
+                copies: tuple[Path, Path] = (
+                    plan.travail_dir / "hors_ligne" / "copie-1",
+                    plan.travail_dir / "hors_ligne" / "copie-2",
+                )
+            else:
+                if len(plan.copies_hors_ligne) != 2:
+                    raise ErreurParcours("copies_requises", "Les deux dossiers de copies hors ligne sont requis.")
+                copies = plan.copies_hors_ligne
             params = ParametresZone(
                 profil=profil.value,
                 organisation=f"org-{suf}",
