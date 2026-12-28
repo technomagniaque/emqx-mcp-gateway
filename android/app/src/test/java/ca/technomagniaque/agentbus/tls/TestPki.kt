@@ -83,19 +83,19 @@ class TestPki(
         fun ecKeyPair(): KeyPair =
             KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
 
-        /** Construit `(confianceJson, sceauB64)` scellés avec `K2` pour un faux serveur d'ouverture. */
-        fun confianceScelleePourTest(
-            codeInvitation: String,
+        /** Construit le JSON `confiance` réduit à une zone avec une AC hors ligne distincte de l'AC des appareils. */
+        fun confianceJsonPourTest(
             organisation: String,
             zone: String,
             controleur: String,
             criticite: String,
             caAppareils: X509Certificate,
             caHorsLigne: X509Certificate = TestPki("CA Hors Ligne $organisation", organisation).caCert,
-        ): Pair<String, String> {
+            revoques: List<String> = emptyList(),
+        ): String {
             val pemHl = ca.technomagniaque.agentbus.crypto.CertificateChainValidator.toPem(listOf(caHorsLigne))
             val pemApp = ca.technomagniaque.agentbus.crypto.CertificateChainValidator.toPem(listOf(caAppareils))
-            val conf = ca.technomagniaque.agentbus.bus.CanonicalJson.compact(
+            return ca.technomagniaque.agentbus.bus.CanonicalJson.compact(
                 linkedMapOf(
                     "v" to 1,
                     "organisations" to linkedMapOf(
@@ -112,9 +112,22 @@ class TestPki(
                             "controleurs" to linkedMapOf(organisation to controleur),
                         )
                     ),
-                    "certificats_revoques" to emptyList<String>(),
+                    "certificats_revoques" to revoques,
                 )
             )
+        }
+
+        /** Construit `(confianceJson, sceauB64)` scellés avec `K2` pour un faux serveur d'ouverture. */
+        fun confianceScelleePourTest(
+            codeInvitation: String,
+            organisation: String,
+            zone: String,
+            controleur: String,
+            criticite: String,
+            caAppareils: X509Certificate,
+            caHorsLigne: X509Certificate = TestPki("CA Hors Ligne $organisation", organisation).caCert,
+        ): Pair<String, String> {
+            val conf = confianceJsonPourTest(organisation, zone, controleur, criticite, caAppareils, caHorsLigne)
             val cleTemoin = ca.technomagniaque.agentbus.provisionnement.InvitationCrypto.deriverCleTemoin(codeInvitation)
             val sceau = try {
                 java.util.Base64.getEncoder().encodeToString(

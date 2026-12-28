@@ -45,6 +45,7 @@ class OrdreSigneTest {
         criticite = NiveauCriticite.STANDARD,
         acces = listOf(AccesPasserelle("gw.exemple.org", 8883, CheminLien.WAN_SANS_VPN, 1)),
         inscritLe = "2026-12-22T21:00:00Z",
+        confianceJson = TestPki.confianceJsonPourTest("org-exemple", "zone-exemple", controleurAdresse, "standard", pki.caCert),
     )
 
     private fun signer(issued: TestPki.Issued) =

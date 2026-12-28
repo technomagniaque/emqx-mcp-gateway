@@ -42,7 +42,7 @@ class EnveloppeZoneTest {
     private fun signer(cle: TestPki.Issued) =
         Signature.getInstance("SHA256withECDSA").apply { initSign(cle.keyPair.private) }
 
-    private fun creerZone(pki: TestPki, identite: String = "mob-1"): MaZone = MaZone(
+    private fun creerZone(pki: TestPki, identite: String = "mob-1", pkiHorsLigne: TestPki = TestPki("CA HL Org A", "Org A")): MaZone = MaZone(
         zoneId = "zone-a",
         nomZone = "Zone A",
         organisationId = "org-a",
@@ -57,6 +57,7 @@ class EnveloppeZoneTest {
         criticite = NiveauCriticite.STANDARD,
         acces = listOf(AccesPasserelle("gw.example", 8883, CheminLien.WAN_SANS_VPN, 1)),
         inscritLe = "2026-12-22T15:00:00Z",
+        confianceJson = TestPki.confianceJsonPourTest("org-a", "zone-a", "controleur@serveur-a", "standard", pki.caCert, pkiHorsLigne.caCert),
     )
 
     private fun enveloppeAvecSaut(
@@ -195,14 +196,15 @@ class EnveloppeZoneTest {
     @Test
     fun lot4d1_refusCommunsEtChezLeTelephoneSurEnveloppeRecue() {
         val pki = TestPki("CA Org A", "Org A")
-        val zone = creerZone(pki, "mob-1")
-        val confiance = ConfianceLocale.pourMaZone(zone)
+        val pkiHl = TestPki("CA HL Org A", "Org A")
+        val zone = creerZone(pki, "mob-1", pkiHl)
+        val confiance = zone.confianceLocale()
         val kpTel2 = TestPki.ecKeyPair()
         val certTel2 = ca.technomagniaque.agentbus.provisionnement.ProtocoleInscriptionTest.emettreAvecOu(
             pki, "telephone-mob-2", "principal", kpTel2.public,
         )
         val emetteur = TestPki.Issued(kpTel2, certTel2)
-        val passerelle = pki.client("passerelle-1")
+        val passerelle = pkiHl.client("passerelle-1")
         val now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
 
         fun faireCorps(
@@ -282,7 +284,7 @@ class EnveloppeZoneTest {
     fun a44_zoneConfigureeRefuseAncienFormatPlatEtFiltreAvisNonEnvoyes() {
         val pki = TestPki("CA A44", "Org A44")
         val zone = creerZone(pki, "mobile-a")
-        val confiance = ConfianceLocale.pourMaZone(zone)
+        val confiance = zone.confianceLocale()
         val me = Address(BusProtocol.KIND, "mobile-a", "inst1")
 
         // Avec une zone configurée, un ancien message simple non enveloppé doit être refusé
@@ -332,7 +334,7 @@ class EnveloppeZoneTest {
     fun a45_avisMalFormeEtDisquePleinNePlantentPasEtNePolluentPasMemoire() {
         val pki = TestPki("CA A45", "Org A45")
         val zone = creerZone(pki, "mobile-a")
-        val confiance = ConfianceLocale.pourMaZone(zone)
+        val confiance = zone.confianceLocale()
         val me = Address(BusProtocol.KIND, "mobile-a", "inst1")
 
         // 1) Avis mal formé (version 2 ou champ manquant) -> ne doit pas lever d'exception hors try !

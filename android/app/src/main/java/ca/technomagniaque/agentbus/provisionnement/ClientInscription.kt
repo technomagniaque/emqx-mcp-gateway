@@ -453,12 +453,26 @@ class ClientInscription(
             }
 
             val certsMap = obj["certificats"] as? Map<*, *> ?: throw IllegalArgumentException("bloc certificats attendu")
-            val tlsPem = (certsMap["tls"] as? String)?.toByteArray(Charsets.US_ASCII)
+            val tlsPemStr = (certsMap["tls"] as? String)
                 ?: throw IllegalArgumentException("certificat tls absent")
-            val ordresPem = (certsMap["ordres"] as? String)?.toByteArray(Charsets.US_ASCII)
+            val ordresPemStr = (certsMap["ordres"] as? String)
                 ?: throw IllegalArgumentException("certificat ordres absent")
+            val tlsPem = tlsPemStr.toByteArray(Charsets.US_ASCII)
+            val ordresPem = ordresPemStr.toByteArray(Charsets.US_ASCII)
 
-            val nowDate = Date.from(clock.instant())
+            val nowInstant = clock.instant()
+            val nowDate = Date.from(nowInstant)
+            val confiance = ouverte.confiance
+                ?: throw IllegalStateException("confiance scellée absente de l'invitation ouverte")
+            val verifTls = confiance.verifierCertificat(tlsPemStr, ouverte.organisationId, nowInstant)
+            require(verifTls.cn == KeyAliases.cnTls(machine)) {
+                "CN TLS '${verifTls.cn}' ≠ '${KeyAliases.cnTls(machine)}'"
+            }
+            val verifOrdres = confiance.verifierCertificat(ordresPemStr, ouverte.organisationId, nowInstant)
+            require(verifOrdres.cn == KeyAliases.cnOrdres(machine)) {
+                "CN ordres '${verifOrdres.cn}' ≠ '${KeyAliases.cnOrdres(machine)}'"
+            }
+
             val leafTls = CertificateChainValidator.parsePem(tlsPem)
             val chaineTls = CertificateChainValidator.validate(
                 alias = aliasTls,
@@ -504,6 +518,7 @@ class ClientInscription(
                 aliasCleTls = aliasTls,
                 aliasCleOrdres = aliasOrdres,
                 inscritLe = now.toString(),
+                confianceJson = ouverte.confianceJson,
             )
 
             fournisseur.importerChaine(aliasTls, chaineTls)
@@ -653,13 +668,25 @@ class ClientInscription(
             require(CertificateChainValidator.empreinteCorrespond(caRep, zone.caSha256)) { "AC modifiée au renouvellement" }
 
             val certs = obj["certificats"] as? Map<*, *> ?: throw IllegalArgumentException("certificats manquants")
-            val nowDate = Date.from(clock.instant())
-            val leafTls = CertificateChainValidator.parsePem((certs["tls"] as? String).orEmpty().toByteArray(Charsets.US_ASCII))
+            val nowInstant = clock.instant()
+            val nowDate = Date.from(nowInstant)
+            val confiance = zone.confianceLocale()
+            val tlsPemStr = (certs["tls"] as? String).orEmpty()
+            val ordresPemStr = (certs["ordres"] as? String).orEmpty()
+            val verifTls = confiance.verifierCertificat(tlsPemStr, zone.organisationId, nowInstant)
+            require(verifTls.cn == zone.cnCertificat) {
+                "CN TLS renouvelé '${verifTls.cn}' ≠ '${zone.cnCertificat}'"
+            }
+            val verifOrdres = confiance.verifierCertificat(ordresPemStr, zone.organisationId, nowInstant)
+            require(verifOrdres.cn == KeyAliases.cnOrdres(zone.identiteMachine)) {
+                "CN ordres renouvelé '${verifOrdres.cn}' ≠ '${KeyAliases.cnOrdres(zone.identiteMachine)}'"
+            }
+            val leafTls = CertificateChainValidator.parsePem(tlsPemStr.toByteArray(Charsets.US_ASCII))
             val chaineTls = CertificateChainValidator.validate(
                 zone.aliasCleTls, leafTls, ca, fournisseur.clePublique(zone.aliasCleTls),
                 now = nowDate, commonName = zone.cnCertificat,
             )
-            val leafOrdres = CertificateChainValidator.parsePem((certs["ordres"] as? String).orEmpty().toByteArray(Charsets.US_ASCII))
+            val leafOrdres = CertificateChainValidator.parsePem(ordresPemStr.toByteArray(Charsets.US_ASCII))
             val chaineOrdres = CertificateChainValidator.validate(
                 zone.aliasCleOrdres, leafOrdres, ca, fournisseur.clePublique(zone.aliasCleOrdres),
                 now = nowDate, commonName = KeyAliases.cnOrdres(zone.identiteMachine),

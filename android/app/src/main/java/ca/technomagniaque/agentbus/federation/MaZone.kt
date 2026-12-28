@@ -224,6 +224,8 @@ data class MaZone(
     val aliasCleTls: String = KeyAliases.tlsAlias(identiteMachine),
     val aliasCleOrdres: String = KeyAliases.ordresAlias(identiteMachine),
     val inscritLe: String,
+    /** Texte JSON exact de la confiance scellée remise avec l'invitation (§ 7). */
+    val confianceJson: String,
 ) {
     init {
         IdentifiantsZone.validerSlug(zoneId, "zoneId")
@@ -247,7 +249,25 @@ data class MaZone(
         require(CertificateChainValidator.empreinteCorrespond(ca, caSha256)) {
             "le certificat PEM de l'AC ne correspond pas à son empreinte SHA-256"
         }
+
+        // Vérifie la cohérence de la confiance scellée avec la zone et l'AC des appareils.
+        val (conf, nomZoneConf) = ConfianceAppareil.lire(confianceJson)
+        require(nomZoneConf == zoneId) { "zone de confiance '$nomZoneConf' ≠ '$zoneId'" }
+        conf.exigerGestion(organisationId, zoneId)
+        val zConf = conf.zone(zoneId)
+        require(zConf.criticite == criticite.name.lowercase()) {
+            "criticité de confiance '${zConf.criticite}' ≠ '${criticite.name.lowercase()}'"
+        }
+        val ctrlConf = zConf.controleurs[organisationId]?.toString()
+        require(ctrlConf == groupe.controleurAdresse) {
+            "contrôleur de confiance '$ctrlConf' ≠ '${groupe.controleurAdresse}'"
+        }
+        require(conf.ancreDesAppareils(organisationId, caSha256.lowercase()) == true) {
+            "ca_pem doit être épinglé dans ac_appareils_pem (jamais dans ac_pem)"
+        }
     }
+
+    fun confianceLocale(): ConfianceLocale = ConfianceAppareil.lire(confianceJson).first
 
     fun caCertificate(): X509Certificate = parseCaPem(caPem)
 
@@ -280,12 +300,13 @@ data class MaZone(
             "alias_cle_tls" to aliasCleTls,
             "alias_cle_ordres" to aliasCleOrdres,
             "inscrit_le" to inscritLe,
+            "confiance_json" to confianceJson,
         )
     )
 
     companion object {
         const val VERSION = 1
-        const val MAX_JSON_BYTES = 64 * 1024
+        const val MAX_JSON_BYTES = 128 * 1024
 
         private fun parseCaPem(pem: String): X509Certificate {
             val count = Regex("-----BEGIN CERTIFICATE-----").findAll(pem).count()
@@ -343,6 +364,8 @@ data class MaZone(
                 aliasCleTls = reqStr(obj, "alias_cle_tls"),
                 aliasCleOrdres = reqStr(obj, "alias_cle_ordres"),
                 inscritLe = reqStr(obj, "inscrit_le"),
+                confianceJson = (obj["confiance_json"] as? String)?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("champ 'confiance_json' manquant ou vide"),
             )
         }
 

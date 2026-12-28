@@ -95,6 +95,7 @@ class MaZoneStoreTest {
                 AccesPasserelle("2001:db8:2::10", 8883, CheminLien.VPN, priorite = 2),
             ),
             inscritLe = "2026-12-22T23:00:00Z",
+            confianceJson = TestPki.confianceJsonPourTest("org-$zoneId", zoneId, "controleur@coord-$zoneId", "standard", pki.caCert),
         )
     }
 

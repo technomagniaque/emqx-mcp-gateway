@@ -1,6 +1,7 @@
 package ca.technomagniaque.agentbus.federation
 
 import android.content.Context
+import java.io.File
 
 /** Bilan structuré d'une réinitialisation complète (A28 : erreurs attrapées, détail de ce qui a été effacé). */
 data class ResultatReinitialisationZone(
@@ -28,8 +29,22 @@ class ZoneDejaJointeException(message: String) : IllegalStateException(message)
  * - Seconde invitation (A6) : [enregistrerNouvelleZone] refuse sans rien modifier.
  * - « Quitter cette zone » : action explicite confirmée qui efface clés, réglages et zone.
  */
-class MaZoneStore(context: Context) {
+class MaZoneStore(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun fichierConfiance(): File? = runCatching { context.filesDir }.getOrNull()?.let { File(it, NOM_CONFIANCE) }
+
+    private fun ecrireConfianceAtomique(texte: String) {
+        val cible = fichierConfiance() ?: return
+        val tmp = File(cible.parentFile, "$NOM_CONFIANCE.tmp")
+        tmp.writeText(texte, Charsets.UTF_8)
+        check(tmp.renameTo(cible)) { "écriture atomique de $NOM_CONFIANCE impossible" }
+    }
+
+    private fun effacerConfiance() {
+        val cible = fichierConfiance() ?: return
+        File(cible.parentFile, "$NOM_CONFIANCE.tmp").delete()
+        cible.delete()
+    }
 
     fun charger(): MaZone? {
         if (!prefs.contains(KEY_ZONE_JSON)) return null
@@ -57,6 +72,7 @@ class MaZoneStore(context: Context) {
 
     fun enregistrerNouvelleZone(zone: MaZone) {
         verifierNouvelleZoneAutorisee()
+        ecrireConfianceAtomique(zone.confianceJson)
         check(prefs.edit().putString(KEY_ZONE_JSON, zone.toJson()).commit()) {
             "enregistrement de la zone impossible"
         }
@@ -73,6 +89,7 @@ class MaZoneStore(context: Context) {
                 "mise à jour refusée : identité, zone ou AC différente de « ${existante.nomZone} »"
             )
         }
+        ecrireConfianceAtomique(zone.confianceJson)
         check(prefs.edit().putString(KEY_ZONE_JSON, zone.toJson()).commit()) {
             "mise à jour de la zone impossible"
         }
@@ -91,6 +108,7 @@ class MaZoneStore(context: Context) {
         val courante = runCatching { charger() }.getOrNull()
         effacerCles(courante)
         effacerReglages()
+        effacerConfiance()
         check(prefs.edit().remove(KEY_ZONE_JSON).commit()) {
             "effacement de la configuration de zone impossible"
         }
@@ -114,6 +132,7 @@ class MaZoneStore(context: Context) {
         remettreEtatAZero()
         effacerToutesLesCles()
         effacerReglages()
+        effacerConfiance()
         check(prefs.edit().clear().commit()) {
             "effacement de la configuration de zone impossible"
         }
@@ -227,6 +246,7 @@ class MaZoneStore(context: Context) {
         }
 
         val zoneCommit = try {
+            effacerConfiance()
             prefs.edit().clear().commit()
         } catch (e: java.util.concurrent.CancellationException) {
             throw e
@@ -257,5 +277,6 @@ class MaZoneStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "agentbus_ma_zone"
         private const val KEY_ZONE_JSON = "ma_zone_json_v1"
+        const val NOM_CONFIANCE = "confiance.json"
     }
 }

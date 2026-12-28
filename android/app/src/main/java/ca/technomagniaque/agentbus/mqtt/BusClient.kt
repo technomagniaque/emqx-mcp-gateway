@@ -66,7 +66,7 @@ class BusClient(
     private val zone: MaZone? = null,
     private val signataireTls: (() -> Pair<X509Certificate, Signature>?)? = null,
     private val antiRejeu: RegistreAntiRejeu? = null,
-    private val confiance: ConfianceLocale? = zone?.let { ConfianceLocale.pourMaZone(it) },
+    private val confiance: ConfianceLocale? = zone?.confianceLocale(),
 ) {
     companion object {
         const val DESCRIPTION = "AgentBus Android (mTLS post-quantique, double pile IPv6)"

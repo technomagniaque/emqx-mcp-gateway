@@ -83,6 +83,7 @@ class RenouvellementWorkManagerTest {
             aliasCleTls = "telephone-mob-wm-tls",
             aliasCleOrdres = "telephone-mob-wm-ordres",
             inscritLe = now.toString(),
+            confianceJson = TestPki.confianceJsonPourTest("org-wm", "zone-wm", "claude@serveur-a", "standard", pki.caCert),
         )
     }
 

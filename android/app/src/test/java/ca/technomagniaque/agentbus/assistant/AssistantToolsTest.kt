@@ -88,6 +88,7 @@ class AssistantToolsTest {
             criticite = NiveauCriticite.CRITIQUE,
             acces = listOf(AccesPasserelle("gw.zone-a.example", 8883, CheminLien.WAN_SANS_VPN, 1)),
             inscritLe = "2026-12-22T21:00:00Z",
+            confianceJson = TestPki.confianceJsonPourTest("org-a", "zone-a", "controleur@coord-exemple", "critique", pki.caCert),
         )
     }
 

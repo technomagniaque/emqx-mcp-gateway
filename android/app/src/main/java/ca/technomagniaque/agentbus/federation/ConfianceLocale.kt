@@ -96,27 +96,6 @@ class ConfianceLocale(
         )
         private const val OID_CLIENT_AUTH = "1.3.6.1.5.5.7.3.2"
 
-        /** Construit la confiance locale minimale d'un téléphone inscrit dans [MaZone]. */
-        fun pourMaZone(zone: MaZone): ConfianceLocale {
-            val ca = zone.caCertificate()
-            val org = OrganisationConfiance(
-                ancres = listOf(ca),
-                ancresAppareils = emptyList(),
-                revoquee = false,
-            )
-            val ctrl = LectureStricteProtocole.lireAdresseStricte(zone.groupe.controleurAdresse, "controleur")
-            val z = ZoneConfiance(
-                organisations = listOf(zone.organisationId),
-                criticite = zone.criticite.name.lowercase(),
-                controleurs = mapOf(zone.organisationId to ctrl),
-            )
-            return ConfianceLocale(
-                organisations = mapOf(zone.organisationId to org),
-                zones = mapOf(zone.zoneId to z),
-                certificatsRevoques = emptySet(),
-            )
-        }
-
         fun depuisJson(brut: String): ConfianceLocale {
             val obj = LectureStricteProtocole.lireObjetJsonStrict(brut, MAX_CONFIANCE)
             val champs = LectureStricteProtocole.exigerChampsExacts(

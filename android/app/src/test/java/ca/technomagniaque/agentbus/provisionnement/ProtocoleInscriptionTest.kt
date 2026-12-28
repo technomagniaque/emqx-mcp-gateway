@@ -231,6 +231,7 @@ class ProtocoleInscriptionTest {
             criticite = NiveauCriticite.STANDARD,
             acces = listOf(ca.technomagniaque.agentbus.federation.AccesPasserelle("gw.zone-a.example", 8883)),
             inscritLe = maintenant.toString(),
+            confianceJson = TestPki.confianceJsonPourTest("org-a", "zone-a", "claude@serveur-a", "standard", pki.caCert),
         )
         assertEquals("mobile-g.r2", zone.identiteMachine)
         assertEquals("telephone-mobile-g.r2", zone.cnCertificat)
@@ -692,6 +693,7 @@ class ProtocoleInscriptionTest {
             aliasCleTls = "telephone-mob-39-tls",
             aliasCleOrdres = "telephone-mob-39-ordres",
             inscritLe = now.toString(),
+            confianceJson = TestPki.confianceJsonPourTest("org39", "z39", "claude@serveur-a", "standard", pki.caCert),
         )
         val dummyTransport = object : TransportHttpsInscription {
             override fun postOuverture(url: String, chemin: String, corpsOctets: ByteArray, maxReponseOctets: Int) = error("")
