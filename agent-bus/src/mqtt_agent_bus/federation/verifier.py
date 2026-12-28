@@ -31,6 +31,8 @@ CODES = {RAPPEL: 0, BIENTOT: 1, GRAVE: 3}
 JOURS = 60
 UN_AN = timedelta(days=365)                        # une autorité ou sa liste se change sur toutes les machines à la fois
 MAX_LU = 16 * 1024 * 1024
+RENOUVELER = ("Au renouvellement du certificat d'un secours, d'un contrôleur ou d'un sous-contrôleur : redire toutes ses révocations dans une liste neuve, faire révoquer l'ancien certificat, "
+              "puis détruire l'ancienne clé. Même expirée, elle pourrait encore signer une liste antidatée")
 _PEM_EN_JSON = re.compile(rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\\n]+-----END CERTIFICATE-----")
 _VERSION = re.compile(r"(.+)-([1-9]\d{0,9})\.json")
 
@@ -147,6 +149,8 @@ class _Tournee:
             autorite = _est_autorite(cert)
             quoi, avant = (f"autorité {_nom(cert.subject)}", max(UN_AN, self.avant)) if autorite else (f"certificat de {_nom(cert.subject)}", self.avant)
             effet = "à changer sur toutes les machines qui la connaissent" if autorite else "à renouveler (« demander », ou « demander-lien --refaire » pour un lien)"
+            if _nom(cert.subject).startswith(("admin-", "controleur-", "souscontroleur-")):
+                effet += f". {RENOUVELER}"
             self.constats += _dates(chemin, quoi, cert.not_valid_before_utc, cert.not_valid_after_utc, avant, self.maintenant, effet)
             if not autorite:
                 self.feuilles.append((chemin, cert))

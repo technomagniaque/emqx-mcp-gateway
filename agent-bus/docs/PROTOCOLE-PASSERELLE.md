@@ -1261,7 +1261,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `creer-zone <zone>` | hors ligne | personne : écrit `confiance.json` (certificats publics), sans quoi aucun document ne se juge |
 | `creer-cle <nom> --genre phrase` ou `cle_materielle` | poste de l'administrateur | personne : donne la clé publique à nommer |
 | `reglages` | poste du secours | secours ; second accord si `seuil` vaut `2` |
-| `revoquer` | poste du secours | un secours suffit, même si `seuil` vaut `2` : fermer est immédiat |
+| `revoquer` | poste du secours | un secours, au terminal ; un seul suffit, même si `seuil` vaut `2` : fermer est immédiat |
 | `droits`, `bloquer`, `remplacer`, `configuration` | machine du contrôleur | contrôleur |
 | `nommer-successeur` | machine du principal | principal, puis accord d'un administrateur selon `successeur` ; rappelle de passer `seuil` à `2`, ce que signe un secours |
 | `accorder <document>` | poste de l'administrateur | administrateur : montre le texte en clair, puis signe |
@@ -1302,7 +1302,7 @@ signées de `documents/` : s'il en manque, il le dit, car un retrait fait par l'
 **Signataire révoqué depuis** : `bloquer`, `remplacer`, `droits`, `configuration` et `nommer-successeur` appliquent `confiance.json` et les listes `documents/revocations-*.json`. Une version
 dont le signataire est révoqué depuis sert encore de base : sa signature est vérifiée comme les autres, ses blocages comptent (le plus grand numéro), tout ce qui sera signé est montré en
 entier, et la même chose se signe de nouveau. Elle n'est jamais dite en vigueur, sauf si la liste garde ce document. Une révocation survenue après `--voir` oblige à le refaire.
-Noms des fichiers de `documents/` : `revocations-<…>.json` pour les listes, `vol-<version>.json` pour les vols ; `declarer-vol` écrit les seconds, `revoquer` écrira les premiers.
+Noms des fichiers de `documents/` : `revocations-<…>.json` pour les listes, `vol-<version>.json` pour les vols ; `declarer-vol` écrit les seconds, `revoquer` les premiers.
 *Pas encore* : réglages signés par un secours révoqué par une liste, qui arrêtent toujours l'outil.
 
 **Déclarer un vol** : `declarer-vol <zone> <controleur-zone | successeur> [--certificat <fichier.crt>] [--viser-le-secours] [--autre-zone <dossier>]… [--garder <empreinte>]…
@@ -1427,6 +1427,19 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   tombé. Aucun n'arrête la lecture. Code de sortie : 0, ou 1 s'il y en a un.
 - *Limites*, la première dite en tête et à la fin : il ne connaît que ce dossier, une version plus récente peut exister ailleurs. Un relais en cours pour une panne ne s'écrit pas dans un dossier : il
   ne s'y voit pas. Un secours déclaré volé par une autre zone ne se voit qu'avec `--autre-zone`.
+
+**Révoquer** : `revoquer <certificat ou empreinte>… [--groupe m]… --dossier <zone> --secours <dossier> [--autre-zone <dossier>]… [--garder <empreinte>]… [--laisser-tomber <empreinte ou groupe>]… [--un-seul]`,
+au poste d'un secours, terminal et phrase obligatoires. Il écrit `documents/revocations-<cn du secours>-<version>.json`, valable pour toute l'organisation.
+
+- Avant le « oui », une passerelle en mémoire juge la liste : il montre qui est révoqué, ce qui ne l'est pas encore (un secours, tant qu'un seul autre le demande) et chaque document qui tombe, en
+  signalant ceux qui portent des blocages. Rien n'est gardé d'office : `--garder` cite un document honnête, un par un. Il dit que c'est définitif, et de prévenir les personnes avant.
+- La liste redit toutes celles de ce secours, et rien ne s'en retire. Pleine, elle est refusée.
+- **Signataire révoqué** : les révocations que ses listes portaient seules sont recopiées d'office, chacune avec sa date. S'il est un voleur, `--laisser-tomber` en abandonne une à la fois. Celles d'un
+  sous-contrôleur ne sont recopiées que si le certificat visé est dans le dossier et bien écarté aujourd'hui, car celles d'un secours ont plus de force ; les autres sont montrées. Celle d'un
+  contrôleur contre un secours n'avait aucun effet : elle n'est pas recopiée.
+- Une passerelle a deux certificats : il refuse d'en révoquer un seul si l'autre est connu ici, sauf `--un-seul`. Un secours ne se révoque pas lui-même. Contrôleur volé : `declarer-vol`.
+- *Limites* : il ne juge que les dossiers donnés, et nomme les zones qu'il n'a pas vues. Certificat absent du dossier : seule l'empreinte compte, son effet n'est pas montré. *Pas encore* : la liste d'un
+  contrôleur au nom de sa zone, ni `listes_levees`.
 
 **Déposer** : `deposer <document>… [--attendre 30] [--socket <chemin>]`, sur une machine de la zone dont le hub tourne avec un certificat. Il ne signe rien et ne demande ni clé ni terminal.
 
