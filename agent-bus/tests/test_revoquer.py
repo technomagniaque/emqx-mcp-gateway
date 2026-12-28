@@ -264,3 +264,49 @@ def test_un_secours_ne_recopie_pas_sa_propre_revocation(z, capsys):  # noqa: F81
     liste_de(z, "c", [s2], "zone-a")
     assert revoquer(z, crt(z, "c"), secours="s2") == 0 and set(lue(z, 1, n=2).revoques) == {marque(crt(z, "c"))}
     assert s2 not in capsys.readouterr().out
+
+
+def forger(z, comment, version=7):  # noqa: F811
+    """Une liste au nom du secours, qu'il n'a pas signée, posée dans un dossier qui a voyagé."""
+    z.terminal = True
+    vrai = do._signataire(z.racine / "s1")
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": 5, "version": version, "emis": l.ecrire_date(maintenant_utc()), "pour_zone": None,
+                           "revoques": [INCONNU], "groupes": [], "documents_gardes": [AUTRE]})
+    d = json.loads(signer_revocations(texte, Autorite("autre").signataire("admin-organisation-a-1") if comment == "autorite" else vrai))
+    if comment == "signature":
+        d["sig"] = json.loads(signer_revocations(texte, do._signataire(z.racine / "s2")))["sig"]
+    if comment == "texte":
+        d["corps"] = d["corps"].replace(INCONNU, "ef" * 32)
+    p = z.z / "documents" / "revocations-forgee-7.json"
+    p.write_text(json.dumps(d))
+    return p
+
+
+@pytest.mark.parametrize("comment", ["signature", "autorite", "texte"])
+def test_une_liste_a_son_nom_mais_refusee_arrete_tout(z, capsys, comment):  # noqa: F811
+    assert revoquer(z, "ee" * 32) == 0
+    p = forger(z, comment)
+    capsys.readouterr()
+    assert revoquer(z, "ed" * 32) == 78
+    dit = capsys.readouterr()
+    assert str(p) in dit.err and "liste_non_admise" in dit.err and len(list((z.z / "documents").glob("revocations-*"))) == 2
+    p.rename(p.with_name("mise-a-part.json"))
+    assert revoquer(z, "ed" * 32) == 0
+    x = lue(z, 2)
+    assert set(x.revoques) == {"ee" * 32, "ed" * 32} and x.documents_gardes == () and (x.mandat, x.version) == (1, 2)
+
+
+def test_ce_qui_est_garde_et_redit_se_voit(z, capsys):  # noqa: F811
+    publier(z, 1, {"mobile-m": 1})
+    e = rv.empreinte_du_corps((z.z / "documents" / "identifiants-1.json").read_text())
+    assert revoquer(z, crt(z, "c"), "--garder", e) == 0
+    capsys.readouterr()
+    assert revoquer(z, INCONNU, "--groupe", "nul-part") == 0
+    dit = capsys.readouterr().out
+    assert f"identifiants-1.json, empreinte {e}" in dit.partition("GARDÉS EN VIGUEUR par ses listes précédentes")[2]
+    assert "aucun certificat de ce groupe dans ce dossier" in dit
+
+
+def test_recopie_sans_certificat_dit_la_voix(z, capsys):  # noqa: F811
+    liste_de(z, "c", [INCONNU], "zone-a")
+    assert revoquer(z, crt(z, "c")) == 0 and "si c'est celui d'un secours, cette liste compte pour une des deux voix" in capsys.readouterr().out

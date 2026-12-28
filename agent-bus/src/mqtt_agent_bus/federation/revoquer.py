@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import NameOID
 
 from . import administration as ad
 from . import documents as do
@@ -47,7 +48,9 @@ class Cas:
                 continue
             self.certs[empreinte(c)] = c
         self.certs[self.moi] = lire_certificat(secours.cert_pem)
-        self.miennes = [x for b in self._listes() if (x := lire_revocations(b)).pour_zone is None and rv.signataires(b)[0][0] == secours.cn and x.organisation == self.organisation]
+        miennes = self._miennes()
+        self.derniere = max(miennes.values(), key=lambda x: (x.mandat, x.version), default=None)          # pour le numéro, même si elle ne compte plus
+        self.miennes = [x for p, x in miennes.items() if p not in self.vue.tombes]
 
     def _lire(self) -> _Vue:
         v = _Vue(self.dossiers, self.maintenant)
@@ -56,8 +59,13 @@ class Cas:
             raise ErreurFederation(exc.code, f"{p} : illisible. Il peut dire ce qui est déjà révoqué : le remplacer d'abord ({exc.message})")
         return v
 
-    def _listes(self) -> list[str]:
-        return [b for p, b in self.vue.r.textes.items() if p.name.startswith("revocations-")]
+    def _miennes(self) -> dict[Path, Revocations]:
+        """Listes de ce secours, **admises** seulement : ce qui est repris ici repart sous sa vraie signature, un texte refusé peut mentir. Une liste à son nom et refusée arrête tout."""
+        for p, exc in sorted(self.vue.r.refus.items()):
+            if p.name.startswith("revocations-") and exc.code != "document_ancien" and rv.signataires(self.vue.r.textes[p])[0][0] == self.secours.cn:
+                raise ErreurFederation("liste_non_admise", f"{p} se dit de {self.secours.cn}, mais une passerelle la refuse ({exc}). Rien n'en est repris : chercher d'où elle vient, puis la mettre à part")
+        return {p: x for p, b in self.vue.en_place.items() if p.name.startswith("revocations-") and rv.signataires(b)[0][0] == self.secours.cn
+                and (x := lire_revocations(b)).pour_zone is None and x.organisation == self.organisation}
 
     def nom(self, e: str) -> str:
         c = self.certs.get(e)
@@ -69,12 +77,17 @@ class Cas:
         except ErreurFederation:
             return None
 
+    def gardes(self) -> tuple[str, ...]:
+        """Documents que sa dernière liste en vigueur garde : la suivante les redit, sinon ils tomberaient."""
+        d = max(self.miennes, key=lambda x: (x.mandat, x.version), default=None)
+        return d.documents_gardes if d else ()
+
     def signer(self, cles: Iterable[Cle], gardes: Iterable[str]) -> str:
-        tout, derniere = set(cles), max(self.miennes, key=lambda x: (x.mandat, x.version), default=None)
+        tout, derniere = set(cles), self.derniere
         return signer_revocations(l.ecrire_json({
             "v": 1, "organisation": self.organisation, "mandat": derniere.mandat if derniere else 1, "version": derniere.version + 1 if derniere else 1,
             "emis": l.ecrire_date(self.maintenant), "pour_zone": None, "revoques": sorted(v for g, v in tout if g == "certificat"),
-            "groupes": sorted(v for g, v in tout if g == "groupe"), "documents_gardes": sorted({*gardes, *(derniere.documents_gardes if derniere else ())})}), self.secours)
+            "groupes": sorted(v for g, v in tout if g == "groupe"), "documents_gardes": sorted({*gardes, *self.gardes()})}), self.secours)
 
     def apres(self, liste: str) -> tuple[Confiance, dict[Path, str]]:
         """Confiance avec cette liste, et textes qui comptaient et ne compteraient plus."""
@@ -186,6 +199,8 @@ def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
     for cle in sorted(neuves):
         dites.append("   " + _dire(c, cle))
         if cle[0] == "groupe":
+            if not any(cle[1] in (n.value for n in x.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)) or c.nom(e).removeprefix("souscontroleur-") == cle[1] for e, x in c.certs.items()):
+                dites.append("      aucun certificat de ce groupe dans ce dossier : vérifier le nom, une erreur ne révoquerait personne")
             continue
         type_ = c.type(cle[1])
         if cle[1] in c.certs and not c.ecarte(apres, cle[1]):
@@ -198,18 +213,24 @@ def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
         if type_ is Type.SOUSCONTROLEUR:
             dites.append("      s'il a fait un intérim, la liste qu'il a signée pendant ce temps n'est pas forcément dans ce dossier : la récupérer d'abord")
     dites.append(f"Redit de ses listes précédentes : {len(deja)} révocation(s)")
+    if c.gardes():
+        noms = {rv.empreinte_du_corps(b): p.name for p, b in c.vue.r.textes.items()}
+        dites.append("Documents GARDÉS EN VIGUEUR par ses listes précédentes, malgré la révocation de leur signataire, et redits ici :")
+        dites += [f"   {noms.get(e, 'document absent de ce dossier')}, empreinte {e}" for e in c.gardes()]
     for titre, choisies in (("Révocations d'un signataire révoqué, RECOPIÉES pour qu'elles durent (s'il est un voleur : --laisser-tomber, une par une) :", redites),
                             ("Révocations ABANDONNÉES à votre demande, ces membres redeviennent valables si aucune autre liste ne les écarte :", a_redire.keys() - redites),
                             ("NON RECOPIÉES, leur certificat n'est pas ici et leur effet ne se vérifie pas ; pour en garder une, donner aussi son .crt ou son empreinte :", douteuses.keys() - tout)):
         if choisies:
             dites.append(titre)
-            dites += [f"   {_dire(c, k)}, révoqué le {(a_redire | douteuses)[k].emis:%Y-%m-%d %H:%M} UTC" for k in sorted(choisies)]
+            dites += [f"   {_dire(c, k)}, révoqué le {(a_redire | douteuses)[k].emis:%Y-%m-%d %H:%M} UTC" + (
+                "\n      si c'est celui d'un secours, cette liste compte pour une des deux voix" if k in redites and k[0] == "certificat" and k[1] not in c.certs else "") for k in sorted(choisies)]
     perdus = sorted((p, b) for p, b in tombes.items() if not p.name.startswith("revocations-"))
     dites.append("Documents qui ne compteront plus, à signer de nouveau, ou à garder s'ils sont honnêtes (--garder <empreinte>) :" + ("" if perdus else " aucun"))
     dites += [_dire_document(p, b) for p, b in perdus]
     if a.garder:
         dites.append(f"Documents gardés à votre demande : {', '.join(sorted(documents[e].name for e in a.garder))}")
-    if ailleurs := sorted(z for z, x in c.confiance.zones.items() if c.organisation in x.organisations and z not in c.vue.zones()):
+    vues_ici = {v for b in c.vue.en_place.values() if isinstance(v := (d := l.lire_objet(do.corps_de(b), 1 << 21)).get("zone", d.get("pour_zone")), str)}
+    if ailleurs := sorted(z for z, x in c.confiance.zones.items() if c.organisation in x.organisations and z not in vues_ici):
         dites.append(f"ZONES NON REGARDÉES : {', '.join(ailleurs)}. Des documents peuvent y tomber aussi : ajouter --autre-zone <dossier>")
     dites.append("Avant de dire oui : prévenir les personnes qui se servent de ces machines, elles seront coupées dès que la liste arrivera.")
     print("\n".join(_propre(y) for x in dites for y in x.split("\n")))
