@@ -260,7 +260,7 @@ class RevocationsEtapeP1Test {
         val admin = issueClient(caHl, "admin-organisation-a")
         val agent = issueClient(caApp, "agent-bot1", ou = "principal")
 
-        val topicDescente = "federation/v1/descente/${zone.cnCertificat}"
+        val topicDescente = "federation/v1/descente/OU=principal,CN=${zone.cnCertificat}"
         val fichierRev = tmp.newFile("revocations.json").apply { delete() }
 
         var etatCourant = BusState()

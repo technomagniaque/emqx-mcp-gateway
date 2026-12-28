@@ -376,7 +376,7 @@ class EnveloppeZoneTest {
             confiance = confiance,
             antiRejeu = regPlein,
         )
-        val topic = "federation/v1/descente/${zone.cnCertificat}"
+        val topic = "federation/v1/descente/OU=principal,CN=${zone.cnCertificat}"
         client.traiterPublicationPourTest(
             Mqtt5Publish.builder().topic(topic).payload(avisMalForme.toByteArray(Charsets.UTF_8)).build()
         )

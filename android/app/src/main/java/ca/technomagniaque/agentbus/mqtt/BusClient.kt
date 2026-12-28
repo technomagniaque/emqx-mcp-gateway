@@ -105,10 +105,11 @@ class BusClient(
             java.time.Duration.between(it, Instant.now()) > Revocations.SILENCE_MAX
         } ?: false,
     )
-    private val presenceTopic = zone?.let { "federation/v1/presence/${it.cnCertificat}" }
+    private val nomMqttTelephone = zone?.let { "OU=${it.groupe.groupeId},CN=${it.cnCertificat}" }
+    private val presenceTopic = nomMqttTelephone?.let { "federation/v1/presence/$it" }
         ?: Addressing.presenceTopic(prefix, me)
-    private val monteeTopic = zone?.let { "federation/v1/montee/${it.cnCertificat}" }
-    private val inboxFilters = zone?.let { listOf("federation/v1/descente/${it.cnCertificat}") }
+    private val monteeTopic = nomMqttTelephone?.let { "federation/v1/montee/$it" }
+    private val inboxFilters = nomMqttTelephone?.let { listOf("federation/v1/descente/$it") }
         ?: Addressing.inboxTopics(prefix, me)
 
     private class PendingClose(

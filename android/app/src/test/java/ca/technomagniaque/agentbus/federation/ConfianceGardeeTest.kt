@@ -168,7 +168,7 @@ class ConfianceGardeeTest {
         // 1) Passerelle certifiée hors ligne : doit être acceptée.
         val envHl = signerEnveloppeRelayee(auteurTel2, gwHorsLigne, now, "msg-horsligne-1")
         val pubHl = Mqtt5Publish.builder()
-            .topic("federation/v1/descente/${zone.cnCertificat}")
+            .topic("federation/v1/descente/OU=principal,CN=${zone.cnCertificat}")
             .payload(envHl.toByteArray(Charsets.UTF_8))
             .build()
         client.traiterPublicationPourTest(pubHl, deposantConnexion = "organisation-a/passerelle-1")
@@ -181,7 +181,7 @@ class ConfianceGardeeTest {
         // 2) Passerelle certifiée par l'autorité en ligne : doit être refusée avec autorite_non_permise.
         val envEnLigne = signerEnveloppeRelayee(auteurTel2, gwEnLigne, now, "msg-enligne-1")
         val pubEnLigne = Mqtt5Publish.builder()
-            .topic("federation/v1/descente/${zone.cnCertificat}")
+            .topic("federation/v1/descente/OU=principal,CN=${zone.cnCertificat}")
             .payload(envEnLigne.toByteArray(Charsets.UTF_8))
             .build()
         client.traiterPublicationPourTest(pubEnLigne, deposantConnexion = "organisation-a/passerelle-1")

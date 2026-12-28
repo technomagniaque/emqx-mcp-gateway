@@ -107,7 +107,7 @@ class PresenceEtRevocationsTest {
 
         client.publishPresence("en ligne")
         assertEquals(1, publications.size)
-        assertEquals("federation/v1/presence/${zone.cnCertificat}", publications[0].first)
+        assertEquals("federation/v1/presence/OU=principal,CN=${zone.cnCertificat}", publications[0].first)
         assertTrue("la présence doit être retenue", publications[0].third)
         assertArrayEquals(
             "la présence sur la passerelle doit valoir exactement '1' (reçu : '${String(publications[0].second, Charsets.UTF_8)}')",
@@ -117,7 +117,7 @@ class PresenceEtRevocationsTest {
 
         client.disconnectAndWait(2_000L)
         val depart = publications.last()
-        assertEquals("federation/v1/presence/${zone.cnCertificat}", depart.first)
+        assertEquals("federation/v1/presence/OU=principal,CN=${zone.cnCertificat}", depart.first)
         assertTrue("le départ doit être retenu", depart.third)
         assertArrayEquals(
             "le départ sur la passerelle doit valoir exactement '0' (reçu : '${String(depart.second, Charsets.UTF_8)}')",

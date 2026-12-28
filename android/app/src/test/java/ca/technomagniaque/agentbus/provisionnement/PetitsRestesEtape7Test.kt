@@ -231,7 +231,7 @@ class PetitsRestesEtape7Test {
             internet = { InternetAvailability.Unavailable("test") },
             zone = zone,
         )
-        val topic = "federation/v1/descente/${zone.cnCertificat}"
+        val topic = "federation/v1/descente/OU=principal,CN=${zone.cnCertificat}"
         client.traiterPublicationPourTest(Mqtt5Publish.builder().topic(topic).payload(env("organisation-a", auteurA).toByteArray()).build(), "organisation-a/passerelle-1")
         client.traiterPublicationPourTest(Mqtt5Publish.builder().topic(topic).payload(env("organisation-b", auteurB).toByteArray()).build(), "organisation-a/passerelle-1")
         assertEquals("deux organisations dans la même zone avec le même id doivent livrer 2 messages (err=${etat.lastError})", 2, etat.inbox.size)

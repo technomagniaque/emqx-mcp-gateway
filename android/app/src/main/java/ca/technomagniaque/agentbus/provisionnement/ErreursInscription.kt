@@ -76,7 +76,7 @@ object ErreursInscription {
         ExplicationErreurInscription(
             code = "erreur_interne",
             messageSimple = "La passerelle a rencontré une erreur interne passagère.",
-            quoiFaire = "Patientez un moment puis réessayez ; vos clés sont conservées si vous êtes déjà inscrit.",
+            quoiFaire = "Votre code d'invitation n'est pas brûlé : réessayez plus tard ; vos clés sont conservées.",
             conserverClesEtReessayer = true,
         ),
         // Codes locaux de vérification / réseau :
