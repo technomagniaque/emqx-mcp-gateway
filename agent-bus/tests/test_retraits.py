@@ -962,3 +962,16 @@ def test_une_base_de_la_version_precedente_se_relit_sans_perte(tmp_path):
     etat = Etat(chemin)
     assert _coupes(etat.confiance(m.locale, MAINTENANT), APPAREILS[0]) == ["certificat_revoque"]
     assert _coupes(etat.recevoir_revocations(exclusion(m, CERTS[MAITRE], APPAREILS[1]), m.locale, MAINTENANT), *APPAREILS[:2]) == ["certificat_revoque"] * 2
+
+
+@pytest.mark.parametrize("redit", [True, False])
+def test_le_certificat_revoque_d_un_signataire_reste_dans_la_liste_meme_expire(redit):
+    """Pourquoi l'outil ne l'enlève jamais : un membre neuf qui ne le verrait pas révoqué accepterait ses listes antidatées."""
+    m, jour = Monde(), timedelta(days=1)
+    vieux, tard = AC.signataire("souscontroleur-machine-d", duree=MAINTENANT - NAISSANCE + jour), MAINTENANT + 2 * jour
+    textes = [exclusion(m, CERTS[S1], *([vieux] if redit else []), pour_zone=None), exclusion(m, vieux, APPAREILS[0], pour_zone=None)]
+    for ordre in itertools.permutations(textes):
+        etat = Monde().etat
+        for t in ordre:
+            _code(lambda t=t: etat.recevoir_revocations(t, m.locale, tard))
+        assert _coupes(etat.confiance(m.locale, tard), APPAREILS[0], quand=tard) == [None if redit else "certificat_revoque"]

@@ -712,7 +712,7 @@ def test_l_interimaire_ne_bloque_pas_la_machine_d_un_controleur():
 
 
 @pytest.mark.parametrize("ordre", [(0, 1), (1, 0)])
-def test_seule_la_derniere_liste_du_principal_leve(ordre):
+def test_seule_la_derniere_liste_du_principal_leve(ordre, tmp_path):
     """Lever ouvre : une ancienne liste, gardée pour ce qu'elle révoque, ne lève plus rien."""
     p, autre = Panne("complet"), AC_APPAREILS.signataire("agent-machine-f")
     p.relayer()
@@ -729,6 +729,10 @@ def test_seule_la_derniere_liste_du_principal_leve(ordre):
     for i in ordre:
         p.etat.recevoir_revocations(textes[i], p.locale, DEBUT + H)
     assert p.exclu(AGENT, DEBUT + H) and p.exclu(autre, DEBUT + H)
+    p.etat._base.execute("VACUUM INTO ?", (str(tmp_path / "e.sqlite"),))
+    (tmp_path / "e.sqlite").chmod(0o600)
+    conf = type(p.etat)(tmp_path / "e.sqlite").confiance(p.locale, DEBUT + H)      # après un redémarrage
+    assert {code_de(lambda c=c: conf.verifier(c.cert_pem, O, DEBUT + H)) for c in (AGENT, autre)} == {"certificat_revoque"}
 
 
 def _sans_les_listes_de(p, cn):

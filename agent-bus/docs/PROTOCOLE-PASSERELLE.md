@@ -146,7 +146,8 @@ ECDSA-SHA256 (DER) de `agentbus-revocations-v1\n` + `corps`.
     l'ancienne clé.
 - Version croissante, conservée avec le texte au redémarrage. Avertissement si une organisation n'a rien republié depuis
   **30 jours** : une passerelle retient peut-être une nouvelle liste.
-- Un certificat expiré peut quitter la liste.
+- Un certificat expiré peut quitter la liste, **sauf celui d'un signataire** (secours, contrôleur, sous-contrôleur) : il y reste sans fin. Sinon, un membre neuf, qui ne l'a jamais vu
+  révoqué, accepterait de nouveau ses listes antidatées.
 
 ## 3. Droits : documents signés
 
@@ -929,7 +930,7 @@ Ajouter une zone ne demande **aucun** changement aux zones qui n'échangent pas 
 | Documents de droits | couples de zones qui échangent, deux par couple | 512 Kio, 500 règles par sens | rien pour une zone ; la passerelle les garde tous |
 | `confiance.json` d'un connecteur | ses partenaires seulement | 1 Mio | rien |
 | `confiance.json` de la passerelle | toutes ses zones et organisations | 1 Mio, soit de l'ordre de 1 000 organisations | la taille du fichier, à découper alors par organisation |
-| Listes de révocation | tout ce qui a été révoqué, sans fin | 10 000 par liste ; par signataire, la dernière et 16 anciennes au plus (`trop_de_listes` ensuite, sauf pour une liste qui redit tout) | rien ; l'outil n'enlève qu'un certificat qu'il sait expiré |
+| Listes de révocation | tout ce qui a été révoqué, sans fin | 10 000 par liste ; par signataire, la dernière et 16 anciennes au plus (`trop_de_listes` ensuite, sauf pour une liste qui redit tout) | rien ; l'outil n'enlève qu'un certificat qu'il sait expiré, jamais celui d'un signataire |
 | Anti-rejeu | messages des 12 dernières minutes | aucune | **l'écriture sur disque à chaque message** : sans doute la première limite |
 | Attributions | téléphones et agents des sous-contrôleurs | 1 Mio et 10 000 identifiants par sous-contrôleur | rien |
 | Présence | membres (une seule lectrice, la passerelle) | aucune | rien |
@@ -1051,7 +1052,7 @@ Dans les deux cas, aucun chemin ne doit lui donner la zone pour de bon. Il ne pe
 
 *Limites*
 
-- Une liste tombe avec le certificat de son signataire, expiré ou révoqué. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
+- Une liste tombe avec le certificat de son signataire, s'il est révoqué. S'il est seulement expiré, ses révocations restent, mais ce qu'elle gardait ou levait s'arrête. L'outil fait donc reprendre celle de l'intérimaire par le principal avant.
 - Après un vol, le successeur en fonction n'a pas de relais pour panne : il faut d'abord rendre le rôle à un principal.
 - Un relais déjà en cours au moment du vol n'est pas annulé par le retour : il tient jusqu'au premier texte du principal rendu, ou jusqu'à sa `fin`.
 - L'heure du principal, de l'arbitre et des successeurs doit être juste : une horloge en retard de plus de `delai` passe pour une absence.
