@@ -310,3 +310,23 @@ def test_ce_qui_est_garde_et_redit_se_voit(z, capsys):  # noqa: F811
 def test_recopie_sans_certificat_dit_la_voix(z, capsys):  # noqa: F811
     liste_de(z, "c", [INCONNU], "zone-a")
     assert revoquer(z, crt(z, "c")) == 0 and "si c'est celui d'un secours, cette liste compte pour une des deux voix" in capsys.readouterr().out
+
+
+def test_listes_de_son_ancien_certificat(z, capsys):  # noqa: F811
+    """Renouvelé, il les redit ; une fois l'ancien certificat révoqué par deux autres, elles ne comptent plus et rien n'en est repris, sauf le numéro."""
+    z.terminal = True
+    for n, d in ((3, "s3"), (1, "s1b")):
+        assert admin("demander", "secours", "organisation-a", "--numero", str(n), "--dossier", z.racine / d) == 0
+        porter(z, z.racine / d)
+        assert admin("certifier", z.usb, "--autorites", z.org) == 0 and admin("installer", z.usb, "--dossier", z.racine / d) == 0
+    assert revoquer(z, INCONNU) == 0 and revoquer(z, AUTRE, secours="s1b") == 0
+    assert set(lue(z, 2).revoques) == {INCONNU, AUTRE}
+    for s in ("s2", "s3"):
+        assert revoquer(z, crt(z, "s1"), "--laisser-tomber", INCONNU, secours=s) in (0, 78)
+    if ecartes(z, crt(z, "s1")) != ["certificat_revoque"]:
+        for s in ("s2", "s3"):
+            assert revoquer(z, crt(z, "s1"), secours=s) == 0
+    assert ecartes(z, crt(z, "s1"), crt(z, "s1b")) == ["certificat_revoque", None]
+    capsys.readouterr()
+    assert revoquer(z, "ef" * 32, secours="s1b") == 0
+    assert set(lue(z, 3).revoques) == {INCONNU, AUTRE, "ef" * 32}

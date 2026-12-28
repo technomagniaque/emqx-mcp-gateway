@@ -64,10 +64,11 @@ def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, ac
     est signé, à la tolérance des horloges près, donc elle dépasse ce que le voleur a publié avant, connu d'ici ou non."""
     if not any(v.du_principal and (v.organisation, v.zone) == (organisation, zone) for v in confiance.releves):
         return actuel
-    from .rejeu import vols_du_principal
+    from .rejeu import Rejeu, vols_du_principal
     from .releve import signe_par
 
-    vols = vols_du_principal(dossier, zone)
+    vols, rejeu = vols_du_principal(dossier, zone), Rejeu([dossier], maintenant, tolerant=True)
+    rejeu.fermer()
     voleurs, honnete, depasse = {e for _, e in vols}, 0, max(s for s, _ in vols)
     for p in sorted((dossier / "documents").glob("*.json")):
         brut = do.lire_fichier(p, 1 << 20)
@@ -75,7 +76,7 @@ def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, ac
         vu = c.get("mandat") or c.get("mandats", {}).get(organisation) if zone in (c.get("zone"), c.get("pour_zone")) else None
         if vu and signe_par(brut, voleurs):
             depasse = max(depasse, vu + 1)
-        elif vu:
+        elif vu and p in rejeu.admis:               # un texte refusé ne fixe pas le mandat de la suite
             honnete = max(honnete, vu)
     present, declare = int(maintenant.timestamp()), max(s for s, _ in vols)
     if (h := confiance.histoire(organisation, zone)) and h.rendu:

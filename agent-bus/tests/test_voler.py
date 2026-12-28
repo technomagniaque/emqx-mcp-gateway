@@ -17,6 +17,7 @@ from test_nommer import G, H, nommer, poser
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import releve as rv
 from mqtt_agent_bus.federation import vues
+from mqtt_agent_bus.federation.certificats import lire_certificat
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.droits import confirmer
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
@@ -490,3 +491,37 @@ def test_accuse_impossible(v, capsys):
     for nom in ("mobile-g", "serveur-k", "controleur-zone-b"):
         assert declarer(v, accuse=nom) == 78 and "accuse_inconnu" in capsys.readouterr().err
     assert prouver(v, "--identite", v.racine / "g", fichier=v.z / "documents" / "reglages-1.json") == 78
+
+
+def refuse(v, nom, source, **change):
+    """Un texte que la passerelle refuse : contenu changé, certificat d'une autre autorité au même nom."""
+    from federation_outils import Autorite
+    d = json.loads(lire(v, source))
+    c = json.loads(d["corps"]) | change
+    d["corps"] = json.dumps(c, separators=(",", ":"))
+    for s in d["signatures"]:
+        s["cert_pem"] = Autorite("autre").signataire(rv._noms([lire_certificat(s["cert_pem"])])[0][0]).cert_pem
+    (v.z / "documents" / f"{nom}.json").write_text(json.dumps(d))
+
+
+def test_l_accuse_ne_se_choisit_pas_dans_un_texte_refuse(v, capsys):
+    refuse(v, "succession-x", "succession-1", version=7)
+    assert declarer(v) == 0, capsys.readouterr().err
+
+
+def test_une_zone_ne_se_dit_pas_presente_par_un_texte_refuse(v, capsys):
+    c = json.loads((v.z / "confiance.json").read_text())
+    c["zones"]["zone-c"] = json.loads(json.dumps(c["zones"]["zone-a"]))
+    (v.z / "confiance.json").write_text(json.dumps(c))
+    source = max((v.z / "documents").glob("reglages-*.json")).stem
+    refuse(v, "reglages-x", source, zone="zone-c")
+    assert declarer(v, "--viser-le-secours") == 78 and "zone_manquante" in capsys.readouterr().err
+
+
+def test_le_mandat_apres_un_vol_ignore_un_texte_refuse(v):
+    voler(v)
+    maintenant = maintenant_utc()
+    present = int(maintenant.timestamp())
+    source = max((v.z / "documents").glob("reglages-*.json")).stem
+    refuse(v, "reglages-x", source, mandat=present + 10**6)
+    assert vues.mandat(v.z, vues.confiance_du_dossier(v.z, maintenant), "organisation-a", "zone-a", 1, maintenant) <= present + 1
