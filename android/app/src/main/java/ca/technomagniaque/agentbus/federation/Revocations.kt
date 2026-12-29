@@ -357,75 +357,137 @@ class MagasinRevocations(private val fichier: File? = null) {
         base: ConfianceLocale,
         maintenant: Instant = Instant.now(),
     ): ConfianceLocale {
-        synchronized(verrou) {
-            val candidats = (documents.values.toList() + brut).distinct()
-            val j = Revocations.juger(base, candidats, maintenant)
-            val liste = j.retenues[brut] ?: run {
-                val lu = Revocations.verifier(brut, base, maintenant)
-                if (LectureStricteProtocole.lireCnMembre(lu.signataire).type != TypeMembre.ADMIN) {
-                    throw (j.ecartees[brut] ?: IllegalStateException("liste écartée"))
-                }
-                lu
-            }
-            val docCle = cleDocument(liste)
-            val prefixe = "$docCle:ancienne:"
-            val gardeActuel = documents[docCle]
-            val derniere = gardeActuel?.let { Revocations.lireSansVerifier(it) }
-            val revoqueParSecours = j.ecartees[gardeActuel]?.code in TYPES_ECARTES
+        val res = recevoirLot(listOf(brut), base, maintenant)
+        res.ecartees[brut]?.let { throw it }
+        return res.confiance
+    }
 
-            val apres = LinkedHashMap(documents)
-            if (derniere != null &&
-                (liste.mandat < derniere.mandat || (liste.mandat == derniere.mandat && liste.version < derniere.version)) &&
-                !(liste.garde && revoqueParSecours)
-            ) {
-                if (!derniere.contenu().containsAll(liste.contenu())) {
-                    val cleAncienne = "$prefixe${liste.empreinte}"
-                    if (cleAncienne !in apres) {
-                        val nbAnciennes = apres.keys.count { it.startsWith(prefixe) }
-                        if (nbAnciennes >= MAX_ANCIENNES) {
-                            LectureStricteProtocole.refus(
-                                "la dernière liste de ce signataire doit d'abord redire tout ce qu'il a révoqué",
-                                "trop_de_listes",
-                            )
-                        }
-                        apres[cleAncienne] = brut
-                    }
-                }
-            } else {
-                val nouveau = liste.contenu()
-                val reprises = apres.entries
-                    .filter { (k, v) -> k.startsWith(prefixe) && nouveau.containsAll(Revocations.lireSansVerifier(v).contenu()) }
-                    .map { it.key }
-                reprises.forEach { apres.remove(it) }
-                if (derniere != null && !nouveau.containsAll(derniere.contenu())) {
-                    val cleAncienne = "$prefixe${derniere.empreinte}"
-                    if (cleAncienne !in apres) {
-                        val nbAnciennes = apres.keys.count { it.startsWith(prefixe) }
-                        if (nbAnciennes >= MAX_ANCIENNES) {
-                            LectureStricteProtocole.refus(
-                                "cette liste doit redire tout ce que ce signataire a déjà révoqué",
-                                "trop_de_listes",
-                            )
-                        }
-                        apres[cleAncienne] = gardeActuel
-                    }
-                }
-                if (derniere != null && liste.mandat == derniere.mandat && liste.version == derniere.version &&
-                    liste.empreinte != derniere.empreinte && !(liste.garde && revoqueParSecours)
-                ) {
-                    LectureStricteProtocole.refus("deux listes différentes portent la même version", "document_contradictoire")
-                }
-                apres[docCle] = brut
-            }
+    data class ResultatLotRevocations(
+        val confiance: ConfianceLocale,
+        val retenues: List<ListeRevocations>,
+        val ecartees: Map<String, ErreurFederationProtocole>,
+    )
 
+    fun recevoirLot(
+        bruts: Iterable<String>,
+        base: ConfianceLocale,
+        maintenant: Instant = Instant.now(),
+    ): ResultatLotRevocations = synchronized(verrou) {
+        val nouveaux = bruts.distinct()
+        if (nouveaux.isEmpty()) {
+            return@synchronized ResultatLotRevocations(appliquerSur(base, maintenant), emptyList(), emptyMap())
+        }
+        val candidats = (documents.values.toList() + nouveaux).distinct()
+        val j = Revocations.juger(base, candidats, maintenant)
+        val ecarteesTotales = LinkedHashMap<String, ErreurFederationProtocole>(j.ecartees)
+        val apres = LinkedHashMap(documents)
+        val retenuesAcceptees = mutableListOf<ListeRevocations>()
+
+        // Traiter d'abord toutes les listes retenues par Revocations.juger (dans l'ordre hiérarchique).
+        // Une erreur propre au magasin sur une liste précise l'écarte sans bloquer les autres.
+        val nouvellesRetenues = LinkedHashMap<String, ListeRevocations>()
+        for (doc in nouveaux) {
+            j.retenues[doc]?.let { nouvellesRetenues[doc] = it }
+        }
+        // Admin non retenu en bloc (liste d'admin écartée mais valide en soi ? non, déjà dans j.ecartees ;
+        // préserver toutefois le comportement historique pour un admin déjà connu si utile).
+        for (doc in nouveaux) {
+            if (doc in nouvellesRetenues || doc !in j.ecartees) continue
+            val lu = try {
+                Revocations.verifier(doc, base, maintenant)
+            } catch (_: ErreurFederationProtocole) {
+                null
+            }
+            if (lu != null && LectureStricteProtocole.lireCnMembre(lu.signataire).type == TypeMembre.ADMIN) {
+                nouvellesRetenues[doc] = lu
+                ecarteesTotales.remove(doc)
+            }
+        }
+
+        val ordonnees = j.retenues.keys.filter { it in nouvellesRetenues } +
+            nouvellesRetenues.keys.filter { it !in j.retenues }
+
+        var emisMax = derniereEmission
+        var modifie = false
+        for (doc in ordonnees) {
+            val liste = nouvellesRetenues.getValue(doc)
+            try {
+                appliquerDocumentSur(doc, liste, j.ecartees, apres)
+                retenuesAcceptees += liste
+                modifie = true
+                if (emisMax == null || liste.emis.isAfter(emisMax)) {
+                    emisMax = liste.emis
+                }
+            } catch (e: ErreurFederationProtocole) {
+                ecarteesTotales[doc] = e
+            }
+        }
+
+        if (modifie) {
             documents.clear()
             documents.putAll(apres)
-            if (derniereEmission == null || liste.emis.isAfter(derniereEmission)) {
-                derniereEmission = liste.emis
-            }
+            derniereEmission = emisMax
             derniereReception = maintenant
             sauvegarderAtomique()
-            return Revocations.appliquer(base, documents.values, maintenant).first
+        }
+        val confFinale = Revocations.appliquer(base, documents.values, maintenant).first
+        ResultatLotRevocations(confFinale, retenuesAcceptees, ecarteesTotales)
+    }
+
+    private fun appliquerDocumentSur(
+        brut: String,
+        liste: ListeRevocations,
+        ecarteesJugement: Map<String, ErreurFederationProtocole>,
+        apres: LinkedHashMap<String, String>,
+    ) {
+        val docCle = cleDocument(liste)
+        val prefixe = "$docCle:ancienne:"
+        val gardeActuel = apres[docCle]
+        val derniere = gardeActuel?.let { Revocations.lireSansVerifier(it) }
+        val revoqueParSecours = ecarteesJugement[gardeActuel]?.code in TYPES_ECARTES
+
+        if (derniere != null &&
+            (liste.mandat < derniere.mandat || (liste.mandat == derniere.mandat && liste.version < derniere.version)) &&
+            !(liste.garde && revoqueParSecours)
+        ) {
+            if (!derniere.contenu().containsAll(liste.contenu())) {
+                val cleAncienne = "$prefixe${liste.empreinte}"
+                if (cleAncienne !in apres) {
+                    val nbAnciennes = apres.keys.count { it.startsWith(prefixe) }
+                    if (nbAnciennes >= MAX_ANCIENNES) {
+                        LectureStricteProtocole.refus(
+                            "la dernière liste de ce signataire doit d'abord redire tout ce qu'il a révoqué",
+                            "trop_de_listes",
+                        )
+                    }
+                    apres[cleAncienne] = brut
+                }
+            }
+        } else {
+            val nouveau = liste.contenu()
+            val reprises = apres.entries
+                .filter { (k, v) -> k.startsWith(prefixe) && nouveau.containsAll(Revocations.lireSansVerifier(v).contenu()) }
+                .map { it.key }
+            reprises.forEach { apres.remove(it) }
+            if (derniere != null && !nouveau.containsAll(derniere.contenu())) {
+                val cleAncienne = "$prefixe${derniere.empreinte}"
+                if (cleAncienne !in apres) {
+                    val nbAnciennes = apres.keys.count { it.startsWith(prefixe) }
+                    if (nbAnciennes >= MAX_ANCIENNES) {
+                        LectureStricteProtocole.refus(
+                            "cette liste doit redire tout ce que ce signataire a déjà révoqué",
+                            "trop_de_listes",
+                        )
+                    }
+                    apres[cleAncienne] = gardeActuel
+                }
+            }
+            if (derniere != null && liste.mandat == derniere.mandat && liste.version == derniere.version &&
+                liste.empreinte != derniere.empreinte && !(liste.garde && revoqueParSecours)
+            ) {
+                LectureStricteProtocole.refus("deux listes différentes portent la même version", "document_contradictoire")
+            }
+            apres[docCle] = brut
         }
     }
 

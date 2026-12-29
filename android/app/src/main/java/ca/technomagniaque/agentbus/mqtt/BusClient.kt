@@ -988,23 +988,36 @@ class BusClient(
                 estMessageEnvoyeRecemment = { id -> estMessageEnvoyeRecemment(id) },
                 onRevocationsRecues = { textes ->
                     val b = baseConf ?: return@parseIncoming
-                    var nouvelle = conf ?: b
-                    for (doc in textes) {
-                        nouvelle = if (magasinRevocations != null) {
-                            magasinRevocations.recevoir(doc, b, now)
-                        } else {
-                            val (appl, ecartees) = Revocations.appliquer(nouvelle, listOf(doc), now)
-                            ecartees[doc]?.let { throw it }
-                            appl
-                        }
+                    val res = if (magasinRevocations != null) {
+                        magasinRevocations.recevoirLot(textes, b, now)
+                    } else {
+                        val j = Revocations.juger(conf ?: b, textes, now)
+                        MagasinRevocations.ResultatLotRevocations(
+                            confiance = j.confiance,
+                            retenues = j.retenues.values.toList(),
+                            ecartees = j.ecartees,
+                        )
                     }
-                    confianceActive = nouvelle
+                    confianceActive = res.confiance
                     val emis = magasinRevocations?.derniereEmission()
-                        ?: textes.mapNotNull { runCatching { Revocations.lireSansVerifier(it).emis }.getOrNull() }.maxOrNull()
-                    if (emis != null) {
-                        val silence = java.time.Duration.between(emis, now) > Revocations.SILENCE_MAX
-                        val emisTxt = LectureStricteProtocole.ecrireDateUtc(emis)
-                        updateIfRunning { it.copy(derniereRevocation = emisTxt, revocationSilencieuse = silence) }
+                        ?: res.retenues.maxOfOrNull { it.emis }
+                    val silence = emis?.let { java.time.Duration.between(it, now) > Revocations.SILENCE_MAX }
+                    val emisTxt = emis?.let { LectureStricteProtocole.ecrireDateUtc(it) }
+                    val errEcartees = if (res.ecartees.isNotEmpty()) {
+                        val premiere = res.ecartees.values.first()
+                        val codes = res.ecartees.values.map { it.code }.distinct().joinToString(", ")
+                        "Enveloppe rejetée (${premiere.code}) : liste(s) de révocation écartée(s) ($codes) ; listes valides appliquées."
+                    } else {
+                        null
+                    }
+                    if (emisTxt != null || errEcartees != null) {
+                        updateIfRunning { st ->
+                            st.copy(
+                                derniereRevocation = emisTxt ?: st.derniereRevocation,
+                                revocationSilencieuse = silence ?: st.revocationSilencieuse,
+                                lastError = errEcartees ?: st.lastError,
+                            )
+                        }
                     }
                 },
                 onPrisRecus = { cles ->
