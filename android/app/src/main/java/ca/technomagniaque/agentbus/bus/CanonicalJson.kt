@@ -35,11 +35,15 @@ object CanonicalJson {
      * refuse BOM UTF-8, clés en double (même échappées), profondeur > 16, entiers hors 64 bits
      * signés, flottants non finis (`NaN`/`Infinity`), caractère NUL et demi-caractères UTF-16.
      */
-    fun parseStrictObject(text: String, maxBytes: Int = 64 * 1024): Map<String, Any?> {
+    fun parseStrictObject(
+        text: String,
+        maxBytes: Int = 64 * 1024,
+        maxDepth: Int = Parser.MAX_PROFONDEUR,
+    ): Map<String, Any?> {
         require(text.toByteArray(Charsets.UTF_8).size <= maxBytes) {
             "objet JSON trop volumineux (> $maxBytes octets)"
         }
-        val doc = Parser(text, strict = true).parseDocument()
+        val doc = Parser(text, strict = true, maxDepth = maxDepth).parseDocument()
         @Suppress("UNCHECKED_CAST")
         return doc as? Map<String, Any?> ?: throw JsonError("un objet JSON est attendu")
     }
@@ -165,9 +169,14 @@ object CanonicalJson {
     private class Parser(
         private val s: String,
         private val strict: Boolean,
+        private val maxDepth: Int = MAX_PROFONDEUR,
     ) {
         companion object {
-            private const val MAX_PROFONDEUR = 16
+            const val MAX_PROFONDEUR = 16
+        }
+
+        init {
+            require(maxDepth >= 1) { "maxDepth invalide : $maxDepth" }
         }
 
         private var p = 0
@@ -206,7 +215,7 @@ object CanonicalJson {
         }
 
         private fun parseObject(): Map<String, Any?> {
-            if (++depth > MAX_PROFONDEUR) throw JsonError("JSON trop imbriqué (> $MAX_PROFONDEUR)")
+            if (++depth > maxDepth) throw JsonError("JSON trop imbriqué (> $maxDepth)")
             p++
             val out = LinkedHashMap<String, Any?>()
             skipWs()
@@ -240,7 +249,7 @@ object CanonicalJson {
         }
 
         private fun parseArray(): List<Any?> {
-            if (++depth > MAX_PROFONDEUR) throw JsonError("JSON trop imbriqué (> $MAX_PROFONDEUR)")
+            if (++depth > maxDepth) throw JsonError("JSON trop imbriqué (> $maxDepth)")
             p++
             val out = ArrayList<Any?>()
             skipWs()

@@ -84,7 +84,10 @@ class BusService : Service() {
             val boite = java.io.File(context.filesDir, "agentbus-boite-et-rejeu.json")
             val okAncien = !ancien.exists() || ancien.delete()
             val okBoite = !boite.exists() || boite.delete()
-            return okAncien && okBoite
+            val okIllisibles = context.filesDir
+                .listFiles { _, name -> name.startsWith("agentbus-boite-et-rejeu.json.illisible-") }
+                ?.all { it.delete() } ?: true
+            return okAncien && okBoite && okIllisibles
         }
 
         fun effacerRevocations(context: Context): Boolean =

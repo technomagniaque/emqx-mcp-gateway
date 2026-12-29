@@ -18,13 +18,26 @@ class BoiteEtAntiRejeu(
     private val fichierDisque: File? = null,
     private val maxMessages: Int = 200,
 ) {
+    companion object {
+        // L'emballage JSON {v, rejeu, inbox:[{data:...}]} ajoute 3 niveaux autour de donnees (<= 16 niveaux).
+        private const val MAX_PROFONDEUR_FICHIER = 32
+    }
+
     private val verrou = Any()
     val registre = RegistreAntiRejeu(null)
     private val messagesEnMemoire = ArrayDeque<BusMessage>()
 
+    @Volatile
+    var avertissementChargement: String? = null
+        private set
+
+    private var blocageRemplacementFichier = false
+
     init {
         if (fichierDisque != null && fichierDisque.isFile) {
             chargerDepuisDisque()
+        } else if (fichierDisque != null && fichierDisque.exists()) {
+            avertissementChargement = "Boîte et anti-rejeu locaux inaccessibles (${fichierDisque.name} n'est pas un fichier)."
         }
     }
 
@@ -45,6 +58,12 @@ class BoiteEtAntiRejeu(
         val zoneOrig = msg.zoneOrigine
             ?: throw ErreurFederationProtocole("champ_invalide", "zone_origine absente du message")
         synchronized(verrou) {
+            if (blocageRemplacementFichier) {
+                throw ErreurFederationProtocole(
+                    "stockage_indisponible",
+                    avertissementChargement ?: "fichier boîte illisible conservé sans remplacement",
+                )
+            }
             val snapshotRejeu = registre.preparerNouvelEtat(org, zoneOrig, msg.id, expire, maintenant)
             val snapshotInbox = ArrayDeque(messagesEnMemoire)
             snapshotInbox.addFirst(msg)
@@ -62,32 +81,72 @@ class BoiteEtAntiRejeu(
         synchronized(verrou) {
             registre.effacer()
             messagesEnMemoire.clear()
-            fichierDisque?.delete()
+            avertissementChargement = null
+            blocageRemplacementFichier = false
+            val f = fichierDisque ?: return@synchronized
+            f.delete()
+            f.parentFile?.listFiles { _, name -> name.startsWith("${f.name}.illisible-") }
+                ?.forEach { it.delete() }
         }
+    }
+
+    private fun renommerFichierIllisible(f: File): File? {
+        val parent = f.parentFile
+        val base = "${f.name}.illisible-${System.currentTimeMillis()}"
+        var cible = File(parent, base)
+        var suffixe = 1
+        while (cible.exists()) {
+            cible = File(parent, "$base-${suffixe++}")
+        }
+        return if (f.renameTo(cible)) cible else null
     }
 
     private fun chargerDepuisDisque() {
         val f = fichierDisque ?: return
-        val brut = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: return
-        val obj = runCatching { CanonicalJson.parseStrictObject(brut) }.getOrNull() ?: return
-        val rejeuRaw = obj["rejeu"] as? List<*> ?: emptyList<Any?>()
-        val rejeuMap = linkedMapOf<String, Long>()
-        for (item in rejeuRaw) {
-            val entry = item as? Map<*, *> ?: continue
-            val cle = entry["cle"] as? String ?: continue
-            val fin = (entry["fin"] as? Number)?.toLong() ?: continue
-            rejeuMap[cle] = fin
-        }
-        val inboxRaw = obj["inbox"] as? List<*> ?: emptyList<Any?>()
-        val loadedInbox = mutableListOf<BusMessage>()
-        for (item in inboxRaw) {
-            val m = item as? Map<*, *> ?: continue
-            decoderMessage(m)?.let { loadedInbox += it }
-        }
-        synchronized(verrou) {
-            registre.appliquerSnapshot(rejeuMap)
-            messagesEnMemoire.clear()
-            messagesEnMemoire.addAll(loadedInbox.take(maxMessages))
+        if (!f.isFile) return
+        try {
+            val brut = f.readText(Charsets.UTF_8)
+            val obj = CanonicalJson.parseStrictObject(
+                text = brut,
+                maxBytes = Int.MAX_VALUE,
+                maxDepth = MAX_PROFONDEUR_FICHIER,
+            )
+            val version = (obj["v"] as? Number)?.toLong()
+            if (version != 1L) {
+                throw IllegalArgumentException("version de boîte non gérée : $version")
+            }
+            val rejeuRaw = obj["rejeu"] as? List<*>
+                ?: throw IllegalArgumentException("champ 'rejeu' invalide")
+            val rejeuMap = linkedMapOf<String, Long>()
+            for (item in rejeuRaw) {
+                val entry = item as? Map<*, *> ?: throw IllegalArgumentException("entrée 'rejeu' invalide")
+                val cle = entry["cle"] as? String ?: throw IllegalArgumentException("clé 'rejeu' absente")
+                val fin = (entry["fin"] as? Number)?.toLong() ?: throw IllegalArgumentException("fin 'rejeu' absente")
+                rejeuMap[cle] = fin
+            }
+            val inboxRaw = obj["inbox"] as? List<*>
+                ?: throw IllegalArgumentException("champ 'inbox' invalide")
+            val loadedInbox = mutableListOf<BusMessage>()
+            for (item in inboxRaw) {
+                val m = item as? Map<*, *> ?: throw IllegalArgumentException("entrée 'inbox' invalide")
+                loadedInbox += decoderMessage(m)
+                    ?: throw IllegalArgumentException("message 'inbox' illisible")
+            }
+            synchronized(verrou) {
+                registre.appliquerSnapshot(rejeuMap)
+                messagesEnMemoire.clear()
+                messagesEnMemoire.addAll(loadedInbox.take(maxMessages))
+            }
+        } catch (e: Throwable) {
+            val sauvegarde = renommerFichierIllisible(f)
+            if (sauvegarde != null) {
+                avertissementChargement =
+                    "Boîte et anti-rejeu locaux illisibles (${e.message ?: e::class.java.simpleName}), conservés sous ${sauvegarde.name}."
+            } else {
+                blocageRemplacementFichier = true
+                avertissementChargement =
+                    "Boîte et anti-rejeu locaux illisibles (${e.message ?: e::class.java.simpleName}) et conservés sans remplacement."
+            }
         }
     }
 

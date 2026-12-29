@@ -670,6 +670,7 @@ class MainActivity : AppCompatActivity() {
             if (s.messagesEnAttenteIds.isNotEmpty()) {
                 append("\nen attente de remise : ").append(s.messagesEnAttenteIds.size).append(" message(s)")
             }
+            s.avertissementStockage?.let { append("\nalerte stockage : ").append(it) }
             s.lastError?.let { append("\nerreur : ").append(it) }
         }
         agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
