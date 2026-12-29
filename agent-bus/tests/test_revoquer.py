@@ -87,7 +87,10 @@ def test_non_ne_signe_rien(z, monkeypatch, capsys):  # noqa: F811
 
 def test_terminal_obligatoire(z, capsys):  # noqa: F811
     z.terminal = False
-    assert admin("revoquer", INCONNU, "--dossier", z.z, "--secours", z.racine / "s1") == 78 and "terminal_requis" in capsys.readouterr().err
+    assert admin("revoquer", INCONNU, "--dossier", z.z, "--secours", z.racine / "s1") == 78
+    dit = capsys.readouterr()
+    assert admin("revoquer", "nexiste-pas.crt", "--dossier", z.z, "--secours", z.racine / "s1") == 78 and "terminal_requis" in capsys.readouterr().err
+    assert "terminal_requis" in dit.err and dit.out == ""                          # arrêté avant tout : ni phrase demandée, ni texte préparé
 
 
 def test_un_controleur_et_ce_qui_tombe(z, capsys):  # noqa: F811
@@ -95,6 +98,7 @@ def test_un_controleur_et_ce_qui_tombe(z, capsys):  # noqa: F811
     assert revoquer(z, crt(z, "c")) == 0
     dit = capsys.readouterr().out
     assert "declarer-vol" in dit and "identifiants-1.json, signé le" in dit and "une machine volée redeviendrait valable" in dit
+    assert "bloquer <zone>" not in dit                                              # ce rappel est pour un agent
     assert ecartes(z, crt(z, "c")) == ["certificat_revoque"]
 
 
@@ -121,6 +125,7 @@ def test_revocations_d_un_controleur_revoque(v, capsys):  # noqa: F811
     dit = capsys.readouterr().out
     recopie, _, abandon = dit.partition("ABANDONNÉES")
     assert f"{marque(h)}, révoqué le 2" in recopie.partition("RECOPIÉES")[2] and INCONNU in abandon
+    assert dit.count("des deux voix") == 1                                          # pour celle recopiée sans certificat ici, pas pour l'abandonnée
     assert set(lue(v, 1).revoques) == {marque(crt(v, "c")), marque(h)} and ecartes(v, h, crt(v, "c")) == ["certificat_revoque"] * 2
 
 
@@ -173,7 +178,7 @@ def test_zones_non_regardees(z, capsys):  # noqa: F811
     assert revoquer(z, INCONNU) == 0 and "ZONES NON REGARDÉES : zone-c" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("mots", "code"), [((), "rien_a_changer"), (("nexiste-pas.crt",), "fichier_illisible"), (("--groupe", "PAS UN GROUPE"), "champ_invalide")])
+@pytest.mark.parametrize(("mots", "code"), [((), "rien_a_changer"), (("--garder", INCONNU), "rien_a_changer"), (("nexiste-pas.crt",), "fichier_illisible"), (("--groupe", "PAS UN GROUPE"), "champ_invalide")])
 def test_demandes_refusees(z, capsys, mots, code):  # noqa: F811
     assert revoquer(z, *mots) == 78 and code in capsys.readouterr().err and not list((z.z / "documents").glob("revocations-*"))
 
@@ -223,7 +228,9 @@ def test_un_groupe_ecarte_son_sous_controleur(v, capsys):  # noqa: F811
     g = crt(v, "g")
     groupe = g.name.removeprefix("souscontroleur-").removesuffix(".crt")
     liste_de(v, "g", [INCONNU])
-    assert revoquer(v, "--groupe", groupe) == 0 and INCONNU in capsys.readouterr().out.partition("NON RECOPIÉES")[2] and ecartes(v, g) == ["groupe_revoque"]
+    assert revoquer(v, "--groupe", groupe) == 0
+    dit = capsys.readouterr().out
+    assert INCONNU in dit.partition("NON RECOPIÉES")[2] and "aucun certificat de ce groupe" not in dit and ecartes(v, g) == ["groupe_revoque"]
 
 
 def test_verifier_rappelle_le_renouvellement(z):  # noqa: F811
@@ -329,6 +336,7 @@ def test_listes_de_son_ancien_certificat(z, capsys):  # noqa: F811
             assert revoquer(z, crt(z, "s1"), secours=s) == 0
     assert ecartes(z, crt(z, "s1"), crt(z, "s1b")) == ["certificat_revoque", None]
     capsys.readouterr()
+    assert revoquer(z, "ef" * 32) == 78 and "certificat_revoque" in capsys.readouterr().err          # le révoqué, lui, ne prépare plus rien
     assert revoquer(z, "ef" * 32, secours="s1b") == 0
     assert set(lue(z, 3).revoques) == {INCONNU, AUTRE, "ef" * 32}
 
@@ -357,3 +365,179 @@ def test_un_agent_est_aussi_a_bloquer(z, capsys):  # noqa: F811
     assert revoquer(z, d / "agent-poste-z.crt") == 0 and "bloquer <zone> poste-z --voir" in capsys.readouterr().out
     z.phrases = [PHRASE]
     assert revoquer(z, INCONNU) == 0 and "bloquer <zone> <machine> --voir" in capsys.readouterr().out
+
+
+def ecrire(z, version, *, mandat=1, revoques=(), gardes=(), zone_=None, quand=None, nom="s1", signataire=None):  # noqa: F811
+    """Une liste du secours, écrite sans l'outil : ce qu'un dossier peut contenir et que l'outil n'écrit pas toujours."""
+    z.terminal = True
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-a", "mandat": mandat, "version": version, "emis": l.ecrire_date(quand or maintenant_utc()), "pour_zone": zone_,
+                           "revoques": list(revoques), "groupes": [], "documents_gardes": list(gardes)})
+    p = z.z / "documents" / f"revocations-{nom}-{mandat}-{version}.json"
+    p.write_text(signer_revocations(texte, signataire or do._signataire(z.racine / "s1")))
+    return p
+
+
+def cas(z, signataire=None):  # noqa: F811
+    z.terminal = True
+    return rq.Cas([z.z], maintenant_utc(), signataire or do._signataire(z.racine / "s1"), [])
+
+
+@pytest.mark.parametrize(("cn", "code"), [("admin-organisation-z-1", "signataire_refuse"), ("controleur-zone-a", "signataire_refuse"), ("admin-organisation-a-1", "certificat_non_reconnu")])
+def test_un_faux_secours_ne_prepare_rien(z, cn, code):  # noqa: F811
+    """D'une autre organisation, d'un autre rôle, ou du bon nom mais d'une autre autorité."""
+    with pytest.raises(ErreurFederation) as exc:
+        cas(z, Autorite("x").signataire(cn))
+    assert exc.value.code == code
+
+
+def test_le_mandat_passe_avant_la_version(z):  # noqa: F811
+    ecrire(z, 5, revoques=[INCONNU])
+    ecrire(z, 1, mandat=2, revoques=[AUTRE])
+    assert revoquer(z, "ef" * 32) == 0
+    x = lue(z, 2)
+    assert (x.mandat, x.version) == (2, 2) and set(x.revoques) == {INCONNU, AUTRE, "ef" * 32}
+
+
+def test_une_liste_depassee_n_arrete_rien(z):  # noqa: F811
+    """À la même seconde, « -10 » est lue avant « -9 » : la seconde est « ancienne », pas forgée. La dernière redit tout, rien ne se perd."""
+    quand = maintenant_utc()
+    ecrire(z, 9, revoques=[INCONNU], quand=quand)
+    ecrire(z, 10, revoques=[INCONNU, AUTRE], quand=quand)
+    r = Rejeu([z.z], maintenant_utc())
+    r.fermer()
+    assert [e.code for e in r.refus.values()] == ["document_ancien"]
+    assert revoquer(z, "ef" * 32) == 0 and set(lue(z, 11).revoques) == {INCONNU, AUTRE, "ef" * 32}
+
+
+def test_seul_un_refus_de_ses_listes_arrete_tout(z):  # noqa: F811
+    """La liste refusée d'un autre secours, ou un autre document refusé à son nom, ne dit rien de ce que lui a révoqué."""
+    ecrire(z, 1, revoques=[INCONNU], nom="faux", signataire=Autorite("x").signataire("admin-organisation-a-2"))
+    publier(z, 1, {"mobile-m": 1})
+    p = z.z / "documents" / "identifiants-1.json"
+    d = json.loads(p.read_text())
+    p.write_text(json.dumps(d | {"cert_pem": Autorite("x").signataire("admin-organisation-a-1").cert_pem}))
+    r = Rejeu([z.z], maintenant_utc())
+    r.fermer()
+    assert len(r.refus) == 2
+    assert revoquer(z, AUTRE) == 0 and lue(z, 1).revoques == (AUTRE,)
+
+
+def test_un_secours_ne_publie_pas_au_nom_d_une_zone(z, capsys):  # noqa: F811
+    """Une passerelle la refuse, même bien signée : elle arrête tout au lieu d'être reprise."""
+    ecrire(z, 4, revoques=[INCONNU], zone_="zone-a", nom="zone")
+    assert revoquer(z, AUTRE) == 78 and "liste_non_admise" in capsys.readouterr().err
+
+
+def test_la_derniere_liste_dit_seule_ce_qui_est_garde(z):  # noqa: F811
+    """Garder rouvre : ce que la dernière ne garde plus ne revient pas d'une ancienne."""
+    ecrire(z, 1, gardes=[INCONNU], revoques=["ee" * 32])                              # non redite ensuite : la première liste reste donc en place
+    ecrire(z, 2, gardes=[AUTRE])
+    assert revoquer(z, "ef" * 32) == 0 and lue(z, 3).documents_gardes == (AUTRE,)
+
+
+@pytest.mark.parametrize(("avant", "apres"), [("s1", "s2"), ("s2", "s1")])
+def test_un_certificat_dont_le_groupe_est_deja_revoque(v, capsys, avant, apres):  # noqa: F811
+    """Écarté par le groupe ou par l'empreinte, il l'est : jamais annoncé « RESTE VALABLE »."""
+    g = crt(v, "g")
+    liste_de(v, avant, [], groupes=[g.name.removeprefix("souscontroleur-").removesuffix(".crt")])
+    assert revoquer(v, g, secours=apres) == 0 and "RESTE VALABLE" not in capsys.readouterr().out
+
+
+def test_un_groupe_deja_dit_par_un_autre_secours_n_est_pas_recopie(v, capsys):  # noqa: F811
+    liste_de(v, "c", [], "zone-a", groupes=["mobile-x", "mobile-y"])
+    liste_de(v, "s2", [], groupes=["mobile-x"], nom="s2")
+    assert revoquer(v, crt(v, "c")) == 0 and lue(v, 1).groupes == ("mobile-y",)
+    dit = capsys.readouterr().out
+    assert "mobile-y" in dit.partition("RECOPIÉES")[2] and "mobile-x" not in dit and "des deux voix" not in dit          # un groupe n'est pas un secours
+
+
+def test_ce_que_dit_une_liste_sans_la_meme_force_est_recopie(z):  # noqa: F811
+    """Une autre organisation ne dit rien pour celle-ci, et un intérimaire limité n'écarte que des machines de groupe."""
+    c = cas(z)
+    p = ecrire(z, 1, revoques=[INCONNU, AUTRE], zone_="zone-a", nom="c", signataire=vues.controleur(z.racine / "c", "zone-a"))
+    try:
+        conf = c.confiance.avec_revocations("organisation-b", "admin-organisation-b-1", [INCONNU]).avec_revocations(
+            "organisation-a", "controleur-zone-z", [AUTRE], pour_zone="zone-z", limitee=True)
+        assert set(c.rouvertes(conf, {p: p.read_text()})[0]) == {("certificat", INCONNU), ("certificat", AUTRE)}
+        dite = c.confiance.avec_revocations("organisation-a", "admin-organisation-a-2", [INCONNU])
+        assert set(c.rouvertes(dite, {p: p.read_text()})[0]) == {("certificat", AUTRE)}
+    finally:
+        c.vue.r.fermer()
+
+
+def test_la_liste_d_une_autre_organisation_n_est_jamais_recopiee(z):  # noqa: F811
+    texte = l.ecrire_json({"v": 1, "organisation": "organisation-b", "mandat": 1, "version": 1, "emis": l.ecrire_date(maintenant_utc()), "pour_zone": None,
+                           "revoques": [INCONNU], "groupes": ["mobile-x"], "documents_gardes": []})
+    p = z.z / "documents" / "revocations-b-1.json"
+    c = cas(z)
+    try:
+        assert c.rouvertes(c.confiance, {p: signer_revocations(texte, Autorite("b").signataire("admin-organisation-b-1"))}) == ({}, {})
+    finally:
+        c.vue.r.fermer()
+
+
+def test_les_groupes_ne_comptent_pas_dans_la_limite(z, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(rq, "MAX_EMPREINTES", 1)
+    assert revoquer(z, INCONNU, "--groupe", "mobile-x") == 0
+
+
+def test_une_liste_de_revocation_ne_se_garde_pas(z, capsys):  # noqa: F811
+    """Ce qu'elle disait se recopie ; la garder rendrait la parole au signataire révoqué."""
+    liste_de(z, "c", [INCONNU], "zone-a")
+    e = rv.empreinte_du_corps((z.z / "documents" / "revocations-autre-1.json").read_text())
+    assert revoquer(z, crt(z, "c"), "--garder", e) == 78 and "document_inconnu" in capsys.readouterr().err
+
+
+def test_un_groupe_connu_par_un_de_ses_agents(z, capsys):  # noqa: F811
+    (z.z / "a.crt").write_text(Autorite("x").signataire("agent-poste-x", groupes=["mobile-x"]).cert_pem)
+    assert revoquer(z, "--groupe", "mobile-x") == 0 and "aucun certificat de ce groupe" not in capsys.readouterr().out
+
+
+def test_ce_qui_est_recopie_n_est_pas_dit_non_recopie(v, capsys):  # noqa: F811
+    """Dite par le contrôleur et par un sous-contrôleur, révoqués ensemble : elle est recopiée, une seule annonce."""
+    liste_de(v, "c", [INCONNU], "zone-a")
+    liste_de(v, "g", [INCONNU], nom="g")
+    assert revoquer(v, crt(v, "c"), crt(v, "g")) == 0 and INCONNU in lue(v, 1).revoques and "NON RECOPIÉES" not in capsys.readouterr().out
+
+
+def test_l_avertissement_des_blocages_est_pour_les_identifiants(z):  # noqa: F811
+    publier(z, 1, {"mobile-m": 1})
+    p = z.z / "documents" / "identifiants-1.json"
+    assert "ATTENTION" in rq._dire_document(p, p.read_text()) and "ATTENTION" not in rq._dire_document(p.with_name("droits-1.json"), p.read_text())
+
+
+def test_zone_d_une_autre_organisation_pas_annoncee(z, capsys):  # noqa: F811
+    c = json.loads((z.z / "confiance.json").read_text())
+    c["organisations"]["organisation-b"] = json.loads(json.dumps(c["organisations"]["organisation-a"])) | {"ac_pem": Autorite("b").pem, "ac_appareils_pem": ""}
+    c["zones"]["zone-b"] = json.loads(json.dumps(c["zones"]["zone-a"]).replace("organisation-a", "organisation-b"))
+    (z.z / "confiance.json").write_text(json.dumps(c))
+    assert revoquer(z, INCONNU) == 0 and "zone-b" not in capsys.readouterr().out
+
+
+def test_un_nom_de_fichier_ne_commande_pas_le_terminal(z, capsys):  # noqa: F811
+    """Le dossier a voyagé : un nom de fichier pourrait effacer à l'écran ce qui va être signé."""
+    publier(z, 1, {"mobile-m": 1})
+    p = z.z / "documents" / "identifiants-1.json"
+    p.rename(p.with_name("identifiants-\x1b[2K1.json"))
+    assert revoquer(z, crt(z, "c")) == 0
+    dit = capsys.readouterr().out
+    assert "\\x1b[2K1.json" in dit and "\x1b" not in dit
+
+
+def test_garder_apres_coup_est_refuse(z, capsys):  # noqa: F811
+    """Limite d'aujourd'hui : un document déjà tombé ne se relève pas, et l'outil le dit au lieu de signer pour rien."""
+    publier(z, 1, {"mobile-m": 1})
+    e = rv.empreinte_du_corps((z.z / "documents" / "identifiants-1.json").read_text())
+    assert revoquer(z, crt(z, "c")) == 0
+    capsys.readouterr()
+    assert revoquer(z, crt(z, "c"), "--garder", e) == 78 and "document_inconnu" in capsys.readouterr().err
+    assert len(list((z.z / "documents").glob("revocations-*"))) == 1
+
+
+def test_recopie_d_un_certificat_connu_ne_parle_pas_de_voix(v, capsys):  # noqa: F811
+    h = crt(v, "h")
+    (v.z / "h.crt").write_text(h.read_text())
+    liste_de(v, "c", [marque(h)], "zone-a")
+    assert revoquer(v, crt(v, "c")) == 0
+    dit = capsys.readouterr().out
+    assert marque(h) in dit.partition("RECOPIÉES")[2] and "des deux voix" not in dit
