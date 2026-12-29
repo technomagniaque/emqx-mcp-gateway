@@ -74,7 +74,7 @@ passerelle est joignable (VPS, ou site avec redirection de port). Plusieurs pass
   - Une autorité `liens` n'émet que pour les passerelles de sa propre organisation.
   - **L'organisation de toute passerelle visée figure dans `confiance.json`**, même si cette passerelle ne fait que transmettre : l'autorité de son serveur doit être celle écrite là, sinon
     le service ne démarre pas. Le serveur MQTT de la **zone** n'est pas comparé ainsi : il peut avoir une autorité propre au site, étrangère à la fédération.
-  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : `entree` (§ 5) met en service une liste copiée sur la passerelle, mais rien ne l'y copie encore tout seul, et `verifier`
+  - `preparer` (§ 15) écrit les fichiers de Mosquitto et y met la liste. **Pas terminé, ne pas déployer** : la liste arrive avec la configuration signée et `entree` la met en service (§ 5) ; il reste à la refaire avant sa fin, et `verifier`
     prévient avant qu'elle expire.
 - **Un appareil n'a pas de certificat de lien.** Il présente son certificat `tls` (§ 7) sur une écoute à part (§ 5), qui n'admet que
   l'autorité des appareils de l'organisation propriétaire : une seule organisation, donc aucun nom en double.
@@ -345,10 +345,20 @@ nominations au plus, signé par le contrôleur ou un secours (`nominations_non_s
 - *Limite* : contrôleur **et** administrateur volés ensemble nomment un complice. Révoquer le contrôleur le retire, avec tout
   ce qu'il a signé. L'outil ne reprend donc un nommé qu'après avoir demandé qui il est.
 
-**Clés d'ordres des téléphones** : `{"corps","cert_pem","sig"}`, préfixe `agentbus-cles-ordres-v1\n`, 1 Mio et 5 000 téléphones au plus.
-`corps` = `{"v":1,"organisation","zone","groupe":null,"mandat","version","emis","cles":{"<nom exact>":{"cle":"<SHA-256 de la clé publique DER>","depuis"}}}`.
+**Clés d'ordres des téléphones** : `{"corps","cert_pem","sig"}`, préfixe `agentbus-cles-ordres-v1\n`, 1 Mio et 1 000 téléphones au plus.
+`corps` = `{"v":1,"organisation","zone","groupe":null,"mandat","version","emis","cles":{"<nom exact>":{"cle":"<SHA-256 de la clé publique DER>","depuis","accords":[accord…]}}}`.
 `groupe` : `null`, signé par le contrôleur ou un secours ; sinon le groupe du **sous-contrôleur** qui signe (`cles_ordres_non_signees`).
 
+- **Une clé ne compte qu'avec l'accord d'un administrateur**, vérifié par chaque passerelle **et** par le destinataire de l'ordre (vecteurs `cles_accordees`). Le contrôleur seul pourrait sinon inscrire la sienne et
+  donner des ordres présentés comme ceux d'une personne. Accord : `{"texte","cle","sig"}`, comme une preuve, préfixe `agentbus-cle-ordres-accord-v1\n`, `texte` =
+  `{"v":1,"organisation","zone","groupe","machine","cle","emis"}`, 4 par clé au plus.
+  - Qui accorde : la même règle que pour ouvrir un droit (plus haut) : un administrateur de **toute** la zone, ou le secours par `decisions`. Sans réglages en vigueur, aucune clé ne compte. **Toujours exigé**, même si
+    `ouverture` vaut `jamais`, et même dans un document signé par un secours.
+  - Un accord signé avec la clé qui signe le document ne vaut rien, même si cette clé est aussi nommée administrateur.
+  - Une clé sans accord valable reste dans le document, sans effet (`cle_ordres_inconnue`) ; les autres comptent. Un accord pour une autre clé, machine, zone, organisation ou un autre groupe fait refuser le
+    document (`champ_invalide`), une signature fausse aussi (`signature_invalide`).
+  - **Retirer une clé n'attend personne.** Un accord absent d'une version suivante est mort, comme pour un droit : remettre la clé demande un nouvel accord. Un accord vu avant la perte de son
+    administrateur compte encore.
 - L'autorité des appareils est en ligne : son certificat ne suffit pas pour un ordre. Un ordre signé par un téléphone dont la clé n'est pas ici est
   refusé (`cle_ordres_inconnue`). Le **destinataire** le vérifie toujours lui-même ; la passerelle aussi, sans que cela le remplace.
 - Le contrôleur n'inscrit qu'une clé dont il a vérifié le témoin (§ 7). Pour un téléphone certifié hors ligne, l'outil d'administration l'ajoute.
@@ -531,7 +541,7 @@ déposé dans le dossier commun, regardé toutes les 5 secondes.
 | Fichier déposé | Écrit par | Vaut par |
 |---|---|---|
 | `telephones.crl` | service d'inscription, à chaque appareil révoqué et chaque jour | signature de l'autorité des appareils |
-| `revoques.crl` | une personne, après `revoquer-lien` | signature de l'autorité `liens` |
+| `revoques.crl` | passerelle, d'après sa configuration signée (`liste_des_liens`, plus bas) | signature de l'autorité `liens` |
 | `ac-appareils.pem` | passerelle, sans une autorité des appareils révoquée | ne peut que **retirer** des autorités données par `preparer` |
 
 - Une liste fausse, expirée, datée dans le futur ou plus ancienne que celle en place ne change rien. Qui écrit dans ce dossier peut au pire fermer une porte.
@@ -541,7 +551,19 @@ déposé dans le dossier commun, regardé toutes les 5 secondes.
   plus aucun téléphone n'entre ; il aurait déjà fallu renouveler leurs certificats.
 - **`telephones.posee.crl`** : rendu au dossier une fois la liste en service et les anciennes connexions coupées. **Un nom de téléphone révoqué ne se redonne qu'ensuite** (`nom_a_liberer`, § 7), sinon l'ancien
   lirait le courrier du nouveau. Sans ce programme, il attend la fin des certificats.
-- *Limites* : le serveur MQTT d'une **zone** ne reçoit aucune de ces listes ; un nom d'agent révoqué attend donc toujours la fin de son certificat. `revoques.crl` se copie encore à la main sur la machine.
+- *Limites* : un nom d'agent révoqué attend toujours la fin de son certificat, car le serveur d'une zone ne lit pas ces listes.
+
+**Serveur MQTT d'une zone** (`entree_zone.py`, essais `test_entree_zone.py` sur un vrai Mosquitto) : le même programme `entree`, avec le dossier écrit par `preparer serveur-de-zone --entree <fichier>`. Le
+connecteur, préparé avec le même `--entree`, y dépose ses documents signés, comme la passerelle pour l'inscription (§ 9).
+
+- Une machine **bloquée**, **suspendue**, ou d'un groupe révoqué perd tout droit de lire et d'écrire (`topic deny #`), en quelques secondes et **même déjà reliée**. Aucune autre n'est coupée. Cela vaut quelle que
+  soit l'autorité qui l'a certifiée. Un sous-contrôleur n'arrête ainsi que les agents de sa liste d'attribution. Une suspension levée rend l'accès.
+- **Un agent révoqué par l'empreinte de son certificat ne l'est pas ici** : ce serveur ne lit que des noms, et une liste ne dit que des empreintes. Il faut aussi `bloquer` son nom ; `revoquer` le rappelle.
+- Ces documents sont rejugés ici, avec leurs numéros : le dépôt ne rouvre rien. S'il vieillit de plus de 10 minutes, les refus restent et le journal le dit ; la zone n'est pas fermée.
+- Le connecteur et ce serveur doivent être sur la même machine, ou partager ce dossier.
+- **EMQX, ou tout autre serveur** : ce programme n'y peut rien. À **chaque** blocage, suspension ou révocation d'un agent, son administrateur doit : 1. refuser le nom `agent-<machine>` (dans EMQX, le bannir comme
+  *username*, sans date de fin, ou au moins jusqu'à la fin de son certificat) ; 2. couper sa connexion en cours ; 3. vérifier qu'il ne revient pas ; 4. lever le refus si la suspension l'est. Le
+  serveur doit prendre pour nom le CN du certificat, sinon ce refus ne vise rien. *D'après la documentation connue, non essayé ici.*
 
 La passerelle ne communique la présence d'une zone à une autre que si un document de droits existe **dans les deux sens** entre
 elles : personne ne voit la liste des clients.
@@ -606,8 +628,8 @@ hors ligne. Réponse sur `refus/<cn>`, dans l'ordre du lot :
   16 Kio aussi. 8 Mio au plus par lot.
 - *Limite* : `null` ne dit pas que les passerelles l'ont accepté. Pour une configuration (§ 5), l'alerte `configuration_acceptee` le dit.
 
-**Lancer** (`lancement.py`, essais `test_lancement.py`) : `mqtt-agent-bus passerelle --fichier F`, `connecteur --fichier F` et `inscription --fichier F`, un programme par rôle.
-Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` pour le troisième. Tout y est obligatoire, donc aucun réglage n'est supposé en silence.
+**Lancer** (`lancement.py`, essais `test_lancement.py`) : `mqtt-agent-bus passerelle --fichier F`, `connecteur --fichier F`, `inscription --fichier F` et `entree --fichier F`, un programme par rôle.
+Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` pour le troisième ; `preparer` écrit les quatre. Tout y est obligatoire, donc aucun réglage n'est supposé en silence.
 
 - `--verifier` juge tout (champs, clés, certificats, noms des liens) sans ouvrir la base ni le réseau. Code de sortie : 0 juste, 78 à corriger.
   systemd ne relance pas sur 78 ; launchd ne sait pas l'excepter, d'où l'option `--launchd` : l'erreur est écrite, puis le programme sort en 0.
@@ -615,7 +637,17 @@ Forme du fichier : en tête de `lancement.py`, et de `inscription/lancement.py` 
   partage réseau ou un montage FUSE, base déjà utilisée par un autre programme.
 - Réglages prévus mais pas codés, refusés (`reglage_pas_encore_code`) : `presence` = `personne` ; et dans le fichier des signes de vie, `retour_du_principal` = `manuel`.
 - SIGTERM ou SIGINT : arrêt propre, code 0. Tué net, le programme reprend où il en était.
-- `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` (essayés avec systemd 257 dans un conteneur Debian 13, montage `tests/essai_systemd.py`) et `deploy/launchd/`. *Non essayé* : macOS et launchd.
+- `confiance.json` n'est relu qu'au démarrage. Modèles : `deploy/systemd/` et `deploy/launchd/`. Passerelle et connecteur essayés avec systemd 257 dans un conteneur Debian 13 (montage
+  `tests/essai_systemd.py`). *Non essayés* : `inscription`, `entree` et `mosquitto` sous systemd ; macOS et launchd.
+
+| Service | Compte (Linux ; Mac) | Relancé | Groupe du dossier commun |
+|---|---|---|---|
+| `passerelle`, `connecteur` | `mqtt-agent-bus` ; `_mqttagentbus` | sur erreur, sauf 78 | la passerelle |
+| `inscription` | `mqtt-agent-bus-inscription` ; `_mqttinscription` | de même | oui |
+| `mosquitto`, celui de la passerelle | `mosquitto` ; `_mosquitto` | **toujours** : `entree` l'arrête pour couper une connexion | non |
+| `entree` | celui de `mosquitto` | sur erreur, sauf 78 | oui |
+
+  Dossier commun : à root, groupe `mqtt-agent-bus-partage`, mode 3770. Chaque compte n'y remplace que ses propres fichiers. Il peut être en mémoire (`/run`) : tout s'y refait seul en une minute. **Sur Mac, `--launchd` va dans les arguments de chaque programme de ce tableau, sauf `mosquitto`.**
 
 **Service d'inscription** (`inscription/lancement.py`, essais `test_inscription_lancement.py`), sur la machine de la passerelle mais sous **son propre compte** : il parle à des inconnus et
 tient la clé en ligne des appareils ; il ne lit ni la clé de la passerelle, ni sa base, ni un message.
@@ -654,7 +686,7 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 ```json
 {"v": 1, "organisation": "organisation-a", "passerelle": "passerelle-1", "zone": "zone-a", "mandat": 1, "version": 1, "emis": "…",
  "membres": [{"nom": "organisation-a/connecteur-zone-a", "zones": ["zone-a"], "groupe": null, "par": null}],
- "coupures": ["organisation-b/passerelle-2"], "limites": {"reserve": 1000, "par_seconde": 30}}
+ "coupures": ["organisation-b/passerelle-2"], "limites": {"reserve": 1000, "par_seconde": 30}, "liste_des_liens": null}
 ```
 
 - **Qui signe** : une seule signature, de l'organisation propriétaire : le contrôleur de `zone`, ou un secours. `zone` doit être une **zone de gestion**,
@@ -665,6 +697,8 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 - **`coupures`** : membres inscrits mais suspendus. Rien n'est accepté d'eux et rien ne part vers eux, même par un autre chemin : un message
   dont l'auteur ou un saut est suspendu ici est refusé (`membre_coupe`), et une voisine n'apprend que `destinataire_refuse`. Les documents signés
   circulent toujours, car une révocation doit passer. *Limite* : la voisine peut encore annoncer présente la zone d'un membre suspendu.
+- **`liste_des_liens`** : `null`, ou la liste de révocation (PEM, 256 Kio au plus) rendue par `revoquer-lien`. La passerelle la pose dans le dossier commun (`listes` de `passerelle.json`), et `entree` la met en
+  service. Elle voyage dans ce document, mais **ne vaut que par la signature de l'autorité des liens** : un contrôleur volé peut la retenir ou en renvoyer une ancienne, ce qui ne rouvre rien.
 - **`limites`** : débit par membre. `reserve` de 10 à 100 000 messages, `par_seconde` de 1 à 10 000.
 - **Jamais s'enfermer** : refusée (`passerelle_fermee`) si aucun connecteur d'une zone de gestion ne reste en service.
 - **Signataire révoqué ou expiré** : la configuration **reste en vigueur** jusqu'à la suivante, contrairement aux droits. La faire tomber couperait tous
@@ -680,10 +714,13 @@ de la remise (§ 4), préfixe `agentbus-passerelle-v1\n`, 1 Mio et 10 000 membre
 - *Limites* : l'adresse et le certificat d'une voisine appelée restent dans le fichier local. Inscrire un téléphone demande une nouvelle configuration.
 
 **Le type se lie aussi à l'autorité sur les serveurs MQTT**. Une ACL par `%u` ne regarde que le nom, pas l'autorité qui l'a donné. Sur le serveur d'une passerelle, c'est **codé** : les
-téléphones y ont leur écoute et leur forme de nom (plus haut). Sur celui d'une zone, **prévu, non codé** :
+téléphones y ont leur écoute et leur forme de nom (plus haut). Sur celui d'une zone aussi (`acl_zone`, essais `test_entree_zone.py`) :
 
-- un serveur MQTT de zone n'accepte jamais les deux autorités sur la même écoute avec les mêmes droits : une écoute par autorité, et celle des
-  appareils n'admet que les CN `agent-*` et `telephone-*` ;
+- **une écoute par autorité**. La première n'admet que l'autorité hors ligne, et prend le CN : connecteur, machines passées par `certifier`. La seconde, facultative, n'admet que les autorités des appareils et
+  prend le sujet entier : agents **invités**. Chacun y a ses propres règles, nommées une à une, sur les mêmes sujets qu'ailleurs (`…/agent-<machine>`) : un hub n'a que son port à changer. Volée, l'autorité en
+  ligne peut imiter un agent invité, jamais le connecteur, ni une machine certifiée hors ligne ;
+- révoquée, elle quitte cette écoute (`entree`, qui redémarre alors ce Mosquitto) ;
+- un EMQX, ou un autre serveur, doit faire la même séparation : deux écoutes, et sur celle des appareils, seulement les noms `agent-…` invités ;
 - le serveur de la passerelle, qui n'admet que ses propres certificats de lien (§ 2), n'en émet un que pour le CN et le type déjà
   prouvés par le certificat d'organisation ;
 - le hub n'accepte un signataire d'ordres que si l'autorité **hors ligne** a émis son certificat.
@@ -804,8 +841,7 @@ qu'il a noté en tirant le code (`K2`, zone, type, groupe, machine, fin).
   ses clés : une passerelle qui en choisit un autre n'y gagne rien.
 - **Machine** : si la demande laissait `identifiant` à `null`, le nom rendu par la passerelle doit être dans la liste d'attribution du groupe et ne
   désigner aucune machine déjà connue de lui (`machine_inattendue`). Remplacer la clé d'une machine existante demande de la **nommer** dans l'invitation.
-- **À coder avec l'outil d'administration** : garder ces notes sur disque, les effacer après la première inscription juste ou l'annulation, publier
-  le document, alerter.
+- L'outil d'administration garde ces notes sur disque (`inviter`) et les efface après la première inscription juste (`retenir`) ou l'annulation (§ 15).
 - Une seule inscription par invitation, la première juste. Invitation annulée ou remplacée par une autre pour la même machine, machine bloquée ou
   suspendue, ou plus de sept jours après la fin : refusée. Une réponse retenue puis rendue plus tard ne vaut donc rien de plus.
 - *Limite* : le témoin prouve que la clé vient d'un appareil **qui connaissait le code**. Qui photographie le QR avant son destinataire peut donc
@@ -898,8 +934,17 @@ marcher, il faut un VPS ou un VPN. IPv6 : ouverture de transfert (`AddPinhole`) 
   il peut être représenté, et les autres destinataires ne sont pas gênés.
 - **Base SQLite** : `journal_mode=WAL` avec `synchronous=FULL`, jamais `NORMAL` : une ligne validée doit survivre à une coupure de courant. Toujours sur
   un disque **local**, jamais sur un partage réseau (NFS, SMB). Sauvegarde par `Etat.sauvegarder` (API de SQLite) ou `VACUUM INTO`, **jamais** par
-  copie de fichiers : une partie des données est dans `-wal`. Une sauvegarde ancienne remise en place oublie les derniers numéros vus : redemander
-  d'abord tous les documents aux autres membres, avant d'accepter un message.
+  copie de fichiers : une partie des données est dans `-wal`. Une sauvegarde ancienne remise en place oublie les derniers numéros vus : voir
+  *Reprise*, ci-dessous.
+- **Reprise après une restauration** (`reprise.py`, essais `test_reprise.py`) : qui remet une base en place pose d'abord `<base>.reprise_requise`. Seule sa **présence** compte : illisible, elle ferme aussi.
+  - Passerelle et connecteur : tout message est refusé par `service_en_reprise`, passager, donc représenté ensuite ; ni envoi, ni dépôt, ni acte de relais. Ils redemandent les listes de documents
+    (`{"v":1,"liste_demandee":true}`, à laquelle un connecteur ou une passerelle répond par la sienne) et relisent ce qui manque. Le marqueur s'efface quand chaque voisin **joint** a donné sa liste et que
+    chacun de ses textes est tenu ou a été jugé ici, deux battements de suite.
+  - Aucun voisin joignable : le service **reste fermé**, et l'écrit au journal. Arrêté au milieu, il recommence. Marqueur impossible à effacer : fermé.
+  - Inscription (`<base>`) et `entree` d'une zone (`entree.db`) : fermées, ou sans lever aucun refus, jusqu'à un dépôt daté **après** la restauration ; il vient donc d'un service qui a fini sa propre reprise.
+    Un certificat déjà refusé aux téléphones le reste 91 jours, même si la base restaurée a oublié l'appareil. L'`entree` d'une passerelle n'a pas de base.
+  - *Limites* : un voisin absent pendant la reprise n'est pas attendu ; ses documents arrivent quand il revient. L'anti-rejeu d'avant est perdu : un message encore dans ses dates peut passer une seconde fois. Un nom
+    donné par l'inscription après la sauvegarde est oublié : le comparer aux membres de la passerelle avant d'inviter.
 - **Outils des agents** (`depots.py`, CODÉS) : `agent_send` reçoit `zone` et `sujet`, ensemble ; `agent_reply` à un message vérifié d'une autre zone
   y repart tout seul, sur le même sujet et le même fil ; `agent_inbox` montre le bloc `zone` (§ 6). Le hub signe l'enveloppe avec le certificat de sa
   machine, la dépose, et la garde jusqu'au `pris` du connecteur : renvoi à la reconnexion, sinon après 60, 120, puis 240 secondes. L'agent apprend le
@@ -949,7 +994,7 @@ toutes les 30 secondes. Celui qui reçoit une enveloppe répond donc lui-même :
 
 - **Quand** : après l'écriture validée sur le disque, après un refus définitif, et pour un `rejeu`. Jamais si l'écriture a échoué, ni sur un refus passager.
 - **Refus passagers** (`PASSAGERS`) : `file_pleine`, `debit_depasse`, `droits_absents`, `droits_refuses`, `identifiant_non_attribue`, `identifiant_indetermine`,
-  `cle_ordres_inconnue`, et `destinataire_refuse` d'une passerelle. Il manque peut-être un document ou de la place : pas de `pris`, l'émetteur garde le message et le
+  `cle_ordres_inconnue`, `service_en_reprise`, et `destinataire_refuse` d'une passerelle. Il manque peut-être un document ou de la place : pas de `pris`, l'émetteur garde le message et le
   renvoie jusqu'à `expire`. **Tout autre refus est définitif.** `destinataire_refuse` cache la vraie raison, donc il est toujours traité comme passager : sinon, la
   présence de `pris` dirait si la zone d'en face existe. L'auteur est prévenu dès le premier refus, une seule fois, avec `definitif` à `false` et la phrase
   « pas encore remis, il sera représenté jusqu'à son expiration ». *Limite* : aucun second avis ne lui dit la suite.
@@ -1267,17 +1312,17 @@ Relevé dans le code, rien n'est essayé sur un Mac.
 | Endroit | Sous Linux | Sur un Mac |
 |---|---|---|
 | Socket local (`ipc.py`) | `$XDG_RUNTIME_DIR`, sinon `/run/user/<uid>` | se replie sur `/tmp/mqtt-agent-bus-<uid>`, que le système nettoie ; à placer dans le dossier de l'utilisateur, chemin de 103 octets au plus |
-| **Contrôle de l'utilisateur au bout du socket** | `SO_PEERCRED` | **aucun contrôle** : la fonction rend « inconnu », accepté. Il ne reste que les droits du dossier. À corriger avec `LOCAL_PEERCRED` avant tout usage |
-| Service | unités systemd, `systemctl --user` | rien ; à écrire pour launchd |
+| **Contrôle de l'utilisateur au bout du socket** | `SO_PEERCRED` | `LOCAL_PEERCRED` (`ipc.py`, essais `test_ipc_pair.py`), *non essayé sur un vrai Mac*. Identité inconnue, ou autre système : **refusé** |
+| Service du hub | unités systemd, `systemctl --user` | rien ; à écrire pour launchd |
 | `install.sh` | Bash, `cp -a`, `install`, `systemctl` | à revoir : bash **et** zsh, sans outils GNU |
 | Docker (`mcp_docker.py`) | `/var/run/docker.sock` | dépend du logiciel installé |
 
 Règle pour tout script du produit : bash **et** zsh, Linux **et** Mac ; dans un autre shell, arrêt immédiat avec un message clair.
 
-## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, et `accorder` pour les réglages, sont codées ; le reste est la conception
+## 15. Outil d'administration — EN COURS : `creer-organisation`, `verifier-copie`, `demander`, `certifier`, `installer`, les quatre commandes des liens, `creer-zone`, `creer-cle --genre phrase`, `reglages`, `accorder`, `confier-appareils`, `inviter`, `annuler-invitation`, `retenir` et celles qui ont leur paragraphe plus bas avec un fichier d'essais sont codées ; le reste est la conception
 
-`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seules `deposer`, qui parle au hub de la machine, `inviter` et
-`annuler-invitation`, qui parlent au service d'inscription, se connectent à quelque chose. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
+`mqtt-agent-bus admin <commande>`, en ligne de commande, sur Linux et Mac. Il lit et écrit des fichiers. Seules `deposer`, qui parle au hub de la machine, `inviter`,
+`annuler-invitation` et `retenir`, qui parlent au service d'inscription, se connectent à quelque chose. Tout se fait **sans téléphone** ; un téléphone remplace seulement l'étape « accorder ».
 
 **Où sont les clés**
 
@@ -1318,6 +1363,8 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `confier-appareils --vers <dossier>` | hors ligne | personne au terminal : sort la seule clé des appareils, sous une phrase neuve, pour le service d'inscription |
 | `inviter <zone>` | machine du contrôleur, ou du sous-contrôleur pour son groupe | contrôleur ; parle au service d'inscription (§ 7) |
 | `annuler-invitation <4 caractères>` | la même | contrôleur |
+| `attribuer <zone> <sous-contrôleur>` | machine du contrôleur | contrôleur : noms que ce sous-contrôleur peut inviter |
+| `retenir <zone> <4 caractères>…` | la même | contrôleur, après avoir jugé l'appareil : retient sa clé d'ordres |
 | `deposer <document>` | une machine de la zone | personne : le document est déjà signé |
 
 **Demandes et certificats** : `demander` écrit la clé (0600) dans le dossier d'identité de la machine, et la demande dans `a-certifier/`, seul dossier qui voyage. Une passerelle
@@ -1436,7 +1483,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - *Limite* : pour l'instant, seul un administrateur de toute la zone donne cet accord par l'outil, et seules les machines du contrôleur principal sont prises en charge, pas celles d'un groupe.
 
 **Configurer une passerelle** : `configuration <zone de gestion> <passerelle> --table <fichier> --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le fichier donne l'état voulu en entier :
-`{"membres":[…],"coupures":[…],"limites":{…}}` (§ 5).
+`{"membres":[…],"coupures":[…],"limites":{…}}` (§ 5). `--liste <revoques.crl>`, avec ou sans `--table`, y ajoute la liste des liens rendue par `revoquer-lien` ; les versions suivantes la recopient.
 
 - L'outil montre **tous** les membres ajoutés, retirés, modifiés, coupés ou rétablis, sans abréger. La première version remplace toute la table du fichier local : il le dit.
 - Il refuse une table qui met hors service le connecteur de la zone qui signe, même si une autre zone de gestion restait : le contrôleur de celle-ci peut le faire.
@@ -1449,6 +1496,8 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 - Un dossier par service, `passerelle/`, `connecteur/` ou `mosquitto/`, complet et à donner au compte de ce service : aucun n'a à lire la clé d'un autre. Tout y est en 0600.
 - Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
+- **Serveur de zone** : `--machine <nom>` pour une machine certifiée hors ligne ; `--machine-invitee <nom>[=<groupe>]`, avec `--port-appareils`, pour un agent invité (§ 5). Un nom n'est que d'un côté.
+- **`--entree <fichier>`**, le même pour `connecteur` et `serveur-de-zone` : une machine bloquée est aussi refusée par le serveur de la zone (§ 5). Sans lui, l'outil prévient.
 - **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
 - L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
 - **Téléphones** : `--port-telephones <port>` ajoute leur écoute (§ 5), avec les autorités des appareils de `confiance.json`. Sans elle, aucun n'entre. Elle demande `--inscription`, dont le dossier est
@@ -1465,7 +1514,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   - La clé des appareils naît sous la phrase de l'organisation, qui ouvre aussi toutes les autres : cette phrase ne se tape **jamais** sur la passerelle. `confier-appareils` tire une phrase pour ce seul
     voyage ; le dossier et le papier se détruisent ensuite.
   - Passerelle volée : révoquer cette autorité par son empreinte, que l'outil a montrée, puis `confier-appareils --rang 2`. Les appareils sont à réinviter (§ 7).
-- Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, les unités systemd et launchd, et poser les dossiers à leur place.
+- Les clés y sont copiées : après un renouvellement, préparer un dossier neuf, puis redémarrer le service. *Pas encore* : le hub, écrire les unités (modèles dans `deploy/`), et poser les dossiers à leur place.
 
 **Inviter** (`inscription/inviter.py`, essais `test_inviter.py`) : `inviter <zone> --machine <nom> --serveur https://<hôte>:8443 --dossier <zone> --identite <dossier>`.
 
@@ -1477,7 +1526,30 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   montré. Son texte libre non plus.
 - **Note** : `invitations/<4 caractères>.json` (0600), dans le dossier d'identité, écrite avant l'envoi : `K2` et ce qui a été demandé, jamais le code ni `K`. Réponse perdue : elle reste, pour annuler.
 - `--genre` : agent qui tient le sous-contrôleur (`claude`, `codex`…), obligatoire hors du groupe `principal` (`controleur_groupe`, § 7).
-- *Pas encore* : juger la réponse de l'appareil avec cette note et retenir sa clé d'ordres ; l'ajouter aux membres se fait par `configuration`.
+- L'ajouter ensuite aux membres de la passerelle se fait par `configuration`.
+
+**Retenir sa clé d'ordres** (`inscription/retenir.py`, essais `test_retenir.py`) : `retenir <zone> <4 caractères>… --voir`, puis `--confirmer <empreinte>`. Avant, un téléphone inscrit envoie des
+messages, mais aucun ordre n'est accepté de lui (§ 3).
+
+- **Accord** : `--voir` écrit d'abord une demande dans `a-confirmer/cles-….json`. Un administrateur fait `accorder <ce fichier> --cle <clé>`, au terminal : l'outil lui montre la machine et l'empreinte courte, puis, à
+  part, le libellé écrit par le contrôleur, qui peut mentir. Puis `retenir <zone> --voir --accord <fichier rendu>`, et `--confirmer`. Une clé sans accord n'entre pas dans le document ; `--oublier` n'attend rien.
+- L'outil redemande au service ce que l'appareil a envoyé (§ 7, point 5) et le juge lui-même : témoin, machine, clés, attestation. Il lui faut donc aussi `--application`, `--racines`, et la liste de Google
+  (téléchargée, ou `--liste-google`). Témoin faux : **alerte**, avec la commande pour bloquer ce nom ; rien n'est écrit.
+- **`--confirmer` se fait par une personne, au terminal** : la clé prouvera ensuite qu'un humain commande. L'outil montre la machine, l'empreinte courte et le propriétaire de chaque clé, puis attend « oui ».
+  **L'application montre la même empreinte**, à comparer à l'œil : les 24 premiers chiffres hexadécimaux du SHA-256 de la clé publique (DER, SubjectPublicKeyInfo), par groupes de 4.
+- Une clé qui en remplace une autre est montrée à côté de l'ancienne. `--oublier <nom>` en retire une.
+- Le document `cles_ordres-<version>.json` (`cles_ordres-<groupe>-<version>.json` pour un sous-contrôleur) reprend toutes les autres clés ; il se dépose comme les autres. Sa signature efface la note : une
+  réponse rendue plus tard ne change plus rien. À faire dans les 7 jours qui suivent la fin de l'invitation.
+- Un sous-contrôleur dont le service a choisi la machine doit avoir sa liste d'attribution dans `documents/` (`attribuer`, plus bas), sinon `machine_inattendue`.
+- Signataire révoqué depuis : toutes les clés sont à relire, comme pour `configuration`. `montrer`, `declarer-vol` et `rendre` comptent aussi ces documents.
+- Agent : il est reconnu de la même façon, sans clé à retenir.
+
+**Confier des noms à un sous-contrôleur** (`attribuer.py`, essais `test_attribuer.py`) : `attribuer <zone> <sous-contrôleur> [--telephone <nom>]… [--agent <nom>]… [--retirer <nom>]… --voir`, puis
+`--confirmer <empreinte>`, comme `configuration`. Signé par le contrôleur ; le document `attributions-<sous-contrôleur>-<version>.json` se dépose dans la zone et se copie dans le dossier du
+sous-contrôleur, qui n'invite que sous ces noms (§ 7).
+
+- Un nom n'est que dans une liste : pour changer de groupe, le retirer de la première et déposer, puis l'ajouter à la seconde. La machine d'un contrôleur n'est dans aucune.
+- Retirer un nom fait refuser ses messages et ses ordres, sans le bloquer. *Pas encore* : zone gérée par plusieurs organisations.
 
 **Vérifier** : `verifier <dossier>… [--jours 60] [--copie <dossier>]`, sur tout dossier écrit par l'outil. Il lit seulement, sans réseau, et ne montre aucune clé.
 
@@ -1530,10 +1602,10 @@ rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'au
 
 **Règles**
 - Avant de signer, l'outil montre **ce qui change** par rapport à la version en vigueur, et demande un oui.
-- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer` et `configuration` seulement : `--voir` montre ce qui change et l'empreinte du
+- **Un agent peut tenir le contrôleur**, sans terminal. Pour `droits`, `bloquer`, `remplacer`, `configuration` et `attribuer` seulement : `--voir` montre ce qui change et l'empreinte du
   texte exact ; `--confirmer <empreinte>` signe ce texte et rien d'autre, et refuse si la version en vigueur a bougé. Un droit sensible attend toujours l'accord d'un
   administrateur (§ 3).
-- **Terminal obligatoire** pour tout ce qui touche une phrase, un secours ou une autorité, et pour `accorder`, `declarer-vol` et `rendre`. Ce contrôle évite une erreur, il ne
+- **Terminal obligatoire** pour tout ce qui touche une phrase, un secours ou une autorité, et pour `accorder`, `declarer-vol`, `rendre` et `retenir --confirmer`. Ce contrôle évite une erreur, il ne
   prouve pas une présence : un programme peut simuler un terminal. La preuve est la phrase sur papier, ou le toucher de la clé matérielle.
 - Il recopie accords, blocages et révocations de la version précédente, et refuse d'en perdre un sans qu'on le nomme.
 - Avant une révocation, il annonce ce qui tombe avec elle : documents, administrateurs, seuil devenu impossible, second certificat de la passerelle.
@@ -1541,6 +1613,8 @@ rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'au
 - Une copie se relit depuis le support, pas depuis la mémoire de la machine ; seul `verifier-copie`, support débranché puis rebranché, la prouve. FAT32 et exFAT conviennent,
   mais ils n'ont pas de droits par fichier : la phrase y est la seule protection, et l'outil le dit.
 - `tmux`, `screen` et `zellij` gardent ce qui s'affiche : l'outil prévient avant de montrer une phrase. Un enregistrement du terminal ne se détecte pas.
+- **Rien de ce qui s'affiche ne commande le terminal** : un libellé, un nom affiché ou un argument qui contient un caractère de commande, invisible, ou qui change le sens de lecture est refusé dès la lecture
+  (`champ_invalide`) ; le reste, comme le nom d'une autorité, est montré échappé.
 - Une phrase se tape au terminal ; jamais en argument, en variable, dans un tube ou au journal.
 - Noms neutres à suffixe aléatoire proposés ; aucun nom d'hôte ni d'utilisateur repris de la machine.
 
@@ -1554,7 +1628,9 @@ programme, sous Linux et sous Mac, et la lecture de l'attestation. Jusque-là, `
 créée dedans ne se copie pas, donc la perdre oblige à tout recommencer.
 
 **Première zone, sans téléphone** : `creer-organisation` ; `demander`, `certifier`, `installer` pour le contrôleur, le connecteur, la passerelle et les secours ; `creer-cle` pour
-l'administrateur ; `reglages` ; `droits` ; `preparer` sur chaque machine ; `verifier`. Une commande `nouvelle-zone` enchaîne ces étapes et reprend là où elle s'est arrêtée ; elle regroupe
+l'administrateur ; `reglages` ; `droits` ; `preparer` sur chaque machine ; `verifier`.
+Avec des téléphones, ensuite : `confier-appareils` hors ligne ; `preparer inscription`, et `preparer passerelle` avec `--port-telephones` et `--inscription` ; puis, pour chacun, `inviter`,
+`configuration` et `retenir`. Une commande `nouvelle-zone` enchaîne ces étapes et reprend là où elle s'est arrêtée ; elle regroupe
 les demandes, pour un seul voyage hors ligne.
 
 **Ordre de codage** : autorités et certificats ; phrase ; documents et accords ; `preparer` ; `nouvelle-zone` ; clé matérielle ; invitations par QR.

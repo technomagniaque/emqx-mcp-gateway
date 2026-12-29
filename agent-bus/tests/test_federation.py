@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from federation_outils import Autorite
+from test_federation_vecteurs import REGLAGES as REGLAGES_LUS
 from test_federation_vecteurs import AVEC_CLES, GROUPE_G, MAINTENANT, TELEPHONES_ATTRIBUES, V, confiance, depot, droits_de
 
 from mqtt_agent_bus.federation import attributions as at
@@ -841,7 +842,7 @@ ORDRE_A, ORDRE_G = ORDRES["depot_ordre_a_son_controleur"]["enveloppe"], ORDRES["
 
 
 def _cles(*noms, attribues=TELEPHONES_ATTRIBUES):
-    return Identifiants(cles_ordres=[co.verifier_cles_ordres(CLES[n], confiance(), MAINTENANT) for n in noms],
+    return Identifiants(reglages=REGLAGES_LUS, cles_ordres=[co.verifier_cles_ordres(CLES[n], confiance(), MAINTENANT) for n in noms],
                         telephones_attribues=attribues)
 
 
@@ -877,8 +878,9 @@ def test_quel_document_compte(brut, noms, permis):
 
 def test_souscontroleur_ne_nomme_que_dans_son_groupe():
     corps = {**json.loads(json.loads(CLES["groupe_g"])["corps"]), "cles": json.loads(json.loads(CLES["zone_a"])["corps"])["cles"]}
+    corps["cles"] = {m: {**x, "accords": []} for m, x in corps["cles"].items()}
     document = co.verifier_cles_ordres(co.signer_cles_ordres(l.ecrire_json(corps), signataire("souscontroleur_g")), confiance(), MAINTENANT)
-    assert code_de(lambda: depot(ORDRE_A, confiance(), Identifiants(
+    assert code_de(lambda: depot(ORDRE_A, confiance(), Identifiants(reglages=REGLAGES_LUS,
         cles_ordres=[document], telephones_attribues=[("zone-a", "organisation-a/serveur-g", "mobile-a")]))) == "cle_ordres_inconnue"
 
 
@@ -907,6 +909,7 @@ def test_souscontroleur_reinscrit_un_telephone_que_le_controleur_nomme_encore(me
     def recevoir(nom):
         return memoire._avec(lambda x: x.recevoir_cles_ordres(CLES[nom], memoire.conf, MAINTENANT))
     memoire._avec(lambda x: x.recevoir_attribution(GROUPE_G[0], memoire.conf, MAINTENANT))
+    memoire._avec(lambda x: x.recevoir_reglages(REGLAGES["complets"], memoire.conf, MAINTENANT))
     recevoir("groupe_g_autre_cle_par_le_controleur")               # l'ancienne clé, version 2
     x = recevoir("groupe_g")
     with pytest.raises(ErreurFederation, match="doit retirer") as refus:
@@ -933,6 +936,9 @@ def test_cles_ordres_gardees_et_revoquees(memoire):
 
     def recevoir(nom):
         return lire(lambda x: x.recevoir_cles_ordres(CLES[nom], memoire.conf, MAINTENANT))
+    [reglages] = [c["document"] for c in V["reglages"] if c["nom"] == "complets"]
+    signe = rg.signer_reglages(json.loads(reglages)["corps"], [signataire("admin_a_2")])      # pas par celui dont la révocation vient plus bas
+    lire(lambda x: x.recevoir_reglages(signe, memoire.conf, MAINTENANT))
     recevoir("zone_a")
     recevoir("groupe_g")
     assert code_de(lambda: depot(ORDRE_G, memoire.conf, lire())) == "cle_ordres_inconnue"     # pas encore attribué
@@ -950,6 +956,28 @@ def test_cles_ordres_gardees_et_revoquees(memoire):
     recevoir("zone_a_par_le_secours")                                                         # le secours la reprend
     depot(ORDRE_A, memoire.conf, lire())
     assert code_de(lambda: recevoir("vide")) == "certificat_revoque"
+
+
+def test_accord_de_cle_retire_ou_vu_avant(memoire):
+    """Comme pour un droit : retiré, un accord est mort, même remis ; perdre l'administrateur ne coupe pas ce qu'il avait accordé et que l'on avait vu."""
+    def lire(f=None):
+        return memoire._avec(lambda x: f(x) if f else x.identifiants(memoire.conf, MAINTENANT))
+
+    def recevoir(version, cles):
+        corps = {**json.loads(json.loads(CLES["zone_a"])["corps"]), "version": version, "cles": cles}
+        return lire(lambda x: x.recevoir_cles_ordres(co.signer_cles_ordres(l.ecrire_json(corps), signataire("controleur_a")), memoire.conf, MAINTENANT))
+    [complets] = [c["document"] for c in V["reglages"] if c["nom"] == "complets"]
+    [bloque] = [c["document"] for c in V["identifiants"] if c["nom"] == "bureau_bloque"]
+    seul = json.loads(json.loads(CLES["accord_d_un_seul"])["corps"])["cles"]
+    recevoir(1, seul)
+    assert code_de(lambda: depot(ORDRE_A, memoire.conf, lire())) == "cle_ordres_inconnue"     # sans réglages, aucun administrateur
+    lire(lambda x: x.recevoir_reglages(complets, memoire.conf, MAINTENANT))
+    depot(ORDRE_A, memoire.conf, lire())
+    lire(lambda x: x.recevoir_identifiants(bloque, memoire.conf, MAINTENANT))
+    depot(ORDRE_A, memoire.conf, lire())                                                      # admis avant ce blocage
+    recevoir(2, {})
+    for version, cles in ((3, seul), (4, json.loads(json.loads(CLES["zone_a"])["corps"])["cles"])):          # même texte d'accord, un autre signataire ou non
+        assert code_de(lambda: depot(ORDRE_A, memoire.conf, recevoir(version, cles))) == "cle_ordres_inconnue"
 
 
 A_DEUX_CLES = {"secours": {"qui": ("admin_a", "admin_a_2")}, "administrateur": {"accords": ["telephone_a_ordres"]}}

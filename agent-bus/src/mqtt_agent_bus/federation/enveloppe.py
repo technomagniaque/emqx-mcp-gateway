@@ -413,7 +413,7 @@ NON_LU = "non_lu"                          # pas un refus : arrivé, mais aucune
 # Il manque peut-être encore un document, ou de la place : le même message peut passer plus tard. Tous les autres refus sont définitifs.
 # ``destinataire_refuse`` est la réponse discrète d'une passerelle : elle ne dit pas ce qui manque, donc rien ne doit le trahir.
 PASSAGERS = frozenset({"file_pleine", "debit_depasse", "droits_absents", "droits_refuses", "identifiant_non_attribue", "identifiant_indetermine",
-                       "cle_ordres_inconnue", "destinataire_refuse"})
+                       "cle_ordres_inconnue", "destinataire_refuse", "service_en_reprise"})
 
 
 def cle_annoncee(brut: str) -> str | None:

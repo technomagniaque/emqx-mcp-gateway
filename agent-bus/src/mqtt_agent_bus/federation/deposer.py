@@ -8,10 +8,12 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import attributions as at
 from . import documents as do
 from . import lecture as l
 from . import nominations as nm
 from .bloquer import faire
+from .cles_ordres import lire_cles_ordres
 from .configuration import lire_configuration
 from .droits import MAX_DROITS, lire_corps_droits, lire_document
 from .erreurs import ErreurFederation, code_connu
@@ -28,7 +30,7 @@ if TYPE_CHECKING:
 LIRE: dict[str, Callable[[str], Any]] = {
     "reglages": lire_reglages, "nominations": lambda b: nm._lire_corps(do.corps_de(b)), "succession": lire_succession, "revocations": lire_revocations,
     "identifiants": lire_identifiants, "droits": lambda b: lire_corps_droits(lire_document(b, MAX_DROITS, "droits")[0]), "configuration": lire_configuration,
-    "vol": lire_vol, "retour": lire_retour}
+    "vol": lire_vol, "retour": lire_retour, "cles_ordres": lire_cles_ordres, "attributions": lambda b: at._lire_corps(do.corps_de(b))}
 DEPASSE = frozenset({"document_ancien", "mandat_depasse", "document_contradictoire"})      # la zone a mieux : rien ne le fera accepter
 MAX_ATTENTE, MAX_REPONSE = 300, 64 * 1024
 MAX_TRAME = 4 * MAX_REMISE                         # au socket local ; ce qui part ensuite est borné par lot

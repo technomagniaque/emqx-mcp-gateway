@@ -37,9 +37,10 @@ from ..federation.membres import Type
 from ..federation.mosquitto import TELEPHONES
 from ..federation.numeros import Identifiants
 from ..federation.partage import Depot, ecrire, lire
+from ..federation.reprise import Reprise
 from ..federation.reseau import maintenant_utc
 from . import attestation as aa
-from .autorite import AutoriteAppareils, nom_de_serveur
+from .autorite import DUREE, AutoriteAppareils, nom_de_serveur
 from .google import Liste
 from .registre import Registre
 from .serveur import Indisponible, Serveur, contexte_tls
@@ -79,7 +80,7 @@ def _table(cle: l.Validateur, valeur: l.Validateur, maximum: int) -> l.Validateu
 _ANDROID = {"applications": _table(l.chaine(255), l.liste(l.empreinte_sha256, 10), MAX_APPLICATIONS), "niveaux": l.liste(_parmi(*_NIVEAUX), len(_NIVEAUX)),
             "racines": fl._CHEMIN, "liste": fl._CHEMIN}
 _SCHEMA = {
-    "v": l.version_1, "organisation": l.identifiant, "nom_organisation": l.chaine(80), "noms_zones": _table(l.identifiant, l.chaine(80), MAX_ZONES),
+    "v": l.version_1, "organisation": l.identifiant, "nom_organisation": l.libelle(80), "noms_zones": _table(l.identifiant, l.libelle(80), MAX_ZONES),
     "confiance": fl._CHEMIN, "base": fl._CHEMIN, "documents": fl._CHEMIN, "autorite": fl._objet(fl._PAIRE),
     "ecoute": fl._objet({"hote": l.chaine(253), "port": fl._port}), "noms": l.liste(_hote, MAX_NOMS),
     "acces": l.liste(fl._objet({"hote": _hote, "port": fl._port, "chemin": _parmi(*CHEMINS), "priorite": l.entier_positif}), MAX_ACCES),
@@ -88,8 +89,9 @@ _SCHEMA = {
 
 class ServiceInscription:
     def __init__(self, c: dict[str, Any], depot: Path, locale: Confiance, autorite: AutoriteAppareils, politique: aa.Politique, google: Liste, etat: Etat,
-                 registre: Registre, horloge: Callable[[], datetime]):
+                 registre: Registre, horloge: Callable[[], datetime], reprise: Reprise):
         self._locale, self._autorite, self._etat, self._registre, self._google, self._horloge = locale, autorite, etat, registre, google, horloge
+        self._reprise = reprise
         self._organisation, self._noms, self._ecoute = c["organisation"], c["noms"], (c["ecoute"]["hote"], c["ecoute"]["port"])
         self._depot, self._panne, self._non_publiees = Depot(depot, etat, locale), "", list[str]()
         self._partage, self._listes, self._liste_fin = depot.parent, set[int](), horloge()
@@ -112,14 +114,30 @@ class ServiceInscription:
             return frozenset()
         return frozenset(r.serial_number for crl, _ in lire_listes(texte, [self._autorite.cert], self._horloge()).values() for r in crl)
 
+    def _deja_refuses(self) -> dict[int, datetime]:
+        """Dans la dernière liste déposée, et dans celle que ``entree`` a mise en service."""
+        refuses: dict[int, datetime] = {}
+        for nom in (POSEE, TELEPHONES):
+            try:
+                texte = lire(self._partage / nom, MAX_LISTE).decode("ascii")
+            except (OSError, ErreurFederation, UnicodeDecodeError):
+                continue
+            for crl, _ in lire_listes(texte, [self._autorite.cert], self._horloge()).values():
+                for r in crl:
+                    refuses[r.serial_number] = min(r.revocation_date_utc, refuses.get(r.serial_number, r.revocation_date_utc))
+        return refuses
+
     def _refaire_liste(self, maintenant: datetime) -> None:
         """Pour l'écoute des téléphones, dès qu'un numéro s'ajoute, et chaque jour. Déposée à côté des documents de la passerelle."""
         with self._registre.transaction(maintenant) as r:
             numeros = {lire_certificat(m["pem"]).serial_number for m in r.revoques_en_cours(maintenant) if m["type"] == Type.TELEPHONE.value}
+        # Une base restaurée a pu oublier un appareil : un numéro déjà refusé le reste jusqu'à la fin de tout certificat émis avant lui.
+        dates = {n: d for n, d in self._deja_refuses().items() if n in numeros or d + DUREE + timedelta(days=1) > maintenant}
+        numeros |= dates.keys()
         if numeros == self._listes and maintenant < self._liste_fin and (self._partage / TELEPHONES).exists():
             return
         try:
-            ecrire(self._partage / TELEPHONES, self._autorite.signer_liste(numeros, maintenant))
+            ecrire(self._partage / TELEPHONES, self._autorite.signer_liste({n: dates.get(n, maintenant) for n in numeros}, maintenant))
         except OSError as exc:
             journal.error("%s : liste des appareils révoqués non déposée (%s)", self._partage / TELEPHONES, exc.strerror)
             return
@@ -143,6 +161,8 @@ class ServiceInscription:
 
     def exiger_pret(self) -> None:
         """Sans documents récents, une révocation a pu se perdre : personne n'entre, et chacun peut réessayer."""
+        if self._reprise.active:
+            raise Indisponible("base restaurée : attend un dépôt de la passerelle plus récent que la restauration")
         if not self._depot.frais(self._horloge()):
             raise Indisponible("les documents déposés par la passerelle manquent ou datent de plus de 10 minutes")
 
@@ -155,6 +175,8 @@ class ServiceInscription:
         if panne and panne != self._panne:
             journal.error("documents de la passerelle : %s", panne)
         self._panne = panne
+        if self._reprise.active and not self._reprise.depot_neuf(self._depot.emis) and tout:
+            journal.error("reprise après restauration : toujours fermé, attend un dépôt de la passerelle plus récent que la restauration")
         if change or tout:
             self._vigueur = self._juger()
             reste = self._inscription.suivre_revocations(maintenant)
@@ -241,7 +263,7 @@ def preparer(fichier: Path, essai: bool = False, horloge: Callable[[], datetime]
     etat = Etat(":memory:") if essai else fl._ouvrir(Path(f"{base}.documents"))
     registre = Registre(":memory:" if essai else base)
     try:
-        return ServiceInscription(c, d.chemin(c["documents"]), locale, autorite, politique, google, etat, registre, horloge)
+        return ServiceInscription(c, d.chemin(c["documents"]), locale, autorite, politique, google, etat, registre, horloge, Reprise(":memory:" if essai else base))
     except BaseException:
         registre.fermer()
         etat.fermer()

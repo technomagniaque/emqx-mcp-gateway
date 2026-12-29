@@ -166,7 +166,7 @@ class Inscription:
         organisation = self._reglages.organisation
         c, cert, cert_pem = self._signee(brut, octets_demande, confiance, maintenant, {
             "id": l.message_id, "zone": l.identifiant, "type": _type_invite, "groupe": l.machine_origine,
-            "identifiant": l.facultatif(l.chaine(64)), "proprietaire": l.chaine(80, vide=True), "emis": l.date_utc,
+            "identifiant": l.facultatif(l.chaine(64)), "proprietaire": l.libelle(80, vide=True), "emis": l.date_utc,
             "duree_s": _duree, "invitation": inv.identifiant_public, "cle": l.base64_strict(32, exact=32),
             "controleur_groupe": inv.controleur_groupe, "confiance": l.chaine(ca.MAX_APPAREIL), "sceau": l.base64_strict(32, exact=32)})
         ca.exiger_groupe(c["controleur_groupe"], c["groupe"])

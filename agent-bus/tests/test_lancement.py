@@ -52,7 +52,7 @@ class Programmes(Reseau):
         return self.ecrire("passerelle.json", json.dumps({
             "v": 1, "organisation": A, "confiance": "confiance.json", "base": "passerelle.db", "identite": self.paire("identite-p", self.identite_p),
             "serveur": self.lien_vers("lien-p", P + "+service"), "membres": membres, "gestion": ["zone-a"],
-            "voisines": [], "inscription": None, **change}))
+            "voisines": [], "inscription": None, "listes": None, **change}))
 
     def fichier_connecteur(self, x, **change):
         o, cn, ac = A if x == "a" else B, f"connecteur-zone-{x}", self.zones_ac[f"zone-{x}"]
@@ -61,7 +61,7 @@ class Programmes(Reseau):
             "zone": self.liaison(f"lien-{x}", self.serveurs[x].port, ac, ac, cn),
             "passerelles": [{"nom": P, **self.lien_vers(f"lien-{x}-p", f"{o}/{cn}")}],
             "prefixe": "agents", "avis_non_lu": True, "avis_de_relais": ["administrateurs", "controleurs"],
-            "presence": "accords", **change}))
+            "presence": "accords", "entree": None, **change}))
 
     def lancer(self, role, fichier, *options):
         self.processus[fichier] = subprocess.Popen([sys.executable, "-m", "mqtt_agent_bus", role, "--fichier", str(self.tmp / fichier), *options],
@@ -173,6 +173,17 @@ def test_modeles_de_service(role):
     assert "RestartPreventExitStatus=78" in unite and "\nExecStartPre=" not in unite      # le 78 d'une étape préalable relancerait sans fin
     plist = plistlib.loads((deploy / "launchd" / f"mqtt-agent-bus.{role}.plist").read_bytes())
     assert plist["ProgramArguments"][1:3] == [role, "--fichier"] and "--launchd" in plist["ProgramArguments"]
+
+
+def test_modeles_du_mosquitto_de_la_passerelle():
+    """``entree`` l'arrête proprement pour couper une connexion : relancé seulement sur erreur, il resterait arrêté. Même compte et même dossier qu'elle."""
+    deploy = Path(__file__).parent.parent / "deploy"
+    unites = {x: (deploy / "systemd" / f"mqtt-agent-bus-{x}.service").read_text() for x in ("mosquitto", "entree")}
+    assert "\nRestart=always\n" in unites["mosquitto"] and all("\nUser=mosquitto\n" in u and "\nStateDirectory=mqtt-agent-bus-mosquitto\n" in u for u in unites.values())
+    plists = {x: plistlib.loads((deploy / "launchd" / f"mqtt-agent-bus.{x}.plist").read_bytes()) for x in ("mosquitto", "entree")}
+    assert plists["mosquitto"]["KeepAlive"] is True and plists["mosquitto"]["UserName"] == plists["entree"]["UserName"]
+    dossiers = {Path(p["ProgramArguments"][n]).parent for p, n in ((plists["mosquitto"], 2), (plists["entree"], 3))}
+    assert len(dossiers) == 1
 
 
 def test_documents_deposes_pour_l_inscription(r):

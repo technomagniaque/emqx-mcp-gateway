@@ -262,6 +262,10 @@ def _accorder(args: argparse.Namespace) -> None:
         from .remplacer import accorder_remplacement
 
         return accorder_remplacement(chemin, dossier, args.cle)
+    if chemin.name.startswith("cles-"):
+        from ..inscription.retenir import accorder_cles
+
+        return accorder_cles(chemin, dossier, args.cle)
     if chemin.name.startswith("succession-"):
         from .nommer import accorder_succession
 

@@ -1,4 +1,4 @@
-"""IPC local sur socket Unix (0600 + SO_PEERCRED) et relais ``serve`` sans connexion broker.
+"""IPC local sur socket Unix (0600 + identité du pair donnée par le noyau) et relais ``serve`` sans connexion broker.
 
 Le relais ``serve`` n'importe aucun client MQTT et n'ouvre JAMAIS de connexion au broker :
 il relaie uniquement stdio MCP <-> socket Unix du démon ``mqtt-agent-bus hub``.
@@ -13,6 +13,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -57,12 +58,23 @@ def default_socket_path(override: str | Path | None = None) -> Path:
     return Path(f"/tmp/mqtt-agent-bus-{os.getuid()}") / "hub.sock"
 
 
+_SOL_LOCAL, _LOCAL_PEERCRED, _XUCRED_VERSION, _XUCRED_MAX = 0, 1, 0, 256
+
+
 def get_peer_uid(conn: socket.socket) -> int | None:
-    """Retourne l'UID du processus pair via SO_PEERCRED (Linux) ou getpeereid (BSD/macOS)."""
-    if hasattr(socket, "SO_PEERCRED"):
-        raw = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-        _pid, uid, _gid = struct.unpack("3i", raw)
-        return int(uid)
+    """UID du processus pair, donné par le noyau : SO_PEERCRED sous Linux, LOCAL_PEERCRED sur macOS et FreeBSD. ``None`` : inconnu."""
+    try:
+        if sys.platform == "linux":
+            raw = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            _pid, uid, _gid = struct.unpack("3i", raw)
+            return int(uid)
+        if sys.platform == "darwin" or sys.platform.startswith("freebsd"):
+            # struct xucred (sys/ucred.h) : version, uid, nombre de groupes, groupes. Python n'a ni ces constantes, ni getpeereid.
+            raw = conn.getsockopt(_SOL_LOCAL, _LOCAL_PEERCRED, _XUCRED_MAX)
+            version, uid = struct.unpack_from("=II", raw)
+            return int(uid) if version == _XUCRED_VERSION else None
+    except (OSError, struct.error):
+        pass
     return None
 
 
@@ -70,9 +82,7 @@ def verify_peer_uid(conn: socket.socket, expected_uid: int | None = None) -> boo
     """Vérifie que le client Unix appartient au même utilisateur (critère E9)."""
     want = os.getuid() if expected_uid is None else expected_uid
     peer_uid = get_peer_uid(conn)
-    if peer_uid is None:
-        return True  # plateforme sans SO_PEERCRED : protégé par chmod 0600 + dir 0700
-    return peer_uid == want
+    return peer_uid is not None and peer_uid == want       # identité inconnue : refusé
 
 
 def _ensure_private_dir(parent: Path) -> None:

@@ -17,6 +17,9 @@ RestartPreventExitStatus=78
 UMask=0077
 StateDirectory=mqtt-connecteur
 StateDirectoryMode=0700
+# Seulement avec « entree » pour le serveur MQTT de la zone : dépôt en commun, voir mqtt-agent-bus-passerelle.service.
+#SupplementaryGroups=mqtt-agent-bus-partage
+ReadWritePaths=-/var/lib/mqtt-agent-bus-partage
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

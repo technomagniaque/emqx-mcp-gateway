@@ -36,7 +36,7 @@ def _confier(a: argparse.Namespace) -> None:
     ad.exiger_neufs([vers])
     nom = f"appareils-{a.rang}"
     cert, coffre = ad.lire_autorite(source, nom)
-    print(f"Clé à confier au service d'inscription : {cert.subject.rfc4514_string()[3:]}, {empreinte_montree(cert)}")
+    print(f"Clé à confier au service d'inscription : {l.propre(cert.subject.rfc4514_string()[3:])}, {empreinte_montree(cert)}")
     phrase = ad.phrase_tapee("Phrase de l'organisation (rien ne s'affiche) : ", lambda p: ph.ouvrir(coffre, p))
     _, cle = ad.ouvrir_autorite(source, nom, phrase)
     print("Voici une phrase neuve, pour ce voyage seulement. La phrase de l'organisation ne se tape jamais sur la passerelle.")
@@ -62,6 +62,14 @@ def _couple(texte: str, forme: str) -> tuple[str, str]:
     return avant, apres
 
 
+def applications(textes: list[str]) -> dict[str, list[str]]:
+    trouvees: dict[str, list[str]] = {}
+    for x in textes:
+        paquet, marque = _couple(x, "paquet=empreinte SHA-256 de sa signature")
+        trouvees.setdefault(paquet, []).append(marque.replace(":", "").lower())
+    return trouvees
+
+
 def _acces(textes: list[str]) -> list[dict[str, object]]:
     rendu = []
     for n, texte in enumerate(textes, 1):
@@ -83,10 +91,6 @@ def fichiers(a: argparse.Namespace, identite: Path, confiance: Path, final: Path
     c, voyage = Confiance.charger(confiance), dm._chemin(a.autorite)
     miennes = [nom for nom, z in c.zones.items() if organisation in z.organisations]
     noms = dict(_couple(x, "zone=nom affiché") for x in a.nom_zone)
-    applications: dict[str, list[str]] = {}
-    for x in a.application:
-        paquet, marque = _couple(x, "paquet=empreinte SHA-256 de sa signature")
-        applications.setdefault(paquet, []).append(marque.replace(":", "").lower())
     ac = do.lire_fichier(voyage / f"{NOM}.crt", MAX_CERT_PEM)
     if c.ancre_des_appareils(organisation, empreinte(lire_certificat(ac))) is not True:
         raise ErreurFederation("autorite_non_permise", f"{voyage} : ce n'est pas une autorité des appareils de {organisation} dans confiance.json")
@@ -94,7 +98,7 @@ def fichiers(a: argparse.Namespace, identite: Path, confiance: Path, final: Path
     corps = {"v": 1, "organisation": organisation, "nom_organisation": a.nom_organisation or organisation, "noms_zones": {z: noms.pop(z, z) for z in miennes},
              "confiance": "confiance.json", "base": str(a.base), "documents": str(a.inscription), "autorite": {"certificat": "appareils.crt", "cle": "appareils.cle"},
              "ecoute": {"hote": a.ecoute, "port": a.port}, "noms": list(dict.fromkeys(a.nom_serveur)), "acces": _acces(a.acces),
-             "android": {"applications": applications, "niveaux": list(aa.NOMS_NIVEAUX.values()), "racines": "racines.pem", "liste": str(a.base.with_name("google.json"))}}
+             "android": {"applications": applications(a.application), "niveaux": list(aa.NOMS_NIVEAUX.values()), "racines": "racines.pem", "liste": str(a.base.with_name("google.json"))}}
     if noms:
         raise ErreurFederation("zone_inconnue", f"--nom-zone {next(iter(noms))} : pas une zone de {organisation}")
     contenu["inscription.json"] = l.ecrire_json(corps)
