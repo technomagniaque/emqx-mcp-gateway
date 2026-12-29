@@ -265,7 +265,17 @@ data class MaZone(
         val ctrlAttendu = if (controleurGroupe == null) ctrlConf else {
             InvitationCrypto.controleurGroupe(controleurGroupe)
         }
-        require(groupe.controleurAdresse == ctrlAttendu) {
+        val adrCourante = groupe.adresseControleurNormalisee()
+        val adrAttendue = ctrlAttendu?.let { runCatching { Addressing.parseAddress(it) }.getOrNull() }
+        val ctrlCorrespond = groupe.controleurAdresse == ctrlAttendu || (
+            adrAttendue != null &&
+                adrCourante.kind == adrAttendue.kind &&
+                runCatching {
+                    IdentifiantsZone.separerNumero(adrCourante.host).first ==
+                        IdentifiantsZone.separerNumero(adrAttendue.host).first
+                }.getOrDefault(false)
+            )
+        require(ctrlCorrespond) {
             "contrôleur de confiance '$ctrlAttendu' ≠ '${groupe.controleurAdresse}'"
         }
         require(conf.ancreDesAppareils(organisationId, caSha256.lowercase()) == true) {
@@ -292,6 +302,10 @@ data class MaZone(
     }
 
     fun accesOrdonnes(): List<AccesPasserelle> = acces.sortedBy { it.priorite }
+
+    /** Retourne une copie avec l'adresse du contrôleur mise à jour vers un remplaçant validé (A63). */
+    fun avecControleurAdresse(nouvelleAdresse: String): MaZone =
+        copy(groupe = groupe.copy(controleurAdresse = nouvelleAdresse))
 
     fun passerellePrincipale(): AccesPasserelle = accesOrdonnes().first()
 

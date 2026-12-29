@@ -97,6 +97,7 @@ class MainActivity : AppCompatActivity() {
     private val premierPlan = GestionnairePremierPlan()
     private var zoneCourante: MaZone? = null
     private var zoneIllisible = false
+    private var dernierAvisRemplacantPropose: String? = null
 
     private val qrLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -672,7 +673,40 @@ class MainActivity : AppCompatActivity() {
         }
         s.dernierAvisRefus?.let { avis ->
             orderStatus.text = avis.messageLisible()
+            proposerRemplacantControleurSiPertinent(avis)
         }
+    }
+
+    private fun proposerRemplacantControleurSiPertinent(avis: ca.technomagniaque.agentbus.federation.AvisRefusPasserelle) {
+        val zone = zoneCourante ?: return
+        val nouveauNom = avis.remplacantProposePour(zone.groupe.controleurAdresse) ?: return
+        val cleAvis = "${avis.id.orEmpty()}:$nouveauNom"
+        if (dernierAvisRemplacantPropose == cleAvis) return
+        dernierAvisRemplacantPropose = cleAvis
+        val actuelle = zone.groupe.adresseControleurNormalisee()
+        val nouvelleAdresse = if (actuelle.instance == ca.technomagniaque.agentbus.bus.Addressing.WILDCARD) {
+            "${actuelle.kind}@$nouveauNom"
+        } else {
+            "${actuelle.kind}@$nouveauNom/${actuelle.instance}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Contrôleur remplacé")
+            .setMessage(
+                "La passerelle signale que votre contrôleur a été remplacé par « $nouveauNom ».\n" +
+                    "Voulez-vous adresser vos prochains ordres à $nouvelleAdresse ?",
+            )
+            .setNegativeButton("Garder l'actuel", null)
+            .setPositiveButton("Utiliser $nouveauNom") { _, _ ->
+                val maj = zone.avecControleurAdresse(nouvelleAdresse)
+                runCatching { MaZoneStore(this).mettreAJourZoneExistante(maj) }.onSuccess {
+                    zoneCourante = maj
+                    orderTo.setText(nouvelleAdresse)
+                    actualiserEtatZone()
+                }.onFailure { err ->
+                    toast("mise à jour refusée : ${err.message}")
+                }
+            }
+            .show()
     }
 
     private fun onSend() {

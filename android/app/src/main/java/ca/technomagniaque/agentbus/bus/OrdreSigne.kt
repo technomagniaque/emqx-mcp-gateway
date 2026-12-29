@@ -2,6 +2,7 @@ package ca.technomagniaque.agentbus.bus
 
 import ca.technomagniaque.agentbus.crypto.KeyAliases
 import ca.technomagniaque.agentbus.federation.EnveloppeMessage
+import ca.technomagniaque.agentbus.federation.IdentifiantsZone
 import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
 import ca.technomagniaque.agentbus.federation.MaZone
 import org.bouncycastle.asn1.x500.X500Name
@@ -18,12 +19,16 @@ import java.time.Instant
 object OrdreSigne {
     const val THREAD = "ordres"
 
-    /** Refuse toute destination autre que le contrôleur attribué à ce téléphone dans [zone]. */
+    /** Refuse toute destination autre que le contrôleur attribué à ce téléphone dans [zone] (remplaçant `.rN` admis, A63). */
     fun checkDestination(to: String, zone: MaZone): Address {
         val target = Addressing.parseAddress(to)
         val attendu = zone.groupe.adresseControleurNormalisee()
         val matchKind = target.kind == attendu.kind
-        val matchHost = target.host == attendu.host
+        val matchHost = target.host == attendu.host || (
+            runCatching {
+                IdentifiantsZone.separerNumero(target.host).first == IdentifiantsZone.separerNumero(attendu.host).first
+            }.getOrDefault(false)
+            )
         val matchInstance = attendu.instance == Addressing.WILDCARD || target.instance == attendu.instance
         require(matchKind && matchHost && matchInstance) {
             "un ordre ne peut s'adresser qu'au contrôleur de votre groupe ($attendu), pas à $target"

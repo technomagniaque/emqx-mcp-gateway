@@ -43,7 +43,11 @@ data class BusMessage(
 
     /** Libellé de zone pour l'affichage (`null` uniquement pour un message local sans enveloppe). */
     fun resumeZone(): String? = when {
-        avisRefus != null -> "[avis passerelle ${avisRefus.code}]"
+        avisRefus != null -> when (avisRefus.code) {
+            "non_lu" -> "[lecture non confirmée]"
+            "rejeu" -> "[déjà pris en charge]"
+            else -> "[avis passerelle ${avisRefus.code}]"
+        }
         provenanceNonVerifiee != null -> "[$provenanceNonVerifiee]"
         zoneOrigine != null -> {
             val base = if (zoneDestination != null && zoneOrigine != zoneDestination) {
@@ -148,22 +152,23 @@ object BusProtocol {
             return null
         }
         if (avis != null) {
-            if (zone != null || estMessageEnvoyeRecemment != null) {
-                val reconnu = estMessageEnvoyeRecemment?.invoke(avis.id) == true
+            val idAvis = avis.id
+            if (idAvis != null && (zone != null || estMessageEnvoyeRecemment != null)) {
+                val reconnu = estMessageEnvoyeRecemment?.invoke(idAvis) == true
                 if (!reconnu) {
                     onRejetEnveloppe?.invoke(
-                        ErreurFederationProtocole("avis_non_sollicite", "avis de refus ignoré : message '${avis.id}' inconnu localement")
+                        ErreurFederationProtocole("avis_non_sollicite", "avis de refus ignoré : message '$idAvis' inconnu localement")
                     )
                     return null
                 }
             }
             return BusMessage(
-                id = avis.id,
+                id = idAvis ?: newId(),
                 from = "passerelle",
                 to = me.toString(),
                 text = avis.messageLisible(),
                 thread = null,
-                replyTo = avis.id,
+                replyTo = idAvis,
                 data = null,
                 sentAt = LectureStricteProtocole.ecrireDateUtc(now),
                 senderAccount = "passerelle",

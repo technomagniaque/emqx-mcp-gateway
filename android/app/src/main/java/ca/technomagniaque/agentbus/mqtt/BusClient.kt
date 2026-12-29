@@ -755,11 +755,15 @@ class BusClient(
                 }
             }
             if (!avis.estPassager()) {
-                if (messagesEnAttente.remove(avis.id) != null) modifie = true
+                val idAvis = avis.id
+                if (idAvis != null && messagesEnAttente.remove(idAvis) != null) modifie = true
             } else {
-                messagesEnAttente[avis.id]?.let { entree ->
-                    if (!entree.prochainEssai.isAfter(now)) {
-                        entree.prochainEssai = now.plusSeconds(entree.delaiSec)
+                val idAvis = avis.id
+                if (idAvis != null) {
+                    messagesEnAttente[idAvis]?.let { entree ->
+                        if (!entree.prochainEssai.isAfter(now)) {
+                            entree.prochainEssai = now.plusSeconds(entree.delaiSec)
+                        }
                     }
                 }
             }

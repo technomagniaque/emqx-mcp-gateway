@@ -45,23 +45,53 @@ data class EnveloppeVerifiee(
 }
 
 data class AvisRefusPasserelle(
-    val id: String,
+    val id: String?,
     val code: String,
     val raison: String,
 ) {
     fun estPassager(): Boolean = code in PASSAGERS
 
-    fun messageLisible(): String = when {
-        code == "cle_ordres_inconnue" ->
-            "Clé d'ordres en attente de l'accord d'un administrateur ($id) : aucun administrateur de la zone n'a encore confirmé votre clé d'ordres."
-        code == "service_en_reprise" ->
-            "Passerelle en reprise ($id) : refus passager, le message reste en attente et sera représenté."
-        estPassager() ->
-            "Refus passager passerelle ($id) [$code] : $raison (le message reste en attente)."
-        else -> "Refus passerelle ($id) [$code] : $raison"
+    /**
+     * Si l'avis est `identifiant_perime` et annonce un remplaçant (`... remplacé par <nom>`),
+     * vérifie qu'il s'agit bien d'un remplaçant de même nom d'origine que [adresseActuelle]
+     * et retourne le nouveau nom de machine (`<nom>.rN`), sinon `null` (A63).
+     */
+    fun remplacantProposePour(adresseActuelle: String): String? {
+        if (code != "identifiant_perime") return null
+        val match = REMPLACANT_RE.find(raison) ?: return null
+        val nouveauNom = runCatching { IdentifiantsZone.validerNomMachine(match.groupValues[1]) }.getOrNull()
+            ?: return null
+        val actuelHost = runCatching { ca.technomagniaque.agentbus.bus.Addressing.parseAddress(adresseActuelle).host }.getOrNull()
+            ?: return null
+        val origActuel = runCatching { IdentifiantsZone.separerNumero(actuelHost).first }.getOrNull() ?: return null
+        val origNouveau = runCatching { IdentifiantsZone.separerNumero(nouveauNom).first }.getOrNull() ?: return null
+        return if (nouveauNom != actuelHost && origActuel == origNouveau) nouveauNom else null
+    }
+
+    fun messageLisible(): String {
+        val ref = id ?: "sans référence"
+        return when {
+            code == "non_lu" ->
+                "Lecture non confirmée ($ref) : le message a expiré dans l'autre zone sans accusé du destinataire."
+            code == "rejeu" ->
+                "Message déjà pris en charge ($ref) : doublon ignoré."
+            code == "cle_ordres_inconnue" ->
+                "Clé d'ordres en attente de l'accord d'un administrateur ($ref) : aucun administrateur de la zone n'a encore confirmé votre clé d'ordres."
+            code == "service_en_reprise" ->
+                "Passerelle en reprise ($ref) : refus passager, le service redémarre — le message reste en attente et sera représenté."
+            code == "identifiant_perime" ->
+                "Identifiant remplacé ($ref) : ${raison.ifBlank { "cet identifiant n'est plus valable" }}."
+            code == "identifiant_suspendu" ->
+                "Identifiant suspendu temporairement ($ref) : le message ne peut pas partir pour l'instant."
+            estPassager() ->
+                "En attente de remise ($ref) [$code] : $raison (le message reste en attente)."
+            else ->
+                "Message non remis ($ref) [$code] : $raison"
+        }
     }
 
     companion object {
+        private val REMPLACANT_RE = Regex("remplac[eé]\\s+par\\s+([a-z0-9._-]+)", RegexOption.IGNORE_CASE)
         val PASSAGERS: Set<String> = setOf(
             "file_pleine",
             "debit_depasse",
@@ -87,7 +117,8 @@ data class AvisRefusPasserelle(
             val racine = LectureStricteProtocole.exigerChampsExacts(obj, CLES_RACINE, "avis")
             LectureStricteProtocole.version1(racine["v"], "avis.v")
             val corps = LectureStricteProtocole.exigerChampsExacts(racine["avis"], CLES_AVIS, "avis.avis")
-            val id = LectureStricteProtocole.messageId(corps["id"], "avis.id")
+            val rawId = corps["id"]
+            val id = if (rawId == null) null else LectureStricteProtocole.messageId(rawId, "avis.id")
             val code = LectureStricteProtocole.identifiant(corps["code"], "avis.code")
             val raison = LectureStricteProtocole.chaine(corps["raison"], 1024, "avis.raison")
             return AvisRefusPasserelle(id = id, code = code, raison = raison)
@@ -430,6 +461,10 @@ object EnveloppeMessage {
         return null
     }
 
+    private fun adresseAvecOrigine(adresse: AdresseStricte): AdresseStricte =
+        if (adresse.machine == "*") adresse
+        else adresse.copy(machine = IdentifiantsZone.separerNumero(adresse.machine).first)
+
     private fun verifierSignatureAuteur(
         b: EnveloppeBrute,
         m: MessageEnveloppe,
@@ -441,7 +476,7 @@ object EnveloppeMessage {
         val membre = LectureStricteProtocole.lireCnMembre(auteur.cn, TypeMembre.CLIENTS)
         val coherent = if (membre.type == TypeMembre.CONTROLEUR) {
             val z = confiance.zones[m.zoneOrigine]
-            membre.nom == m.zoneOrigine && (z == null || z.estControleur(m.de, m.organisation))
+            membre.nom == m.zoneOrigine && (z == null || z.estControleur(adresseAvecOrigine(m.de), m.organisation))
         } else {
             membre.nom == m.de.machine
         }
@@ -462,14 +497,15 @@ object EnveloppeMessage {
         when {
             m.zoneOrigine != m.zoneDestination -> {
                 permis = membre.type == TypeMembre.CONTROLEUR
-                destinataire = zone.estControleur(m.vers)
+                destinataire = zone.estControleur(adresseAvecOrigine(m.vers))
             }
             membre.type == TypeMembre.TELEPHONE -> {
                 permis = membre.cleOrdres
                 destinataire = if (auteur.ou == LectureStricteProtocole.PRINCIPAL) {
-                    zone.estControleur(m.vers, m.organisation)
+                    zone.estControleur(adresseAvecOrigine(m.vers), m.organisation)
                 } else {
-                    m.vers.machine == auteur.ou
+                    val ou = auteur.ou
+                    ou != null && IdentifiantsZone.separerNumero(m.vers.machine).first == IdentifiantsZone.separerNumero(ou).first
                 }
             }
             else -> {
