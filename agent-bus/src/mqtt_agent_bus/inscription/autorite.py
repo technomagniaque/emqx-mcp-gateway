@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -80,6 +80,14 @@ class AutoriteAppareils:
                             x509.SubjectAlternativeName([nom_de_serveur(n) for n in noms]))
         return cert, cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()).decode("ascii")
+
+    def signer_liste(self, numeros: Mapping[int, datetime], maintenant: datetime) -> str:
+        """Liste pour Mosquitto. Elle vit plus longtemps que tout certificat déjà émis : après un passage à l'autorité suivante, la dernière sert encore jusqu'à leur fin. ``numeros`` : chacun avec la date de sa révocation."""
+        c = (x509.CertificateRevocationListBuilder().issuer_name(self.cert.subject).last_update(maintenant)
+             .next_update(min(maintenant + DUREE + timedelta(days=1), self.cert.not_valid_after_utc)))
+        for n, depuis in sorted(numeros.items()):
+            c = c.add_revoked_certificate(x509.RevokedCertificateBuilder().serial_number(n).revocation_date(depuis).build())
+        return c.sign(self._cle, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
 
     def _signer(self, cle: ec.EllipticCurvePublicKey, nom: x509.Name, usage: x509.ObjectIdentifier, maintenant: datetime,
                 noms_serveur: x509.SubjectAlternativeName | None = None) -> str:

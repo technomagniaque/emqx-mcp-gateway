@@ -23,6 +23,7 @@ from .numeros import Identifiants
 from .panne import signer_acte
 from .presence_zones import Presences
 from .releve import lire_succession
+from .reprise import EN_REPRISE
 from .remise import (MAX_REMISE, Piece, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents, lire_inventaire, manquants,
                      visibles)
 from .table import Inscrit, Table
@@ -96,6 +97,20 @@ class Passerelle:
                 self._appliquer(lire_configuration(texte))
         self.rafraichir(maintenant)
 
+    @property
+    def en_reprise(self) -> bool:
+        return self._etat.reprise.active
+
+    def reprendre(self, voisins: Iterable[str]) -> bool:
+        """À chaque battement, avec les membres joints qui gardent des documents. Vrai : la reprise vient de finir."""
+        return self.en_reprise and self._etat.reprise.avancer({*voisins}, self._tenus())
+
+    def attend(self, voisins: Iterable[str]) -> str:
+        return self._etat.reprise.attend({*voisins}, self._tenus())
+
+    def _tenus(self) -> set[str]:
+        return {p.exacte for p in inventaire(self._etat, self._ecoute).values()}
+
     def _appliquer(self, c: Configuration) -> None:
         self.configuration, self.table = c, c.table
         self.debit.regler(c.reserve, c.par_seconde)
@@ -127,13 +142,25 @@ class Passerelle:
             if "presentes" in objet:
                 self.presences.recevoir(deposant, objet)
                 return Resultat()
+            if "liste_demandee" in objet:
+                self.debit.prendre(cn, 10, maintenant)
+                _exiger_relais(deposant)
+                return Resultat(envois=tuple(self.accueillir(cn, maintenant)))
             if "inventaire" in objet:
                 self.debit.prendre(cn, 10, maintenant)
-                return self._comparer(deposant, lire_inventaire(objet), maintenant)
+                leur = lire_inventaire(objet)
+                if self.en_reprise:
+                    # Un connecteur annonce aussi des textes de zones partenaires, qu'il ne remet pas à une passerelle.
+                    siens = leur if deposant.type is Type.PASSERELLE else visibles(leur, deposant.zones, {self._organisation, deposant.nom.partition("/")[0]}, self.vigueur.confiance,
+                                                                                  partenaires=False, configuration=self.nom)      # type: ignore[arg-type]
+                    self._etat.reprise.noter_liste(cn, siens)       # type: ignore[arg-type]
+                return self._comparer(deposant, leur, maintenant)
             if "documents" in objet:
                 documents = lire_documents(objet)
                 self.debit.prendre(cn, len(documents), maintenant)
-                return self._recevoir_documents(deposant, documents, maintenant)
+                resultat = self._recevoir_documents(deposant, documents, maintenant)
+                self._etat.reprise.noter_documents(documents)
+                return resultat
         except ErreurFederation as refus:
             return Resultat(refus.code, _avis(cn, texte, refus.code, refus.message))
         cle = cle_annoncee(texte)
@@ -247,6 +274,8 @@ class Passerelle:
 
     def _relayer(self, deposant: Inscrit, texte: str, maintenant: datetime) -> None:
         m, v = lire_message(texte), self.vigueur
+        if self.en_reprise:
+            raise ErreurFederation(EN_REPRISE, "cette passerelle relit d'abord ses documents, après une restauration")
         if m.zone_origine not in deposant.zones:
             raise ErreurFederation("zone_non_representee", "ce membre ne représente pas la zone d'origine")
         confiance = v.confiance.a_l_heure(maintenant)

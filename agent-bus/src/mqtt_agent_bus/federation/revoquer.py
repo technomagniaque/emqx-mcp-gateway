@@ -167,10 +167,14 @@ def _revoquer(a: argparse.Namespace) -> None:
         texte = _preparer(c, {e for e, _ in lues}, a)
         do.demander_oui("DÉFINITIF : aucune commande ne l'annule. Révoqué par erreur, un membre a besoin d'un nouveau certificat. Révoquer ?")
         version = lire_revocations(texte).version
+        agents = sorted({c.nom(e).removeprefix("agent-") if e in c.certs else "<machine>" for e, _ in lues if e not in c.certs or c.nom(e).startswith("agent-")})
         fini = vues.ranger(dossiers[0], f"revocations-{c.secours.cn}-{version}.json", texte)
     finally:
         c.vue.r.fermer()
     print(f"{fini} : signé. Sans effet d'ici là : à déposer dans la zone TOUT DE SUITE (« deposer »), puis chez les partenaires, et à copier dans le dossier de chaque zone.\n{RENOUVELER}")
+    if agents:
+        print("ATTENTION, si c'est un agent : le serveur MQTT de sa zone ne connaît que les NOMS. Jusqu'à la fin de son certificat, il y lit encore son courrier, sauf si son contrôleur le bloque aussi :\n   "
+              + "\n   ".join(f"bloquer <zone> {m} --voir" for m in agents))
 
 
 def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:

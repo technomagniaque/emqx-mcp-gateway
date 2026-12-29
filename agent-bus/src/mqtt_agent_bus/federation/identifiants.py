@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Set
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -143,7 +143,7 @@ def exiger_suite(nouveau: Document, ancien: Document) -> None:
 
 def en_vigueur(documents: Iterable[str], reglages: Iterable[str], confiance: Confiance, maintenant: datetime,
                memoire: Iterable[tuple[str, str, str]] = (), nominations: Iterable[str] = (),
-               cles_ordres: Iterable[str] = (), attributions: Iterable[str] = ()) -> tuple[Identifiants, dict[str, ErreurFederation]]:
+               cles_ordres: Iterable[str] = (), attributions: Iterable[str] = (), accords_morts: Set[str] = frozenset()) -> tuple[Identifiants, dict[str, ErreurFederation]]:
     """À refaire à chaque nouveau document **et** à chaque nouvelle révocation.
 
     ``memoire`` : (empreinte d'une preuve déjà admise, sa portée, réglages de ce moment-là). Perdre un administrateur ne coupe pas les
@@ -171,4 +171,4 @@ def en_vigueur(documents: Iterable[str], reglages: Iterable[str], confiance: Con
     lus = [replace(d, suspendus=frozenset()) if d.laisse and (d.organisation, d.zone) in tenues else d for d in lus]
     return Identifiants(lus, retenir(reglages, verifier_reglages), admises,
                         retenir(nominations, verifier_nominations), retenir(cles_ordres, verifier_cles_ordres),
-                        [(a.zone, a.souscontroleur, t) for a in retenir(attributions, verifier_attribution) for t in a.telephones]), ecartes
+                        [(a.zone, a.souscontroleur, t) for a in retenir(attributions, verifier_attribution) for t in a.telephones], accords_morts), ecartes

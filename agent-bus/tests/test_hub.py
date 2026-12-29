@@ -318,7 +318,7 @@ def test_ipc_unix_socket_permissions_and_uid_refusal(tmp_path: Path):
     finally:
         ipc.stop()
 
-    # Vérifier le refus SO_PEERCRED si expected_uid != uid courant (Linux)
+    # Vérifier le refus si expected_uid != uid courant (tests/test_ipc_pair.py pour Mac)
     if hasattr(socket, "SO_PEERCRED"):
         sock2 = tmp_path / "run2" / "hub.sock"
         ipc_strict = HubIpcServer(hub, socket_path=sock2, expected_uid=os.getuid() + 1)

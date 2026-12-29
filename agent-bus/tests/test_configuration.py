@@ -27,7 +27,7 @@ def ligne(i):
 def corps(version=1, membres=(CONNECTEUR_A, CONNECTEUR_B), **change):
     return l.ecrire_json({"v": 1, "organisation": A, "passerelle": "passerelle-1", "zone": "zone-a", "mandat": 1, "version": version,
                           "emis": l.ecrire_date(MAINTENANT), "membres": [ligne(m) for m in membres], "coupures": [],
-                          "limites": {"reserve": 1000, "par_seconde": 30}, **change})
+                          "limites": {"reserve": 1000, "par_seconde": 30}, "liste_des_liens": None, **change})
 
 
 def signee(*a, qui="controleur_a", **kw):
