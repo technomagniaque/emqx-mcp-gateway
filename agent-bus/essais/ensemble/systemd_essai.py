@@ -11,7 +11,7 @@ from pathlib import Path
 ICI = Path(__file__).resolve().parent
 AGENT_BUS = ICI.parent.parent
 CONTENEUR = "ensemble-systemd"
-IMAGE = "agentbus-systemd-essais:1"
+IMAGE = "agentbus-systemd-ensemble:1"
 UNITES = (
     "mqtt-agent-bus-mosquitto.service",
     "mqtt-agent-bus-entree.service",
@@ -254,6 +254,8 @@ systemctl daemon-reload
 
 
 def main() -> int:
+    _run("nice", "-n", "10", "taskset", "-c", "0-3", "docker", "build",
+         "-t", IMAGE, "-f", str(ICI / "Dockerfile.systemd"), str(ICI))
     _run("docker", "rm", "-f", CONTENEUR, check=False)
     try:
         _run(
@@ -278,7 +280,7 @@ def main() -> int:
         for e in etats_a:
             print(f"  {e['unite']:38} | {e['state']:18} | {e['result']:14} | acct={e['user_cfg']}/{e['user_ps']} | {e['journal']}")
 
-        # Phase B : adaptation locale dans le conteneur (binaire mosquitto + chemins /var/lib/mqtt-agent-bus-mosquitto/mosquitto/) pour détecter d'éventuels autres blocages systemd
+        # Phase B : diagnostic avec uniquement les chemins alignés dans /var/lib/mqtt-agent-bus-mosquitto/ (aucun drop-in ExecStart)
         _dexec(r'''
 set -euo pipefail
 python3 - <<'PY'
@@ -289,13 +291,6 @@ conf.write_text(txt, encoding="utf-8")
 entree = Path("/var/lib/mqtt-agent-bus-mosquitto/entree.json")
 entree.write_text(entree.read_text(encoding="utf-8").replace("/var/lib/mqtt-agent-bus-mosquitto/mosquitto", "/var/lib/mqtt-agent-bus-mosquitto"), encoding="utf-8")
 PY
-mkdir -p /etc/systemd/system/mqtt-agent-bus-mosquitto.service.d
-cat >/etc/systemd/system/mqtt-agent-bus-mosquitto.service.d/essai.conf <<'EOF'
-[Service]
-ExecStart=
-ExecStart=/usr/local/bin/mosquitto -c /var/lib/mqtt-agent-bus-mosquitto/mosquitto.conf
-EOF
-systemctl daemon-reload
 systemctl reset-failed
 for u in mqtt-agent-bus-mosquitto.service mqtt-agent-bus-entree.service mqtt-agent-bus-passerelle.service mqtt-agent-bus-inscription.service; do
     systemctl restart "$u" || true
@@ -317,7 +312,7 @@ done
                 break
             time.sleep(0.5)
 
-        print("\n=== PHASE B : diagnostic avec binaire /usr/local/bin/mosquitto et chemins alignés ===")
+        print("\n=== PHASE B : diagnostic avec /usr/sbin/mosquitto de l'image et chemins alignés ===")
         etats_b = _relever_etats()
         for e in etats_b:
             print(f"  {e['unite']:38} | {e['state']:18} | {e['result']:14} | acct={e['user_cfg']}/{e['user_ps']} | {e['journal']}")

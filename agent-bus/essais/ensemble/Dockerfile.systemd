@@ -1,0 +1,4 @@
+FROM agentbus-systemd-essais:1
+
+RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/mosq/lib exec /opt/mosq/mosquitto "$@"\n' > /usr/sbin/mosquitto \
+    && chmod 0755 /usr/sbin/mosquitto
