@@ -16,8 +16,9 @@ from test_revoquer import revoquer
 from mqtt_agent_bus.federation import lecture as l
 from mqtt_agent_bus.federation import vues
 from mqtt_agent_bus.federation.adresses import lire_adresse, lire_motif, correspond
-from mqtt_agent_bus.federation.droits import MON_GROUPE, _obstacle, _sujet_permis, lire_corps_droits, signer_droits
+from mqtt_agent_bus.federation.droits import MON_GROUPE, _obstacle, _sujet_permis, signer_droits
 from mqtt_agent_bus.federation.membres import Type
+from mqtt_agent_bus.federation.rejeu import Rejeu
 from mqtt_agent_bus.federation.reseau import maintenant_utc
 
 O = "organisation-a"
@@ -40,11 +41,27 @@ def regle(**plus):
     return {"types": ["agent"], "auteurs": ["*"], "groupes": ["*"], "donnees": True, "ordres": False, "sujets": ["*"], "signataires_ordres": [], "destinataires": ["*"], **plus}
 
 
+@pytest.fixture
+def s(g):  # noqa: F811
+    """La même zone, de criticité « standard » : une règle interne sans ordre y compte sans accord. Celle des autres essais est critique, où toute règle en demande un."""
+    chemin = g.z / "confiance.json"
+    c = json.loads(chemin.read_text())
+    assert c["zones"]["zone-a"]["criticite"] == "critique"
+    c["zones"]["zone-a"]["criticite"] = "standard"
+    chemin.write_text(json.dumps(c))
+    return g
+
+
 def droits(g, *sortie, entree=(), avec="zone-a"):  # noqa: F811
-    """Droits internes : sans ordres, les réglages de l'essai les acceptent sans administrateur."""
+    """Écrit ces droits, signés du seul contrôleur, sans aucun accord. Rend ce qu'il en reste à une passerelle neuve qui reçoit tout le dossier."""
     corps = l.ecrire_json({"v": 1, "zone": "zone-a", "avec": avec, "mandats": {O: 1}, "version": 1, "emis": l.ecrire_date(maintenant_utc()), "sortie": list(sortie), "entree": list(entree), "ouvertures": []})
     (g.z / "documents" / f"droits-{avec}-1.json").write_text(signer_droits(corps, [(O, vues.controleur(g.racine / "c", "zone-a"))]))
-    return lire_corps_droits(corps)
+    r = Rejeu([g.z], maintenant_utc())
+    try:
+        assert not r.refus
+        return next(d for d in r.etat.droits(r.confiance, maintenant_utc()) if (d.zone, d.avec) == ("zone-a", avec))
+    finally:
+        r.fermer()
 
 
 def test_membres_et_etats(g, capsys):  # noqa: F811
@@ -112,25 +129,25 @@ def dite(lu, type_, vers, sujet):
                and any(a.machine in MEMBRES_G if x == MON_GROUPE else correspond(lire_motif(x, "x"), a) for x in p["destinataires"]) for d in lu["droits"] for p in d["permis"])
 
 
-def test_le_juge_de_reference_sait_distinguer(g):  # noqa: F811
+def test_le_juge_de_reference_sait_distinguer(s):  # noqa: F811
     """Vert dès maintenant : le tableau ci-dessous a bien des oui, des non, et des refus d'héritage."""
-    d = droits(g, *REGLES)
+    d = droits(s, *REGLES)
     assert passerelle(d, Type.AGENT, "ia-g", "claude@serveur-a", "questions/meteo") and not passerelle(d, Type.AGENT, "ia-g", "claude@serveur-a", "questions/autre")
     assert passerelle(d, Type.AGENT, "ia-g", "claude@serveur-g", "questions/autre") and passerelle(d, Type.AGENT, "ia-g", "claude@mobile-g", "entre-nous")
     assert not passerelle(d, Type.TELEPHONE, "mobile-g", "claude@ia-g", "entre-nous") and not passerelle(d, Type.AGENT, "ia-g", "claude@serveur-a", "secret-h")
 
 
-def test_dit_exactement_ce_que_la_passerelle_permet(g, capsys):  # noqa: F811
-    d = droits(g, *REGLES)
-    lu = etat(g, capsys)
+def test_dit_exactement_ce_que_la_passerelle_permet(s, capsys):  # noqa: F811
+    d = droits(s, *REGLES)
+    lu = etat(s, capsys)
     ecarts = [(t.value, v, s, vrai) for (t, m), v, s in itertools.product(((Type.AGENT, "ia-g"), (Type.TELEPHONE, "mobile-g")), VERS, SUJETS)
               if v.partition("@")[2] != m and (vrai := passerelle(d, t, m, v, s)) != dite(lu, t, v, s)]
     assert not ecarts, f"annoncé autrement que la passerelle : {ecarts[:8]}"
 
 
-def test_une_regle_que_le_sous_controleur_n_a_pas_est_dite_sans_effet(g, capsys):  # noqa: F811
-    droits(g, regle(sujets=["alertes"], destinataires=["claude@serveur-a"]))
-    lu, dit = etat(g, capsys), voir(g, capsys)
+def test_une_regle_que_le_sous_controleur_n_a_pas_est_dite_sans_effet(s, capsys):  # noqa: F811
+    droits(s, regle(sujets=["alertes"], destinataires=["claude@serveur-a"]))
+    lu, dit = etat(s, capsys), voir(s, capsys)
     assert [(d["role"], d["permis"]) for d in lu["droits"] if d["role"] == "auteur"] == [("auteur", [])]
     assert "SANS EFFET" in dit and "sous-contrôleur" in dit
 
@@ -139,6 +156,21 @@ def test_un_droit_sans_accord_n_est_jamais_dit_permis(g, capsys):  # noqa: F811
     droits(g, regle(), regle(types=["souscontroleur"]), avec="zone-b")
     assert not [p for d in etat(g, capsys)["droits"] for p in d["permis"]]
     assert "SANS ACCORD VALABLE" in voir(g, capsys)
+
+
+def test_zone_critique_une_regle_interne_sans_accord_n_est_jamais_dite_permise(g, capsys):  # noqa: F811
+    """La même règle est ouverte en zone standard (essai suivant) : seule la criticité la ferme ici."""
+    d = droits(g, regle(), regle(types=["souscontroleur"]))
+    assert d.sortie == () and len(d.en_attente) == 2 and not passerelle(d, Type.AGENT, "ia-g", "claude@serveur-a", "alertes")
+    lu, dit = etat(g, capsys), voir(g, capsys)
+    assert {x["role"] for x in lu["droits"]} == {"auteur", "destinataire"} and not [p for x in lu["droits"] for p in x["permis"]]
+    assert dit.count("SANS ACCORD VALABLE") == len(lu["droits"]) and "permis :" not in dit
+
+
+def test_zone_standard_la_meme_regle_compte_sans_accord(s, capsys):
+    d = droits(s, regle(), regle(types=["souscontroleur"]))
+    assert not d.en_attente and passerelle(d, Type.AGENT, "ia-g", "claude@serveur-a", "alertes")
+    assert dite(etat(s, capsys), Type.AGENT, "claude@serveur-a", "alertes") and "SANS ACCORD VALABLE" not in voir(s, capsys)
 
 
 def test_reglage_25_jamais_presente_comme_une_protection(g, capsys):  # noqa: F811

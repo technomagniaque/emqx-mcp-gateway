@@ -5,11 +5,11 @@ import json
 import shutil
 
 import pytest
-from test_bloquer import bloquer, empreinte
+from test_bloquer import bloquer, empreinte, publier
 from test_demandes import admin, lieu, modele  # noqa: F401
 from test_documents_admin import regler, zone  # noqa: F401
 from test_droits_admin import z  # noqa: F401
-from test_remplacer import accorder, fichiers, remplacer
+from test_remplacer import accorder, deux, fichiers, remplacer  # noqa: F401
 from test_revoquer import revoquer
 from test_voler import identite
 
@@ -62,10 +62,10 @@ def finir(g, capsys, *groupe, qui="g"):
 
 
 def numero(g, machine, groupe="serveur-g", refuses=()):
-    """Comme une passerelle neuve qui reçoit tout le dossier."""
+    """Comme une passerelle neuve qui reçoit tout le dossier. ``refuses=None`` : ne pas juger les refus, quand ils dépendent de la seconde où chaque texte est signé."""
     r = Rejeu([g.z], maintenant_utc())
     try:
-        assert {p.name for p, e in r.refus.items() if e.code != "document_ancien"} == set(refuses)
+        assert refuses is None or {p.name for p, e in r.refus.items() if e.code != "document_ancien"} == set(refuses)
         return r.etat.identifiants(r.confiance, maintenant_utc()).numero("zone-a", f"organisation-a/{groupe}", machine)
     finally:
         r.fermer()
@@ -127,18 +127,102 @@ def test_une_vue_modifiee_hors_du_groupe_ne_se_signe_pas(g, capsys):
     refuse(g, capsys, "hors_du_groupe", *G, "--confirmer", vues.sha(corps), "--identite", g.racine / "g")
 
 
+def test_une_preuve_hors_du_groupe_ajoutee_a_la_vue_ne_se_signe_pas(g, capsys):
+    """Un accord valable, donné au contrôleur, pour une machine d'un autre groupe."""
+    principal(g, capsys, "mobile-h")
+    assert remplacer(g, "mobile-h", "--voir") == 0 and accorder(g) == 0
+    assert bloquer(g, "mobile-g", *G, "--voir") == 0
+    vue = g.z / "a-confirmer" / "identifiants-serveur-g.json"
+    base, corps = vues.lire(vue, 1 << 20)
+    corps = l.ecrire_json({**json.loads(corps), "preuves": json.loads(fichiers(g, "accord")[-1].read_text())["preuves"]})
+    vue.write_text(l.ecrire_json({"base": base, "corps": corps}))
+    refuse(g, capsys, "hors_du_groupe", *G, "--confirmer", vues.sha(corps), "--identite", g.racine / "g")
+
+
+@pytest.mark.parametrize("groupe", [("--groupe", "serveur-h"), ()])
+def test_la_vue_d_un_autre_groupe_ne_se_signe_pas(g, capsys, groupe):
+    """Recopiée sous le nom de la sienne, avec la bonne empreinte."""
+    assert bloquer(g, "mobile-h", *groupe, "--voir") == 0
+    vue, dossier = empreinte(capsys), g.z / "a-confirmer"
+    shutil.copy(dossier / ("identifiants-serveur-h.json" if groupe else "identifiants.json"), dossier / "identifiants-serveur-g.json")
+    refuse(g, capsys, "document_deplace", *G, "--confirmer", vue, "--identite", g.racine / "g")
+
+
+def test_un_document_range_sous_le_nom_d_un_autre_groupe_est_dit(g, capsys):
+    signer(g, capsys, "mobile-h", groupe=("--groupe", "serveur-h"), qui="h")
+    (g.z / "documents" / "identifiants-serveur-h-1.json").rename(g.z / "documents" / "identifiants-serveur-g-1.json")
+    refuse(g, capsys, "document_deplace", "mobile-g", *G, "--voir")
+
+
+def test_le_blocage_d_un_signataire_revoque_ne_compte_plus_pour_le_controleur(g, capsys):
+    """« Déjà bloqué par un autre document » serait faux : aucune passerelle neuve ne l'écoute."""
+    signer(g, capsys, "mobile-g")
+    assert revoquer(g, g.racine / "g" / "souscontroleur-serveur-g.crt") == 0
+    g.terminal = False
+    assert numero(g, "mobile-g", refuses=None) == 1
+    refuse(g, capsys, "machine_non_bloquee", "mobile-g", "--voir", commande=remplacer)
+    dit = principal(g, capsys, "mobile-g")
+    assert "même sans" not in dit and "plus aucun message nouveau" in dit
+    assert numero(g, "mobile-g", refuses=None) is None
+
+
 def test_une_machine_retiree_de_la_liste_n_est_plus_a_lui(g, capsys):
     attribuer(g, capsys, "serveur-g", "--retirer", "mobile-g")
     refuse(g, capsys, "hors_du_groupe", "mobile-g", *G, "--voir")
     assert vues.FILE_EN_COURS in signer(g, capsys, "ia-g")
 
 
-def test_un_sous_controleur_bloque_ou_suspendu_n_agit_plus(g, capsys):
+def test_un_sous_controleur_bloque_n_agit_plus(g, capsys):
     assert bloquer(g, "mobile-g", *G, "--voir") == 0
     vue = empreinte(capsys)
     principal(g, capsys, "serveur-g")
     refuse(g, capsys, "sous_controleur_arrete", "mobile-g", *G, "--voir")
     refuse(g, capsys, "sous_controleur_arrete", *G, "--confirmer", vue, "--identite", g.racine / "g")
+    signer(g, capsys, "mobile-h", groupe=("--groupe", "serveur-h"), qui="h")
+
+
+def test_un_sous_controleur_suspendu_n_agit_plus(g, capsys):
+    """Suspendu, son nom reste en vigueur : seule la suspension l'arrête."""
+    assert bloquer(g, "mobile-g", *G, "--voir") == 0
+    vue = empreinte(capsys)
+    publier(g, 1, {}, suspendus=["serveur-g"])
+    refuse(g, capsys, "sous_controleur_arrete", "mobile-g", *G, "--voir")
+    refuse(g, capsys, "sous_controleur_arrete", *G, "--confirmer", vue, "--identite", g.racine / "g")
+    assert numero(g, "mobile-g") == 1
+
+
+def remplacer_chef(g, capsys):
+    """serveur-g est bloqué, puis remplacé par serveur-g.r2, dont l'identité est dans « g2 »."""
+    principal(g, capsys, "serveur-g")
+    assert remplacer(g, "serveur-g", "--voir") == 0 and accorder(g) == 0
+    finir(g, capsys, qui="c")
+    identite(g, "souscontroleur", "serveur-g.r2", "g2")
+
+
+def test_l_ancienne_identite_d_un_sous_controleur_remplace_ne_signe_plus(g, capsys):
+    """Le groupe a de nouveau un sous-contrôleur en poste : c'est le nom de celui qui signe qui compte."""
+    remplacer_chef(g, capsys)
+    assert bloquer(g, "mobile-g", *G, "--voir") == 0
+    vue = empreinte(capsys)
+    refuse(g, capsys, "sous_controleur_arrete", *G, "--confirmer", vue, "--identite", g.racine / "g")
+    assert not list((g.z / "documents").glob("identifiants-serveur-g-*"))
+    assert bloquer(g, *G, "--confirmer", vue, "--identite", g.racine / "g2") == 0 and numero(g, "mobile-g") is None
+
+
+def test_un_dossier_qui_garde_l_ancien_certificat_signe_avec_le_plus_recent(g, capsys):
+    remplacer_chef(g, capsys)
+    for x in ("cle", "crt"):
+        shutil.copy2(g.racine / "g2" / f"souscontroleur-serveur-g.r2.{x}", g.racine / "g")
+    assert (g.racine / "g" / "souscontroleur-serveur-g.crt").exists()
+    signer(g, capsys, "mobile-g")
+    assert numero(g, "mobile-g") is None
+
+
+def test_un_groupe_revoque_ne_bloque_plus_rien(g, capsys):
+    """Le groupe, pas seulement le certificat : refusé dès --voir."""
+    assert revoquer(g, "--groupe", "serveur-g") == 0
+    g.terminal = False
+    refuse(g, capsys, "groupe_revoque", "mobile-g", *G, "--voir")
     signer(g, capsys, "mobile-h", groupe=("--groupe", "serveur-h"), qui="h")
 
 
@@ -219,6 +303,34 @@ def test_une_levee_d_un_document_compte_pour_l_autre(g, capsys):
         assert numero(g, nom) == 1
         signer(g, capsys, nom, groupe=autre, qui=lui)
         assert numero(g, nom) is None
+
+
+def test_une_remplacante_ecrite_par_le_groupe_interdit_la_levee_au_controleur(g, deux, capsys):  # noqa: F811
+    """Son accord est mort, mais une passerelle qui l'a vu la garde : une levée donnerait deux machines vivantes. Refusé à la demande."""
+    signer(g, capsys, "ia-g")
+    assert remplacer(g, "ia-g", *G, "--voir") == 0 and accorder(g) == 0
+    finir(g, capsys, *G)
+    principal(g, capsys, g.noms[0])                                         # l'accord meurt pour une passerelle neuve seulement
+    refuse(g, capsys, "deja_remplacee", "ia-g", "--lever", "--voir", commande=remplacer)
+
+
+def test_une_levee_accordee_avant_la_remplacante_du_groupe_ne_se_signe_plus(g, deux, capsys):  # noqa: F811
+    """Le même cas, à l'accord : la levée était demandée avant que le groupe écrive sa remplaçante."""
+    signer(g, capsys, "ia-g")
+    assert remplacer(g, "ia-g", "--lever", "--voir") == 0 and accorder(g, 1) == 0
+    (levee,) = fichiers(g, "accord")
+    capsys.readouterr()
+    assert remplacer(g, "ia-g", *G, "--voir") == 0
+    demande = g.z / "a-confirmer" / capsys.readouterr().out.split("admin accorder ", 1)[1].split()[0].rsplit("/", 1)[1]
+    g.terminal = True
+    assert admin("accorder", demande, "--cle", g.cle[0], "--dossier", g.z) == 0
+    g.terminal = False
+    (accord,) = set(fichiers(g, "accord")) - {levee}
+    capsys.readouterr()
+    assert remplacer(g, *G, "--accord", accord, "--voir") == 0
+    assert remplacer(g, *G, "--confirmer", empreinte(capsys), "--identite", g.racine / "g") == 0 and numero(g, "ia-g") == 2
+    principal(g, capsys, g.noms[0])                                         # l'accord meurt pour une passerelle neuve seulement
+    refuse(g, capsys, "accord_sans_effet", "--accord", levee, "--voir", commande=remplacer)
 
 
 def test_le_controleur_reprend_un_blocage_du_groupe(g, capsys):
