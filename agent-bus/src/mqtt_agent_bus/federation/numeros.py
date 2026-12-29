@@ -258,6 +258,10 @@ class Identifiants:
         """Clés de tous les administrateurs en règle pour toute la zone."""
         return frozenset(c for c, portee in self._cles.get((organisation, zone), {}).items() if portee is None)
 
+    def responsables(self, organisation: str, zone: str) -> dict[str, str]:
+        """Clé -> groupe, pour chaque responsable d'un groupe en règle : sa preuve ne compte que dans ce groupe."""
+        return {c: portee for c, portee in self._cles.get((organisation, zone), {}).items() if portee is not None}
+
     def nommes_juges(self, organisation: str, zone: str) -> dict[str, str]:
         """Empreinte de sa nomination -> clé, pour chaque administrateur de toute la zone ajouté sans le secours et en règle."""
         juges = self.juges(organisation, zone)

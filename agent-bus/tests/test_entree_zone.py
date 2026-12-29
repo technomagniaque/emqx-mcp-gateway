@@ -273,8 +273,12 @@ class Lent(Fil):
         self.c.on_connect = lambda c, _u, _f, r, _p: [self.raisons.append(r), *(c.subscribe(s, qos=1) for s in sujets)]
         garder = mqtt.Properties(mqtt.PacketTypes.CONNECT)
         garder.SessionExpiryInterval = 3600
+        self.preparer()
         self.c.connect_async("127.0.0.1", serveur.port, clean_start=False, properties=garder)
         self.c.loop_start()
+
+    def preparer(self):
+        pass
 
 
 @pytest.mark.parametrize("m", DU_GROUPE)
@@ -325,6 +329,60 @@ def test_une_session_gardee_rend_sa_file_sans_retrait(z):
     a.fermer()
     z.ecrire(b, "poste-b", "ia-g1", "en attente")
     assert textes(z.agent("ia-g1", genre=Lent)) == ["en attente"]
+
+
+class SansAccuse(Lent):
+    """Reçoit sans accuser réception : Mosquitto s'arrête à 20 messages, les suivants attendent chez lui."""
+
+    def __init__(self, *a):
+        self.mids = []
+        super().__init__(*a)
+
+    def preparer(self):
+        self.c.manual_ack_set(True)
+        self.c.on_message = lambda _c, _u, m: (self.recus.append((m.topic, m.payload.decode())), self.mids.append(m.mid))
+
+    def accuser(self):
+        for _ in range(5):
+            mids, self.mids = self.mids, []
+            for mid in mids:
+                self.c.ack(mid, 1)
+            time.sleep(0.3)
+
+
+@pytest.mark.parametrize("arret", ["retrait", "blocage"])
+def test_rien_d_ecrit_apres_l_arret_n_arrive_meme_en_retard(z, arret):
+    """Limite écrite au contrat : un client encore relié peut recevoir ce qui l'attendait déjà. Jamais ce qui est écrit après, et plus rien dès que sa connexion est coupée."""
+    a, temoin, b = z.agent("ia-g1", genre=SansAccuse), z.agent("ia-p1"), z.agent("poste-b")
+    for i in range(30):
+        b.c.publish("agents/msg/ia-g1/claude/*/agent-poste-b", f"avant {i}", qos=1)
+    assert attendre(lambda: len(a.recus) == 20)
+    if arret == "retrait":
+        z.attribuer(2, ["poste-g"])
+    else:
+        z.bloquer(1, {"ia-g1": 1})
+    z.tour()
+    z.ecrire(b, "poste-b", "ia-g1", "après")
+    z.ecrire(b, "poste-b", "*", "après, à tous")
+    a.accuser()
+    assert "après, à tous" in textes(temoin)
+    assert set(textes(a)) <= {f"avant {i}" for i in range(30)}
+    print("reçus en tout :", len(a.recus))
+
+
+@pytest.mark.parametrize("arret", ["retrait", "blocage"])
+def test_connexion_coupee_la_file_est_perdue(z, arret):
+    a, b = z.agent("ia-g1", genre=SansAccuse), z.agent("poste-b")
+    for i in range(30):
+        b.c.publish("agents/msg/ia-g1/claude/*/agent-poste-b", f"avant {i}", qos=1)
+    assert attendre(lambda: len(a.recus) == 20)
+    if arret == "retrait":
+        z.attribuer(2, ["poste-g"])
+    else:
+        z.bloquer(1, {"ia-g1": 1})
+    z.tour()
+    a.fermer()
+    assert not textes(z.agent("ia-g1", genre=Lent))
 
 
 def test_sans_liste_le_groupe_reste_ferme(z, tmp_path):

@@ -561,6 +561,9 @@ connecteur, préparé avec le même `--entree`, y dépose ses documents signés,
 - **Groupe de chaque machine** : `preparer` l'écrit dans `entree.json` (`machines`), tel qu'il est dans son certificat. La règle est celle de la passerelle (§ 3) : ce groupe doit être celui de la liste
   d'attribution en vigueur, `principal` pour une machine qui n'est dans aucune. Sans liste, un groupe est **fermé** : dès le dossier préparé, après une perte de la base, et après une restauration, jusqu'à un
   dépôt neuf du connecteur. Remise dans la liste, la machine revient. Une remplaçante suit le nom d'origine. Ce qui attendait une machine **absente** au moment du retrait ne lui est pas remis.
+- *Limite* : une machine encore **reliée** au moment du retrait ou du blocage, et en retard dans sa lecture, peut recevoir ce qui l'attendait déjà : 1000 messages ou 32 Mio au plus, la première limite atteinte
+  (`max_queued_messages`, `max_queued_bytes`). Ils lui étaient permis à leur envoi. **Rien d'écrit après ne lui parvient**, et ce reste est perdu dès que sa connexion est coupée. Mosquitto ne sait pas couper une seule connexion
+  par sa configuration ; le redémarrer les coupe toutes, quelques secondes. `bloquer` et `attribuer --retirer` le disent.
 - **Un agent révoqué par l'empreinte de son certificat ne l'est pas ici** : ce serveur ne lit que des noms, et une liste ne dit que des empreintes. Il faut aussi `bloquer` son nom ; `revoquer` le rappelle.
 - Ces documents sont rejugés ici, avec leurs numéros : le dépôt ne rouvre rien. S'il vieillit de plus de 10 minutes, les refus restent et le journal le dit ; la zone n'est pas fermée.
 - Le connecteur et ce serveur doivent être sur la même machine, ou partager ce dossier.
@@ -1464,7 +1467,19 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 - *À faire dans `deposer`* : un dossier auquel manquent les **dernières** versions ne peut pas le savoir, et signe une version déjà dépassée, que la passerelle ignore. `deposer` devra
   comparer avec la version que la zone tient, et refuser bruyamment. D'ici là, `--confirmer` demande de le vérifier.
-- *À faire quand l'outil connaîtra les groupes* : une levée publiée dans le document d'un groupe devra compter elle aussi, sinon « déjà bloqué » serait faux.
+- **Tous les documents comptent** : l'outil réunit, comme la passerelle, celui de toute la zone et ceux des groupes, numéros et levées. Bloquer dans l'un ce que l'autre bloque déjà est permis : le blocage tient alors même si
+  l'autre signataire est révoqué. Une série d'un autre groupe illisible ou mal signée est dite, et n'empêche pas de bloquer.
+
+**Un sous-contrôleur bloque et remplace dans son groupe** : `--groupe <sous-contrôleur>` avec `bloquer` et `remplacer`, à `--voir` comme à `--confirmer`, et `--identite` = **son** dossier d'identité. Lui seul signe pour son
+groupe ; le contrôleur bloque les mêmes machines sans `--groupe`. Ses fichiers sont `documents/identifiants-<sous-contrôleur>-<version>.json`, avec leur propre suite de versions.
+
+- Son dossier de zone contient des copies : `confiance.json`, les révocations, les réglages, le document `identifiants-<version>.json` du contrôleur, et sa liste `attributions-<sous-contrôleur>-<version>.json`. Le document signé se
+  dépose ensuite dans la zone, et se recopie dans le dossier du contrôleur.
+- Refus, code de sortie 78 comme partout : `hors_du_groupe` (machine absente de sa liste en vigueur dans ce dossier), `sous_controleur_lui_meme` (lui-même, sous n'importe quel numéro), `sous_controleur_arrete` (bloqué, suspendu, ou
+  sous un nom qui n'est plus le sien), `groupe_revoque`, `certificat_revoque`, `identite_absente` (l'identité donnée n'est pas la sienne). Tout est revérifié à `--confirmer`, même si la vue a été modifiée.
+- La passerelle ne compte pas sur ces refus : un texte signé sans l'outil n'agit que sur les membres de son groupe. Un sous-contrôleur **volé** se bloque **et** se révoque.
+- **Remplacer** y demande la preuve d'un administrateur de toute la zone ou du **responsable de ce groupe** (§ 3), jamais celle d'un autre groupe. Le certificat de la remplaçante se demande avec le groupe
+  (`demander agent <nom>.r2 --groupe <sous-contrôleur>`), et `preparer` reçoit `--machine <nom>.r2=<sous-contrôleur>` : l'outil affiche les deux.
 
 **Remplacer** une machine bloquée, ou lever le vol, demande la preuve d'un administrateur ; le contrôleur seul n'y peut rien. Quatre gestes :
 
@@ -1483,7 +1498,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 - Une machine qui a déjà une remplaçante ne se lève plus, même si l'accord de cette remplaçante est mort : une passerelle suivrait l'une, une autre la seconde.
 - `accorder` prévient quand le dossier de l'administrateur ne connaît pas le blocage : sa copie est peut-être en retard, mais l'accord servira ensuite sans lui.
 - La clé d'un administrateur ne se remplace pas ainsi : le secours en nomme une autre, sous un autre nom.
-- *Limite* : pour l'instant, seul un administrateur de toute la zone donne cet accord par l'outil, et seules les machines du contrôleur principal sont prises en charge, pas celles d'un groupe.
+- Le responsable d'un groupe ne donne son accord que pour les machines de la liste de ce groupe (`hors_du_groupe`), que le contrôleur ou le sous-contrôleur publie ensuite.
 
 **Configurer une passerelle** : `configuration <zone de gestion> <passerelle> --table <fichier> --voir`, puis `--confirmer <empreinte>`, comme `droits`. Le fichier donne l'état voulu en entier :
 `{"membres":[…],"coupures":[…],"limites":{…}}` (§ 5). `--liste <revoques.crl>`, avec ou sans `--table`, y ajoute la liste des liens rendue par `revoquer-lien` ; les versions suivantes la recopient.

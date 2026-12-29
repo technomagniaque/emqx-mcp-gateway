@@ -1,4 +1,5 @@
 """``bloquer`` : arrêter une machine volée ou perdue (contrat § 3 et § 15). Le contrôleur suffit, tout de suite, sans l'accord de personne : retirer un droit n'attend jamais.
+Avec ``--groupe``, un sous-contrôleur fait de même pour les machines que lui confie le contrôleur, dans son propre document.
 
 ``--voir`` montre ce qui s'arrête et l'empreinte du texte ; ``--confirmer`` signe ce texte et rien d'autre. Le blocage est définitif pour ce nom : seule la preuve d'un
 administrateur désigne un remplaçant, qui reprend ses droits, ou lève le vol."""
@@ -6,8 +7,8 @@ from __future__ import annotations
 
 import argparse
 import re
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,14 +19,13 @@ from . import vues
 from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .identifiants import MAX_IDENTIFIANTS, lire_identifiants, signer_identifiants, verifier_identifiants
-from .membres import PRINCIPAL
+from .membres import PRINCIPAL, lire_cn, lire_groupe
 from .nominations import MAX_NOMINATIONS
 from .numeros import Identifiants
-from .rejeu import vols_du_principal
+from .rejeu import Rejeu, vols_du_principal
 from .reseau import maintenant_utc
 
-_FICHIER = re.compile(r"identifiants-([1-9]\d{0,9})\.json")
-VUE = "identifiants.json"
+_FICHIER = re.compile(r"identifiants-(?:(?P<groupe>.+)-)?(?P<version>[1-9]\d{0,9})\.json")
 
 
 @dataclass(frozen=True)
@@ -40,18 +40,45 @@ class Signes:
     perdue: bool = False                           # la dernière en est une : une passerelle neuve la refuse
     mandat: int = 1                                # du prochain document
     reactives: tuple[str, ...] = ()                # suspendus dans une version, plus dans la dernière
+    # Dit par ``completer`` : la passerelle réunit le document de toute la zone et ceux des groupes.
+    groupe: str | None = None                      # ``None`` : le document de toute la zone
+    autres: tuple[str, ...] = ()                   # corps des autres documents en vigueur ici
+    ailleurs: Mapping[str, int] = field(default_factory=dict)         # leurs numéros bloqués
+    membres: Mapping[str, str] = field(default_factory=dict)          # machine -> groupe, dans les listes du contrôleur
+
+    def mort(self, origine: str) -> int:
+        """Plus grand numéro bloqué, tous documents réunis."""
+        return max(self.brules.get(origine, 0), self.ailleurs.get(origine, 0))
+
+    def groupe_de(self, organisation: str, origine: str) -> str:
+        """Groupe qualifié où la passerelle juge cette machine."""
+        return f"{organisation}/{self.membres.get(origine, PRINCIPAL)}"
 
 
-def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime, suite: bool = True) -> Signes:
-    """``suite`` : calculer aussi le mandat du prochain document, ce qui peut demander d'attendre."""
-    trouves = {int(m[1]): p for p in (dossier / "documents").glob("identifiants-*.json") if (m := _FICHIER.fullmatch(p.name))}
+def _versions(dossier: Path) -> dict[str | None, dict[int, Path]]:
+    """Par groupe : version -> fichier. Le document de toute la zone est toujours là, vide au besoin."""
+    trouves: dict[str | None, dict[int, Path]] = {None: {}}
+    for p in (dossier / "documents").glob("identifiants-*.json"):
+        if m := _FICHIER.fullmatch(p.name):
+            trouves.setdefault(m["groupe"], {})[int(m["version"])] = p
+    return trouves
+
+
+def vue(groupe: str | None) -> str:
+    return f"identifiants-{groupe}.json" if groupe else "identifiants.json"
+
+
+def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime, suite: bool = True, groupe: str | None = None) -> Signes:
+    """``suite`` : calculer aussi le mandat du prochain document, ce qui peut demander d'attendre. Un sous-contrôleur garde le sien : un vol du principal ne le change pas."""
+    trouves = _versions(dossier).get(groupe, {})
     corps, brules, revoquees, suspendus, dernier, ecarte = None, dict[str, int](), list[int](), set[str](), None, False
     admis = vues.admission(dossier, maintenant)
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(MAX_IDENTIFIANTS))
+        do.corps_de(brut)                          # refuse proprement ce qui n'est pas un document
         emis = min(maintenant, lire_identifiants(brut).emis)
         d, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_identifiants(brut, c, emis), confiance, lambda brut=brut: admis(brut))
-        if (d.organisation, d.zone, d.groupe, d.version) != (organisation, zone, None, version):
+        if (d.organisation, d.zone, d.groupe, d.version) != (organisation, zone, groupe, version):
             raise ErreurFederation("document_deplace", f"{chemin} : c'est la version {d.version} de {d.organisation}, zone {d.zone}, groupe {d.groupe or 'principal'}")
         for m, n in d.brules.items():
             brules[m] = max(n, brules.get(m, 0))
@@ -60,8 +87,57 @@ def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, ma
         ecarte = revoquee
         suspendus |= d.suspendus
         corps, dernier = do.corps_de(brut), d
-    return Signes(max(trouves, default=0), corps, brules, max(trouves, default=0) - len(trouves), tuple(revoquees), ecarte,
-                  vues.mandat(dossier, confiance, organisation, zone, dernier.mandat if dernier else 1, maintenant) if suite else 1, tuple(sorted(suspendus - dernier.suspendus)) if dernier else ())
+    mandat = dernier.mandat if dernier else 1
+    if groupe is None:
+        mandat = vues.mandat(dossier, confiance, organisation, zone, mandat, maintenant) if suite else 1
+    return Signes(max(trouves, default=0), corps, brules, max(trouves, default=0) - len(trouves), tuple(revoquees), ecarte, mandat,
+                  tuple(sorted(suspendus - dernier.suspendus)) if dernier else (), groupe)
+
+
+def completer(deja: Signes, dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
+    """Ajoute ce que disent les autres documents, et les listes du contrôleur. Un autre document illisible ou mal signé ne compte pas à la passerelle : il est dit, et n'empêche
+    pas de bloquer. Celui d'un signataire révoqué ne compte plus non plus."""
+    autres, ailleurs = list[str](), dict[str, int]()
+    for groupe in sorted(_versions(dossier).keys() - {deja.groupe}, key=lambda g: g or ""):
+        try:
+            d = signes(dossier, zone, organisation, confiance, maintenant, suite=False, groupe=groupe)
+        except ErreurFederation as exc:
+            print(f"ATTENTION : {vue(groupe).removesuffix('.json')} : un document de cette série n'est pas valable, la série n'est donc pas comptée ici : {exc}")
+            continue
+        if d.corps and not d.perdue:
+            autres.append(d.corps)
+            for m, n in d.brules.items():
+                ailleurs[m] = max(n, ailleurs.get(m, 0))
+    r = Rejeu([dossier], maintenant, tolerant=True)
+    try:
+        listes = r.etat.attributions(r.confiance, maintenant).documents
+    finally:
+        r.fermer()
+    membres = {m: chef.partition("/")[2] for (z, chef), a in listes.items() if z == zone and chef.partition("/")[0] == organisation for m in (*a.telephones, *a.agents)}
+    return replace(deja, autres=tuple(autres), ailleurs=ailleurs, membres=membres)
+
+
+def exiger_du_groupe(deja: Signes, machines: Iterable[str]) -> None:
+    """Rien à dire sur le document de toute la zone. Un sous-contrôleur n'agit que sur ce que le contrôleur lui confie : ailleurs, la passerelle ignorerait son texte."""
+    for nom in machines if deja.groupe else ():
+        origine = l.separer_numero(l.machine(nom, "machine"))[0]
+        if origine == deja.groupe:
+            raise ErreurFederation("sous_controleur_lui_meme", f"{origine} : un sous-contrôleur ne se bloque ni ne se remplace lui-même, c'est au contrôleur de la zone")
+        if deja.membres.get(origine) != deja.groupe:
+            raise ErreurFederation("hors_du_groupe", f"{origine} n'est pas dans la liste de {deja.groupe} en vigueur dans ce dossier. Si elle vient d'y être mise, copier ici, dans documents/, "
+                                   f"la dernière « attributions-{deja.groupe}-….json » ; sinon, c'est au contrôleur de la zone")
+
+
+def _exiger_en_poste(deja: Signes, dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime, cn: str | None = None) -> None:
+    """Un sous-contrôleur bloqué ou suspendu par le contrôleur ne décide plus rien. ``cn`` : celui qui signe, connu à ``--confirmer``."""
+    if deja.groupe is None:
+        return
+    if confiance.groupe_exclu(organisation, deja.groupe):
+        raise ErreurFederation("groupe_revoque", f"{deja.groupe} et tout son groupe sont révoqués")
+    juge, groupe = _juge(None, dossier, zone, confiance, maintenant, deja.autres), f"{organisation}/{PRINCIPAL}"
+    valable = juge.nom_en_vigueur(zone, groupe, deja.groupe)
+    if valable is None or juge.suspendu(zone, groupe, deja.groupe) or cn and lire_cn(cn).nom != valable:
+        raise ErreurFederation("sous_controleur_arrete", f"{deja.groupe} est bloqué ou suspendu, ou n'agit plus sous ce nom : c'est au contrôleur de la zone")
 
 
 def numero_a_bloquer(nom: str, bloque: int, leve: bool) -> int | None:
@@ -79,19 +155,29 @@ def numero_a_bloquer(nom: str, bloque: int, leve: bool) -> int | None:
     return bloque + 1
 
 
+def base(deja: Signes, organisation: str, zone: str) -> dict[str, Any]:
+    """Dernier corps de cette série, à recopier ; vide si elle n'a pas commencé."""
+    return l.lire_objet(deja.corps, MAX_IDENTIFIANTS) if deja.corps else {
+        "v": 1, "organisation": organisation, "zone": zone, "groupe": deja.groupe, "mandat": 1, "preuves": [], "suspendus": []}
+
+
 def nouveau(deja: Signes, organisation: str, zone: str, machines: Iterable[str], controleurs: frozenset[str], maintenant: datetime,
             suspendre: Iterable[str] = ()) -> tuple[str, dict[str, int]]:
     """(corps suivant, {nom donné: numéro bloqué}). Tout le reste est recopié."""
-    corps: dict[str, Any] = l.lire_objet(deja.corps, MAX_IDENTIFIANTS) if deja.corps else {
-        "v": 1, "organisation": organisation, "zone": zone, "groupe": None, "mandat": 1, "preuves": [], "suspendus": []}
-    leves = {(o["machine"], o["brule"]) for p in corps["preuves"] if (o := l.lire_objet(p["texte"], MAX_IDENTIFIANTS))["valable"] == 1}
+    corps = base(deja, organisation, zone)
+    exiger_du_groupe(deja, machines)
+    preuves = [p for c in (corps, *(l.lire_objet(a, MAX_IDENTIFIANTS) for a in deja.autres)) for p in c["preuves"]]
+    leves = {(o["machine"], o["brule"]) for p in preuves if (o := l.lire_objet(p["texte"], MAX_IDENTIFIANTS))["valable"] == 1}
     brules, faits = dict(deja.brules), dict[str, int]()
     for nom in machines:
-        origine = l.separer_numero(l.machine(nom, "machine"))[0]
+        origine, demande = l.separer_numero(l.machine(nom, "machine"))
         if origine in controleurs:
             raise ErreurFederation("machine_du_controleur", f"{origine} est la machine d'un contrôleur : son vol se déclare par un secours ou son successeur (§ 9), pas ici")
-        bloque = brules.get(origine, 0)
-        if numero := numero_a_bloquer(nom, bloque, (origine, bloque) in leves):
+        bloque = max(brules.get(origine, 0), deja.ailleurs.get(origine, 0))
+        numero = numero_a_bloquer(nom, bloque, (origine, bloque) in leves)
+        if numero is None and demande > brules.get(origine, 0):
+            numero = demande                       # bloqué par un autre document seulement : celui-ci le dira aussi, et le blocage survit à l'autre signataire
+        if numero:
             brules[origine] = faits[nom] = numero
     suspendus = set(corps["suspendus"])
     for nom in suspendre:
@@ -105,13 +191,15 @@ def nouveau(deja: Signes, organisation: str, zone: str, machines: Iterable[str],
 def lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, Signes, datetime]:
     dossier, maintenant = args.dossier.expanduser().absolute(), maintenant_utc()
     confiance = vues.confiance_du_dossier(dossier, maintenant)
-    organisation = vues.organisation_de(confiance, args.zone)
+    organisation, groupe = vues.organisation_de(confiance, args.zone), getattr(args, "groupe", None)
     if confiance.histoire(organisation, args.zone) is None and vols_du_principal(dossier, args.zone):
         raise ErreurFederation("vol_non_prouve", "ce dossier contient un vol du contrôleur principal, mais il n'est pas admis : continuer ferait comme si le voleur tenait encore le rôle. "
                                "Voir pourquoi avec « declarer-vol », ou recopier du dossier d'une passerelle ce qui manque ici")
-    if not getattr(args, "reprendre_les_blocages", False):
+    if groupe is None and not getattr(args, "reprendre_les_blocages", False):
         _exiger_choix(dossier, args.zone, organisation, confiance, maintenant)
-    return dossier, confiance, organisation, signes(dossier, args.zone, organisation, confiance, maintenant), maintenant
+    deja = completer(signes(dossier, args.zone, organisation, confiance, maintenant, groupe=groupe), dossier, args.zone, organisation, confiance, maintenant)
+    _exiger_en_poste(deja, dossier, args.zone, organisation, confiance, maintenant)
+    return dossier, confiance, organisation, deja, maintenant
 
 
 def _exiger_choix(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> None:
@@ -123,7 +211,7 @@ def _exiger_choix(dossier: Path, zone: str, organisation: str, confiance: Confia
     proteges = {l.separer_numero(n)[0] for n in (reglages[0].administrateurs if reglages else ())} | histoire.nommes
     proteges |= {l.separer_numero(x["nom"])[0] for p in textes.glob("nominations-*.json") for x in l.lire_objet(do.corps_de(do.lire_fichier(p, MAX_NOMINATIONS)), MAX_NOMINATIONS)["nominations"]}
     vises = dict[str, str]()
-    for _, chemin in sorted((int(m[1]), p) for p in textes.glob("identifiants-*.json") if (m := _FICHIER.fullmatch(p.name))):
+    for _, chemin in sorted(_versions(dossier)[None].items()):
         brut = do.lire_fichier(chemin, vues.taille(MAX_IDENTIFIANTS))
         try:
             d = verifier_identifiants(brut, confiance, maintenant)
@@ -140,19 +228,25 @@ def _exiger_choix(dossier: Path, zone: str, organisation: str, confiance: Confia
                                "administrateur contre lui ; il ne resterait que deux secours. Si le blocage est voulu : --reprendre-les-blocages")
 
 
-def jugement(corps: str | None, dossier: Path, zone: str, confiance: Confiance, maintenant: datetime) -> Identifiants | None:
+def jugement(corps: str | None, dossier: Path, zone: str, confiance: Confiance, maintenant: datetime, autres: Iterable[str] = ()) -> Identifiants | None:
     """Ce que décidera une passerelle **neuve**, avec les réglages en vigueur : un administrateur bloqué n'y compte plus. ``None`` sans réglages."""
+    juge = _juge(corps, dossier, zone, confiance, maintenant, autres)
+    return juge if juge.reglages else None
+
+
+def _juge(corps: str | None, dossier: Path, zone: str, confiance: Confiance, maintenant: datetime, autres: Iterable[str]) -> Identifiants:
     reglages = do.en_vigueur(dossier, zone, confiance, maintenant)
-    return reglages and Identifiants([lire_identifiants(l.ecrire_json({"corps": corps}))] if corps else [], [reglages[0]])
+    return Identifiants([lire_identifiants(l.ecrire_json({"corps": c})) for c in (corps, *autres) if c], [reglages[0]] if reglages else [])
 
 
-def dire_accords_morts(avant: Identifiants, apres: Identifiants, corps: str, organisation: str, zone: str) -> None:
+def dire_accords_morts(avant: Identifiants, apres: Identifiants, corps: str, organisation: str, zone: str, deja: Signes) -> None:
     """Bloquer un administrateur éteint aussi ce qu'il avait accordé, là où cet accord n'a jamais été vu."""
-    groupe, brules = f"{organisation}/{PRINCIPAL}", l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
-    for m, n in sorted(brules.items()):
+    pour = f" --groupe {deja.groupe}" if deja.groupe else ""
+    for m, n in sorted(l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"].items()):
+        groupe = deja.groupe_de(organisation, m)
         if n == avant.brule(zone, groupe, m) and (nom := avant.nom_en_vigueur(zone, groupe, m)) and apres.nom_en_vigueur(zone, groupe, m) != nom:
             print(f"   {nom} tient son nom d'un accord de cet administrateur. Les passerelles qui l'ont déjà vu la gardent ; une passerelle neuve la refusera.\n"
-                  f"      Pour qu'elle passe partout, un autre administrateur l'autorise après ce blocage : remplacer {zone} {m}{' --lever' if nom == m else ''} --voir")
+                  f"      Pour qu'elle passe partout, un autre administrateur l'autorise après ce blocage : remplacer {zone} {m}{pour}{' --lever' if nom == m else ''} --voir")
 
 
 def dire_a_relire(deja: Signes, corps: str) -> None:
@@ -189,20 +283,24 @@ def _voir(args: argparse.Namespace) -> None:
     reglages = do.en_vigueur(dossier, args.zone, confiance, maintenant)
     administrateurs = {l.separer_numero(n)[0] for n in reglages[0].administrateurs} if reglages else set()
     lire_identifiants(l.ecrire_json({"corps": corps}))
-    vues.ecrire(dossier, VUE, vues.base(deja.corps, deja.revoquees), corps)
+    vues.ecrire(dossier, vue(deja.groupe), vues.base(deja.corps, deja.revoquees), corps)
     if faits:
-        print(f"À bloquer pour toujours dans {args.zone}, au nom de {organisation} :")
+        print(f"À bloquer pour toujours dans {args.zone}, au nom de {organisation}{f', groupe {deja.groupe}' if deja.groupe else ''} :")
     finals = l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
     for nom in faits:
         origine = l.separer_numero(nom)[0]
-        print(f"   {nom} : plus aucun message, ni envoyé ni reçu, dès que les passerelles ont ce document. Ses droits restent à son nom d'origine ; ils passeront à "
-              f"{origine}.r{finals[origine] + 1} quand un administrateur l'autorisera.")
+        if faits[nom] <= deja.ailleurs.get(origine, 0):
+            print(f"   {nom} : déjà bloqué par un autre document de la zone ; il le restera même sans lui.")
+            continue
+        print(f"   {nom} : plus aucun message nouveau, ni envoyé ni reçu, dès que les passerelles ont ce document. Ses droits restent à son nom d'origine ; ils passeront à "
+              f"{origine}.r{max(finals[origine], deja.ailleurs.get(origine, 0)) + 1} quand un administrateur l'autorisera.")
         if origine in administrateurs:
             print("      C'est aussi un administrateur : ses accords ne compteront plus. Bloqué, il ne revient que par le secours.")
     for nom in suspendre:
         print(f"   {nom} : de nouveau suspendu, jusqu'à ce qu'une version suivante le réactive.")
-    if avant := jugement(deja.corps, dossier, args.zone, confiance, maintenant):
-        dire_accords_morts(avant, jugement(corps, dossier, args.zone, confiance, maintenant), corps, organisation, args.zone)
+    print(vues.FILE_EN_COURS)
+    if avant := jugement(deja.corps, dossier, args.zone, confiance, maintenant, deja.autres):
+        dire_accords_morts(avant, jugement(corps, dossier, args.zone, confiance, maintenant, deja.autres), corps, organisation, args.zone, deja)
     dire_a_relire(deja, corps)
     print("Vérifiez chaque nom : l'outil ne sait pas quelles machines existent, une faute de frappe bloquerait un nom vide et laisserait passer la vraie.")
     dire_manquent(deja, dossier)
@@ -213,14 +311,16 @@ def confirmer(args: argparse.Namespace) -> None:
     if args.identite is None or args.machines or getattr(args, "suspendre", []):
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans nom de machine : il signe ce que --voir a montré")
     dossier, confiance, organisation, deja, maintenant = lire(args)
-    base, corps = vues.lire_montree(dossier / "a-confirmer" / VUE, MAX_IDENTIFIANTS, args.confirmer)
+    base, corps = vues.lire_montree(dossier / "a-confirmer" / vue(deja.groupe), MAX_IDENTIFIANTS, args.confirmer)
     d = lire_identifiants(l.ecrire_json({"corps": corps}))
     vues.exiger_a_jour(base, vues.base(deja.corps, deja.revoquees), d.emis, maintenant)
-    if (d.organisation, d.zone) != (organisation, args.zone):
-        raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone")
-    signe = signer_identifiants(corps, vues.controleur(args.identite, args.zone))
-    verifier_identifiants(signe, confiance, maintenant)
-    chemin = vues.ranger(dossier, f"identifiants-{d.version}.json", signe)
+    if (d.organisation, d.zone, d.groupe) != (organisation, args.zone, deja.groupe):
+        raise ErreurFederation("document_deplace", "cette vue est celle d'une autre zone ou d'un autre groupe")
+    anciennes = {p.empreinte for p in lire_identifiants(l.ecrire_json({"corps": deja.corps})).preuves} if deja.corps else set()
+    exiger_du_groupe(deja, {*(m for m, n in d.brules.items() if n != deja.brules.get(m)), *(p.machine for p in d.preuves if p.empreinte not in anciennes)})
+    signe = signer_identifiants(corps, vues.souscontroleur(args.identite, deja.groupe) if deja.groupe else vues.controleur(args.identite, args.zone))
+    _exiger_en_poste(deja, dossier, args.zone, organisation, confiance, maintenant, verifier_identifiants(signe, confiance, maintenant).signataire)
+    chemin = vues.ranger(dossier, f"{vue(deja.groupe).removesuffix('.json')}-{d.version}.json", signe)
     print(f"{chemin} : signé, sans effet d'ici là : à déposer dans la zone tout de suite.\n"
           f"Si une autre machine a déjà signé une version {d.version} ou plus, cette version-ci sera ignorée : vérifier après le dépôt que la zone tient bien cette version.")
 
@@ -236,7 +336,8 @@ def arguments(c: argparse.ArgumentParser, machines: str) -> None:
     c.add_argument("zone")
     c.add_argument("machines", nargs="*", help=machines)
     c.add_argument("--dossier", type=Path, required=True, help="dossier de la zone, avec confiance.json")
-    c.add_argument("--identite", type=Path, help="dossier d'identité du contrôleur")
+    c.add_argument("--identite", type=Path, help="dossier d'identité du contrôleur, ou du sous-contrôleur avec --groupe")
+    c.add_argument("--groupe", type=lambda x: lire_groupe(x, "groupe"), metavar="SOUS-CONTROLEUR", help="signé par ce sous-contrôleur, pour les machines de sa liste seulement")
     c.add_argument("--reprendre-les-blocages", action="store_true", help="reprendre aussi ceux qu'un ancien titulaire a faits contre un administrateur ou un successeur")
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
