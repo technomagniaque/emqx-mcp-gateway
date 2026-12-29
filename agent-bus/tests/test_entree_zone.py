@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
 import pytest
@@ -197,6 +199,35 @@ def test_le_depot_ne_rouvre_rien(z, caplog):
     z.g = en.preparer(z.ici / "entree.json")                 # relancé : les numéros vus sont sur le disque
     z.tour()
     assert (z.ici / "acl").read_text() == ferme
+
+
+def test_base_restauree_ne_leve_aucun_refus(z):
+    z.bloquer(1, suspendus=["poste-a"])
+    z.tour()
+    ferme, vieux = (z.ici / "acl").read_text(), z.depot.read_text()
+    z.g._etat.fermer()
+    os.close(z.g._etat.verrou)
+    (z.ici / "entree.db").rename(z.ici / "perdue.db")                   # la base revient à avant la suspension
+    marqueur = z.ici / "entree.db.reprise_requise"
+    marqueur.mkdir()                                                     # même impossible à lire ou à effacer, il ferme
+    z.depot.write_text(vieux.replace('"lots":[', '"lots":[],"x":['))
+    z.g = en.preparer(z.ici / "entree.json")
+    z.tour()
+    assert (z.ici / "acl").read_text() == ferme
+    z.g._depot.emis = datetime.now(timezone.utc) + timedelta(seconds=5)
+    z.tour()
+    assert marqueur.exists() and z.g._etat.reprise.active
+    marqueur.rmdir()
+    marqueur.write_text("")
+    z.bloquer(2)
+    z.g._depot._marque = None
+    z.tour()
+    z.g._depot.emis = datetime.now(timezone.utc) + timedelta(seconds=5)
+    z.tour()
+    assert not marqueur.exists()
+    z.g._tours = 0
+    z.tour()
+    assert (z.ici / "acl").read_text() == (z.ici / "acl.origine").read_text()          # la levée de la suspension est connue
 
 
 def test_vieux_depot_dit_mais_ne_ferme_pas_la_zone(z, caplog):
