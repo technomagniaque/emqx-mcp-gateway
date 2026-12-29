@@ -1596,7 +1596,7 @@ sous-contrôleur, qui n'invite que sous ces noms (§ 7).
 - **Groupe** : `montrer <dossier de zone> --zone <zone> --groupe <sous-contrôleur> [--etat]`. Lecture seule, sans clé ni terminal.
   Affiche l'état du sous-contrôleur (`en_service`, `bloque`, `suspendu` ou `groupe_revoque` — bloquer ou suspendre le sous-contrôleur ne bloque pas ses membres),
   les membres de sa liste d'attribution en vigueur triés par nom (avec leur nom en vigueur après remplacement, ou « aucun membre »), et pour chaque règle visant le groupe
-  ce qui en reste réellement après héritage (« SANS EFFET : le sous-contrôleur n'a pas ce droit » ou « SANS ACCORD VALABLE, donc fermé »).
+  ce qui en reste réellement après jugement par `droits._obstacle` (« SANS EFFET : le sous-contrôleur n'a pas ce droit », « SANS ACCORD VALABLE, donc fermé », ou mention explicite lorsqu'elle ne vaut que pour une partie du groupe sans l'étendre à tout le type).
   Tant que le réglage 25 n'existe pas, `montrer` et `montrer --groupe` disent que la séparation des groupes dans la zone n'est pas encore disponible :
   les agents d'une même zone peuvent s'écrire directement, quel que soit leur groupe.
   Un groupe révoqué a `droits` vide. En cas de doute sur un droit, la commande annonce moins, jamais plus.

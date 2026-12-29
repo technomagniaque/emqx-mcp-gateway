@@ -2,19 +2,20 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from . import documents as do
 from . import droits_admin as da
 from . import lecture as l
 from .adresses import Adresse
-from .droits import ENTREE, MAX_DROITS, MON_GROUPE, SORTIE, Droits, Regle, _sujet_permis
+from .droits import ENTREE, MAX_DROITS, MON_GROUPE, SORTIE, Droits, Regle, _Demande, _obstacle, _refus, _sous_controleur
 from .erreurs import ErreurFederation
-from .membres import PRINCIPAL, Type, lire_cn
+from .membres import PRINCIPAL, Type
 from .numeros import Identifiants
 from .verifier import _propre
 
@@ -29,7 +30,9 @@ ETATS_CLAIRS = {
     "groupe_revoque": "groupe révoqué",
 }
 _TYPES_MEMBRES = (Type.AGENT, Type.TELEPHONE)
-_DONNEURS_ORDRES = (Type.CONTROLEUR, Type.SOUSCONTROLEUR)
+_KIND_TEMOIN = "z_k0_"
+_SUJET_TEMOIN = "z_s0_"
+_MACHINE_GEN = "z_m0_"
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,8 @@ class _Contexte:
     membres_g: tuple[str, ...]                     # sous-contrôleur compris, triés
     membres_par_type: dict[Type, tuple[str, ...]]  # membres hors sous-contrôleur
     groupe_de_machine: dict[str, str]              # machine -> groupe qualifié dans la zone
+    controleurs: tuple[str, ...]                   # machines des contrôleurs de la zone
+    souscontroleurs: tuple[str, ...]               # tous les sous-contrôleurs connus de la zone
 
     @property
     def groupe_q(self) -> str:
@@ -128,214 +133,310 @@ def _commun_dests(a: Iterable[Adresse | str], b: Iterable[Adresse | str], membre
     return [vus[k] for k in sorted(vus)]
 
 
-def _auteurs_communs(a: tuple[str, ...], b: tuple[str, ...]) -> tuple[str, ...]:
-    if "*" in a:
-        return b
-    if "*" in b:
-        return a
-    return tuple(sorted(set(a) & set(b)))
+def _temoin_sujet(motif: str) -> str:
+    if motif == "*":
+        return f"{_SUJET_TEMOIN}/0"
+    if motif.endswith("/*"):
+        return f"{motif[:-1]}{_SUJET_TEMOIN}"
+    return motif
 
 
-def _groupe_couvert(requis: frozenset[str], groupes: tuple[str, ...]) -> bool:
-    return "*" in groupes or requis <= set(groupes)
+def _temoin_adresse(motif: Adresse, machine_defaut: str = "z_sans_grp_") -> Adresse:
+    return Adresse(
+        _KIND_TEMOIN if motif.kind == "*" else motif.kind,
+        machine_defaut if motif.machine == "*" else motif.machine,
+        None if motif.instance in (None, "*") else motif.instance,
+    )
 
 
-def _correspond_machine_seule(motif: Adresse, machine: str) -> bool:
-    return motif.machine in ("*", machine) and motif.instance in (None, "*")
+def _passe_obstacle(regles: tuple[Regle, ...], zone: str, avec: str, sens: str,
+                    type_: Type, origine: str, groupe_auteur: str | None,
+                    vers: Adresse, groupe_dest: str | None, sujet: str, nature: str, org: str) -> bool:
+    """Appelle directement le juge de la passerelle ``droits._obstacle``."""
+    zone_origine = zone if sens == SORTIE else avec
+    e = SimpleNamespace(
+        message=SimpleNamespace(nature=nature, sujet=sujet, zone_origine=zone_origine),
+        origine=origine,
+        auteur=SimpleNamespace(groupe=groupe_auteur, organisation=org),
+    )
+    return _obstacle(regles, e, zone, avec, type_, f"{org}/{type_.value}-{origine}", vers, groupe_dest) is None
 
 
-def _regle_autorise_chef_dest(r_d: Regle, type_: Type, auteurs_ok: tuple[str, ...] | None, groupes_auteur: frozenset[str],
-                              chef_dest_machine: str, dans_son_groupe: bool, pour_ordres: bool, signataires: set[str]) -> bool:
-    if type_ not in r_d.types or not _groupe_couvert(groupes_auteur, r_d.groupes):
-        return False
-    if auteurs_ok is not None and "*" not in r_d.auteurs and not (set(auteurs_ok) & set(r_d.auteurs)):
-        return False
-    if pour_ordres:
-        if not r_d.ordres or (type_ is not Type.TELEPHONE and not (signataires & set(r_d.signataires_ordres))):
-            return False
-    elif not r_d.donnees:
-        return False
-    return any(dans_son_groupe if isinstance(d, str) else _correspond_machine_seule(d, chef_dest_machine) for d in r_d.destinataires)
+def _passe_regle_directe(r: Regle, zone: str, sens: str, type_: Type, origine: str,
+                         groupe_auteur: str | None, vers: Adresse, groupe_dest: str | None,
+                         sujet: str, nature: str, org: str) -> bool:
+    """Vérifie que ``r`` elle-même permet l'envoi direct sans mélange avec une autre règle."""
+    zone_origine = zone if sens == SORTIE else ""
+    de_l_auteur = frozenset({groupe_auteur} if groupe_auteur and zone == zone_origine else ())
+    du_dest = frozenset({groupe_dest} if groupe_dest else ())
+    chef_a, chef_d = _sous_controleur(groupe_auteur), _sous_controleur(groupe_dest)
+    nom = f"{org}/{type_.value}-{origine}"
+    chef = nom if type_ is Type.SOUSCONTROLEUR else chef_a and chef_a[0]
+    m_chef = origine if type_ is Type.SOUSCONTROLEUR else chef_a and chef_a[1]
+    dans_son_groupe = chef is not None and (vers.machine == m_chef or chef_d is not None and chef == chef_d[0])
+    m = SimpleNamespace(nature=nature, sujet=sujet)
+    q = _Demande(type_, nom, vers, de_l_auteur | du_dest, False, dans_son_groupe)
+    return _refus((r,), m, q) is None
 
 
-def _filtrer_dest_par_heritage(regles: tuple[Regle, ...], ctx: _Contexte, type_: Type, sujets: list[str],
-                               dests: list[Adresse | str], r_groupes: tuple[str, ...], r_chef_groupes: tuple[str, ...],
-                               interne: bool, pour_ordres: bool, auteurs_r: tuple[str, ...]) -> list[tuple[list[str], list[str]]]:
-    """Vérifie les points 1, 2 (groupes) et 3 (sous-contrôleur du destinataire) sur chaque couple (sujet, destination)."""
-    if not interne:
-        return [(sujets, [str(d) for d in dests])] if sujets and dests else []
-    par_sujets: dict[tuple[str, ...], set[str]] = {}
-    for dest in dests:
+def _dest_valide_pour_auteur(r: Regle, regles_actives: tuple[Regle, ...], ctx: _Contexte, zone: str, avec: str,
+                             type_: Type, origine: str, sujet_temoin: str, dest: Adresse | str,
+                             nature: str, interne: bool) -> list[str]:
+    """Teste ``dest`` via ``_obstacle`` ; déplie un joker ou ``@mon-groupe`` si nécessaire, jamais plus que permis."""
+    if nature == "ordre":
+        if type_ is not Type.TELEPHONE or not interne:
+            return []
         if isinstance(dest, str):
-            # ``@mon-groupe`` : tous les destinataires sont dans le groupe de l'auteur.
-            if not _groupe_couvert(frozenset({ctx.groupe_q}), r_chef_groupes):
-                continue
-            ok_sujets = [s for s in sujets if _sujets_dest_ok(regles, s, type_, auteurs_r, frozenset({ctx.groupe_q}), ctx.groupe, True, pour_ordres)]
-            if ok_sujets:
-                par_sujets.setdefault(tuple(ok_sujets), set()).add(MON_GROUPE)
-            continue
-        if dest.machine == "*":
-            # Un joker ne vaut que si chaque machine attribuée connue dans la zone passe les trois contrôles.
-            toutes_ok = True
-            ok_sujets = list(sujets)
-            for _, gq in sorted(set(ctx.groupe_de_machine.items())):
-                if not (_groupe_couvert(frozenset({gq}), r_groupes) and _groupe_couvert(frozenset({gq}), r_chef_groupes)):
-                    toutes_ok = False
-                    break
-                chef_m = gq.partition("/")[2]
-                ok_sujets = [s for s in ok_sujets if _sujets_dest_ok(regles, s, type_, auteurs_r, frozenset({ctx.groupe_q}), chef_m, gq == ctx.groupe_q, pour_ordres)]
-                if not ok_sujets:
-                    toutes_ok = False
-                    break
-            if toutes_ok and ok_sujets:
-                par_sujets.setdefault(tuple(ok_sujets), set()).add(str(dest))
-            continue
-        gq = ctx.groupe_de_machine.get(dest.machine)
-        if gq is None:
-            if sujets:
-                par_sujets.setdefault(tuple(sujets), set()).add(str(dest))
-            continue
-        if not (_groupe_couvert(frozenset({gq}), r_groupes) and _groupe_couvert(frozenset({gq}), r_chef_groupes)):
-            continue
-        chef_m = gq.partition("/")[2]
-        ok_sujets = [s for s in sujets if _sujets_dest_ok(regles, s, type_, auteurs_r, frozenset({ctx.groupe_q}), chef_m, gq == ctx.groupe_q, pour_ordres)]
-        if ok_sujets:
-            par_sujets.setdefault(tuple(ok_sujets), set()).add(str(dest))
-    return [(list(ss), sorted(ds)) for ss, ds in sorted(par_sujets.items())]
+            dest = Adresse("*", ctx.groupe, None)
+        elif dest.machine not in ("*", ctx.groupe):
+            return []
+        else:
+            dest = Adresse(dest.kind, ctx.groupe, dest.instance)
+        vers = _temoin_adresse(dest)
+        if _passe_regle_directe(r, zone, SORTIE, type_, origine, ctx.groupe_q, vers, None, sujet_temoin, "ordre", ctx.organisation) and \
+           _passe_obstacle(regles_actives, zone, avec, SORTIE, type_, origine, ctx.groupe_q, vers, None, sujet_temoin, "ordre", ctx.organisation):
+            return [str(dest)]
+        return []
 
+    if isinstance(dest, str):
+        cibles = [(Adresse("*", m, None), ctx.groupe_de_machine.get(m)) for m in ctx.membres_g if m != origine]
+        ok = [
+            addr for addr, gd in cibles
+            if _passe_regle_directe(r, zone, SORTIE, type_, origine, ctx.groupe_q, _temoin_adresse(addr), gd, sujet_temoin, "message", ctx.organisation)
+            and _passe_obstacle(regles_actives, zone, avec, SORTIE, type_, origine, ctx.groupe_q, _temoin_adresse(addr), gd, sujet_temoin, "message", ctx.organisation)
+        ]
+        if len(ok) == len(cibles) and ok:
+            return [MON_GROUPE]
+        return [str(a) for a in ok]
 
-def _sujets_dest_ok(regles: tuple[Regle, ...], motif: str, type_: Type, auteurs_r: tuple[str, ...],
-                    groupes_auteur: frozenset[str], chef_dest_machine: str, dans_son_groupe: bool, pour_ordres: bool) -> bool:
-    """Vrai si une règle entière couvre tout le motif de sujet vers le sous-contrôleur du destinataire."""
-    # Un seul motif ``r_d`` doit couvrir ``motif`` en entier : sinon, on n'annonce pas (jamais plus que la passerelle).
-    auteurs = None if "*" in auteurs_r else auteurs_r
-    for r_d in regles:
-        if _regle_autorise_chef_dest(r_d, type_, auteurs, groupes_auteur, chef_dest_machine, dans_son_groupe, pour_ordres, set()):
-            if any(_inter_sujet(motif, m_d) == motif for m_d in r_d.sujets):
-                return True
-    return False
+    if dest.machine == "*":
+        if not interne:
+            vers = _temoin_adresse(dest)
+            if _passe_regle_directe(r, zone, SORTIE, type_, origine, ctx.groupe_q, vers, None, sujet_temoin, "message", ctx.organisation) and \
+               _passe_obstacle(regles_actives, zone, avec, SORTIE, type_, origine, ctx.groupe_q, vers, None, sujet_temoin, "message", ctx.organisation):
+                return [str(dest)]
+            return []
+        # En interne, un joker ``kind@*`` n'est gardé que si un sans-groupe ET chaque groupe connu passent.
+        groupes_connus = sorted(set(ctx.groupe_de_machine.values()))
+        sondes: list[tuple[str, str | None]] = [("z_sans_grp_", None)]
+        for gq in groupes_connus:
+            m_rep = next(m for m, g in ctx.groupe_de_machine.items() if g == gq)
+            if m_rep == origine:
+                m_rep = "z_autre_"
+            sondes.append((m_rep, gq))
+        tous_ok = all(
+            _passe_regle_directe(r, zone, SORTIE, type_, origine, ctx.groupe_q, _temoin_adresse(dest, m), gd, sujet_temoin, "message", ctx.organisation)
+            and _passe_obstacle(regles_actives, zone, avec, SORTIE, type_, origine, ctx.groupe_q, _temoin_adresse(dest, m), gd, sujet_temoin, "message", ctx.organisation)
+            for m, gd in sondes
+        )
+        if tous_ok:
+            return [str(dest)]
+        # Repli conservateur : tester les machines connues de la zone sans jamais annoncer le joker.
+        connues = sorted({*ctx.membres_g, *ctx.groupe_de_machine, *ctx.controleurs, *ctx.souscontroleurs} - {origine})
+        return [
+            str(Adresse(dest.kind, m, dest.instance))
+            for m in connues
+            if _passe_regle_directe(r, zone, SORTIE, type_, origine, ctx.groupe_q, _temoin_adresse(dest, m), ctx.groupe_de_machine.get(m), sujet_temoin, "message", ctx.organisation)
+            and _passe_obstacle(regles_actives, zone, avec, SORTIE, type_, origine, ctx.groupe_q, _temoin_adresse(dest, m), ctx.groupe_de_machine.get(m), sujet_temoin, "message", ctx.organisation)
+        ]
 
-
-def _types_auteur_permis(r: Regle, ctx: _Contexte) -> list[Type]:
-    """Ne garde un type que si ``auteurs`` couvre ``*`` ou tous les membres actuels de ce type dans le groupe."""
-    if "*" in r.auteurs:
-        return [t for t in _TYPES_MEMBRES if t in r.types]
-    res: list[Type] = []
-    for t in _TYPES_MEMBRES:
-        membres = ctx.membres_par_type.get(t, ())
-        if t in r.types and membres and all(f"{ctx.organisation}/{t.value}-{m}" in r.auteurs for m in membres):
-            res.append(t)
-    return res
+    gd = ctx.groupe_de_machine.get(dest.machine) if interne else None
+    vers = _temoin_adresse(dest)
+    if _passe_regle_directe(r, zone, SORTIE, type_, origine, ctx.groupe_q, vers, gd, sujet_temoin, "message", ctx.organisation) and \
+       _passe_obstacle(regles_actives, zone, avec, SORTIE, type_, origine, ctx.groupe_q, vers, gd, sujet_temoin, "message", ctx.organisation):
+        return [str(dest)]
+    return []
 
 
 def _entree_permis(types: Iterable[str], sujets: list[str], destinataires: list[str], donnees: bool, ordres: bool) -> dict[str, Any]:
     return {
-        "types": sorted(types),
-        "sujets": sujets,
-        "destinataires": destinataires,
+        "types": sorted(set(types)),
+        "sujets": sorted(set(sujets)),
+        "destinataires": sorted(set(destinataires)),
         "donnees": donnees,
         "ordres": ordres,
     }
 
 
-def _dedoublonner(entrees: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    vus: dict[str, dict[str, Any]] = {}
+def _regrouper_permis(entrees: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    par_td: dict[tuple[tuple[str, ...], tuple[str, ...], bool, bool], set[str]] = {}
     for e in entrees:
+        cle = (tuple(e["types"]), tuple(e["destinataires"]), e["donnees"], e["ordres"])
+        par_td.setdefault(cle, set()).update(e["sujets"])
+    par_sd: dict[tuple[tuple[str, ...], tuple[str, ...], bool, bool], set[str]] = {}
+    for (ts, ds, d, o), ss in par_td.items():
+        sujets = _commun_sujets(ss, ("*",))
+        cle = (tuple(sujets), ds, d, o)
+        par_sd.setdefault(cle, set()).update(ts)
+    vus: dict[str, dict[str, Any]] = {}
+    for (ss, ds, d, o), ts in par_sd.items():
+        e = _entree_permis(ts, list(ss), list(ds), d, o)
         vus[json.dumps(e, ensure_ascii=False, separators=(",", ":"))] = e
     return [vus[k] for k in sorted(vus)]
 
 
-def _permis_auteur(r: Regle, regles: tuple[Regle, ...], ctx: _Contexte, interne: bool) -> list[dict[str, Any]]:
-    types_ok = _types_auteur_permis(r, ctx)
-    if not types_ok:
-        return []
-    entrees: list[dict[str, Any]] = []
-    # Exception : un membre vers son propre sous-contrôleur dans la zone ne dépend pas de l'héritage.
+def _sujets_candidats_avec(r: Regle, regles_actives: tuple[Regle, ...]) -> list[str]:
+    communs = set(r.sujets)
+    for autre in regles_actives:
+        communs.update(_commun_sujets(r.sujets, autre.sujets))
+    return sorted(communs)
+
+
+def _permis_auteur(r: Regle, regles_actives: tuple[Regle, ...], ctx: _Contexte, zone: str, avec: str,
+                   interne: bool) -> tuple[list[dict[str, Any]], list[str]]:
+    """Retourne ``(permis_json, membres_partiels)`` pour le rôle auteur."""
+    types_r = [t for t in _TYPES_MEMBRES if t in r.types]
+    if not types_r:
+        return [], []
+    sujets_cand = _sujets_candidats_avec(r, regles_actives)
+    dests_cand = set(r.destinataires)
+    for r_chef in regles_actives:
+        if Type.SOUSCONTROLEUR in r_chef.types:
+            dests_cand.update(_commun_dests(r.destinataires, r_chef.destinataires, ctx.membres_g))
     if interne:
-        dests_chef = [str(d) for d in _commun_dests(r.destinataires, (Adresse("*", ctx.groupe, None),), ctx.membres_g)]
-        sujets_r = _commun_sujets(r.sujets, ("*",))
-        if dests_chef and sujets_r:
-            if r.donnees:
-                entrees.append(_entree_permis((t.value for t in types_ok), sujets_r, dests_chef, True, False))
-            if r.ordres and Type.TELEPHONE in types_ok:
-                entrees.append(_entree_permis(("telephone",), sujets_r, dests_chef, False, True))
-    if not r.donnees:
-        return _dedoublonner(entrees)
-    for r_chef in regles:
-        if Type.SOUSCONTROLEUR not in r_chef.types or not r_chef.donnees:
-            continue
-        if "*" not in r_chef.auteurs and ctx.chef_nom not in r_chef.auteurs:
-            continue
-        sujets = _commun_sujets(r.sujets, r_chef.sujets)
-        dests = _commun_dests(r.destinataires, r_chef.destinataires, ctx.membres_g)
-        if not sujets or not dests:
-            continue
-        for t in types_ok:
-            for ss, ds in _filtrer_dest_par_heritage(regles, ctx, t, sujets, dests, r.groupes, r_chef.groupes, interne, False, r.auteurs):
-                entrees.append(_entree_permis((t.value,), ss, ds, True, False))
-    # Regroupe les entrées identiques sur (sujets, destinataires, donnees, ordres) pour une sortie lisible.
-    regroupes: dict[tuple[tuple[str, ...], tuple[str, ...], bool, bool], set[str]] = {}
-    for e in entrees:
-        cle = (tuple(e["sujets"]), tuple(e["destinataires"]), e["donnees"], e["ordres"])
-        regroupes.setdefault(cle, set()).update(e["types"])
-    return _dedoublonner([_entree_permis(ts, list(ss), list(ds), d, o) for (ss, ds, d, o), ts in regroupes.items()])
+        dests_cand.update(_commun_dests(r.destinataires, (Adresse("*", ctx.groupe, None),), ctx.membres_g))
+    dests_triees = [d for _, d in sorted((str(x), x) for x in dests_cand)]
 
-
-def _dests_dans_groupe(r: Regle, ctx: _Contexte) -> list[Adresse | str]:
-    cibles = ctx.membres_g
-    return _commun_dests(r.destinataires, (MON_GROUPE,), cibles)
-
-
-def _permis_destinataire(r: Regle, regles: tuple[Regle, ...], ctx: _Contexte, sens: str) -> list[dict[str, Any]]:
-    dests_g = _dests_dans_groupe(r, ctx)
-    if not dests_g or not r.types or not r.auteurs:
-        return []
-    interne = sens == SORTIE
     entrees: list[dict[str, Any]] = []
-    # En interne, un sous-contrôleur qui écrit directement à son membre ne passe pas par le point 3.
-    if interne and r.donnees and Type.SOUSCONTROLEUR in r.types and ("*" in r.auteurs or ctx.chef_nom in r.auteurs):
-        sujets_r = _commun_sujets(r.sujets, ("*",))
-        if sujets_r:
-            entrees.append(_entree_permis(("souscontroleur",), sujets_r, [str(d) for d in dests_g], True, False))
-    for r_d in regles:
-        types_ok = [t for t in r.types if t in r_d.types]
-        auteurs_ok = _auteurs_communs(r.auteurs, r_d.auteurs)
-        if not types_ok or not auteurs_ok:
-            continue
-        if interne and not _groupe_couvert(frozenset() if "*" in r.groupes else frozenset(r.groupes), r_d.groupes):
-            if "*" not in r_d.groupes:
+    # Pour le JSON, un type entier n'est annoncé que si un membre générique (``_MACHINE_GEN``) passe.
+    if "*" in r.auteurs:
+        for t in types_r:
+            for nature, dv, ov in (("message", True, False), ("ordre", False, True)):
+                if (nature == "message" and not r.donnees) or (nature == "ordre" and (not r.ordres or t is not Type.TELEPHONE or not interne)):
+                    continue
+                for s in sujets_cand:
+                    st = _temoin_sujet(s)
+                    for d in dests_triees:
+                        for dest_str in _dest_valide_pour_auteur(r, regles_actives, ctx, zone, avec, t, _MACHINE_GEN, st, d, nature, interne):
+                            entrees.append(_entree_permis((t.value,), [s], [dest_str], dv, ov))
+
+    permis = _regrouper_permis(entrees)
+    if permis:
+        return permis, []
+
+    # Vérifier si un membre réel du groupe a un droit (règle nominative ou effet partiel non couvert par un générique).
+    partiels: list[str] = []
+    for t in types_r:
+        for m in ctx.membres_par_type.get(t, ()):
+            trouve = False
+            for nature in (("message",) if r.donnees else ()) + (("ordre",) if r.ordres and t is Type.TELEPHONE and interne else ()):
+                for s in sujets_cand:
+                    st = _temoin_sujet(s)
+                    for d in dests_triees:
+                        if _dest_valide_pour_auteur(r, regles_actives, ctx, zone, avec, t, m, st, d, nature, interne):
+                            trouve = True
+                            break
+                    if trouve:
+                        break
+                if trouve:
+                    break
+            if trouve:
+                partiels.append(m)
+    return [], partiels
+
+
+def _permis_destinataire(r: Regle, regles_actives: tuple[Regle, ...], ctx: _Contexte, zone: str, avec: str,
+                         sens: str, agents_zone: tuple[tuple[str, str], ...],
+                         telephones_zone: tuple[tuple[str, str], ...]) -> tuple[list[dict[str, Any]], bool]:
+    """Retourne ``(permis_json, a_effet_partiel)`` pour le rôle destinataire via ``_obstacle``."""
+    interne = sens == SORTIE
+    dests_g = _commun_dests(r.destinataires, (MON_GROUPE,), ctx.membres_g)
+    if not dests_g or not r.types or not r.auteurs:
+        return [], False
+
+    sujets_cand = _sujets_candidats_avec(r, regles_actives)
+    cibles_par_m: dict[str, list[Adresse]] = {}
+    for d in dests_g:
+        if isinstance(d, str):
+            for m in ctx.membres_g:
+                cibles_par_m.setdefault(m, []).append(Adresse("*", m, None))
+        else:
+            cibles_par_m.setdefault(d.machine, []).append(d)
+
+    # Prépare la liste des auteurs de la zone par type sans muter le dataclass _Contexte.
+    def auteurs_de(t: Type) -> list[tuple[str, str | None]]:
+        if not interne:
+            if "*" in r.auteurs:
+                return [(_MACHINE_GEN, None)]
+            return [
+                (cn.removeprefix(f"{t.value}-"), None)
+                for a in r.auteurs
+                for _, _, cn in [a.partition("/")]
+                if cn.startswith(f"{t.value}-")
+            ]
+        cands: dict[tuple[str, str | None], None] = {}
+        if t is Type.AGENT:
+            for m, gq in agents_zone:
+                cands[(m, gq)] = None
+            if "*" in r.auteurs:
+                cands[(_MACHINE_GEN, f"{ctx.organisation}/{PRINCIPAL}")] = None
+        elif t is Type.TELEPHONE:
+            for m, gq in telephones_zone:
+                cands[(m, gq)] = None
+            if "*" in r.auteurs:
+                cands[(_MACHINE_GEN, f"{ctx.organisation}/{PRINCIPAL}")] = None
+        elif t is Type.SOUSCONTROLEUR:
+            for sc in ctx.souscontroleurs:
+                cands[(sc, None)] = None
+        elif t is Type.CONTROLEUR:
+            for ctrl in ctx.controleurs:
+                cands[(ctrl, None)] = None
+        for a in r.auteurs:
+            if a == "*":
                 continue
-        auteur_est_du_groupe = interne and set(r.groupes) == {ctx.groupe_q}
-        if not any(
-            (auteur_est_du_groupe if isinstance(d, str) else _correspond_machine_seule(d, ctx.groupe))
-            for d in r_d.destinataires
-        ):
-            continue
-        sujets = _commun_sujets(r.sujets, r_d.sujets)
-        if not sujets:
-            continue
-        if r.donnees and r_d.donnees:
-            entrees.append(_entree_permis((t.value for t in types_ok), sujets, [str(d) for d in dests_g], True, False))
-        # Un ordre n'est jamais remis à un téléphone, et un agent ne signe jamais d'ordre.
-        if r.ordres and r_d.ordres and (set(r.signataires_ordres) & set(r_d.signataires_ordres)):
-            donneurs = [t.value for t in types_ok if t in _DONNEURS_ORDRES]
-            dests_sans_tel = [str(d) for d in dests_g if d == MON_GROUPE or lire_dest_non_tel(d, ctx)]
-            if donneurs and dests_sans_tel:
-                if MON_GROUPE not in dests_sans_tel:
-                    entrees.append(_entree_permis(donneurs, sujets, dests_sans_tel, False, True))
-    return _dedoublonner(entrees)
+            org_a, _, cn = a.partition("/")
+            if org_a != ctx.organisation or not cn.startswith(f"{t.value}-"):
+                continue
+            m = cn.removeprefix(f"{t.value}-")
+            if t in _TYPES_MEMBRES:
+                gq = ctx.groupe_de_machine.get(m) or f"{ctx.organisation}/{PRINCIPAL}"
+                cands[(m, gq)] = None
+            else:
+                cands[(m, None)] = None
+        return list(cands)
+
+    telephones_g = set(ctx.membres_par_type.get(Type.TELEPHONE, ()))
+    entrees: list[dict[str, Any]] = []
+    partiel = False
+    for t in r.types:
+        auteurs = auteurs_de(t)
+        for nature, dv, ov in (("message", True, False), ("ordre", False, True)):
+            if (nature == "message" and not r.donnees) or (nature == "ordre" and (not r.ordres or t is Type.AGENT)):
+                continue
+            for s in sujets_cand:
+                st = _temoin_sujet(s)
+                for m_cible, adrs in sorted(cibles_par_m.items()):
+                    if nature == "ordre" and m_cible in telephones_g:
+                        continue
+                    if nature == "ordre" and t is Type.TELEPHONE and not (interne and m_cible == ctx.groupe):
+                        continue
+                    gd = ctx.groupe_de_machine.get(m_cible)
+                    for adr in adrs:
+                        vers = _temoin_adresse(adr)
+                        ok = any(
+                            _passe_regle_directe(r, zone, sens, t, orig, ga, vers, gd, st, nature, ctx.organisation)
+                            and _passe_obstacle(regles_actives, zone, avec, sens, t, orig, ga, vers, gd, st, nature, ctx.organisation)
+                            for orig, ga in auteurs
+                            if orig != m_cible
+                        )
+                        if ok:
+                            entrees.append(_entree_permis((t.value,), [s], [str(adr)], dv, ov))
+                        elif not ok and interne and t is Type.AGENT and "*" in r.auteurs:
+                            # Si un agent sans groupe (``groupe=None``) passe alors que ``principal`` échoue, ne pas dire SANS EFFET.
+                            if _passe_regle_directe(r, zone, sens, t, _MACHINE_GEN, None, vers, gd, st, nature, ctx.organisation) and \
+                               _passe_obstacle(regles_actives, zone, avec, sens, t, _MACHINE_GEN, None, vers, gd, st, nature, ctx.organisation):
+                                partiel = True
+
+    return _regrouper_permis(entrees), partiel
 
 
-def lire_dest_non_tel(d: Adresse | str, ctx: _Contexte) -> bool:
-    if isinstance(d, str):
-        return False
-    return d.machine not in ctx.membres_par_type.get(Type.TELEPHONE, ())
-
-
-def _droits_groupe(droits_zone: list[Droits], bruts_par_avec: dict[str, dict[str, Any]], ctx: _Contexte) -> tuple[list[dict[str, Any]], set[int]]:
-    """Retourne (entrées JSON, indices des entrées sans accord valable)."""
+def _droits_groupe(droits_zone: list[Droits], bruts_par_avec: dict[str, dict[str, Any]], ctx: _Contexte,
+                   agents_zone: tuple[tuple[str, str], ...],
+                   telephones_zone: tuple[tuple[str, str], ...]) -> tuple[list[dict[str, Any]], set[int], dict[int, list[str]]]:
+    """Retourne ``(entrées JSON, indices sans accord, indices avec effet partiel non annoncé)``."""
     resultats: list[dict[str, Any]] = []
     sans_accord: set[int] = set()
+    partiels: dict[int, list[str]] = {}
     for d in sorted(droits_zone, key=lambda x: x.avec):
         corps = bruts_par_avec.get(d.avec)
         if corps is None:
@@ -348,29 +449,37 @@ def _droits_groupe(droits_zone: list[Droits], bruts_par_avec: dict[str, dict[str
             en_attente = (sens, regle) in attente
             regles_actives = d.sortie if sens == SORTIE else d.entree
             if sens == SORTIE and any(t in regle.types for t in _TYPES_MEMBRES):
-                permis = [] if en_attente else _permis_auteur(regle, regles_actives, ctx, interne)
                 if en_attente:
+                    permis, membres_partiels = [], []
                     sans_accord.add(len(resultats))
+                else:
+                    permis, membres_partiels = _permis_auteur(regle, regles_actives, ctx, d.zone, d.avec, interne)
+                    if not permis and membres_partiels:
+                        partiels[len(resultats)] = membres_partiels
                 resultats.append({"avec": d.avec, "sens": sens, "role": "auteur", "regle": brute, "permis": permis})
-            if (sens == ENTREE or interne) and _dests_dans_groupe(regle, ctx) and regle.types:
-                permis = [] if en_attente else _permis_destinataire(regle, regles_actives, ctx, sens)
+            if (sens == ENTREE or interne) and _commun_dests(regle.destinataires, (MON_GROUPE,), ctx.membres_g) and regle.types:
                 if en_attente:
+                    permis, effet_partiel = [], False
                     sans_accord.add(len(resultats))
+                else:
+                    permis, effet_partiel = _permis_destinataire(regle, regles_actives, ctx, d.zone, d.avec, sens, agents_zone, telephones_zone)
+                    if not permis and effet_partiel:
+                        partiels[len(resultats)] = []
                 resultats.append({"avec": d.avec, "sens": sens, "role": "destinataire", "regle": brute, "permis": permis})
-    return resultats, sans_accord
+    return resultats, sans_accord, partiels
 
 
-def _construire(dossiers: list[Path], maintenant: datetime, zone: str, groupe: str) -> tuple[dict[str, Any], set[int], list[str]]:
+def _construire(dossiers: list[Path], maintenant: datetime, zone: str, groupe: str) -> tuple[dict[str, Any], set[int], dict[int, list[str]], list[str]]:
     from .montrer import _Vue
 
     v = _Vue(dossiers, maintenant)
     try:
-        v.confiance.zone(zone)
+        z_obj = v.confiance.zone(zone)
         if groupe == PRINCIPAL:
             raise ErreurFederation("groupe_invalide", f"« {PRINCIPAL} » n'est pas un sous-contrôleur : utiliser « montrer --zone {zone} »")
         l.machine_origine(groupe, "groupe")
         attributions = v.etat.attributions(v.confiance, maintenant)
-        trouves = [o for o in v.confiance.zone(zone).organisations if (zone, f"{o}/{groupe}") in attributions.documents]
+        trouves = [o for o in z_obj.organisations if (zone, f"{o}/{groupe}") in attributions.documents]
         if not trouves:
             raise ErreurFederation(
                 "groupe_inconnu",
@@ -390,6 +499,10 @@ def _construire(dossiers: list[Path], maintenant: datetime, zone: str, groupe: s
         groupe_de_machine = {
             m: gq for (z, gq), a in attributions.documents.items() if z == zone for m in (*a.agents, *a.telephones)
         }
+        agents_zone = tuple(sorted((m, gq) for (z, gq), a in attributions.documents.items() if z == zone for m in a.agents))
+        telephones_zone = tuple(sorted((m, gq) for (z, gq), a in attributions.documents.items() if z == zone for m in a.telephones))
+        souscontroleurs = tuple(sorted({gq.partition("/")[2] for (z, gq) in attributions.documents if z == zone} | {groupe}))
+        controleurs = tuple(sorted(adr.machine for adr in z_obj.controleurs.values()))
         ctx = _Contexte(
             organisation=org,
             zone=zone,
@@ -397,6 +510,8 @@ def _construire(dossiers: list[Path], maintenant: datetime, zone: str, groupe: s
             membres_g=tuple(sorted({groupe, *attr.agents, *attr.telephones})),
             membres_par_type={Type.AGENT: tuple(sorted(attr.agents)), Type.TELEPHONE: tuple(sorted(attr.telephones))},
             groupe_de_machine=groupe_de_machine,
+            controleurs=controleurs,
+            souscontroleurs=souscontroleurs,
         )
         refuses = list(v.refuses())
         droits_zone = [d for d in v.droits if d.zone == zone]
@@ -406,9 +521,9 @@ def _construire(dossiers: list[Path], maintenant: datetime, zone: str, groupe: s
             if docs:
                 bruts_par_avec[d.avec] = l.lire_objet(do.corps_de(docs[0]), MAX_DROITS)
         if revoque:
-            droits_res, sans_accord = [], set[int]()
+            droits_res, sans_accord, partiels = [], set[int](), dict[int, list[str]]()
         else:
-            droits_res, sans_accord = _droits_groupe(droits_zone, bruts_par_avec, ctx)
+            droits_res, sans_accord, partiels = _droits_groupe(droits_zone, bruts_par_avec, ctx, agents_zone, telephones_zone)
         etat_json: dict[str, Any] = {
             "v": 1,
             "zone": zone,
@@ -420,7 +535,7 @@ def _construire(dossiers: list[Path], maintenant: datetime, zone: str, groupe: s
             "separation_des_groupes": {"reglage": 25, "disponible": False},
             "documents_refuses": len(refuses),
         }
-        return etat_json, sans_accord, refuses
+        return etat_json, sans_accord, partiels, refuses
     finally:
         v.r.fermer()
 
@@ -433,7 +548,8 @@ def _decrire_permis(p: dict[str, Any]) -> str:
     return f"{types} : {quoi}, sujets [{sujets}], vers [{dests}]"
 
 
-def _texte(etat_json: dict[str, Any], sans_accord: set[int], refuses: list[str], maintenant: datetime) -> list[str]:
+def _texte(etat_json: dict[str, Any], sans_accord: set[int], partiels: dict[int, list[str]], refuses: list[str],
+           maintenant: datetime) -> list[str]:
     from .montrer import LIMITE
 
     chef = etat_json["souscontroleur"]
@@ -463,6 +579,9 @@ def _texte(etat_json: dict[str, Any], sans_accord: set[int], refuses: list[str],
             dites.append(f"    avec {_propre(d['avec'])} ({d['sens']}, rôle {d['role']}) : {_propre(da.en_clair(corps, d['sens'], regle))}")
             if idx in sans_accord:
                 dites.append("      SANS ACCORD VALABLE, donc fermé")
+            elif idx in partiels:
+                qui = f" ({', '.join(_propre(m) for m in partiels[idx])})" if partiels[idx] else ""
+                dites.append(f"      vaut seulement pour une partie du groupe ou des auteurs{qui} : non annoncé pour tout le type")
             elif not d["permis"]:
                 dites.append("      SANS EFFET : le sous-contrôleur n'a pas ce droit")
             else:
@@ -474,8 +593,8 @@ def _texte(etat_json: dict[str, Any], sans_accord: set[int], refuses: list[str],
 
 def lignes_groupe(dossiers: list[Path], maintenant: datetime, zone: str, groupe: str, *, etat: bool = False) -> tuple[list[str], int]:
     """(lignes de sortie, code de sortie 0 ou 1)."""
-    etat_json, sans_accord, refuses = _construire(dossiers, maintenant, zone, groupe)
+    etat_json, sans_accord, partiels, refuses = _construire(dossiers, maintenant, zone, groupe)
     code = int(bool(refuses))
     if etat:
         return [json.dumps(etat_json, ensure_ascii=False, separators=(",", ":"))], code
-    return _texte(etat_json, sans_accord, refuses, maintenant), code
+    return _texte(etat_json, sans_accord, partiels, refuses, maintenant), code
