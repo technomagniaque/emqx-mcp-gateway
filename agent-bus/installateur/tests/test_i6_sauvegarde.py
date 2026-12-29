@@ -107,10 +107,6 @@ def test_restauration_archive_et_pose_marqueur_reprise_requise(tmp_path: Path) -
     assert any(p.name.startswith("avant-restauration-") for p in var_dir.iterdir())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Verrou reprise_requise à coder dans src/ par Claude : le service doit refuser les messages tant que les documents ne sont pas redemandés.",
-)
 def test_service_doit_lire_marqueur_reprise_requise(tmp_path: Path) -> None:
     from installateur.sauvegarde import restaurer_etat, sauvegarder_etat
     from mqtt_agent_bus.federation.certificats import Signataire
