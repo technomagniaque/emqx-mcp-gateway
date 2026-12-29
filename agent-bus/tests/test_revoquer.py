@@ -541,3 +541,15 @@ def test_recopie_d_un_certificat_connu_ne_parle_pas_de_voix(v, capsys):  # noqa:
     assert revoquer(v, crt(v, "c")) == 0
     dit = capsys.readouterr().out
     assert marque(h) in dit.partition("RECOPIÉES")[2] and "des deux voix" not in dit
+
+
+@pytest.mark.parametrize("change", [{"organisation": "organisation-b"}, {"pour_zone": "zone-a"}])
+def test_ne_redit_que_ses_listes_pour_toute_son_organisation(z, change):  # noqa: F811
+    """La passerelle refuse déjà ces deux textes. S'il en passait un, il ne serait pas repris non plus."""
+    corps = {"v": 1, "organisation": "organisation-a", "mandat": 1, "version": 1, "emis": l.ecrire_date(maintenant_utc()), "pour_zone": None, "revoques": [INCONNU], "groupes": [], "documents_gardes": []}
+    c, sienne, autre = cas(z), z.z / "documents" / "revocations-x-1.json", z.z / "documents" / "revocations-y-1.json"
+    try:
+        c.vue.en_place |= {p: signer_revocations(l.ecrire_json(t), c.secours) for p, t in ((sienne, corps), (autre, corps | change))}
+        assert c._miennes().keys() == {sienne}
+    finally:
+        c.vue.r.fermer()
