@@ -21,6 +21,7 @@ from .membres import RELAIS, Type, lire_cn
 from .relais import Debit, Vigueur
 from .presence_zones import ZonesPresentes
 from .releve import lire_succession
+from .reprise import EN_REPRISE
 from .remise import (MAX_REMISE, Comparaison, Piece, Reception, Registre, ecrire_documents, ecrire_inventaire, inventaire, lire_documents,
                      lire_inventaire, manquants, visibles)
 
@@ -231,6 +232,7 @@ class Connecteur:
         """Lien coupé : ce qu'elle disait des autres zones ne vaut plus."""
         self._zones.oublier(passerelle)
         self._entendues.discard(passerelle)
+        self._etat.reprise.perdre(passerelle)
 
     @property
     def ecarts(self) -> dict[str, tuple[str, ...]]:
@@ -249,6 +251,7 @@ class Connecteur:
 
     def _recevoir_documents(self, passerelle: str, documents: list[tuple[str, str]], maintenant: datetime) -> None:
         refus = self._garder(passerelle, documents, maintenant).refus
+        self._etat.reprise.noter_documents(documents)
         if refus:
             raise ErreurFederation(refus[0][1], "au moins un document refusé ou en attente d'une autre pièce")
 
@@ -265,7 +268,25 @@ class Connecteur:
                     self._envois += [(p, lot) for lot in ecrire_documents(x for lieu, x in recu.nouveaux.items() if lieu in a_moi)]
         return recu
 
+    def _hors_reprise(self) -> None:
+        if self.en_reprise:
+            raise ErreurFederation(EN_REPRISE, "ce connecteur relit d'abord ses documents, après une restauration")
+
+    @property
+    def en_reprise(self) -> bool:
+        return self._etat.reprise.active
+
+    def reprendre(self, passerelles: Iterable[str], maintenant: datetime) -> bool:
+        return self.en_reprise and self._etat.reprise.avancer({*passerelles}, self._tenus(maintenant))
+
+    def attend(self, passerelles: Iterable[str], maintenant: datetime) -> str:
+        return self._etat.reprise.attend({*passerelles}, self._tenus(maintenant))
+
+    def _tenus(self, maintenant: datetime) -> set[str]:
+        return {p.exacte for p in inventaire(self._etat, maintenant).values()}
+
     def _deposer(self, texte: str, maintenant: datetime) -> None:
+        self._hors_reprise()
         v = self.vigueur
         e = verifier_depot(texte, v.confiance, v.identifiants, zone=self.zone, maintenant=maintenant)
         m = e.message
@@ -286,7 +307,11 @@ class Connecteur:
             return self._recevoir_reponse(passerelle, objet)
         if "presentes" in objet:
             return self._zones.recevoir(passerelle, objet)
+        if "liste_demandee" in objet:
+            self._envois.append((passerelle, self.saluer(passerelle, maintenant)))
+            return
         if "inventaire" in objet:
+            self._etat.reprise.noter_liste(passerelle, lire_inventaire(objet))
             return self._comparer(passerelle, lire_inventaire(objet), maintenant)
         if "documents" in objet:
             return self._recevoir_documents(passerelle, lire_documents(objet), maintenant)
@@ -303,6 +328,7 @@ class Connecteur:
             raise ErreurFederation(code, "message refusé")
 
     def _arriver(self, passerelle: str, texte: str, maintenant: datetime) -> None:
+        self._hors_reprise()
         v = self.vigueur
         confiance = v.confiance.a_l_heure(maintenant)
         e = verifier(texte, confiance, v.identifiants, moi=self.nom, deposant=passerelle, maintenant=maintenant)

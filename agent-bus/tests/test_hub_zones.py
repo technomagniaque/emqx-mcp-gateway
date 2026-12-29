@@ -215,6 +215,7 @@ class Guichet:
     def __init__(self):
         self.dits, self.renvois, self.traites = [], [], []
         self.s = s = object.__new__(reseau.ServicePasserelle)
+        s._etat = SimpleNamespace(reprise=SimpleNamespace(active=False, perdre=lambda cn: None))
         self.lien, self.voisin = (SimpleNamespace(nom=n, connecte=True, publier=lambda sujet, texte, n=n: self.dits.append((n, sujet, texte)))
                                   for n in ("ici", "passerelle-2"))
         s._lien, s._vers, s._presents, s._cn = self.lien, {"passerelle-2": self.voisin}, {}, "passerelle-1"

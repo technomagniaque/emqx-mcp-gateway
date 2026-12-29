@@ -6,7 +6,7 @@ import os
 import signal
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
 import pytest
@@ -314,7 +314,7 @@ def test_un_nom_revoque_ne_se_redonne_qu_une_fois_la_porte_fermee(b):
 
     def redonner(**plus):
         return b.e.inviter(quand=ICI(), **plus)["machine"]
-    fausse = AutoriteAppareils(b.e.autre.pem, pem_cle(b.e.autre.cle)).signer_liste(numeros, ICI())
+    fausse = AutoriteAppareils(b.e.autre.pem, pem_cle(b.e.autre.cle)).signer_liste(dict.fromkeys(numeros, ICI()), ICI())
     for posee in (None, vide, fausse, "abîmée"):                                # pas encore, ancienne, ou pas de notre autorité
         if posee is not None:
             b.ecrire(POSEE, posee)
@@ -323,6 +323,33 @@ def test_un_nom_revoque_ne_se_redonne_qu_une_fois_la_porte_fermee(b):
     b.ecrire(POSEE, deposee)
     assert redonner() == "mobile-a1"
     assert code_de(lambda: redonner(type="agent", identifiant="ia-a1")) == "nom_a_liberer"      # le serveur de la zone ne connaît pas cette liste
+
+
+def test_base_restauree(b):
+    """Rien n'entre avant un dépôt plus récent que la restauration ; un appareil que la base a oublié reste refusé."""
+    s = b.service()
+    i = b.e.inviter(quand=ICI())
+    pems = b.e.inscrire(i["code"], b.e.corps_telephone(b.e.ouvrir(i["code"], ICI())), ICI())["certificats"]
+    b.revoquer(empreinte(lire_certificat(pems["tls"])))
+    s.actualiser()
+    refuses = series((b.tmp / TELEPHONES).read_text())
+    s.arreter()
+    (b.tmp / "inscription.db").rename(b.tmp / "perdue.db")               # sauvegarde d'avant l'inscription
+    marqueur = b.tmp / "inscription.db.reprise_requise"
+    marqueur.write_bytes(b"\xff illisible")
+    b.heure.plus = timedelta(minutes=1)
+    s = b.service()
+    assert b.appeler(OUVRIR, corps_ouvrir())[0] == 500 and marqueur.exists()
+    assert len(refuses) == 2 and series((b.tmp / TELEPHONES).read_text()) == refuses
+    s.arreter()
+    s = b.service()                                                      # arrêté au milieu : il reprend où il en était
+    assert b.appeler(OUVRIR, corps_ouvrir())[0] == 500
+    b.deposer(datetime.now(timezone.utc) + timedelta(seconds=2))
+    s.actualiser()
+    assert not marqueur.exists() and b.appeler(OUVRIR, corps_ouvrir())[0] == 404
+    b.heure.plus = 92 * JOUR
+    s._refaire_liste(b.horloge())
+    assert not series((b.tmp / TELEPHONES).read_text())                  # aucun certificat d'alors ne peut plus servir
 
 
 def test_la_liste_se_refait_chaque_jour(b):

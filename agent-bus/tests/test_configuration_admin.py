@@ -179,7 +179,7 @@ def test_la_passerelle_la_pose_pour_entree(tmp_path):
 
     from mqtt_agent_bus.federation import reseau
     s = object.__new__(reseau.ServicePasserelle)
-    s._partage, s._listes, s._deposee, s._etat = None, tmp_path, None, None
+    s._partage, s._listes, s._deposee, s._etat = None, tmp_path, None, NS(reprise=NS(active=False))
     s._p = NS(nom="organisation-a/passerelle-1", vigueur=object(), configuration=None)
     s._battement(None)
     assert not list(tmp_path.iterdir())

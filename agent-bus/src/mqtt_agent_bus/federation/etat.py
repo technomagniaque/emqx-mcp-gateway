@@ -48,6 +48,7 @@ from .releve import (
     verifier_retour,
     verifier_succession,
 )
+from .reprise import Reprise
 from .revocations import Revocations, appliquer, contenu, juger, lire_revocations, verifier_revocations
 
 _SCHEMA = """
@@ -146,6 +147,7 @@ class Etat:
         self._base.execute("PRAGMA journal_mode=WAL")
         self._base.execute("PRAGMA synchronous=FULL")
         self._base.executescript(_SCHEMA)
+        self.reprise = Reprise(chemin)
 
     def sauvegarder(self, vers: Path) -> None:
         """Copie cohérente pendant le service. Copier les fichiers à la main perdrait ce qui est encore dans ``-wal``."""
