@@ -17,6 +17,7 @@ from .documents import GENRES_CLAIRS
 from .droits import ENTREE, SORTIE
 from .erreurs import ErreurFederation
 from .membres import est_secours
+from .montrer_groupe import SEPARATION_GROUPES, lignes_groupe
 from .rejeu import Rejeu
 from .reseau import maintenant_utc
 from .verifier import JOURS, _propre
@@ -68,6 +69,7 @@ class _Vue:
                                   ("Droits", self._droits), ("Machines bloquées ou suspendues", self._bloques)):
                 yield f"  {titre}"
                 yield from (f"    {_propre(x)}" for x in lignes(organisation, zone))
+            yield f"  {_propre(SEPARATION_GROUPES)}"
 
     def _role(self, o: str, z: str) -> Iterator[str]:
         principal, h = self.confiance.zone(z).controleurs[o], self.confiance.histoire(o, z)
@@ -192,8 +194,15 @@ def lignes(dossiers: list[Path], maintenant: datetime, zone: str | None = None) 
 
 
 def _montrer(a: argparse.Namespace) -> None:
+    if a.groupe is not None and a.zone is None:
+        raise ErreurFederation("champ_invalide", "--groupe demande --zone")
+    if a.etat and a.groupe is None:
+        raise ErreurFederation("champ_invalide", "--etat demande --groupe")
     dossiers = [d.expanduser().absolute() for d in (a.dossier, *a.autre_zone)]
-    texte, a.code = lignes(dossiers, maintenant_utc(), a.zone)
+    if a.groupe is not None:
+        texte, a.code = lignes_groupe(dossiers, maintenant_utc(), a.zone, a.groupe, etat=a.etat)
+    else:
+        texte, a.code = lignes(dossiers, maintenant_utc(), a.zone)
     print("\n".join(texte))
 
 
@@ -201,5 +210,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c = commandes.add_parser("montrer", help="dit qui contrôle une zone, ses droits, ses blocages et ce qui n'y compte pas, sans rien changer ; sort en 0, ou 1 si un document ne compte pas")
     c.add_argument("dossier", type=Path, help="dossier de la zone : confiance.json et documents/")
     c.add_argument("--zone", help="cette zone seulement")
+    c.add_argument("--groupe", help="ce groupe (sous-contrôleur) seulement : membres, états et droits réels")
+    c.add_argument("--etat", action="store_true", help="avec --groupe : une seule ligne de JSON sur la sortie standard")
     c.add_argument("--autre-zone", type=Path, action="append", default=[], help="dossier d'une autre zone de l'organisation, si un vol ou un secours en dépend")
     c.set_defaults(faire=lambda a: faire(_montrer, a), code=0)

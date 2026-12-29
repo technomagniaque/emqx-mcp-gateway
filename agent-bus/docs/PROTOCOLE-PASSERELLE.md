@@ -1589,6 +1589,17 @@ sous-contrôleur, qui n'invite que sous ces noms (§ 7).
   tombé. Aucun n'arrête la lecture. Code de sortie : 0, ou 1 s'il y en a un.
 - *Limites*, la première dite en tête et à la fin : il ne connaît que ce dossier, une version plus récente peut exister ailleurs. Un relais en cours pour une panne ne s'écrit pas dans un dossier : il
   ne s'y voit pas. Un secours déclaré volé par une autre zone ne se voit qu'avec `--autre-zone`.
+- **Groupe** : `montrer <dossier de zone> --zone <zone> --groupe <sous-contrôleur> [--etat]`. Lecture seule, sans clé ni terminal.
+  Affiche l'état du sous-contrôleur (`en_service`, `bloque`, `suspendu` ou `groupe_revoque` — bloquer ou suspendre le sous-contrôleur ne bloque pas ses membres),
+  les membres de sa liste d'attribution en vigueur triés par nom (avec leur nom en vigueur après remplacement, ou « aucun membre »), et pour chaque règle visant le groupe
+  ce qui en reste réellement après héritage (« SANS EFFET : le sous-contrôleur n'a pas ce droit » ou « SANS ACCORD VALABLE, donc fermé »).
+  Tant que le réglage 25 n'existe pas, `montrer` et `montrer --groupe` disent que la séparation des groupes dans la zone n'est pas encore disponible :
+  les agents d'une même zone peuvent s'écrire directement, quel que soit leur groupe.
+  Un groupe révoqué a `droits` vide. En cas de doute sur un droit, la commande annonce moins, jamais plus.
+  - `--etat` : une seule ligne de JSON sans date, déterministe :
+    `{"v":1,"zone":"…","organisation":"…","groupe":"…","souscontroleur":{"nom":"…","etat":"…","nom_en_vigueur":"…|null"},"membres":[{"nom":"…","genre":"agent|telephone","etat":"…","nom_en_vigueur":"…|null"}],"droits":[{"avec":"…","sens":"sortie|entree","role":"auteur|destinataire","regle":{…},"permis":[{"types":[…],"sujets":[…],"destinataires":[…],"donnees":true,"ordres":false}]}],"separation_des_groupes":{"reglage":25,"disponible":false},"documents_refuses":0}`.
+  - Codes de sortie : `0` (tout compte), `1` (un document du dossier ne compte pas, le reste est montré), `78` (`code : message` sur la sortie d'erreur, rien sur la sortie standard même avec `--etat`).
+  - Refus : `champ_invalide` (`--groupe` sans `--zone`, `--etat` sans `--groupe`, nom invalide), `groupe_invalide` (`--groupe principal`), `groupe_inconnu` (aucune attribution en vigueur pour ce nom), `zone_inconnue`.
 
 **Révoquer** : `revoquer <certificat ou empreinte>… [--groupe m]… --dossier <zone> --secours <dossier> [--autre-zone <dossier>]… [--garder <empreinte>]… [--laisser-tomber <empreinte ou groupe>]… [--un-seul]`,
 au poste d'un secours, terminal et phrase obligatoires. Il écrit `documents/revocations-<cn du secours>-<version>.json`, valable pour toute l'organisation.
