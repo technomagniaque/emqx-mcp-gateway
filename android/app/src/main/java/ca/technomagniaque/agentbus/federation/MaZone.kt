@@ -277,6 +277,20 @@ data class MaZone(
 
     fun caCertificate(): X509Certificate = parseCaPem(caPem)
 
+    /** Toutes les autorités d'appareils non révoquées déclarées par la confiance de la zone (A62). */
+    fun autoritesAppareils(confiance: ConfianceLocale? = null): List<X509Certificate> {
+        val conf = confiance ?: runCatching { if (confianceJson.isNotBlank()) confianceLocale() else null }.getOrNull()
+        val org = conf?.organisations?.get(organisationId)
+        val nonRevoquees = if (org != null && !org.revoquee) {
+            org.ancresAppareils.filter { ac ->
+                CertificateChainValidator.sha256Certificat(ac) !in conf.certificatsRevoques
+            }
+        } else {
+            emptyList()
+        }
+        return nonRevoquees.ifEmpty { listOf(caCertificate()) }
+    }
+
     fun accesOrdonnes(): List<AccesPasserelle> = acces.sortedBy { it.priorite }
 
     fun passerellePrincipale(): AccesPasserelle = accesOrdonnes().first()

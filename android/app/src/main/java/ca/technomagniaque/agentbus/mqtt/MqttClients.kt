@@ -11,6 +11,7 @@ import com.hivemq.client.mqtt.mqtt5.Mqtt5ClientBuilder
 import io.netty.channel.Channel
 import java.net.InetAddress
 import java.security.KeyStore
+import java.security.Principal
 import java.security.Provider
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -58,9 +59,10 @@ object MqttClients {
         trustAnchors: List<X509Certificate> = listOf(ca),
         verifierHote: Boolean = true,
         verifierServeur: ((X509Certificate) -> String)? = null,
+        expectedClientIssuers: List<Principal> = listOf(ca.subjectX500Principal),
     ): Mqtt5AsyncClient {
         val provider = PostQuantumTls.jsseProvider(access.alternateSigner)
-        val keyManager = ClientIdentityKeyManager(access.identity, ca.subjectX500Principal)
+        val keyManager = ClientIdentityKeyManager(access.identity, expectedClientIssuers)
         val ssl = PostQuantumTls.sslContext(trustAnchors, keyManager, provider)
         val transport = base(clientId, onDisconnected).transportConfig()
         val addressed = if (targetAddress != null) {

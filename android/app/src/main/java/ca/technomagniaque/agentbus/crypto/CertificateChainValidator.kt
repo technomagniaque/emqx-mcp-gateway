@@ -137,6 +137,31 @@ object CertificateChainValidator {
         }
     }
 
+    /** Valide [leaf] contre la première autorité de [autorites] qui correspond à son émetteur (A62). */
+    fun validateParmiAutorites(
+        alias: String,
+        leaf: X509Certificate,
+        autorites: List<X509Certificate>,
+        keystorePublicKey: PublicKey,
+        now: Date = Date(),
+        commonName: String = alias,
+        organisationAttendue: String? = null,
+    ): Array<X509Certificate> {
+        val candidates = autorites.filter { it.subjectX500Principal == leaf.issuerX500Principal }
+        if (candidates.isEmpty()) {
+            throw InvalidCertificateException("émetteur inconnu des AC d'appareils : ${leaf.issuerX500Principal.name}")
+        }
+        var derniereErreur: Exception? = null
+        for (ac in candidates) {
+            try {
+                return validate(alias, leaf, ac, keystorePublicKey, now, commonName, organisationAttendue)
+            } catch (e: InvalidCertificateException) {
+                derniereErreur = e
+            }
+        }
+        throw derniereErreur ?: InvalidCertificateException("aucune AC d'appareils ne valide $alias")
+    }
+
     /** Renvoie la chaîne `[feuille, ca]` prête pour l'import dans le Keystore. */
     fun validate(
         alias: String,

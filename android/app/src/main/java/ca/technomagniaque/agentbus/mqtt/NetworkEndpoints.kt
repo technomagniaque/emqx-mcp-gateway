@@ -9,6 +9,7 @@ import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MaZoneStore
 import java.net.InetAddress
 import java.security.Security
+import java.security.cert.X509Certificate
 
 /**
  * Lien entre Android et la sélection réseau/mTLS de [MaZone] :
@@ -19,6 +20,13 @@ class NetworkEndpoints(private val context: Context) {
     companion object {
         /** Fournisseur JCA de l'Android Keystore qui signe avec les clés opaques (`NONEwithECDSA`). */
         const val KEYSTORE_SIGNER_PROVIDER = "AndroidKeyStoreBCWorkaround"
+
+        /** Vérifie que [leaf] est émis et signé par l'une des AC d'appareils autorisées de [zone] (A62). */
+        fun certificatEmisParAutoriteZone(leaf: X509Certificate, zone: MaZone): Boolean =
+            zone.autoritesAppareils().any { ac ->
+                leaf.issuerX500Principal == ac.subjectX500Principal &&
+                    runCatching { leaf.verify(ac.publicKey) }.isSuccess
+            }
     }
 
     private val cm = context.getSystemService(ConnectivityManager::class.java)
@@ -53,12 +61,11 @@ class NetworkEndpoints(private val context: Context) {
         if (!km.exists(alias)) {
             return InternetAvailability.Unavailable("clé $alias absente (inscription requise)")
         }
-        val ca = zone.caCertificate()
         val chain = km.certificateChain(alias)
         val leaf = chain.firstOrNull()
             ?: return InternetAvailability.Unavailable("certificat $alias absent")
-        if (leaf.issuerX500Principal != ca.subjectX500Principal) {
-            return InternetAvailability.Unavailable("certificat $alias non émis par l'AC de la zone")
+        if (!certificatEmisParAutoriteZone(leaf, zone)) {
+            return InternetAvailability.Unavailable("certificat $alias non émis par une AC d'appareils autorisée")
         }
         val signer = Security.getProvider(KEYSTORE_SIGNER_PROVIDER)
             ?: return InternetAvailability.Unavailable("fournisseur $KEYSTORE_SIGNER_PROVIDER introuvable")

@@ -16,16 +16,21 @@ class ClientIdentity(
 
 /**
  * `KeyManager` qui ne présente **que** [identity], et seulement si le serveur demande un certificat
- * EC émis par l'AC de la zone ([expectedIssuer]). Aucun rôle serveur.
+ * EC émis par l'une des AC d'appareils de la zone ([expectedIssuers]). Aucun rôle serveur.
  */
 class ClientIdentityKeyManager(
     private val identity: ClientIdentity,
-    private val expectedIssuer: Principal,
+    private val expectedIssuers: List<Principal>,
 ) : X509ExtendedKeyManager() {
+
+    constructor(identity: ClientIdentity, expectedIssuer: Principal) :
+        this(identity, listOf(expectedIssuer))
 
     private fun choose(keyTypes: Array<out String>?, issuers: Array<out Principal>?): String? {
         val ecRequested = keyTypes.isNullOrEmpty() || keyTypes.any { it.uppercase().startsWith("EC") }
-        val issuerOk = issuers.isNullOrEmpty() || issuers.any { it.name == expectedIssuer.name || it == expectedIssuer }
+        val issuerOk = issuers.isNullOrEmpty() || issuers.any { req ->
+            expectedIssuers.any { exp -> req.name == exp.name || req == exp }
+        }
         return if (ecRequested && issuerOk) identity.alias else null
     }
 

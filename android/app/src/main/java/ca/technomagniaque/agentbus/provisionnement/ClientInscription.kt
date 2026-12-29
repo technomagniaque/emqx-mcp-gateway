@@ -466,8 +466,17 @@ class ClientInscription(
 
             val caRepPem = obj["ca_pem"] as? String ?: throw IllegalArgumentException("ca_pem absent")
             val caRepCert = CertificateChainValidator.parsePem(caRepPem.toByteArray(Charsets.US_ASCII))
-            require(CertificateChainValidator.empreinteCorrespond(caRepCert, ouverte.caSha256)) {
-                "AC reçue à l'inscription différente de l'AC prouvée"
+            val confiance = ouverte.confiance
+                ?: throw IllegalStateException("confiance scellée absente de l'invitation ouverte")
+            val autoritesAppareils = confiance.organisations[ouverte.organisationId]?.ancresAppareils.orEmpty()
+                .filter { CertificateChainValidator.sha256Certificat(it) !in confiance.certificatsRevoques }
+                .ifEmpty { listOf(ouverte.caCert) }
+            val caRepSha256 = CertificateChainValidator.sha256Certificat(caRepCert)
+            require(
+                CertificateChainValidator.empreinteCorrespond(caRepCert, ouverte.caSha256) ||
+                    autoritesAppareils.any { CertificateChainValidator.empreinteCorrespond(it, caRepSha256) }
+            ) {
+                "AC reçue à l'inscription absente des autorités d'appareils prouvées"
             }
 
             val certsMap = obj["certificats"] as? Map<*, *> ?: throw IllegalArgumentException("bloc certificats attendu")
@@ -480,8 +489,6 @@ class ClientInscription(
 
             val nowInstant = clock.instant()
             val nowDate = Date.from(nowInstant)
-            val confiance = ouverte.confiance
-                ?: throw IllegalStateException("confiance scellée absente de l'invitation ouverte")
             val verifTls = ConfianceAppareil.verifierCertificat(
                 tlsPemStr, confiance, ouverte.organisationId, ouverte.controleurGroupe, nowInstant,
             )
@@ -496,20 +503,20 @@ class ClientInscription(
             }
 
             val leafTls = CertificateChainValidator.parsePem(tlsPem)
-            val chaineTls = CertificateChainValidator.validate(
+            val chaineTls = CertificateChainValidator.validateParmiAutorites(
                 alias = aliasTls,
                 leaf = leafTls,
-                ca = caRepCert,
+                autorites = autoritesAppareils,
                 keystorePublicKey = fournisseur.clePublique(aliasTls),
                 now = nowDate,
                 commonName = KeyAliases.cnTls(machine),
                 organisationAttendue = null,
             )
             val leafOrdres = CertificateChainValidator.parsePem(ordresPem)
-            val chaineOrdres = CertificateChainValidator.validate(
+            val chaineOrdres = CertificateChainValidator.validateParmiAutorites(
                 alias = aliasOrdres,
                 leaf = leafOrdres,
-                ca = caRepCert,
+                autorites = autoritesAppareils,
                 keystorePublicKey = fournisseur.clePublique(aliasOrdres),
                 now = nowDate,
                 commonName = KeyAliases.cnOrdres(machine),
@@ -650,13 +657,15 @@ class ClientInscription(
             return ResultatRenouvellement.AJour(expActuelle, renouvele = false)
         }
 
+        val confianceInit = runCatching { zone.confianceLocale() }.getOrNull()
+        val autoritesConnues = zone.autoritesAppareils(confianceInit)
         val reqBytes = CanonicalJson.compact(linkedMapOf("roles" to listOf("tls", "ordres"))).toByteArray(Charsets.UTF_8)
         val rep = try {
-            transport.postMtls(
+            transport.postMtlsMultiAc(
                 zone.serveurInscriptionUrl,
                 ROUTE_RENOUVELER,
                 reqBytes,
-                zone.caCertificate(),
+                autoritesConnues,
                 identiteTls,
                 alternateSigner,
                 MAX_INSCRIRE_OCTETS,
@@ -688,14 +697,21 @@ class ClientInscription(
             require(obj.keys == CLES_INSCRIRE_REPONSE) { "réponse renouveler invalide" }
             val machineRep = IdentifiantsZone.validerNomMachine(reqStr(obj, "machine"))
             require(machineRep == zone.identiteMachine) { "machine changée lors du renouvellement" }
-            val ca = zone.caCertificate()
-            val caRep = CertificateChainValidator.parsePem((obj["ca_pem"] as? String).orEmpty().toByteArray(Charsets.US_ASCII))
-            require(CertificateChainValidator.empreinteCorrespond(caRep, zone.caSha256)) { "AC modifiée au renouvellement" }
-
-            val certs = obj["certificats"] as? Map<*, *> ?: throw IllegalArgumentException("certificats manquants")
             val nowInstant = clock.instant()
             val nowDate = Date.from(nowInstant)
             val confiance = zone.confianceLocale()
+            val autoritesAppareils = zone.autoritesAppareils(confiance)
+            val caRep = CertificateChainValidator.parsePem((obj["ca_pem"] as? String).orEmpty().toByteArray(Charsets.US_ASCII))
+            CertificateChainValidator.controlerAc(caRep, nowDate)
+            val caRepSha256 = CertificateChainValidator.sha256Certificat(caRep)
+            if (autoritesAppareils.none { CertificateChainValidator.empreinteCorrespond(it, caRepSha256) }) {
+                throw ErreurFederationProtocole(
+                    "autorite_non_permise",
+                    "AC reçue au renouvellement absente des autorités d'appareils de la confiance",
+                )
+            }
+
+            val certs = obj["certificats"] as? Map<*, *> ?: throw IllegalArgumentException("certificats manquants")
             val tlsPemStr = (certs["tls"] as? String).orEmpty()
             val ordresPemStr = (certs["ordres"] as? String).orEmpty()
             val verifTls = ConfianceAppareil.verifierCertificat(
@@ -711,13 +727,13 @@ class ClientInscription(
                 "CN ordres renouvelé '${verifOrdres.cn}' ≠ '${KeyAliases.cnOrdres(zone.identiteMachine)}'"
             }
             val leafTls = CertificateChainValidator.parsePem(tlsPemStr.toByteArray(Charsets.US_ASCII))
-            val chaineTls = CertificateChainValidator.validate(
-                zone.aliasCleTls, leafTls, ca, fournisseur.clePublique(zone.aliasCleTls),
+            val chaineTls = CertificateChainValidator.validateParmiAutorites(
+                zone.aliasCleTls, leafTls, autoritesAppareils, fournisseur.clePublique(zone.aliasCleTls),
                 now = nowDate, commonName = zone.cnCertificat,
             )
             val leafOrdres = CertificateChainValidator.parsePem(ordresPemStr.toByteArray(Charsets.US_ASCII))
-            val chaineOrdres = CertificateChainValidator.validate(
-                zone.aliasCleOrdres, leafOrdres, ca, fournisseur.clePublique(zone.aliasCleOrdres),
+            val chaineOrdres = CertificateChainValidator.validateParmiAutorites(
+                zone.aliasCleOrdres, leafOrdres, autoritesAppareils, fournisseur.clePublique(zone.aliasCleOrdres),
                 now = nowDate, commonName = KeyAliases.cnOrdres(zone.identiteMachine),
             )
             fournisseur.importerChaine(zone.aliasCleTls, chaineTls)

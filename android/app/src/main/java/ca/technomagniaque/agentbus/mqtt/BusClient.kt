@@ -319,6 +319,11 @@ class BusClient(
         } else {
             null
         }
+        val issuersAppareils = if (z != null) {
+            z.autoritesAppareils(conf).map { it.subjectX500Principal }
+        } else {
+            listOf(ca.subjectX500Principal)
+        }
         val client = try {
             MqttClients.internet(
                 endpoint, clientId, ca, access, onDisconnected,
@@ -334,6 +339,7 @@ class BusClient(
                 trustAnchors = ancresServeur,
                 verifierHote = (z == null),
                 verifierServeur = verifServeur,
+                expectedClientIssuers = issuersAppareils,
             )
         } catch (e: Exception) {
             return null to "préparation : ${e.javaClass.simpleName}: ${e.message}"

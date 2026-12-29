@@ -77,6 +77,24 @@ interface TransportHttpsInscription {
         alternateSigner: Provider?,
         maxReponseOctets: Int,
     ): ReponseHttpsBrute
+
+    fun postMtlsMultiAc(
+        url: String,
+        chemin: String,
+        corpsOctets: ByteArray,
+        autoritesServeur: List<X509Certificate>,
+        identiteClient: ClientIdentity,
+        alternateSigner: Provider?,
+        maxReponseOctets: Int,
+    ): ReponseHttpsBrute = postMtls(
+        url = url,
+        chemin = chemin,
+        corpsOctets = corpsOctets,
+        caCert = autoritesServeur.first(),
+        identiteClient = identiteClient,
+        alternateSigner = alternateSigner,
+        maxReponseOctets = maxReponseOctets,
+    )
 }
 
 /**
@@ -183,11 +201,32 @@ class ClientHttpsTls13(
         identiteClient: ClientIdentity,
         alternateSigner: Provider?,
         maxReponseOctets: Int,
+    ): ReponseHttpsBrute = postMtlsMultiAc(
+        url = url,
+        chemin = chemin,
+        corpsOctets = corpsOctets,
+        autoritesServeur = listOf(caCert),
+        identiteClient = identiteClient,
+        alternateSigner = alternateSigner,
+        maxReponseOctets = maxReponseOctets,
+    )
+
+    override fun postMtlsMultiAc(
+        url: String,
+        chemin: String,
+        corpsOctets: ByteArray,
+        autoritesServeur: List<X509Certificate>,
+        identiteClient: ClientIdentity,
+        alternateSigner: Provider?,
+        maxReponseOctets: Int,
     ): ReponseHttpsBrute {
         val (hote, port) = extraireHotePort(url)
         val provider = PostQuantumTls.jsseProvider(alternateSigner)
-        val km = ClientIdentityKeyManager(identiteClient, caCert.subjectX500Principal)
-        val ctx = PostQuantumTls.sslContext(caCert, km, provider)
+        val km = ClientIdentityKeyManager(
+            identiteClient,
+            autoritesServeur.map { it.subjectX500Principal },
+        )
+        val ctx = PostQuantumTls.sslContext(autoritesServeur, km, provider)
         return executerPost(hote, port, chemin, corpsOctets, ctx, maxReponseOctets)
     }
 
