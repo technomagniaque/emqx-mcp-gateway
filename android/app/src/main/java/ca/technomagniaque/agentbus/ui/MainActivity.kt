@@ -866,8 +866,7 @@ class MainActivity : AppCompatActivity() {
                     pont = object : PontBusAssistant {
                         override fun derniersMessages(limite: Int): List<BusMessage> = BusService.state.value.inbox.take(limite)
                         override fun envoyerQuestionDonnee(destinataire: String, question: String, zoneCible: String?): ResultatEnvoiQuestion =
-                            if (BusService.send(destinataire, question, zoneCible)) ResultatEnvoiQuestion.Envoye("local")
-                            else ResultatEnvoiQuestion.Echec("service non démarré")
+                            ResultatEnvoiQuestion.Echec("envoi automatique depuis l'assistant désactivé ; utilisez l'application pour envoyer")
                     },
                     maZone = { zoneCourante },
                 )

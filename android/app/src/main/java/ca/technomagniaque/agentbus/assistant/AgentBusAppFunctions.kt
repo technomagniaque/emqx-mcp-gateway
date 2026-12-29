@@ -158,10 +158,11 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
         executeur().lireMessages(limite ?: 10)
 
     /**
-     * Envoie une question sous forme de donnée (jamais un ordre) à un agent sur le bus.
+     * L'envoi automatique de question depuis l'assistant sans appui humain dans l'application est
+     * désactivé : aucun message n'est transmis sur le bus et l'outil invite à envoyer depuis AgentBus.
      *
-     * @param destinataire Adresse `kind@host/instance` de l'agent.
-     * @param question Texte de la question envoyée en tant que donnée.
+     * @param destinataire Adresse `kind@host/instance` de l'agent visé.
+     * @param question Texte de la question.
      * @param zoneCible Zone de destination (défaut : zone locale).
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
