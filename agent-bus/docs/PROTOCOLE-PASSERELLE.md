@@ -1600,6 +1600,8 @@ au poste d'un secours, terminal et phrase obligatoires. Il écrit `documents/rev
   sous-contrôleur ne sont recopiées que si le certificat visé est dans le dossier et bien écarté aujourd'hui, car celles d'un secours ont plus de force ; les autres sont montrées. Celle d'un
   contrôleur contre un secours n'avait aucun effet : elle n'est pas recopiée.
 - Une passerelle a deux certificats : il refuse d'en révoquer un seul si l'autre est connu ici, sauf `--un-seul`. Un secours ne se révoque pas lui-même. Contrôleur volé : `declarer-vol`.
+- **`--garder` ne vaut qu'au moment où le document tombe.** Ensuite, il répond « document_inconnu : … n'est pas l'empreinte d'un document que cette liste ferait tomber ». Il faut alors signer de nouveau ce
+  document, par quelqu'un qui en a encore le droit, avec la commande de son genre, puis `deposer` : `droits`, `configuration`, `bloquer` (blocages et suspensions), `attribuer`, `nommer-successeur` ou `reglages`.
 - *Limites* : il ne juge que les dossiers donnés, et nomme les zones qu'il n'a pas vues. Certificat absent du dossier : seule l'empreinte compte, son effet n'est pas montré. *Pas encore* : la liste d'un
   contrôleur au nom de sa zone, ni `listes_levees`.
 
