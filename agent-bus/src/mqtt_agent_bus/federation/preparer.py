@@ -190,9 +190,15 @@ def _connecteur(a: argparse.Namespace, identite: Path, confiance: Path, final: P
     return {"connecteur": {**fichiers, "connecteur.json": l.ecrire_json(corps)}}
 
 
-def _invitee(texte: str) -> tuple[str, str]:
-    machine, _, groupe = texte.partition("=")
-    return l.machine(machine, "--machine-invitee"), l.machine_origine(groupe or PRINCIPAL, "--machine-invitee")
+def _machines(textes: list[str], option: str) -> dict[str, str]:
+    """machine -> groupe, celui de son certificat."""
+    lues = dict[str, str]()
+    for texte in textes:
+        machine, _, groupe = texte.partition("=")
+        machine, groupe = l.machine(machine, option), l.machine_origine(groupe or PRINCIPAL, option)
+        if lues.setdefault(machine, groupe) != groupe:
+            raise ErreurFederation("identifiant_en_double", f"{option} {machine} : deux groupes différents")
+    return lues
 
 
 def _serveur_de_zone(a: argparse.Namespace, identite: Path, confiance: Path, final: Path, maintenant: datetime) -> dict[str, Fichiers]:
@@ -201,8 +207,8 @@ def _serveur_de_zone(a: argparse.Namespace, identite: Path, confiance: Path, fin
     c, sienne = Confiance.charger(confiance), dm._organisation(lire_certificat(do.lire_fichier(identite / dm.AC, MAX_CERT_PEM)))
     if vues.organisation_de(c, a.nom) != sienne:
         raise ErreurFederation("organisation_hors_zone", f"{sienne} ne gère pas {a.nom}")
-    machines, invitees = [l.machine(m, "machine") for m in dict.fromkeys(a.machine)], dict(_invitee(x) for x in a.machine_invitee)
-    if doubles := {*machines} & invitees.keys():
+    machines, invitees = _machines(a.machine, "--machine"), _machines(a.machine_invitee, "--machine-invitee")
+    if doubles := machines.keys() & invitees.keys():
         raise ErreurFederation("identifiant_en_double", f"{', '.join(sorted(doubles))} : certifiée hors ligne (--machine) ou invitée (--machine-invitee), pas les deux")
     autorites = c.pem_des_appareils(sienne)
     if (a.port_appareils is None) != (not invitees) or a.port_appareils == a.port or invitees and not autorites:
@@ -212,7 +218,7 @@ def _serveur_de_zone(a: argparse.Namespace, identite: Path, confiance: Path, fin
     if invitees:
         de_zone |= {mosquitto.CONF: mosquitto.configuration(a.port, str(final / "mosquitto"), appareils=a.port_appareils), mosquitto.AC_APPAREILS: autorites, entree.FERMEE: entree.porte_fermee()[0]}
     if a.entree:
-        de_zone |= entree_zone.fichiers(a.entree, sienne, a.nom, do.lire_fichier(confiance), acl)
+        de_zone |= entree_zone.fichiers(a.entree, sienne, a.nom, do.lire_fichier(confiance), acl, machines | invitees)
     return {"mosquitto": de_zone}
 
 
@@ -286,7 +292,8 @@ def _preparer(a: argparse.Namespace) -> None:
     if a.role == "serveur-de-zone":
         print("Machines qui ont un hub ici : " + (", ".join(dict.fromkeys(a.machine)) or "aucune (--machine)")
               + (f" ; invitées, par le port {a.port_appareils} : {', '.join(a.machine_invitee)}" if a.machine_invitee else ""))
-        print(f"À lancer aussi, sous le compte de Mosquitto : mqtt-agent-bus entree --fichier {final / 'mosquitto' / 'entree.json'}. Préparer le connecteur avec le même --entree." if a.entree else
+        print(f"À lancer aussi, sous le compte de Mosquitto : mqtt-agent-bus entree --fichier {final / 'mosquitto' / 'entree.json'}. Préparer le connecteur avec le même --entree."
+              + ("\nCelles d'un groupe n'entrent qu'une fois la liste de ce groupe signée et arrivée (« attribuer », puis « deposer »)." if any("=" in x for x in (*a.machine, *a.machine_invitee)) else "") if a.entree else
               "ATTENTION : sans --entree, une machine bloquée lit encore son courrier dans la zone, jusqu'à la fin de son certificat.")
     print("Ces dossiers contiennent des clés : ne pas les copier ailleurs. Après un renouvellement, préparer un dossier neuf, puis redémarrer le service.")
 
@@ -316,7 +323,8 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--zone-certificat", type=Path, help="connecteur : certificat présenté à la zone, si elle a sa propre autorité ; même nom que le connecteur")
     c.add_argument("--zone-cle", type=Path, help="connecteur : clé de ce certificat")
     c.add_argument("--passerelle", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="connecteur : par ordre de préférence")
-    c.add_argument("--machine", action="append", default=[], help="serveur de zone : machine qui a un hub, au nom de son certificat en vigueur (poste-a.r2 pour une remplaçante)")
+    c.add_argument("--machine", action="append", default=[], metavar="NOM[=GROUPE]",
+                   help="serveur de zone : machine qui a un hub, au nom et au groupe de son certificat en vigueur (poste-a.r2 pour une remplaçante)")
     c.add_argument("--machine-invitee", action="append", default=[], metavar="NOM[=GROUPE]", help="serveur de zone : machine qui a un hub, inscrite par une invitation")
     c.add_argument("--port-appareils", type=int, help="serveur de zone : port de l'écoute à part des machines invitées")
     c.add_argument("--prefixe", default=DEFAULT_PREFIX, help="préfixe des sujets de la zone")

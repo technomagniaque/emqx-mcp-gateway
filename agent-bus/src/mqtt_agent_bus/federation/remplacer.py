@@ -79,7 +79,7 @@ def certificat_a_faire(p: Preuve) -> str | None:
     role = next((r for r, prefixe in ROLES.items() if prefixe and nom.startswith(prefixe)), None)
     if role is None:
         return (f"{debut}, jamais avec une copie de l'ancienne clé. Un téléphone les obtient par une invitation à ce nom. Un ordinateur : sur la nouvelle machine, « demander agent {nom} », puis "
-                f"« certifier » hors ligne, puis « installer » ; s'il a un hub, refaire aussi « preparer serveur-de-zone » avec --machine {nom} à la place de l'ancien nom, sinon il ne lira pas son courrier")
+                f"« certifier » hors ligne, puis « installer » ; s'il a un hub, refaire aussi « preparer serveur-de-zone » avec --machine {nom} à la place de l'ancien nom, suivi de =<groupe> s'il en a un, sinon il ne lira pas son courrier")
     return f"{debut} : sur la nouvelle machine, « demander {role} {nom.removeprefix(ROLES[role])} », puis « certifier » hors ligne, puis « installer »"
 
 

@@ -279,3 +279,17 @@ def test_machines_invitees_a_part(pret, capsys):
     for mots in (["--machine-invitee", "ia-1"], ["--port-appareils", 8885], ["--machine-invitee", "ia-1", "--port-appareils", 8884],
                  ["--machine", "ia-1", "--machine-invitee", "ia-1", "--port-appareils", 8885]):
         assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-x", "--port", 8884, *mots) == 78
+
+
+def test_groupe_de_chaque_machine(pret, capsys):
+    """Le serveur de zone sait à quel groupe appartient chaque machine ; celles d'un groupe attendent leur liste."""
+    f = pret.racine / "partage-zone" / "documents.json"
+    mots = ("--port", 8884, "--port-appareils", 8885, "--entree", f)
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", *mots, "--machine", "serveur-a", "--machine", "poste-g.r2=serveur-g", "--machine-invitee", "ia-1", "--machine-invitee", "ia-2=serveur-g") == 0
+    assert "la liste de ce groupe signée et arrivée" in capsys.readouterr().out
+    d = pret.racine / "s-z" / "mosquitto"
+    assert json.loads((d / "entree.json").read_text())["machines"] == {"serveur-a": "principal", "poste-g.r2": "serveur-g", "ia-1": "principal", "ia-2": "serveur-g"}
+    fermees = "".join(f"user {u}\ntopic deny #\n\n" for u in ("OU=serveur-g,CN=agent-ia-2", "agent-ia-2", "agent-poste-g.r2"))
+    assert (d / "acl").read_text() == fermees + (d / "acl.origine").read_text()
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-x", *mots, "--machine", "ia-3=serveur-g", "--machine", "ia-3", "--machine-invitee", "ia-1") == 78
+    assert "deux groupes" in capsys.readouterr().err

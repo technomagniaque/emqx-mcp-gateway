@@ -556,8 +556,11 @@ déposé dans le dossier commun, regardé toutes les 5 secondes.
 **Serveur MQTT d'une zone** (`entree_zone.py`, essais `test_entree_zone.py` sur un vrai Mosquitto) : le même programme `entree`, avec le dossier écrit par `preparer serveur-de-zone --entree <fichier>`. Le
 connecteur, préparé avec le même `--entree`, y dépose ses documents signés, comme la passerelle pour l'inscription (§ 9).
 
-- Une machine **bloquée**, **suspendue**, ou d'un groupe révoqué perd tout droit de lire et d'écrire (`topic deny #`), en quelques secondes et **même déjà reliée**. Aucune autre n'est coupée. Cela vaut quelle que
+- Une machine **bloquée**, **suspendue**, d'un groupe révoqué ou **retirée de la liste de son groupe** perd tout droit de lire et d'écrire (`topic deny #`), en quelques secondes et **même déjà reliée**. Aucune autre n'est coupée. Cela vaut quelle que
   soit l'autorité qui l'a certifiée. Un sous-contrôleur n'arrête ainsi que les agents de sa liste d'attribution. Une suspension levée rend l'accès.
+- **Groupe de chaque machine** : `preparer` l'écrit dans `entree.json` (`machines`), tel qu'il est dans son certificat. La règle est celle de la passerelle (§ 3) : ce groupe doit être celui de la liste
+  d'attribution en vigueur, `principal` pour une machine qui n'est dans aucune. Sans liste, un groupe est **fermé** : dès le dossier préparé, après une perte de la base, et après une restauration, jusqu'à un
+  dépôt neuf du connecteur. Remise dans la liste, la machine revient. Une remplaçante suit le nom d'origine. Ce qui attendait une machine **absente** au moment du retrait ne lui est pas remis.
 - **Un agent révoqué par l'empreinte de son certificat ne l'est pas ici** : ce serveur ne lit que des noms, et une liste ne dit que des empreintes. Il faut aussi `bloquer` son nom ; `revoquer` le rappelle.
 - Ces documents sont rejugés ici, avec leurs numéros : le dépôt ne rouvre rien. S'il vieillit de plus de 10 minutes, les refus restent et le journal le dit ; la zone n'est pas fermée.
 - Le connecteur et ce serveur doivent être sur la même machine, ou partager ce dossier.
@@ -1496,7 +1499,8 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 - Un dossier par service, `passerelle/`, `connecteur/` ou `mosquitto/`, complet et à donner au compte de ce service : aucun n'a à lire la clé d'un autre. Tout y est en 0600.
 - Toujours un dossier neuf, jugé comme le service le jugera avant de prendre son nom : rien n'est écrasé, l'ancien permet de revenir en arrière, et rien n'est démarré. `--final` dit où il vivra.
-- **Serveur de zone** : `--machine <nom>` pour une machine certifiée hors ligne ; `--machine-invitee <nom>[=<groupe>]`, avec `--port-appareils`, pour un agent invité (§ 5). Un nom n'est que d'un côté.
+- **Serveur de zone** : `--machine <nom>[=<groupe>]` pour une machine certifiée hors ligne ; `--machine-invitee <nom>[=<groupe>]`, avec `--port-appareils`, pour un agent invité (§ 5). Un nom n'est que d'un
+  côté. Le groupe est celui du certificat, `principal` sans lui ; une machine d'un groupe n'entre qu'une fois sa liste arrivée (`attribuer`, puis `deposer`). **Nommer toutes les machines de la zone.**
 - **`--entree <fichier>`**, le même pour `connecteur` et `serveur-de-zone` : une machine bloquée est aussi refusée par le serveur de la zone (§ 5). Sans lui, l'outil prévient.
 - **Une passerelle ne connaît au départ que les connecteurs de ses zones de gestion** (`--gestion`). Tout autre membre s'ajoute par `configuration`, signée.
 - L'autorité que reconnaît le Mosquitto d'une passerelle vient avec son certificat de service (`membres-ac.crt`). Une liste de révocation (`--liste`) qui n'est pas de cette autorité, ou expirée, est refusée.
@@ -1596,7 +1600,7 @@ au poste d'un secours, terminal et phrase obligatoires. Il écrit `documents/rev
 **Relire ce qui ne compte plus** : pour signer la suite, `droits`, `configuration` et `bloquer` (donc `remplacer`) repartent aussi d'un texte admis à sa date dont le signataire est révoqué, ou a rendu le
 rôle depuis. `--voir` le dit et montre tout. Un texte qu'aucune passerelle n'aurait admis arrête la commande.
 
-**Hub d'une remplaçante** : son courrier est à `<nom>.r2`. Refaire `preparer serveur-de-zone` avec `--machine <nom>.r2` à la place de l'ancien nom ; `remplacer` le rappelle.
+**Hub d'une remplaçante** : son courrier est à `<nom>.r2`. Refaire `preparer serveur-de-zone` avec `--machine <nom>.r2` (et `=<groupe>`) à la place de l'ancien nom ; `remplacer` le rappelle.
 
 **Un document à plusieurs signatures** voyage comme un fichier : le premier signe, l'autre fait `accorder`, n'importe qui fait `deposer`. Il ne contient aucun secret.
 
