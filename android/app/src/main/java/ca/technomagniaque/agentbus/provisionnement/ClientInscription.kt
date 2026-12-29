@@ -646,7 +646,7 @@ class ClientInscription(
         val expActuelle = minOf(certTls.notAfter.toInstant(), certOrdres.notAfter.toInstant())
         if (!now.isBefore(expActuelle)) {
             return ResultatRenouvellement.Refus(
-                ErreursInscription.expliquer("appareil_revoque"),
+                ErreursInscription.expliquer("certificat_expire"),
                 "certificats déjà expirés ($expActuelle)",
                 estDefinitif = true,
             )

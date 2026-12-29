@@ -48,6 +48,11 @@ object ErreursInscription {
             quoiFaire = "Demandez une nouvelle invitation à votre administrateur puis quittez cette zone si vous souhaitez repartir à zéro.",
         ),
         ExplicationErreurInscription(
+            code = "certificat_expire",
+            messageSimple = "Les certificats locaux de cet appareil sont expirés pour la date actuelle du téléphone.",
+            quoiFaire = "Vérifiez que la date et l'heure du téléphone sont exactes, ou demandez une nouvelle invitation à votre administrateur.",
+        ),
+        ExplicationErreurInscription(
             code = "requete_invalide",
             messageSimple = "La demande envoyée est mal formée ou refusée par la passerelle.",
             quoiFaire = "Vérifiez le lien ou la saisie, ou mettez l'application à jour.",

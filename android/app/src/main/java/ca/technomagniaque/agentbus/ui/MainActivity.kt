@@ -68,6 +68,11 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val ACTION_PREPARER_ORDRE_BIOMETRIQUE = "ca.technomagniaque.agentbus.action.PREPARER_ORDRE_BIOMETRIQUE"
         const val EXTRA_ORDRE_JETON = "ordre_jeton"
+        const val MESSAGE_CLE_ORDRES_INVALIDEE =
+            "Vos ordres sont coupés, demandez une nouvelle invitation."
+
+        @JvmField
+        internal var verificationCleOrdresInvalideePourTest: ((String) -> Boolean)? = null
     }
 
     private lateinit var joinSection: LinearLayout
@@ -732,6 +737,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun signalerCleOrdresInvalidee() {
+        orderStatus.text = MESSAGE_CLE_ORDRES_INVALIDEE
+        toast(MESSAGE_CLE_ORDRES_INVALIDEE)
+    }
+
+    private fun verifierCleOrdresInvalideeEtSignaler(zone: MaZone): Boolean {
+        val invalidee = verificationCleOrdresInvalideePourTest?.let { it(zone.identiteMachine) }
+            ?: runCatching {
+                val km = KeystoreManager()
+                km.estInvalidee(km.ordresAlias(zone.identiteMachine))
+            }.getOrDefault(false)
+        if (invalidee) {
+            signalerCleOrdresInvalidee()
+        }
+        return invalidee
+    }
+
     private fun onSendOrder() {
         val zone = zoneCourante ?: return toast("aucune zone configurée")
         val dest = orderTo.text.toString().trim()
@@ -742,6 +764,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: IllegalArgumentException) {
             return toast(e.message ?: "destination refusée")
         }
+        if (verifierCleOrdresInvalideeEtSignaler(zone)) return
         val pad = (16 * resources.displayMetrics.density).toInt()
         val texteComplet = TextView(this).apply {
             text = "Destinataire : $dest\nZone : ${zone.nomZone}\n\n$body"
@@ -758,6 +781,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun lancerBiometrieOrdre(zone: MaZone, dest: String, body: String) {
+        if (verifierCleOrdresInvalideeEtSignaler(zone)) return
         val me = BusService.address() ?: return toast("service non démarré")
         val km = KeystoreManager()
         val ordresAlias = km.ordresAlias(zone.identiteMachine)
@@ -789,6 +813,8 @@ class MainActivity : AppCompatActivity() {
             .build()
         try {
             prompt.authenticate(info, BiometricPrompt.CryptoObject(km.signature(ordresAlias)))
+        } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            signalerCleOrdresInvalidee()
         } catch (e: Exception) {
             toast("clé des ordres : ${e.message}")
         }
