@@ -70,6 +70,8 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_ORDRE_JETON = "ordre_jeton"
         const val MESSAGE_CLE_ORDRES_INVALIDEE =
             "Vos ordres sont coupés, demandez une nouvelle invitation."
+        const val MESSAGE_ORDRE_NON_CONFIRME =
+            "Envoi non confirmé, il peut encore arriver — attendez la confirmation, un avis ou l'expiration avant de signer de nouveau."
 
         @JvmField
         internal var verificationCleOrdresInvalideePourTest: ((String) -> Boolean)? = null
@@ -754,8 +756,16 @@ class MainActivity : AppCompatActivity() {
         return invalidee
     }
 
+    private fun verifierOrdreNonConfirmeEtSignaler(): Boolean {
+        if (!BusService.aOrdreEnIncertitude()) return false
+        orderStatus.text = MESSAGE_ORDRE_NON_CONFIRME
+        toast(MESSAGE_ORDRE_NON_CONFIRME)
+        return true
+    }
+
     private fun onSendOrder() {
         val zone = zoneCourante ?: return toast("aucune zone configurée")
+        if (verifierOrdreNonConfirmeEtSignaler()) return
         val dest = orderTo.text.toString().trim()
         val body = orderText.text.toString()
         if (body.isBlank()) return toast("ordre vide")
@@ -781,6 +791,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun lancerBiometrieOrdre(zone: MaZone, dest: String, body: String) {
+        if (verifierOrdreNonConfirmeEtSignaler()) return
         if (verifierCleOrdresInvalideeEtSignaler(zone)) return
         val me = BusService.address() ?: return toast("service non démarré")
         val km = KeystoreManager()
@@ -833,6 +844,10 @@ class MainActivity : AppCompatActivity() {
                     if (orderText.text.toString() == body) {
                         orderText.setText("")
                     }
+                } else if (err.contains("envoi non confirmé", ignoreCase = true)) {
+                    val msg = "Ordre $id : $err."
+                    orderStatus.text = msg
+                    toast(msg)
                 } else {
                     orderStatus.text = "Ordre $id NON envoyé : $err"
                 }

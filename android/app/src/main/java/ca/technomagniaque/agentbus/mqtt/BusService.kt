@@ -98,6 +98,9 @@ class BusService : Service() {
             return true
         }
 
+        fun aOrdreEnIncertitude(): Boolean =
+            client?.aOrdreEnIncertitude() ?: _state.value.aOrdreNonConfirme()
+
         fun reselect() {
             client?.onNetworkChanged()
         }
