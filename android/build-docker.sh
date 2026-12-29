@@ -90,7 +90,7 @@ docker run --rm \
 
 APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/debug/app-debug.apk"
 APK_TEST_PATH="${SCRIPT_DIR}/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-echo "[4/4] Vérification de la signature des deux APK (app + instrumentation adb)..."
+echo "[4/4] Vérification de la signature des deux APK (application + instrumentation debug)..."
 for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk; do
     docker run --rm \
         --user "$(id -u):$(id -g)" \
