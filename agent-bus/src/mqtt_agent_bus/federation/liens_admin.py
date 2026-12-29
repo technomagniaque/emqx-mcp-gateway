@@ -15,7 +15,9 @@ certificat que personne ne pourrait révoquer."""
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +30,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from ..inscription.autorite import MAX_CSR, cle_de_csr
 from . import administration as ad
 from . import demandes as dm
+from . import lecture as l
 from . import liens as li
 from .certificats import ILLISIBLE, MAX_CERT_PEM, controler_ac, empreinte_montree, lire_certificat, valide_a
 from .confiance import Confiance
@@ -89,6 +92,62 @@ def lire_demande(texte: str) -> Demande:
     return lien, cle
 
 
+def _membre_en_attente(dossier: Path) -> str:
+    """CN d'un unique connecteur ou passerelle dont la demande attend encore dans ``a-certifier/``, prouvé par sa clé locale."""
+    attente = dossier / dm.A_CERTIFIER
+    demandes = dm._fichiers(attente, ".demande") if attente.is_dir() else []
+    cns, complets = set[str](), set[str]()
+    for p in demandes:
+        identite, cle_demande = dm.lire_demande(dm._lire(p, MAX_CSR))
+        try:
+            lire_cn(identite.cn, li.MEMBRES)
+        except ErreurFederation:
+            continue
+        if dm._der(dm._cle_locale(dossier, identite.nom)) != dm._der(cle_demande):
+            raise ErreurFederation("cle_refusee", f"{identite.nom} : la demande ne correspond pas à la clé de ce dossier")
+        cns.add(identite.cn)
+        complets.add(identite.nom)
+    if len(cns) != 1 or (cn := next(iter(cns))) not in complets:
+        raise ErreurFederation(
+            "fichier_illisible",
+            f"{dossier} : il faut une seule demande en attente de connecteur ou de passerelle (trouvé : {', '.join(sorted(cns)) or 'aucune'})",
+        )
+    return cn
+
+
+def _identite_pour_demande(dossier: Path, organisation: str | None = None) -> tuple[str, bool]:
+    """(nom qualifié du membre, vrai si l'organisation vient d'une autorité installée)."""
+    if organisation is not None:
+        l.identifiant(organisation, "organisation")
+    if (dossier / dm.AC).exists():
+        inst = dm._organisation(lire_certificat(dm._lire(dossier / dm.AC, MAX_CERT_PEM)))
+        if organisation is not None and organisation != inst:
+            raise ErreurFederation("organisation_differente", f"{dossier / dm.AC} est de l'organisation {inst}, pas de {organisation}")
+        trouves = []
+        for p in dm._fichiers(dossier, ".crt"):
+            try:
+                lire_cn(p.stem, li.MEMBRES)
+            except ErreurFederation:
+                continue
+            trouves.append(p.stem)
+        if len(trouves) == 1:
+            return f"{inst}/{trouves[0]}", True
+        if trouves:
+            raise ErreurFederation("fichier_illisible", f"{dossier} : un seul connecteur ou passerelle attendu (trouvé : {', '.join(trouves)})")
+        if organisation is None:
+            raise ErreurFederation(
+                "fichier_illisible",
+                f"{dossier} : aucun certificat installé de connecteur ou de passerelle ; s'il attend encore, ajouter --organisation {inst}",
+            )
+        return f"{inst}/{_membre_en_attente(dossier)}", True
+    if organisation is None:
+        raise ErreurFederation(
+            "fichier_illisible",
+            f"{dossier} : aucun certificat installé ; si le membre vient d'être demandé, ajouter --organisation <nom>",
+        )
+    return f"{organisation}/{_membre_en_attente(dossier)}", False
+
+
 def identite_de(dossier: Path) -> str:
     """Nom qualifié du connecteur ou de la passerelle installé dans ce dossier."""
     organisation = dm._organisation(lire_certificat(dm._lire(dossier / dm.AC, MAX_CERT_PEM)))
@@ -105,9 +164,9 @@ def identite_de(dossier: Path) -> str:
     return f"{organisation}/{trouves[0]}"
 
 
-def demander(dossier: Path, passerelle: str, refaire: bool = False) -> tuple[li.Lien | li.Service, str]:
+def demander(dossier: Path, passerelle: str, refaire: bool = False, organisation: str | None = None) -> tuple[li.Lien | li.Service, str, bool]:
     """Clé neuve et demande, à côté de ce qui sert déjà. Une passerelle qui demande un lien vers elle-même reçoit son certificat de service."""
-    moi = identite_de(dossier)
+    moi, prouvee = _identite_pour_demande(dossier, organisation)
     lien = li.porte(nom_de_service(moi) if moi == passerelle else moi, passerelle)
     cle = ec.generate_private_key(ec.SECP256R1())
     ici, court = dossier / LIENS / nom_de_fichier(lien), _nom_de_cle(cle.public_key())
@@ -123,7 +182,7 @@ def demander(dossier: Path, passerelle: str, refaire: bool = False) -> tuple[li.
             ad._synchroniser(d)
     except OSError as exc:
         raise ErreurFederation("ecriture_impossible", f"{exc.filename or dossier} : {exc.strerror}") from exc
-    return lien, dm.courte(dm._empreinte_cle(cle.public_key()))
+    return lien, dm.courte(dm._empreinte_cle(cle.public_key())), prouvee
 
 
 def _cles(ici: Path) -> list[Path]:
@@ -294,10 +353,31 @@ def _date(maintenant: datetime) -> None:
 
 def _demander(args: argparse.Namespace) -> None:
     dossier = dm._chemin(args.dossier)
-    lien, vue = demander(dossier, args.passerelle, args.refaire)
+    lien, vue, prouvee = demander(dossier, args.passerelle, args.refaire, args.organisation)
+    autre_org = not prouvee and lien.membre.partition("/")[0] != lien.passerelle.partition("/")[0]
+    avertissement = (
+        "ATTENTION : vous vous dites d'une AUTRE organisation que cette passerelle. Si c'est une faute de frappe, ne portez pas cette demande : "
+        "une fois certifiée, ce nom de membre serait pris pour toujours sur ses passerelles."
+    )
+    if args.etat:
+        if autre_org:
+            print(avertissement, file=sys.stderr)
+        print(json.dumps({
+            "v": 1,
+            "membre": lien.membre,
+            "passerelle": lien.passerelle,
+            "empreinte": vue,
+            "a_porter": str(dossier / A_CERTIFIER),
+            "organisation_prouvee": prouvee,
+        }, ensure_ascii=False, separators=(",", ":")))
+        return
     print(f"{lien.membre} vers {lien.passerelle} — empreinte : {vue}\n"
           f"Apportez {dossier / A_CERTIFIER} à l'organisation de cette passerelle, pour « certifier-liens » (aucun secret dedans). La clé reste ici.\n"
           "Un lien déjà en service continue de servir jusqu'à « installer-lien ».")
+    if not prouvee:
+        print("L'organisation vient de --organisation : elle n'est pas encore prouvée. Au retour : « installer » d'abord, puis « installer-lien », qui revérifie tout.")
+    if autre_org:
+        print(avertissement)
 
 
 def _certifier(args: argparse.Namespace) -> None:
@@ -317,7 +397,8 @@ def _certifier(args: argparse.Namespace) -> None:
     li.exiger_noms_libres(registre, [x for x, _ in demandes])       # avant de faire taper une phrase pour rien
     print(f"Liens à certifier par {organisation}. Chaque empreinte doit être celle que la machine du membre a montrée ; pour une autre organisation, faites-la dire de vive voix :\n")
     for lien, cle in demandes:
-        print(f"   {lien.membre}\n      {pourra(lien)}\n      empreinte : {dm.courte(dm._empreinte_cle(cle))}")
+        autre = "      ATTENTION : membre d'une AUTRE organisation\n" if lien.membre.partition("/")[0] != organisation else ""
+        print(f"   {lien.membre}\n{autre}      {pourra(lien)}\n      empreinte : {dm.courte(dm._empreinte_cle(cle))}")
     _date(maintenant)
     _oui(f"Tapez « oui » pour certifier {f'ces {len(demandes)} liens' if len(demandes) > 1 else 'ce lien'}", "rien n'est certifié")
     cle_ac = _ouvrir(dossiers[0])
@@ -386,7 +467,9 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c = commandes.add_parser("demander-lien", help="sur la machine d'un connecteur ou d'une passerelle : demande d'entrer sur le serveur d'une passerelle")
     c.add_argument("passerelle", help="<organisation>/passerelle-<id> ; la sienne, pour une passerelle : c'est son certificat de service")
     c.add_argument("--dossier", type=Path, required=True, help="dossier d'identité de cette machine")
+    c.add_argument("--organisation", help="nom de l'organisation, quand le certificat de ce membre attend encore")
     c.add_argument("--refaire", action="store_true", help="une autre demande, quand la précédente est perdue")
+    c.add_argument("--etat", action="store_true", help="une seule ligne de JSON sur la sortie standard")
     c.set_defaults(faire=_demander)
     c = commandes.add_parser("certifier-liens", help="hors ligne : signe les demandes de lien vers vos passerelles")
     c.add_argument("demandes", type=Path, help="dossier des demandes")

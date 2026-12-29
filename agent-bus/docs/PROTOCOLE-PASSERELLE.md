@@ -1352,7 +1352,7 @@ Une clé naît là où elle sert et n'en sort pas : la machine écrit une **dema
 | `demander <rôle> <nom>` | la machine concernée | la clé neuve prouve qu'elle est là |
 | `certifier <demande ou dossier>` | hors ligne | autorité de l'organisation, après avoir montré nom, rôle et empreinte |
 | `installer <dossier rendu>` | la machine concernée | personne : contrôle, puis range |
-| `demander-lien <passerelle>` | la machine d'un connecteur ou d'une passerelle | la clé neuve prouve qu'elle est là ; vers sa propre passerelle, c'est le certificat de service |
+| `demander-lien <passerelle>` | la machine d'un connecteur ou d'une passerelle | la clé neuve prouve qu'elle est là ; vers sa propre passerelle, c'est le certificat de service ; avec `--organisation <nom>` si le certificat du membre attend encore (rien n'y est prouvé avant `installer-lien`) ; `--etat` rend une ligne de JSON |
 | `certifier-liens <dossier>` | hors ligne, chez l'organisation de la passerelle, avec ses **deux** copies | personne au terminal, puis l'autorité `liens`, après avoir montré chaque membre, ce qu'il pourra et son empreinte |
 | `installer-lien <dossier rendu>` | la machine du membre | juge chaque lien pour ce membre et cette passerelle, et l'autorité du serveur ; vers une autre organisation, `--confiance`, sinon une personne au terminal ; puis met en service |
 | `revoquer-lien <membre>` | hors ligne, avec les **deux** copies | personne au terminal, puis l'autorité `liens` : signe la liste pour Mosquitto, et dit ce qu'il reste à faire pour fermer |
@@ -1389,6 +1389,10 @@ chaque passerelle et à y redémarrer Mosquitto.
   finit. L'ancienne paire est gardée, un certificat plus ancien ne revient pas, et chaque numéro émis reste révocable. Les services lisent leurs certificats au démarrage : les redémarrer.
 - Un certificat neuf mais émis **avant** celui en service n'est pas pris, et l'outil le dit : l'horloge de la machine hors ligne retardait sans doute.
 - **Une autorité se montre toujours de la même façon**, 96 bits, dans `certifier`, `installer`, `verifier-copie`, `certifier-liens` et `installer-lien` : on la compare de vive voix.
+- **`demander-lien --organisation <nom> [--etat]`** : permet de demander un lien avant que le certificat du membre soit revenu, s'il y a exactement un connecteur ou une passerelle
+  en attente dans `a-certifier/` (clé locale vérifiée). Si une autorité (`organisation.crt`) est déjà installée, elle fait foi ; un nom différent sort en `78` (`organisation_differente`) sans rien écrire.
+  Sans autorité installée, l'organisation n'est pas encore prouvée (`installer` puis `installer-lien` revérifient tout au retour) ; si elle diffère de celle de la passerelle, `demander-lien` et `certifier-liens` préviennent avant d'inscrire le nom au registre (`nom_deja_donne`).
+  `--etat` écrit une ligne JSON `{"v":1,"membre":"…","passerelle":"…","empreinte":"…","a_porter":"…","organisation_prouvee":true|false}` (avertissement éventuel sur `stderr`), sorties `0`, `78` (`code : message` sur `stderr`, rien sur `stdout`) ou `130`.
 - **L'autorité du serveur** vient par le même voyage que le certificat, et ne se prouve pas elle-même. Pour la propre organisation du membre, elle doit être celle déjà installée sur la
   machine. Pour une autre, `--confiance confiance.json` la juge ; sinon l'outil montre son empreinte et attend « oui » d'une personne au terminal. Au démarrage, passerelle et connecteur
   refusent un lien dont l'autorité n'est pas celle que `confiance.json` donne à l'organisation de la passerelle visée : cette organisation doit donc y figurer.
