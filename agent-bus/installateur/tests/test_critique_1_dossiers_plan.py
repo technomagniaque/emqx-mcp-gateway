@@ -149,7 +149,10 @@ def test_critique_1_plan_slash_dans_fausse_racine_preserve_existant(
     assert plan.var_dir == fausse / "var/lib/mqtt-agent-bus"
     assert plan.unites_dir == fausse / "etc/systemd/system"
     assert plan.partage_dir == fausse / "var/lib/mqtt-agent-bus-partage"
-    assert plan.travail_dir == fausse / "var/lib/mqtt-agent-bus/travail"
+    assert plan.travail_dir == fausse / "var/tmp/mqtt-agent-bus-travail"
+    assert plan.etat_dir == fausse / "var/lib/mqtt-agent-bus-installateur"
+    assert not plan.etat_dir.is_relative_to(plan.var_dir)
+    assert not plan.travail_dir.is_relative_to(plan.var_dir)
 
     def faux_admin(args: list[str]) -> tuple[int, str]:
         if args[0] == "creer-zone":

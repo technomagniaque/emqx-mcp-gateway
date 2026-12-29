@@ -186,3 +186,8 @@ def test_vraie_racine_dans_conteneur_root() -> None:
     )
     code, sortie = _conduire_lancement_en_pty(script, delai=120.0)
     assert code == 0, f"Échec installation sur « / » (code {code}) :\n{sortie}"
+    assert (c1 / "org" / "secours").is_dir()
+    assert (c2 / "org" / "secours").is_dir()
+    assert not Path("/var/tmp/mqtt-agent-bus-travail").exists()
+    assert not Path("/var/lib/mqtt-agent-bus/etat").exists()
+    assert not Path("/var/lib/mqtt-agent-bus/travail").exists()

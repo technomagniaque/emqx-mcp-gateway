@@ -42,7 +42,7 @@ _DOSSIERS_SYSTEME = _DOSSIERS_SYSTEME_PARENTS_UNITES | frozenset({
 _SOUS_DOSSIERS_AUTORISES = frozenset({
     "passerelle", "connecteur", "inscription", "mosquitto-passerelle", "mosquitto-zone", "mosquitto",
     "identites", "prep", "zone", "usb-cert", "usb-liens", "transport-appareils", "hors_ligne",
-    "copie-1", "copie-2", "revocation", "suivi",
+    "copie-1", "copie-2", "revocation", "suivi", "secours",
 })
 _FICHIERS_SYSTEME_EXCLUS = frozenset({"passwd", "shadow", "group", "fstab", "hostname", "hosts", "status"})
 
@@ -317,9 +317,10 @@ def executer_installation_zone(
     partage_dir = params.partage_dir
     c1, c2 = params.copies_hors_ligne
 
-    for d in (travail, ident, prep, etc_dir, var_dir, params.log_dir):
+    for d in (travail, ident, prep, params.log_dir):
         _creer_dossier_si_absent(d, mode=0o700)
-    _creer_dossier_si_absent(unites_dir, mode=0o755)
+    for d in (etc_dir, var_dir, unites_dir):
+        _creer_dossier_si_absent(d, mode=0o755)
     if params.avec_telephones:
         _creer_dossier_si_absent(partage_dir, mode=0o700)
 
@@ -362,8 +363,11 @@ def executer_installation_zone(
     membres_liens = ["passerelle"] + (["connecteur"] if params.profil != "vps" else [])
 
     if not _deja("install_identites"):
+        secours_c1 = c1 / "secours"
+        secours_c2 = c2 / "secours"
+        _creer_dossier_si_absent(secours_c1, mode=0o700)
         for cle_d, args_d, tty in demandes:
-            d = ident / cle_d
+            d = secours_c1 if cle_d == "secours" else ident / cle_d
             if tty:
                 _exiger(interactif(["demander", *args_d, "--dossier", str(d)]), f"demander {cle_d}")
             else:
@@ -374,11 +378,14 @@ def executer_installation_zone(
         _exiger(interactif(["certifier", str(usb_cert), "--autorites", str(c1)]), "certifier")
 
         for cle_d, _, _ in demandes:
-            d = ident / cle_d
+            d = secours_c1 if cle_d == "secours" else ident / cle_d
             rendu = d / "rendu"
             _copier_fichiers(usb_cert, rendu, "*.crt")
             code, out = _admin_sans_tty(["installer", str(rendu), "--dossier", str(d)])
             _exiger(code, f"installer {cle_d}", out)
+
+        _creer_dossier_si_absent(c2, mode=0o700)
+        copier_arbre_sur(secours_c1, secours_c2, uids_admis=uids_services_admis())
 
         for cle_d in membres_liens:
             d = ident / cle_d
@@ -499,6 +506,7 @@ def executer_installation_zone(
     if not _deja("install_unites"):
         verifier_absence_cles_hors_ligne(etc_dir)
         verifier_absence_cles_hors_ligne(var_dir)
+        verifier_absence_cles_hors_ligne(travail)
         appliquer_droits_services(
             etc_base=etc_dir,
             var_base=var_dir,

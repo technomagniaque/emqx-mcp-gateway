@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import secrets
@@ -15,7 +16,7 @@ from .detection import ErreurParcours, EtatSysteme, detecter_systeme
 from .execution import ParametresZone, ResultatInstallation, executer_installation_zone
 from .fs_sur import ajouter_ligne_sur, ecrire_fichier_sur, ouvrir_dossier_sur, ouvrir_fichier_sur
 from .parcours import Profil, ReponseParcours, executer_parcours
-from .securite_fs import PlanComptes, comptes_pour_os
+from .securite_fs import PlanComptes, comptes_pour_os, nettoyer_transport
 from .unites import ServiceAActiver, activer_services
 from .venv_outil import appeler_install_sh, chemins_venv, preparer_venv
 
@@ -82,18 +83,19 @@ def construire_plan(
             var_dir = _ancrer_sous_prefixe(Path("/usr/local/var/lib/mqtt-agent-bus"), prefixe_fs)
             partage_dir = _ancrer_sous_prefixe(Path("/usr/local/var/lib/mqtt-agent-bus-partage"), prefixe_fs)
             unites_dir = _ancrer_sous_prefixe(Path("/Library/LaunchDaemons"), prefixe_fs)
-            travail_dir = _ancrer_sous_prefixe(Path("/usr/local/var/lib/mqtt-agent-bus/travail"), prefixe_fs)
+            travail_dir = _ancrer_sous_prefixe(Path("/var/tmp/mqtt-agent-bus-travail"), prefixe_fs)
             log_dir = _ancrer_sous_prefixe(Path("/usr/local/var/log/mqtt-agent-bus"), prefixe_fs)
         else:
             etc_dir = _ancrer_sous_prefixe(Path("/etc/mqtt-agent-bus"), prefixe_fs)
             var_dir = _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus"), prefixe_fs)
             partage_dir = _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus-partage"), prefixe_fs)
             unites_dir = _ancrer_sous_prefixe(Path("/etc/systemd/system"), prefixe_fs)
-            travail_dir = _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus/travail"), prefixe_fs)
+            travail_dir = _ancrer_sous_prefixe(Path("/var/tmp/mqtt-agent-bus-travail"), prefixe_fs)
             log_dir = _ancrer_sous_prefixe(Path("/var/log/mqtt-agent-bus"), prefixe_fs)
         venv_dir = _ancrer_sous_prefixe(chemins_venv(os_nom, systeme=reponse.role != "poste"), prefixe_fs)
+        etat_etat_sys = "/usr/local/var/lib/mqtt-agent-bus-installateur" if os_nom == "darwin" else "/var/lib/mqtt-agent-bus-installateur"
         etat_dir = (
-            _ancrer_sous_prefixe(Path("/var/lib/mqtt-agent-bus/etat"), prefixe_fs)
+            _ancrer_sous_prefixe(Path(etat_etat_sys), prefixe_fs)
             if reponse.role != "poste"
             else Path.home() / ".local/state/mqtt-agent-bus"
         )
@@ -269,6 +271,12 @@ def _executer_etape_comptes(plan: PlanInstallation, executer_systeme: Callable[[
 def _services_a_activer(plan: PlanInstallation, noms_unites: list[str]) -> list[ServiceAActiver]:
     ext = ".plist" if plan.profil is Profil.MAC else ".service"
     sep = "." if plan.profil is Profil.MAC else "-"
+    utilisateurs = {
+        "passerelle": plan.comptes.passerelle,
+        "connecteur": plan.comptes.connecteur,
+        "inscription": plan.comptes.inscription,
+        "entree": plan.comptes.mosquitto,
+    }
     liste: list[ServiceAActiver] = []
     for nom_unite in sorted(noms_unites):
         role = "autre"
@@ -283,9 +291,31 @@ def _services_a_activer(plan: PlanInstallation, noms_unites: list[str]) -> list[
                 unite=nom_unite,
                 fichier_config=cfg,
                 fichier_unite=plan.unites_dir / nom_unite,
+                utilisateur=utilisateurs.get(role),
             )
         )
     return liste
+
+
+def _executer_defaut(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+    opts: dict[str, Any] = {"capture_output": True, "text": True, "check": False}
+    for k in ("user", "group"):
+        if k in kw:
+            opts[k] = kw[k]
+    return subprocess.run(cmd, **opts)
+
+
+def _runner_activation(executer_systeme: Callable[..., subprocess.CompletedProcess[str]]) -> Callable[..., subprocess.CompletedProcess[str]]:
+    try:
+        sig = inspect.signature(executer_systeme)
+        accepte_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD or p.name == "user" for p in sig.parameters.values())
+    except (TypeError, ValueError):
+        accepte_kw = False
+    if accepte_kw:
+        def _appel(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+            return executer_systeme(cmd, **kw)
+        return _appel
+    return lambda cmd, **_kw: executer_systeme(cmd)
 
 
 _ENV_ESSAI_RACINE = "MQTT_AGENT_BUS_ESSAI_RACINE_CONTENEUR"
@@ -308,7 +338,7 @@ def executer_lancement(
     autoriser_essai_vps: bool = False,
     demander: Callable[[str], str] = input,
     afficher: Callable[[str], None] = print,
-    executer_systeme: Callable[..., subprocess.CompletedProcess[str]] = lambda cmd, **_kw: subprocess.run(cmd, capture_output=True, text=True, check=False),
+    executer_systeme: Callable[..., subprocess.CompletedProcess[str]] = _executer_defaut,
     installer_zone_fn: Callable[..., ResultatInstallation] = executer_installation_zone,
     preparer_venv_fn: Callable[..., Path] = preparer_venv,
     dev_fn: Callable[[Path], int] | None = None,
@@ -462,9 +492,11 @@ def executer_lancement(
                         "Liste exacte des unités absente dans etapes.json : impossible de reprendre l'activation.",
                     )
             services = _services_a_activer(plan, noms_unites)
-            activer_services(init=plan.init, binaire=binaire, services=services, runner=lambda cmd, **kw: executer_systeme(cmd))
+            activer_services(init=plan.init, binaire=binaire, services=services, runner=_runner_activation(executer_systeme))
 
         faire_geste("activation", "Vérification et activation des services...", _etape_activation)
+        if reponse.role != "poste":
+            nettoyer_transport(plan.travail_dir, demander=demander)
         afficher("Installation terminée avec succès.")
         return 0
     finally:

@@ -1,8 +1,10 @@
 """Générateurs d'unités systemd et launchd (passerelle, connecteur, inscription, entree, N mosquitto)."""
 from __future__ import annotations
 
+import inspect
 import os
 import plistlib
+import pwd
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +34,7 @@ class ServiceAActiver:
     fichier_config: Path
     fichier_unite: Path
     utilisateur_uniquement: bool = False
+    utilisateur: str | None = None
 
 
 _DESCRIPTIONS = {
@@ -258,6 +261,17 @@ def generer_plists_launchd(
     return sorties
 
 
+def _accepte_kwarg_user(runner: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(runner)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.kind is inspect.Parameter.VAR_KEYWORD or p.name == "user":
+            return True
+    return False
+
+
 def activer_services(
     *,
     init: str,
@@ -265,11 +279,17 @@ def activer_services(
     services: Iterable[ServiceAActiver],
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> None:
-    """Vérifie chaque configuration (--verifier) avant toute activation systemd/launchd."""
+    """Vérifie chaque configuration (--verifier) sous le compte du service avant activation."""
     liste = list(services)
+    peut_user = os.geteuid() == 0 and _accepte_kwarg_user(runner)
     for srv in liste:
         if srv.role in ("passerelle", "connecteur", "inscription", "entree"):
-            res = runner([str(binaire), srv.role, "--fichier", str(srv.fichier_config), "--verifier"], capture_output=True, text=True, check=False)
+            kw_run: dict[str, object] = {"capture_output": True, "text": True, "check": False}
+            if peut_user and srv.utilisateur:
+                pw = pwd.getpwnam(srv.utilisateur)
+                kw_run["user"] = pw.pw_uid
+                kw_run["group"] = pw.pw_gid
+            res = runner([str(binaire), srv.role, "--fichier", str(srv.fichier_config), "--verifier"], **kw_run)
             if res.returncode != 0:
                 raise ErreurUnite(f"Vérification refusée pour {srv.role} : {res.stderr.strip()}")
 

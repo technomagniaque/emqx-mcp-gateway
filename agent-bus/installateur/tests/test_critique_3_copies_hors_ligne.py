@@ -100,7 +100,7 @@ def test_critique_3_copies_q4_dans_plan_et_passees_a_admin(
         return b
 
     affichages: list[str] = []
-    reponses = iter(["1", "2", "3", f"{c1},{c2}", "oui"])
+    reponses = iter(["1", "2", "3", f"{c1},{c2}", "oui", "oui"])
     code = main(
         ["--profil", "linux", "--init", "aucun", "--racine", str(racine)],
         demander=lambda _: next(reponses),
@@ -111,6 +111,7 @@ def test_critique_3_copies_q4_dans_plan_et_passees_a_admin(
         dev_fn=lambda p: 101 if "cle_usb_1" in str(p) else 202,
     )
     assert code == 0, "\n".join(affichages)
+    assert not (racine / "travail").exists()
 
     creer_org = next(c for c in cmds_interactives if c[0] == "creer-organisation")
     assert creer_org[creer_org.index("--dossier") + 1] == str(c1)

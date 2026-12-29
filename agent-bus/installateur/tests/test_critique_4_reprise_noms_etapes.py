@@ -109,7 +109,7 @@ def test_critique_4_noms_figes_avant_premier_geste_et_reprise_sous_etapes(
     nb_i_avant = len(appels_interactif)
     nb_s_avant = len(appels_sans_tty)
     affichages: list[str] = []
-    rep_2 = iter(["1", "2", "3", f"{c1},{c2}", "oui"])
+    rep_2 = iter(["1", "2", "3", f"{c1},{c2}", "oui", "oui"])
     code_2 = main(
         ["--profil", "linux", "--init", "aucun", "--racine", str(racine)],
         demander=lambda _: next(rep_2),
@@ -119,6 +119,7 @@ def test_critique_4_noms_figes_avant_premier_geste_et_reprise_sous_etapes(
         dev_fn=lambda p: 1 if "cle_1" in str(p) else 2,
     )
     assert code_2 == 0, "\n".join(affichages)
+    assert not (racine / "travail").exists()
     nouveaux_i = appels_interactif[nb_i_avant:]
     nouveaux_s = appels_sans_tty[nb_s_avant:]
     assert not any(c[0] == "creer-organisation" for c in nouveaux_i)

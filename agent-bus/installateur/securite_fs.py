@@ -145,12 +145,14 @@ def appliquer_droits_services(
     uids_admis: frozenset[int] | None = None,
 ) -> None:
     """Pose 0700/0600 (récursif sans symlink) et le dossier commun 3770 par descripteurs."""
-    ids_roles = {
+    ids_roles: dict[str, tuple[int, int]] = {
         "passerelle": resoudre_compte(comptes.passerelle),
-        "connecteur": resoudre_compte(comptes.connecteur),
-        "inscription": resoudre_compte(comptes.inscription),
         "mosquitto": resoudre_compte(comptes.mosquitto),
     }
+    if os.path.lexists(etc_base / "connecteur"):
+        ids_roles["connecteur"] = resoudre_compte(comptes.connecteur)
+    if os.path.lexists(etc_base / "inscription") or partage_dir is not None:
+        ids_roles["inscription"] = resoudre_compte(comptes.inscription)
     admis = (
         uids_admis
         if uids_admis is not None
@@ -181,10 +183,9 @@ def appliquer_droits_services(
             )
 
         var_base.parent.mkdir(parents=True, exist_ok=True)
-        vbase_fd = ouvrir_dossier_sur(var_base, creer=True, uids_admis=admis)
+        vbase_fd = ouvrir_dossier_sur(var_base, creer=True, uids_admis=admis, mode_creation=0o755)
         os.close(vbase_fd)
-        for role in ("passerelle", "connecteur", "inscription", "mosquitto"):
-            uid, gid = ids_roles[role]
+        for role, (uid, gid) in ids_roles.items():
             _appliquer_sur_dossier(
                 var_base / role,
                 uid=uid,
