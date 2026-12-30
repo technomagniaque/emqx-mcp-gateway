@@ -61,9 +61,9 @@ data class InvitationOuverte(
     val caPem: String,
     val caCert: X509Certificate,
     val caSha256: String,
-    val confianceJson: String = "",
-    val confiance: ConfianceLocale? = null,
-    val controleurGroupe: String? = null,
+    val confianceJson: String,
+    val confiance: ConfianceLocale,
+    val controleurGroupe: String?,
 ) {
     /** Conservée uniquement en mémoire vive tant que l'issue réseau est incertaine (A37). */
     @Transient
@@ -467,7 +467,6 @@ class ClientInscription(
             val caRepPem = obj["ca_pem"] as? String ?: throw IllegalArgumentException("ca_pem absent")
             val caRepCert = CertificateChainValidator.parsePem(caRepPem.toByteArray(Charsets.US_ASCII))
             val confiance = ouverte.confiance
-                ?: throw IllegalStateException("confiance scellée absente de l'invitation ouverte")
             val autoritesAppareils = confiance.autoritesAppareilsActives(ouverte.organisationId)
             require(autoritesAppareils.isNotEmpty()) {
                 "aucune autorité d'appareils active dans la confiance de la zone"

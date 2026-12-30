@@ -33,13 +33,6 @@ class MaZoneStore(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private fun fichierConfiance(): File? = runCatching { context.filesDir }.getOrNull()?.let { File(it, NOM_CONFIANCE) }
 
-    private fun ecrireConfianceAtomique(texte: String) {
-        val cible = fichierConfiance() ?: return
-        val tmp = File(cible.parentFile, "$NOM_CONFIANCE.tmp")
-        tmp.writeText(texte, Charsets.UTF_8)
-        check(tmp.renameTo(cible)) { "écriture atomique de $NOM_CONFIANCE impossible" }
-    }
-
     private fun effacerConfiance() {
         val cible = fichierConfiance() ?: return
         File(cible.parentFile, "$NOM_CONFIANCE.tmp").delete()
@@ -72,7 +65,6 @@ class MaZoneStore(private val context: Context) {
 
     fun enregistrerNouvelleZone(zone: MaZone) {
         verifierNouvelleZoneAutorisee()
-        ecrireConfianceAtomique(zone.confianceJson)
         check(prefs.edit().putString(KEY_ZONE_JSON, zone.toJson()).commit()) {
             "enregistrement de la zone impossible"
         }
@@ -89,7 +81,6 @@ class MaZoneStore(private val context: Context) {
                 "mise à jour refusée : identité, zone ou AC différente de « ${existante.nomZone} »"
             )
         }
-        ecrireConfianceAtomique(zone.confianceJson)
         check(prefs.edit().putString(KEY_ZONE_JSON, zone.toJson()).commit()) {
             "mise à jour de la zone impossible"
         }

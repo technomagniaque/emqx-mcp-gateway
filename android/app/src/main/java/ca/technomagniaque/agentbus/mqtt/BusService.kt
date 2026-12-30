@@ -76,9 +76,9 @@ class BusService : Service() {
             _state.value = etatSurArret(_state.value)
         }
 
-        fun send(to: String, text: String, zoneCible: String? = null, sujet: String? = null): Boolean {
+        fun send(to: String, text: String, zoneCible: String? = null, sujet: String? = null, fil: String? = null): Boolean {
             val c = client ?: return false
-            return c.send(to, text, thread = sujet, zoneCible = zoneCible)
+            return c.send(to, text, thread = fil, zoneCible = zoneCible, sujet = sujet)
         }
 
         fun effacerRegistreAntiRejeu(context: Context): Boolean {

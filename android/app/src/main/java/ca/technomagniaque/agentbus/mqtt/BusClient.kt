@@ -726,6 +726,7 @@ class BusClient(
         thread: String? = null,
         replyTo: String? = null,
         zoneCible: String? = null,
+        sujet: String? = null,
     ): Boolean {
         val c = current ?: run {
             update { it.copy(lastError = "envoi impossible : pas connecté") }
@@ -742,7 +743,7 @@ class BusClient(
                 return false
             }
             val sujetValide = try {
-                thread?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                sujet?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     LectureStricteProtocole.sujet(it, "sujet")
                 } ?: "message"
             } catch (e: Exception) {

@@ -51,7 +51,6 @@ class ManifesteEtTextesEtape10Test {
 
         val EXPORTES_AVEC_PERMISSION: Map<String, String?> = mapOf(
             "ca.technomagniaque.agentbus.ui.MainActivity" to null,
-            "ca.technomagniaque.agentbus.mqtt.DemarrageReceiver" to null,
             "ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsService" to "android.permission.BIND_APP_FUNCTION_SERVICE",
             "androidx.work.impl.background.systemjob.SystemJobService" to "android.permission.BIND_JOB_SERVICE",
             "androidx.work.impl.diagnostics.DiagnosticsReceiver" to "android.permission.DUMP",

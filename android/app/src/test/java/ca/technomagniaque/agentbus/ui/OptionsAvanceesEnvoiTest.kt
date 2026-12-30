@@ -128,13 +128,13 @@ class OptionsAvanceesEnvoiTest {
         client.attacherClientPourTest(fakeClient)
 
         // Sujet invalide : doit refuser AVANT de toucher à la clé / signature
-        val okInvalide = client.send("agent@serveur-b", "bonjour", thread = "sujet invalide !", zoneCible = "zone-b")
+        val okInvalide = client.send("agent@serveur-b", "bonjour", zoneCible = "zone-b", sujet = "sujet invalide !")
         assertFalse("un sujet invalide doit être refusé", okInvalide)
         assertEquals("aucune signature ne doit être demandée sur un sujet invalide", 0, appelsSignataire)
         assertTrue(payloads.isEmpty())
 
-        // Zone cible + sujet valides : l'enveloppe déposée porte la zone et le sujet saisis
-        val okValide = client.send("agent@serveur-b", "bonjour zone b", thread = "sujet/test-1", zoneCible = "zone-b")
+        // Zone cible + sujet valides : l'enveloppe déposée porte la zone et le sujet saisis, sans mélanger fil et sujet
+        val okValide = client.send("agent@serveur-b", "bonjour zone b", zoneCible = "zone-b", sujet = "sujet/test-1")
         assertTrue("l'envoi vers une autre zone avec sujet valide doit réussir", okValide)
         assertEquals(1, appelsSignataire)
         assertEquals(1, payloads.size)
