@@ -681,6 +681,13 @@ class MainActivity : AppCompatActivity() {
             val zone = m.resumeZone()?.let { " $it" } ?: ""
             "${m.receivedAt}  de ${m.from}$sig$zone\n${m.text}"
         }
+        if (s.dernierAvisRefus == null &&
+            s.aOrdreNonConfirme() &&
+            s.lastError?.contains("envoi non confirmé", ignoreCase = true) == true &&
+            !orderStatus.text.toString().contains("envoi non confirmé", ignoreCase = true)
+        ) {
+            orderStatus.text = MESSAGE_ORDRE_NON_CONFIRME
+        }
         s.dernierAvisRefus?.let { avis ->
             orderStatus.text = avis.messageLisible()
             proposerRemplacantControleurSiPertinent(avis)

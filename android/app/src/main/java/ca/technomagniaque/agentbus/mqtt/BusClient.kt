@@ -124,6 +124,20 @@ class BusClient(
         var prochainEssai: Instant = Instant.now().plusSeconds(RENVOI_INITIAL_S),
     )
 
+    private class EnvoiOrdreEnVol(
+        val client: Mqtt5AsyncClient,
+        val id: String,
+        val expireA: Instant,
+        private val callback: (String?) -> Unit,
+    ) {
+        private val appele = AtomicBoolean(false)
+        fun notifierUneFois(message: String?) {
+            if (appele.compareAndSet(false, true)) {
+                callback(message)
+            }
+        }
+    }
+
     val me = Address(BusProtocol.KIND, Addressing.sanitizeSegment(identiteMachine), Addressing.sanitizeSegment(instance))
     private val clientId = "${me.host}-${me.instance}"
     private val startedAt = OrderSignature.isoUtc(Instant.now())
@@ -134,6 +148,7 @@ class BusClient(
     private val ordresEnvoyesIds = ArrayDeque<String>()
     private val messagesEnAttente = linkedMapOf<String, MessageEnAttente>()
     private val ordresIncertains = linkedMapOf<String, OrdreEnIncertitude>()
+    private val ordresEnVol = mutableListOf<EnvoiOrdreEnVol>()
     @Volatile private var confianceActive: ConfianceLocale? =
         if (confiance != null && magasinRevocations != null) {
             magasinRevocations.appliquerSur(confiance)
@@ -326,12 +341,41 @@ class BusClient(
                     false
                 }
             }
+            val enVolSurMine = synchronized(ordresEnVol) {
+                val mine = holder[0]
+                if (mine == null) emptyList()
+                else ordresEnVol.filter { it.client === mine }.also { ordresEnVol.removeAll(it) }
+            }
+            if (etaitCourant && enVolSurMine.isNotEmpty()) {
+                val premierId = enVolSurMine.first().id
+                val now = clock.instant()
+                val nonConfirmes = listeOrdresNonConfirmes(now)
+                updateIfRunning {
+                    it.copy(
+                        connection = "reconnexion…",
+                        tls = "",
+                        lastError = "ordre $premierId : envoi non confirmé, il peut encore arriver",
+                        ordresNonConfirmes = nonConfirmes,
+                    )
+                }
+                for (envoi in enVolSurMine) {
+                    envoi.notifierUneFois("envoi non confirmé, il peut encore arriver")
+                }
+            }
             if (etaitCourant && !stopped && !exec.isShutdown) {
                 runCatching {
                     exec.execute {
                         if (stopped || current != null) return@execute
                         log("coupure ${endpoint.label} : ${cause.message}")
-                        updateIfRunning { it.copy(connection = "reconnexion…", tls = "", lastError = cause.message) }
+                        updateIfRunning {
+                            val garderIncertitude = it.ordresNonConfirmes.any { ord -> ord.expireA.isAfter(clock.instant()) } &&
+                                it.lastError?.contains("envoi non confirmé", ignoreCase = true) == true
+                            it.copy(
+                                connection = "reconnexion…",
+                                tls = "",
+                                lastError = if (garderIncertitude) it.lastError else cause.message,
+                            )
+                        }
                         scheduleRetry()
                     }
                 }
@@ -658,6 +702,19 @@ class BusClient(
         }
         val payloadBytes = CanonicalJson.compact(payload).toByteArray(Charsets.UTF_8)
         val expireA = extraireExpirePayload(payload) ?: clock.instant().plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
+        // A96 : inscrire l'ordre comme incertain dès avant publishWith, pour bloquer toute double signature
+        // et prévenir immédiatement si le client courant se déconnecte sans PUBACK (session gardée 24 h).
+        val envoiEnVol = if (msgId != null) {
+            inscrireOrdreIncertainInitial(msgId, expireA)
+            EnvoiOrdreEnVol(c, msgId, expireA, onDone).also { envoi ->
+                synchronized(ordresEnVol) { ordresEnVol += envoi }
+            }
+        } else {
+            null
+        }
+        val notifier: (String?) -> Unit = { msg ->
+            if (envoiEnVol != null) envoiEnVol.notifierUneFois(msg) else onDone(msg)
+        }
         c.publishWith()
             .topic(topic)
             .payload(payloadBytes)
@@ -665,24 +722,33 @@ class BusClient(
             .messageExpiryInterval(LectureStricteProtocole.DUREE_MAX_S)
             .send()
             .whenComplete { result, err ->
+                if (envoiEnVol != null) {
+                    synchronized(ordresEnVol) { ordresEnVol.remove(envoiEnVol) }
+                }
                 val erreurReelle = err ?: result?.error?.orElse(null)
                 if (erreurReelle == null) {
+                    if (msgId != null) {
+                        retirerOrdreIncertain(msgId)
+                    }
                     if (enZone && msgId != null) {
                         enregistrerMessageEnAttente(msgId, topic, payloadBytes, expireA)
                     }
-                    onDone(null)
+                    notifier(null)
                 } else {
                     if (msgId != null) {
                         retirerMessageEnAttente(msgId)
                     }
-                    if (estIncertainApresPublication(erreurReelle, result)) {
+                    if (estRefusCertainAvantPuback(erreurReelle, result)) {
+                        if (msgId != null) {
+                            retirerOrdreIncertain(msgId)
+                        }
+                        updateIfRunning { it.copy(lastError = "ordre : ${erreurReelle.message}") }
+                        notifier(erreurReelle.message ?: erreurReelle::class.java.simpleName)
+                    } else {
                         if (msgId != null) {
                             enregistrerOrdreNonConfirme(msgId, expireA)
                         }
-                        onDone("envoi non confirmé, il peut encore arriver")
-                    } else {
-                        updateIfRunning { it.copy(lastError = "ordre : ${erreurReelle.message}") }
-                        onDone(erreurReelle.message ?: erreurReelle::class.java.simpleName)
+                        notifier("envoi non confirmé, il peut encore arriver")
                     }
                 }
             }
@@ -777,23 +843,45 @@ class BusClient(
         ordresIncertains.isNotEmpty()
     }
 
-    private fun estIncertainApresPublication(err: Throwable, result: Mqtt5PublishResult?): Boolean {
-        if (result?.error?.isPresent == true) return false
+    private fun estRefusCertainAvantPuback(err: Throwable, result: Mqtt5PublishResult?): Boolean {
+        if (result?.error?.isPresent == true) return true
         var cur: Throwable? = err
         while (cur != null) {
             when (cur) {
                 is com.hivemq.client.mqtt.mqtt5.exceptions.Mqtt5PubAckException,
                 is com.hivemq.client.mqtt.exceptions.MqttClientStateException,
+                is com.hivemq.client.mqtt.exceptions.MqttEncodeException -> return true
                 is com.hivemq.client.mqtt.exceptions.MqttSessionExpiredException,
-                is com.hivemq.client.mqtt.exceptions.MqttEncodeException -> return false
                 is com.hivemq.client.mqtt.exceptions.ConnectionClosedException,
                 is com.hivemq.client.mqtt.mqtt5.exceptions.Mqtt5DisconnectException,
                 is java.io.IOException,
-                is java.util.concurrent.TimeoutException -> return true
+                is java.util.concurrent.TimeoutException -> return false
             }
             cur = cur.cause
         }
         return false
+    }
+
+    private fun inscrireOrdreIncertainInitial(id: String, expireA: Instant) {
+        val now = clock.instant()
+        synchronized(ordresIncertains) {
+            ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }
+            ordresIncertains[id] = OrdreEnIncertitude(id, expireA)
+        }
+        val nonConfirmes = listeOrdresNonConfirmes(now)
+        updateIfRunning { it.copy(ordresNonConfirmes = nonConfirmes) }
+    }
+
+    private fun retirerOrdreIncertain(id: String) {
+        val now = clock.instant()
+        val retire = synchronized(ordresIncertains) {
+            val exp = ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }
+            (ordresIncertains.remove(id) != null) || exp
+        }
+        if (retire) {
+            val nonConfirmes = listeOrdresNonConfirmes(now)
+            updateIfRunning { it.copy(ordresNonConfirmes = nonConfirmes) }
+        }
     }
 
     private fun listeOrdresNonConfirmes(now: Instant = clock.instant()): List<OrdreEnIncertitude> =
