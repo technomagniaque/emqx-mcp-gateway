@@ -15,8 +15,10 @@ import ca.technomagniaque.agentbus.federation.ErreurFederationProtocole
 import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MagasinRevocations
+import ca.technomagniaque.agentbus.federation.MessageEnAttenteStocke
 import ca.technomagniaque.agentbus.federation.PaireRevocationPanne
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
+import ca.technomagniaque.agentbus.federation.RegistreMessagesAttente
 import ca.technomagniaque.agentbus.federation.RegistreOrdresIncertains
 import ca.technomagniaque.agentbus.federation.RegistreOrdresSuivis
 import ca.technomagniaque.agentbus.federation.RelaisPanne
@@ -106,6 +108,7 @@ class BusClient(
     private val clock: Clock = Clock.systemUTC(),
     private val registreOrdresIncertains: RegistreOrdresIncertains? = null,
     private val registreOrdresSuivis: RegistreOrdresSuivis? = null,
+    private val registreMessagesAttente: RegistreMessagesAttente? = null,
 ) {
     companion object {
         const val DESCRIPTION = "AgentBus Android (mTLS post-quantique, double pile IPv6)"
@@ -162,6 +165,10 @@ class BusClient(
         registreOrdresIncertains ?: boitePersistante?.fichierOrdresIncertainsVoisin()?.let { RegistreOrdresIncertains(it) }
     private val registreOrdresSuivisEffectif: RegistreOrdresSuivis? =
         registreOrdresSuivis ?: boitePersistante?.fichierOrdresSuivisVoisin()?.let { RegistreOrdresSuivis(it) }
+    private val registreMessagesAttenteEffectif: RegistreMessagesAttente? =
+        registreMessagesAttente ?: boitePersistante?.fichierMessagesAttenteVoisin()?.let { RegistreMessagesAttente(it) }
+    private val messagesAttenteInitiaux: List<MessageEnAttenteStocke> =
+        registreMessagesAttenteEffectif?.actifs(clock.instant()).orEmpty()
     private val boiteChargeeSynchrone: Boolean =
         boitePersistante == null || boitePersistante.chargeeDeFaconSynchrone
     private val revocationsChargeesSynchrone: Boolean =
@@ -178,6 +185,7 @@ class BusClient(
         if (boiteChargeeSynchrone) boitePersistante?.avertissementChargement else null,
         if (revocationsChargeesSynchrone) magasinRevocations?.avertissementChargement else null,
         registreOrdresIncertainsEffectif?.avertissementChargement,
+        registreMessagesAttenteEffectif?.avertissementChargement,
     ).joinToString("\n").takeIf { it.isNotEmpty() }
 
     @Volatile private var state = BusState(
@@ -186,6 +194,7 @@ class BusClient(
         lastError = avertissementInitialStockage ?: ordresIncertainsInitiaux.firstOrNull()?.let {
             "ordre ${it.id} : envoi non confirmé, il peut encore arriver"
         },
+        messagesEnAttenteIds = messagesAttenteInitiaux.map { it.id },
         ordresNonConfirmes = ordresIncertainsInitiaux,
         avertissementStockage = avertissementInitialStockage,
         revocationsAbimees = revocationsChargeesSynchrone && magasinRevocations?.fichierAbime == true,
@@ -212,6 +221,21 @@ class BusClient(
             if (suivi.estOrdre) enregistrerOrdreEnvoye(suivi.id)
             if (suivi.refuseDefinitivement) enregistrerOrdreRefuseDefinitivement(suivi.id)
         }
+        val nowInit = clock.instant()
+        synchronized(messagesEnAttente) {
+            for (m in messagesAttenteInitiaux) {
+                val delai = m.delaiSec.coerceIn(RENVOI_INITIAL_S, RENVOI_MAX_S)
+                messagesEnAttente[m.id] = MessageEnAttente(
+                    id = m.id,
+                    topic = m.topic,
+                    payload = m.payload,
+                    expireA = m.expireA,
+                    delaiSec = delai,
+                    prochainEssai = nowInit.plusSeconds(delai),
+                )
+                enregistrerMessageEnvoye(m.id)
+            }
+        }
         if (boitePersistante != null && boiteChargeeSynchrone) {
             initialiserBoiteEnMemoire(boitePersistante.messages(), boitePersistante.avertissementChargement)
         }
@@ -221,6 +245,7 @@ class BusClient(
         boitePersistante?.avertissementChargement,
         magasinRevocations?.avertissementChargement,
         registreOrdresIncertainsEffectif?.avertissementChargement,
+        registreMessagesAttenteEffectif?.avertissementChargement,
     ).joinToString("\n").takeIf { it.isNotEmpty() }
 
     private fun initialiserBoiteEnMemoire(initMsgs: List<BusMessage>, @Suppress("UNUSED_PARAMETER") avert: String?) {
@@ -1061,12 +1086,29 @@ class BusClient(
         }
     }
 
+    private fun persisterMessagesEnAttente(now: Instant = clock.instant()) {
+        val reg = registreMessagesAttenteEffectif ?: return
+        val snapshot = synchronized(messagesEnAttente) {
+            messagesEnAttente.values.map {
+                MessageEnAttenteStocke(
+                    id = it.id,
+                    topic = it.topic,
+                    payload = it.payload,
+                    expireA = it.expireA,
+                    delaiSec = it.delaiSec,
+                )
+            }
+        }
+        reg.remplacerActifs(snapshot, now)
+    }
+
     private fun retirerMessageEnAttente(id: String) {
         var modifie = false
         synchronized(messagesEnAttente) {
             if (messagesEnAttente.remove(id) != null) modifie = true
         }
         if (modifie) {
+            persisterMessagesEnAttente()
             val ids = idsMessagesEnAttente()
             updateIfRunning { it.copy(messagesEnAttenteIds = ids) }
         }
@@ -1089,6 +1131,7 @@ class BusClient(
                 messagesEnAttente.remove(oldest)
             }
         }
+        persisterMessagesEnAttente(now)
         val ids = idsMessagesEnAttente()
         updateIfRunning { it.copy(messagesEnAttenteIds = ids) }
         planifierProchainRenvoi()
@@ -1133,6 +1176,9 @@ class BusClient(
         if (avis.estPassager()) {
             planifierProchainRenvoi()
         }
+        if (modifie) {
+            persisterMessagesEnAttente(now)
+        }
         if (modifie || incertitudeModifiee) {
             val ids = idsMessagesEnAttente()
             val nonConfirmes = listeOrdresNonConfirmes(now)
@@ -1169,6 +1215,9 @@ class BusClient(
                 .whenComplete { _, err ->
                     if (err != null) updateIfRunning { it.copy(lastError = "renvoi : ${err.message}") }
                 }
+        }
+        if (expireRetire || aEnvoyer.isNotEmpty()) {
+            persisterMessagesEnAttente(now)
         }
         if (expireRetire) {
             val ids = idsMessagesEnAttente()
@@ -1483,6 +1532,9 @@ class BusClient(
                 ordrePris = true
                 break
             }
+        }
+        if (modifie) {
+            persisterMessagesEnAttente(now)
         }
         if (modifie || incertitudeModifiee || ordrePris) {
             val ids = idsMessagesEnAttente()

@@ -1,0 +1,206 @@
+package ca.technomagniaque.agentbus.federation
+
+import ca.technomagniaque.agentbus.bus.CanonicalJson
+import java.io.BufferedWriter
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStreamWriter
+import java.time.Instant
+import java.util.Base64
+
+data class MessageEnAttenteStocke(
+    val id: String,
+    val topic: String,
+    val payload: ByteArray,
+    val expireA: Instant,
+    val delaiSec: Long,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MessageEnAttenteStocke) return false
+        return id == other.id &&
+            topic == other.topic &&
+            payload.contentEquals(other.payload) &&
+            expireA == other.expireA &&
+            delaiSec == other.delaiSec
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + topic.hashCode()
+        result = 31 * result + payload.contentHashCode()
+        result = 31 * result + expireA.hashCode()
+        result = 31 * result + delaiSec.hashCode()
+        return result
+    }
+}
+
+/**
+ * Registre persistant de la file d'attente de remise des messages sortants (A91).
+ * Les messages envoyés attendent ici un accusé `pris` ou un refus définitif, et survivent
+ * à un arrêt brutal ou redémarrage du processus jusqu'à leur expiration.
+ */
+class RegistreMessagesAttente(private val fichier: File? = null) {
+    private val verrou = Any()
+    private val entries = linkedMapOf<String, MessageEnAttenteStocke>()
+    private var blocageEcriture = false
+
+    @Volatile
+    var avertissementChargement: String? = null
+        private set
+
+    init {
+        chargerSiPresent()
+    }
+
+    companion object {
+        private const val MAX_ENTREES = 200
+        private const val MAX_OCTETS_FICHIER = 4 * 1024 * 1024
+
+        fun effacerFichiers(fichier: File): Boolean {
+            val okTmp = File(fichier.parentFile, "${fichier.name}.tmp").let { !it.exists() || it.delete() }
+            val okPrincipal = !fichier.exists() || fichier.delete()
+            val okCopies = fichier.parentFile
+                ?.listFiles { _, name -> name.startsWith("${fichier.name}.illisible-") }
+                ?.all { it.delete() } ?: true
+            return okTmp && okPrincipal && okCopies
+        }
+    }
+
+    private fun renommerDeCote(f: File): File? {
+        val parent = f.parentFile
+        val base = "${f.name}.illisible-${System.currentTimeMillis()}"
+        var cand = File(parent, base)
+        var idx = 1
+        while (cand.exists()) {
+            cand = File(parent, "$base-${idx++}")
+        }
+        return if (f.renameTo(cand)) cand else null
+    }
+
+    private fun chargerSiPresent() {
+        val f = fichier ?: return
+        if (!f.exists()) return
+        if (!f.isFile) {
+            blocageEcriture = true
+            avertissementChargement = "File d'attente locale inaccessible : le fichier existant est conservé."
+            return
+        }
+        try {
+            if (f.length() > MAX_OCTETS_FICHIER.toLong()) {
+                throw IllegalArgumentException("taille excessive (${f.length()} octets)")
+            }
+            val brut = f.readText(Charsets.UTF_8)
+            val obj = CanonicalJson.parseStrictObject(brut, MAX_OCTETS_FICHIER)
+            val v = (obj["v"] as? Number)?.toLong()
+            if (v != 1L) throw IllegalArgumentException("version invalide : $v")
+            val raw = obj["messages"] as? List<*> ?: throw IllegalArgumentException("champ 'messages' invalide")
+            for (item in raw) {
+                val m = item as? Map<*, *> ?: throw IllegalArgumentException("entrée invalide")
+                val id = (m["id"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("id absent")
+                val topic = (m["topic"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("topic absent")
+                val payloadB64 = (m["payload_b64"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("payload absent")
+                val payload = Base64.getDecoder().decode(payloadB64)
+                val expSec = (m["expire_epoch_sec"] as? Number)?.toLong()
+                    ?: throw IllegalArgumentException("expiration absente")
+                val delaiSec = (m["delai_sec"] as? Number)?.toLong() ?: 60L
+                entries[id] = MessageEnAttenteStocke(
+                    id = id,
+                    topic = topic,
+                    payload = payload,
+                    expireA = Instant.ofEpochSecond(expSec),
+                    delaiSec = delaiSec,
+                )
+            }
+        } catch (_: OutOfMemoryError) {
+            blocageEcriture = true
+            avertissementChargement = "Mémoire insuffisante pour relire la file d'attente locale : conservée intacte."
+        } catch (io: IOException) {
+            blocageEcriture = true
+            avertissementChargement = "File d'attente locale temporairement inaccessible (${io.message ?: io::class.java.simpleName}) : conservée intacte."
+        } catch (e: Exception) {
+            entries.clear()
+            val sauvegarde = renommerDeCote(f)
+            avertissementChargement = if (sauvegarde != null) {
+                "File d'attente locale illisible (${e.message ?: e::class.java.simpleName}), conservée sous ${sauvegarde.name}."
+            } else {
+                blocageEcriture = true
+                "File d'attente locale illisible (${e.message ?: e::class.java.simpleName}) et conservée sans remplacement."
+            }
+        }
+    }
+
+    private fun persisterAtomique(snapshot: Map<String, MessageEnAttenteStocke>) {
+        val f = fichier ?: return
+        if (blocageEcriture) return
+        val parent = f.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) return
+        val tmp = File(parent, "${f.name}.tmp")
+        if (tmp.isDirectory) return
+        val enc = Base64.getEncoder()
+        runCatching {
+            FileOutputStream(tmp).use { out ->
+                val writer = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8))
+                writer.write("{\"messages\":[")
+                var premier = true
+                for (m in snapshot.values) {
+                    if (!premier) writer.write(",")
+                    premier = false
+                    writer.write(
+                        CanonicalJson.compact(
+                            linkedMapOf(
+                                "id" to m.id,
+                                "topic" to m.topic,
+                                "payload_b64" to enc.encodeToString(m.payload),
+                                "expire_epoch_sec" to m.expireA.epochSecond,
+                                "delai_sec" to m.delaiSec,
+                            ),
+                        ),
+                    )
+                }
+                writer.write("],\"v\":1}")
+                writer.flush()
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(f)) {
+                if (f.exists() && f.isFile) f.delete()
+                tmp.renameTo(f)
+            }
+        }
+    }
+
+    fun actifs(maintenant: Instant): List<MessageEnAttenteStocke> = synchronized(verrou) {
+        if (entries.entries.removeIf { !it.value.expireA.isAfter(maintenant) }) {
+            persisterAtomique(entries)
+        }
+        entries.values.toList()
+    }
+
+    fun remplacerActifs(messages: List<MessageEnAttenteStocke>, maintenant: Instant) {
+        synchronized(verrou) {
+            entries.clear()
+            for (m in messages) {
+                if (m.expireA.isAfter(maintenant)) {
+                    entries[m.id] = m
+                }
+            }
+            while (entries.size > MAX_ENTREES) {
+                val oldest = entries.keys.firstOrNull() ?: break
+                entries.remove(oldest)
+            }
+            persisterAtomique(entries)
+        }
+    }
+
+    fun effacer(): Boolean = synchronized(verrou) {
+        entries.clear()
+        blocageEcriture = false
+        avertissementChargement = null
+        val f = fichier ?: return@synchronized true
+        effacerFichiers(f)
+    }
+}

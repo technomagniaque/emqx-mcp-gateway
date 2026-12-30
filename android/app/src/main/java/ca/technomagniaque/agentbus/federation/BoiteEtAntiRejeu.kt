@@ -196,6 +196,9 @@ class BoiteEtAntiRejeu(
     internal fun fichierOrdresSuivisVoisin(): File? =
         fichierDisque?.parentFile?.let { File(it, "agentbus-ordres-suivis.json") }
 
+    internal fun fichierMessagesAttenteVoisin(): File? =
+        fichierDisque?.parentFile?.let { File(it, "agentbus-messages-attente.json") }
+
     private fun tailleEstimeeOctets(m: BusMessage): Int =
         m.id.length + m.from.length + m.to.length + m.text.length +
             (m.thread?.length ?: 0) + (m.replyTo?.length ?: 0) +

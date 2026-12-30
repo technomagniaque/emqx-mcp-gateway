@@ -600,6 +600,9 @@ class MainActivity : AppCompatActivity() {
                             check(BusService.effacerOrdresIncertains(this@MainActivity)) {
                                 "effacement des ordres non confirmés impossible"
                             }
+                            check(BusService.effacerMessagesEnAttente(this@MainActivity)) {
+                                "effacement de la file d'attente de remise impossible"
+                            }
                         },
                     )
                 }

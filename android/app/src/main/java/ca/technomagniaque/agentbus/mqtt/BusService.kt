@@ -18,6 +18,7 @@ import ca.technomagniaque.agentbus.bus.BusProtocol
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZoneStore
 import ca.technomagniaque.agentbus.federation.MagasinRevocations
+import ca.technomagniaque.agentbus.federation.RegistreMessagesAttente
 import ca.technomagniaque.agentbus.federation.RegistreOrdresIncertains
 import ca.technomagniaque.agentbus.federation.RegistreOrdresSuivis
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
@@ -101,6 +102,11 @@ class BusService : Service() {
             )
             return okIncertains && okSuivis
         }
+
+        fun effacerMessagesEnAttente(context: Context): Boolean =
+            RegistreMessagesAttente.effacerFichiers(
+                java.io.File(context.filesDir, "agentbus-messages-attente.json"),
+            )
 
         fun address(): Address? = client?.address
 
@@ -318,6 +324,7 @@ class BusService : Service() {
             )
             val registreOrdresIncertains = RegistreOrdresIncertains(java.io.File(filesDir, "agentbus-ordres-incertains.json"))
             val registreOrdresSuivis = RegistreOrdresSuivis(java.io.File(filesDir, "agentbus-ordres-suivis.json"))
+            val registreMessagesAttente = RegistreMessagesAttente(java.io.File(filesDir, "agentbus-messages-attente.json"))
             val c = BusClient(
                 ca = zone.caCertificate(),
                 identiteMachine = zone.identiteMachine,
@@ -339,6 +346,7 @@ class BusService : Service() {
                 boitePersistante = boiteEtRejeu,
                 registreOrdresIncertains = registreOrdresIncertains,
                 registreOrdresSuivis = registreOrdresSuivis,
+                registreMessagesAttente = registreMessagesAttente,
             )
             client = c
             onState(gen, c.etatActuel())
