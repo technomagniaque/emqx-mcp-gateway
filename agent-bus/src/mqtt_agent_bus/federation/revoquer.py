@@ -256,7 +256,7 @@ def _revoquer(a: argparse.Namespace) -> None:
 
 def _serie_et_version(p: Path, brut: str) -> tuple[tuple[object, ...], tuple[int, int]]:
     corps = l.lire_objet(do.corps_de(brut), 1 << 21)
-    signataires = tuple(sorted(empreinte(c) for c in rv.certificats_de(brut)))
+    signataires = tuple(sorted(cn for cn, _ in rv.signataires(brut)))
     serie = (
         p.name.partition("-")[0],
         corps.get("organisation"),

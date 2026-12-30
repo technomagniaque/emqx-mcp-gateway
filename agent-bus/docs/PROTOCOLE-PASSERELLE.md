@@ -1473,7 +1473,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
 
 - *À faire dans `deposer`* : un dossier auquel manquent les **dernières** versions ne peut pas le savoir, et signe une version déjà dépassée, que la passerelle ignore. `deposer` devra
   comparer avec la version que la zone tient, et refuser bruyamment. D'ici là, `--confirmer` demande de le vérifier.
-- **Tous les documents comptent** : l'outil réunit, comme la passerelle, celui de toute la zone et ceux des groupes, numéros et levées. Bloquer dans l'un ce que l'autre bloque déjà est permis : le blocage tient alors même si
+- **Tous les documents comptent** : l'outil réunit, comme la passerelle, celui de toute la zone et ceux des groupes, numéros et levées (documents tombés compris pour le choix du plus grand numéro, si la signature et la portée sont valables ; au numéro maximal `9999` déjà levé, la machine est suspendue). Bloquer dans l'un ce que l'autre bloque déjà est permis : le blocage tient alors même si
   l'autre signataire est révoqué. Une série d'un autre groupe illisible ou mal signée est dite, et n'empêche pas de bloquer.
   Lorsqu'un contrôleur bloque un sous-contrôleur (`bloquer <zone> <sous-contrôleur> --voir`), il reprend dans son document les blocages, suspensions et preuves de ce groupe (montrés un par un avant l'accord), sans reprendre ceux d'autres groupes ; si un autre blocage du même groupe arrive ensuite, la même commande le reprend. Lorsqu'un contrôleur bloque une machine dont le blocage vient d'un document de groupe, il reprend aussi la preuve de sa remplaçante. Une preuve recopiée garde sa portée : celle d'un responsable de groupe ne vaut que pour son groupe.
 

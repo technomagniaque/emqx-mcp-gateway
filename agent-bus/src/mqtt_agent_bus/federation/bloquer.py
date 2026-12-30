@@ -47,6 +47,8 @@ class Signes:
     membres: Mapping[str, str] = field(default_factory=dict)          # machine -> groupe, dans les listes du contrôleur
     groupes: Mapping[str, tuple[Mapping[str, int], str]] = field(default_factory=dict)    # groupe -> (brules max, dernier corps) des séries de groupe en vigueur
     juge: Identifiants | None = None                                  # jugement de la zone, pour filtrer les preuves valables du groupe
+    tombes_ailleurs: Mapping[str, int] = field(default_factory=dict)  # plus grand numéro bloqué des autres séries, tombées comprises
+    tombes_leves: frozenset[tuple[str, int]] = frozenset()            # levées valables vues dans le dossier, tombées comprises
 
     def mort(self, origine: str) -> int:
         """Plus grand numéro bloqué, tous documents réunis."""
@@ -96,22 +98,25 @@ def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, ma
                   tuple(sorted(suspendus - dernier.suspendus)) if dernier else (), groupe)
 
 
+def _preuve_autorisee(juge: Identifiants | None, brute: dict[str, Any], organisation: str, zone: str,
+                      groupe: str | None) -> dict[str, Any] | None:
+    """Texte décodé de ``brute`` si c'est une preuve signée par un administrateur comptant dans la zone pour ``groupe``."""
+    try:
+        p_org, p_z, p_obj = lire_preuve(brute)
+    except ErreurFederation:
+        return None
+    if (p_org, p_z) != (organisation, zone):
+        return None
+    if juge is not None:
+        regl = juge.reglages.get((organisation, zone))
+        if regl is None or not any(portee is None or portee == groupe for portee in juge._portees(regl, p_obj)):
+            return None
+    return l.lire_objet(brute["texte"], MAX_IDENTIFIANTS)
+
+
 def completer(deja: Signes, dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
     """Ajoute ce que disent les autres documents, et les listes du contrôleur. Un autre document illisible ou mal signé ne compte pas à la passerelle : il est dit, et n'empêche
-    pas de bloquer. Celui d'un signataire révoqué ne compte plus non plus."""
-    autres, ailleurs, groupes = list[str](), dict[str, int](), dict[str, tuple[Mapping[str, int], str]]()
-    for groupe in sorted(_versions(dossier).keys() - {deja.groupe}, key=lambda g: g or ""):
-        try:
-            d = signes(dossier, zone, organisation, confiance, maintenant, suite=False, groupe=groupe)
-        except ErreurFederation as exc:
-            print(f"ATTENTION : {vue(groupe).removesuffix('.json')} : un document de cette série n'est pas valable, la série n'est donc pas comptée ici : {exc}")
-            continue
-        if d.corps and not d.perdue:
-            autres.append(d.corps)
-            for m, n in d.brules.items():
-                ailleurs[m] = max(n, ailleurs.get(m, 0))
-            if groupe is not None:
-                groupes[groupe] = (d.brules, d.corps)
+    pas de bloquer. Les documents tombés gardent leur numéro pour le choix du numéro suivant."""
     r = Rejeu([dossier], maintenant, tolerant=True)
     try:
         listes = r.etat.attributions(r.confiance, maintenant).documents
@@ -119,7 +124,47 @@ def completer(deja: Signes, dossier: Path, zone: str, organisation: str, confian
     finally:
         r.fermer()
     membres = {m: chef.partition("/")[2] for (z, chef), a in listes.items() if z == zone and chef.partition("/")[0] == organisation for m in (*a.telephones, *a.agents)}
-    return replace(deja, autres=tuple(autres), ailleurs=ailleurs, membres=membres, groupes=groupes, juge=juge_zone)
+    autres, ailleurs, groupes = list[str](), dict[str, int](), dict[str, tuple[Mapping[str, int], str]]()
+    tombes_ailleurs, tombes_leves = dict[str, int](), set[tuple[str, int]]()
+    admis = vues.admission(dossier, maintenant)
+    toutes_versions = _versions(dossier)
+    for groupe in sorted(toutes_versions.keys(), key=lambda g: g or ""):
+        trouves = toutes_versions.get(groupe, {})
+        brules_g, dernier_corps, perdue_g = dict[str, int](), None, False
+        for _, chemin in sorted(trouves.items()):
+            try:
+                brut = do.lire_fichier(chemin, vues.taille(MAX_IDENTIFIANTS))
+                do.corps_de(brut)
+                emis = min(maintenant, lire_identifiants(brut).emis)
+                d_v, revoquee = vues.relire(lambda c, brut=brut, emis=emis: verifier_identifiants(brut, c, emis), confiance, lambda brut=brut: admis(brut))
+                if (d_v.organisation, d_v.zone, d_v.groupe, d_v.version) != (organisation, zone, groupe, _FICHIER.fullmatch(chemin.name) and int(_FICHIER.fullmatch(chemin.name)["version"])):
+                    raise ErreurFederation("document_deplace", f"{chemin} : mauvais document dans cette série")
+            except ErreurFederation as exc:
+                if groupe != deja.groupe:
+                    print(f"ATTENTION : {vue(groupe).removesuffix('.json')} ({chemin.name}) : document non valable, ignoré ici : {exc}")
+                continue
+            corps_v = do.corps_de(brut)
+            for p_raw in l.lire_objet(corps_v, MAX_IDENTIFIANTS)["preuves"]:
+                cible = groupe if groupe is not None else membres.get(l.lire_objet(p_raw["texte"], MAX_IDENTIFIANTS)["machine"], PRINCIPAL)
+                if (groupe is None or membres.get(l.lire_objet(p_raw["texte"], MAX_IDENTIFIANTS)["machine"]) == groupe):
+                    if (o_p := _preuve_autorisee(juge_zone, p_raw, organisation, zone, cible)) is not None and o_p["valable"] == 1:
+                        tombes_leves.add((o_p["machine"], o_p["brule"]))
+            for m, n in d_v.brules.items():
+                if groupe is None or membres.get(m) == groupe:
+                    tombes_ailleurs[m] = max(n, tombes_ailleurs.get(m, 0))
+                    if groupe != deja.groupe:
+                        brules_g[m] = max(n, brules_g.get(m, 0))
+            if groupe != deja.groupe:
+                perdue_g = revoquee or vues.du_voleur(brut, confiance)
+                dernier_corps = corps_v
+        if groupe != deja.groupe and dernier_corps and not perdue_g:
+            autres.append(dernier_corps)
+            for m, n in brules_g.items():
+                ailleurs[m] = max(n, ailleurs.get(m, 0))
+            if groupe is not None:
+                groupes[groupe] = (brules_g, dernier_corps)
+    return replace(deja, autres=tuple(autres), ailleurs=ailleurs, membres=membres, groupes=groupes, juge=juge_zone,
+                   tombes_ailleurs=tombes_ailleurs, tombes_leves=frozenset(tombes_leves))
 
 
 def exiger_du_groupe(deja: Signes, machines: Iterable[str]) -> None:
@@ -168,17 +213,7 @@ def base(deja: Signes, organisation: str, zone: str) -> dict[str, Any]:
 
 def _preuve_valable(deja: Signes, brute: dict[str, Any], organisation: str, zone: str, groupe: str) -> dict[str, Any] | None:
     """Texte décodé de ``brute`` s'il s'agit d'une preuve signée par un administrateur comptant dans la zone pour ce groupe."""
-    try:
-        p_org, p_z, p_obj = lire_preuve(brute)
-    except ErreurFederation:
-        return None
-    if (p_org, p_z) != (organisation, zone):
-        return None
-    if deja.juge is not None:
-        regl = deja.juge.reglages.get((organisation, zone))
-        if regl is None or not any(portee in (None, groupe) for portee in deja.juge._portees(regl, p_obj)):
-            return None
-    return l.lire_objet(brute["texte"], MAX_IDENTIFIANTS)
+    return _preuve_autorisee(deja.juge, brute, organisation, zone, groupe)
 
 
 def _taille_corps_ok(corps: dict[str, Any], brules: Mapping[str, int], suspendus: set[str], deja: Signes, maintenant: datetime) -> bool:
@@ -282,24 +317,36 @@ def _reprendre_des_groupes(deja: Signes, corps: dict[str, Any], brules: dict[str
 
 def nouveau(deja: Signes, organisation: str, zone: str, machines: Iterable[str], controleurs: frozenset[str], maintenant: datetime,
             suspendre: Iterable[str] = (), repris_out: list[tuple[str, str, str, int]] | None = None,
-            non_repris_out: list[str] | None = None) -> tuple[str, dict[str, int]]:
+            non_repris_out: list[str] | None = None,
+            suspendues_epuisees_out: list[str] | None = None) -> tuple[str, dict[str, int]]:
     """(corps suivant, {nom donné: numéro bloqué}). Tout le reste est recopié."""
     corps = base(deja, organisation, zone)
     exiger_du_groupe(deja, machines)
-    preuves = [p for c in (corps, *(l.lire_objet(a, MAX_IDENTIFIANTS) for a in deja.autres)) for p in c["preuves"]]
-    leves = {(o["machine"], o["brule"]) for p in preuves if (o := l.lire_objet(p["texte"], MAX_IDENTIFIANTS))["valable"] == 1}
+    leves = set(deja.tombes_leves)
+    for p in corps["preuves"]:
+        if (o_p := _preuve_autorisee(deja.juge, p, organisation, zone, deja.groupe)) is not None and o_p["valable"] == 1:
+            leves.add((o_p["machine"], o_p["brule"]))
     brules, faits = dict(deja.brules), dict[str, int]()
+    suspendus = set(corps["suspendus"])
     for nom in machines:
         origine, demande = l.separer_numero(l.machine(nom, "machine"))
         if origine in controleurs:
             raise ErreurFederation("machine_du_controleur", f"{origine} est la machine d'un contrôleur : son vol se déclare par un secours ou son successeur (§ 9), pas ici")
-        bloque = max(brules.get(origine, 0), deja.ailleurs.get(origine, 0))
-        numero = numero_a_bloquer(nom, bloque, (origine, bloque) in leves)
-        if numero is None and demande > brules.get(origine, 0):
-            numero = demande                       # bloqué par un autre document seulement : celui-ci le dira aussi, et le blocage survit à l'autre signataire
+        bloque = max(brules.get(origine, 0), deja.ailleurs.get(origine, 0), deja.tombes_ailleurs.get(origine, 0))
+        try:
+            numero = numero_a_bloquer(nom, bloque, (origine, bloque) in leves)
+        except ErreurFederation as exc:
+            if exc.code != "numero_epuise":
+                raise
+            if origine not in suspendus:
+                suspendus.add(origine)
+                if suspendues_epuisees_out is not None:
+                    suspendues_epuisees_out.append(origine)
+            continue
+        if numero is None and max(demande, bloque) > brules.get(origine, 0):
+            numero = max(demande, bloque)         # bloqué par un autre document seulement : celui-ci le dira aussi au plus grand numéro vu
         if numero:
             brules[origine] = faits[nom] = numero
-    suspendus = set(corps["suspendus"])
     for nom in suspendre:
         if nom not in deja.reactives:
             raise ErreurFederation("identifiant_inconnu", f"{nom} : --suspendre ne reprend qu'une suspension déjà faite puis levée dans ce dossier")
@@ -396,14 +443,16 @@ def _voir(args: argparse.Namespace) -> None:
     dossier, confiance, organisation, deja, maintenant = lire(args)
     repris: list[tuple[str, str, str, int]] = []
     non_repris: list[str] = []
+    suspendues_epuisees: list[str] = []
     corps, faits = nouveau(deja, organisation, args.zone, args.machines, frozenset(a.machine for a in confiance.zone(args.zone).controleurs.values()), maintenant,
-                          suspendre, repris, non_repris)
+                          suspendre, repris, non_repris, suspendues_epuisees)
+    epuisees_set = set(suspendues_epuisees)
     for nom in dict.fromkeys(args.machines):
-        if nom not in faits:
+        if nom not in faits and l.separer_numero(l.machine(nom, "machine"))[0] not in epuisees_set:
             print(f"{nom} est déjà bloqué. Si la machine à arrêter est un remplaçant, donner son nom entier (« .r2 », « .r3 »…).")
     if not faits and deja.perdue:
         print("Ces blocages ne tiennent que par un signataire révoqué depuis : à signer de nouveau.")
-    elif not faits and not suspendre and not repris:
+    elif not faits and not suspendre and not repris and not suspendues_epuisees:
         raise ErreurFederation("rien_a_changer", "tous ces noms sont déjà bloqués")
     reglages = do.en_vigueur(dossier, args.zone, confiance, maintenant)
     administrateurs = {l.separer_numero(n)[0] for n in reglages[0].administrateurs} if reglages else set()
@@ -411,7 +460,7 @@ def _voir(args: argparse.Namespace) -> None:
     vues.ecrire(dossier, vue(deja.groupe), vues.base(deja.corps, deja.revoquees), corps)
     if faits:
         print(f"À bloquer pour toujours dans {args.zone}, au nom de {organisation}{f', groupe {deja.groupe}' if deja.groupe else ''} :")
-    elif repris:
+    elif repris or suspendues_epuisees:
         print(f"À reprendre dans {args.zone}, au nom de {organisation} :")
     finals = l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
     for nom in faits:
@@ -434,6 +483,8 @@ def _voir(args: argparse.Namespace) -> None:
         print(f"ATTENTION : document plein, ces éléments du groupe n'ont pas tenu et restent à reprendre à part : {', '.join(dict.fromkeys(non_repris))}")
     for nom in suspendre:
         print(f"   {nom} : de nouveau suspendu, jusqu'à ce qu'une version suivante le réactive.")
+    for nom in dict.fromkeys(suspendues_epuisees):
+        print(f"   {nom} : plus aucun numéro libre ({l.NUMERO_MAX}) après levée ; la machine est suspendue.")
     print(vues.FILE_EN_COURS)
     print("Si le serveur de la zone coupe lors d'un blocage (réglage par défaut), il redémarre et ce qui attendait cette machine est perdu ; sinon, une machine encore reliée peut encore le recevoir.")
     if avant := jugement(deja.corps, dossier, args.zone, confiance, maintenant, deja.autres):
