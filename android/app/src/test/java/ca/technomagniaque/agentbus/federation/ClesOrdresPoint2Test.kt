@@ -141,9 +141,9 @@ class ClesOrdresPoint2Test {
             confiance = zone.confianceLocale(),
             onRejetEnveloppe = { rejet = it },
         )
-        assertNull("une annonce cles_ordres valide ne doit pas être rejetée ($rejet)", rejet)
+        assertEquals("A94 : cles_ordres retiré côté téléphone", "format_invalide", rejet?.code)
 
-        // Vérifie que l'interface principale affiche « en attente de l'accord d'un administrateur » quand une zone est jointe
+        // Vérifie que l'interface principale affiche l'état initial « pas encore essayée » quand une zone est jointe
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(ctx)
         val store = MaZoneStore(ctx)
@@ -161,8 +161,8 @@ class ClesOrdresPoint2Test {
             }
             collecter(activity.window.decorView)
             assertTrue(
-                "MainActivity doit afficher 'en attente de l'accord d'un administrateur' : $textes",
-                textes.any { it.contains("en attente de l'accord d'un administrateur", ignoreCase = true) },
+                "MainActivity doit afficher l'état initial « pas encore essayée » : $textes",
+                textes.any { it.contains("pas encore essayée", ignoreCase = true) },
             )
         } finally {
             store.quitterZone(true, {})

@@ -40,11 +40,15 @@ class MaCleOrdresPoint3Test {
     @Before
     fun init() {
         WorkManagerTestInitHelper.initializeTestWorkManager(ApplicationProvider.getApplicationContext())
+        ca.technomagniaque.agentbus.mqtt.BusService.preparerSessionPourTest(null)
+        ca.technomagniaque.agentbus.mqtt.BusService.reinitialiserEtat()
     }
 
     @After
     fun nettoyer() {
         MaCleOrdresActivity.fournisseurClePubliquePourTest = null
+        ca.technomagniaque.agentbus.mqtt.BusService.preparerSessionPourTest(null)
+        ca.technomagniaque.agentbus.mqtt.BusService.reinitialiserEtat()
     }
 
     private fun creerZone(): MaZone {
@@ -125,8 +129,8 @@ class MaCleOrdresPoint3Test {
             val cd = empView.contentDescription?.toString().orEmpty()
             assertTrue("TalkBack doit épeler chaque caractère ($cd)", cd.contains(hex24.take(4).toCharArray().joinToString(", ")))
             assertTrue(
-                "l'écran doit afficher l'état en attente de l'accord d'un administrateur",
-                tvs.any { it.text.toString().contains("en attente de l'accord d'un administrateur", ignoreCase = true) },
+                "l'écran doit afficher le statut de la clé d'ordres",
+                tvs.any { it.text.toString().contains("pas encore essayée", ignoreCase = true) },
             )
         } finally {
             store.quitterZone(true, {})

@@ -36,6 +36,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+/** État de la clé matérielle d'ordres vis-à-vis de l'accord d'un administrateur (A89). */
+enum class StatutCleOrdresTelephone(val libelleUi: String) {
+    PAS_ENCORE_ESSAYEE("pas encore essayée"),
+    EN_ATTENTE_ACCORD("en attente de l'accord d'un administrateur"),
+    ACCEPTEE("acceptée"),
+}
+
 /** Ordre parti sur le réseau sans confirmation de remise (attente de `pris`, avis ou expiration). */
 data class OrdreEnIncertitude(
     val id: String,
@@ -54,7 +61,7 @@ data class BusState(
     val dernierAvisRefus: AvisRefusPasserelle? = null,
     val derniereRevocation: String? = null,
     val revocationSilencieuse: Boolean = false,
-    val cleOrdresEnAttenteAccord: Boolean = true,
+    val statutCleOrdres: StatutCleOrdresTelephone = StatutCleOrdresTelephone.PAS_ENCORE_ESSAYEE,
     val messagesEnAttenteIds: List<String> = emptyList(),
     val ordresNonConfirmes: List<OrdreEnIncertitude> = emptyList(),
     val avertissementStockage: String? = null,
@@ -124,6 +131,7 @@ class BusClient(
     private val inbox = ArrayDeque<BusMessage>()
     private val seen = LinkedHashSet<String>()
     private val recentSentIds = ArrayDeque<String>()
+    private val ordresEnvoyesIds = ArrayDeque<String>()
     private val messagesEnAttente = linkedMapOf<String, MessageEnAttente>()
     private val ordresIncertains = linkedMapOf<String, OrdreEnIncertitude>()
     @Volatile private var confianceActive: ConfianceLocale? =
@@ -637,7 +645,10 @@ class BusClient(
     fun sendSignedOrder(payload: Map<String, Any?>, onDone: (String?) -> Unit) {
         val c = current ?: return onDone("envoi impossible : pas connecté")
         val msgId = extraireIdPayload(payload)
-        msgId?.let { enregistrerMessageEnvoye(it) }
+        msgId?.let {
+            enregistrerMessageEnvoye(it)
+            enregistrerOrdreEnvoye(it)
+        }
         val enZone = monteeTopic != null && payload.containsKey("corps") && payload.containsKey("chemin")
         val topic = if (enZone) {
             monteeTopic!!
@@ -938,6 +949,19 @@ class BusClient(
         return runCatching { LectureStricteProtocole.dateUtcStrict(expireStr, "expire") }.getOrNull()
     }
 
+    private fun enregistrerOrdreEnvoye(id: String) {
+        synchronized(ordresEnvoyesIds) {
+            if (ordresEnvoyesIds.contains(id)) return
+            ordresEnvoyesIds.addLast(id)
+            while (ordresEnvoyesIds.size > MAX_RECENT_SENT) {
+                ordresEnvoyesIds.removeFirst()
+            }
+        }
+    }
+
+    private fun estOrdreEnvoye(id: String): Boolean =
+        synchronized(ordresEnvoyesIds) { ordresEnvoyesIds.contains(id) }
+
     private fun enregistrerMessageEnvoye(id: String) {
         synchronized(recentSentIds) {
             if (recentSentIds.contains(id)) return
@@ -1085,11 +1109,15 @@ class BusClient(
             msg.avisRefus?.let { traiterAvisRefus(it) }
             val idsAttente = idsMessagesEnAttente()
             updateIfRunning {
-                val attenteCle = if (msg.avisRefus?.code == "cle_ordres_inconnue") true else it.cleOrdresEnAttenteAccord
+                val nouveauStatutCle = if (msg.avisRefus?.code == "cle_ordres_inconnue") {
+                    StatutCleOrdresTelephone.EN_ATTENTE_ACCORD
+                } else {
+                    it.statutCleOrdres
+                }
                 it.copy(
                     inbox = synchronized(inbox) { inbox.toList() },
                     dernierAvisRefus = msg.avisRefus ?: it.dernierAvisRefus,
-                    cleOrdresEnAttenteAccord = attenteCle,
+                    statutCleOrdres = nouveauStatutCle,
                     messagesEnAttenteIds = idsAttente,
                 )
             }
@@ -1135,10 +1163,24 @@ class BusClient(
                 incertitudeModifiee = true
             }
         }
-        if (modifie || incertitudeModifiee) {
+        var ordrePris = false
+        for (cle in cles) {
+            val id = cle.substringAfterLast('/')
+            if (id.isNotEmpty() && estOrdreEnvoye(id)) {
+                ordrePris = true
+                break
+            }
+        }
+        if (modifie || incertitudeModifiee || ordrePris) {
             val ids = idsMessagesEnAttente()
             val nonConfirmes = listeOrdresNonConfirmes(now)
-            updateIfRunning { it.copy(messagesEnAttenteIds = ids, ordresNonConfirmes = nonConfirmes) }
+            updateIfRunning { st ->
+                st.copy(
+                    messagesEnAttenteIds = ids,
+                    ordresNonConfirmes = nonConfirmes,
+                    statutCleOrdres = if (ordrePris) StatutCleOrdresTelephone.ACCEPTEE else st.statutCleOrdres,
+                )
+            }
         }
     }
 

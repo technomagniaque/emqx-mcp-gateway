@@ -67,11 +67,7 @@ class MaCleOrdresActivity : AppCompatActivity() {
                 },
             )
         } else {
-            val statut = if (BusService.state.value.cleOrdresEnAttenteAccord) {
-                "en attente de l'accord d'un administrateur"
-            } else {
-                "accordée par un administrateur"
-            }
+            val statut = BusService.state.value.statutCleOrdres.libelleUi
             root.addView(
                 TextView(this).apply {
                     text = "Zone : ${zone.nomZone} (${zone.zoneId})\n" +

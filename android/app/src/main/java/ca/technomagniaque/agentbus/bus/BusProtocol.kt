@@ -264,29 +264,6 @@ object BusProtocol {
                 }
                 return null
             }
-            val estClesOrdres = data["v"] == java.math.BigInteger.ONE &&
-                data["cles_ordres"] is List<*> &&
-                (data.keys - setOf("v", "cles_ordres")).isEmpty()
-            if (estClesOrdres) {
-                val rawList = data["cles_ordres"] as List<*>
-                if (rawList.size > 64 || rawList.any { it !is String }) {
-                    onRejetEnveloppe?.invoke(
-                        ErreurFederationProtocole("champ_invalide", "liste de clés d'ordres invalide"),
-                    )
-                    return null
-                }
-                val textes = rawList.filterIsInstance<String>()
-                if (confiance != null) {
-                    try {
-                        for (doc in textes) {
-                            ca.technomagniaque.agentbus.federation.ClesOrdres.verifierClesOrdres(doc, confiance, now)
-                        }
-                    } catch (e: ErreurFederationProtocole) {
-                        onRejetEnveloppe?.invoke(e)
-                    }
-                }
-                return null
-            }
             val estPris = data["v"] == java.math.BigInteger.ONE &&
                 data["pris"] is List<*> &&
                 (data.keys - setOf("v", "pris")).isEmpty()
