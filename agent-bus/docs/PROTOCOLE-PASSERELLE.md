@@ -271,7 +271,7 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 - `valable` : `brule` + 1 pour un remplacement, 1 pour lever le vol ; toute autre valeur est refusée. L'application affiche machine, zone et
   action d'après le texte qu'elle a **elle-même** analysé, jamais d'après une phrase reçue.
 - Elle ne compte que si `brule` est exactement le plus grand numéro mort : un nouveau vol la rend sans effet. On la recopie à chaque
-  publication, sans redemander l'accord. Si un remplacement et une levée portent sur le même numéro, le remplacement l'emporte.
+  publication, sans redemander l'accord. Si un remplacement et une levée portent sur le même numéro, le remplacement l'emporte ; une levée qui ne vient que du groupe ne compte pas tant que le contrôleur bloque la machine sans avoir lui-même levé son propre plus grand numéro.
 - `cle` et `sig` nuls ensemble : la preuve ne vaut que par `decisions`, ci-dessous. Une seule signature fausse fait refuser le document.
 
 **Réglages de la zone** : `{"corps","signatures","accords"}`, préfixe `agentbus-reglages-v1\n`, signés par des **secours** seulement

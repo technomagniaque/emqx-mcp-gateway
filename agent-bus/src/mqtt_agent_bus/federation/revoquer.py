@@ -183,6 +183,21 @@ class Cas:
             return exc.code in ("certificat_revoque", "groupe_revoque")
         return False
 
+    def controleur_tombe(self, apres: Confiance, zone: str, tombes: dict[Path, str]) -> bool:
+        """Vrai si le document du contrôleur de ``zone`` tombe avec cette révocation, ou si le certificat de son contrôleur est écarté."""
+        if any(p.name.startswith("identifiants-") and (d := lire_identifiants(b)).organisation == self.organisation
+               and d.zone == zone and d.groupe is None for p, b in tombes.items()):
+            return True
+        for e, cert_x in self.certs.items():
+            try:
+                pem = cert_x.public_bytes(serialization.Encoding.PEM).decode()
+                verif = self.confiance.verifier(pem, self.organisation, self.maintenant)
+            except ErreurFederation:
+                continue
+            if self.confiance.role(verif, zone) is not None and self.ecarte(apres, e):
+                return True
+        return False
+
     def rouvertes(self, confiance: Confiance, tombes: dict[Path, str]) -> tuple[dict[Cle, Revocations], dict[Cle, Revocations]]:
         """Révocations que les listes tombées portaient seules : (à recopier, dont l'effet ne peut pas être vérifié ici). Recopier donnerait à celles d'un sous-contrôleur
         ou d'un intérimaire un effet qu'elles n'avaient pas hors de son groupe : elles ne le sont que si le certificat est là, et bien écarté aujourd'hui."""
@@ -337,17 +352,27 @@ def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
     dites.append("Documents qui ne compteront plus, à signer de nouveau, ou à garder s'ils sont honnêtes (--garder <empreinte>) :" + ("" if perdus else " aucun"))
     dites += [_dire_document(p, b) for p, b in perdus]
     for z, (r_grp, r_ctrl, c_grp, s_grp, s_ctrl) in c.rouvertures(texte, tombes).items():
+        ctrl_tombe = c.controleur_tombe(apres, z, tombes)
         if r_grp:
-            dites.append(f"ATTENTION, dans {z}, ces machines se ROUVRIRAIENT aussitôt si rien n'est fait avant : {', '.join(r_grp)}")
-            dites.append(f"   Avant de révoquer, les bloquer au poste du contrôleur : bloquer {z} {' '.join(r_grp)} --voir")
+            dites.append(f"ATTENTION, dans {z}, ces machines se ROUVRIRAIENT aussitôt{' si rien n\'est fait avant' if not ctrl_tombe else ''} : {', '.join(r_grp)}")
+            if ctrl_tombe:
+                dites.append(f"   Le document du contrôleur de {z} tombe aussi : les reprendre ensuite avec le nouveau contrôleur")
+            else:
+                dites.append(f"   Avant de révoquer, les bloquer au poste du contrôleur : bloquer {z} {' '.join(r_grp)} --voir")
         if c_grp:
             dites.append(f"ATTENTION, dans {z}, ces remplaçantes en règle seraient COUPÉES sans leur preuve de groupe : {', '.join(c_grp)}")
-            dites.append(f"   Avant de révoquer, reprendre la preuve au poste du contrôleur : bloquer {z} {' '.join(c_grp)} --voir")
+            if ctrl_tombe:
+                dites.append(f"   Le document du contrôleur de {z} tombe aussi : reprendre la preuve ensuite avec le nouveau contrôleur")
+            else:
+                dites.append(f"   Avant de révoquer, reprendre la preuve au poste du contrôleur : bloquer {z} {' '.join(c_grp)} --voir")
         if r_ctrl:
             dites.append(f"ATTENTION, dans {z}, le document du contrôleur tombe aussi ({', '.join(r_ctrl)}) : utiliser --garder <empreinte> s'il est honnête, ou les reprendre ensuite avec le nouveau contrôleur")
         for g, ms in s_grp.items():
             dites.append(f"ATTENTION, dans {z}, ces suspensions de {g} ne compteront plus : {', '.join(ms)}")
-            dites.append(f"   Avant de révoquer, les reprendre au poste du contrôleur : bloquer {z} {g} --voir")
+            if ctrl_tombe:
+                dites.append(f"   Le document du contrôleur de {z} tombe aussi : les reprendre ensuite avec le nouveau contrôleur")
+            else:
+                dites.append(f"   Avant de révoquer, les reprendre au poste du contrôleur : bloquer {z} {g} --voir")
         if s_ctrl:
             dites.append(f"ATTENTION, dans {z}, ces suspensions du contrôleur ne compteront plus : {', '.join(s_ctrl)} (utiliser --garder <empreinte> ou les reprendre ensuite avec le nouveau contrôleur)")
     if a.garder:

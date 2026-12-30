@@ -16,6 +16,7 @@ from typing import Any
 from . import documents as do
 from . import lecture as l
 from . import vues
+from .certificats import MAX_CERT_PEM, MAX_SIGNATURE
 from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .identifiants import MAX_ENTREES, MAX_IDENTIFIANTS, lire_identifiants, lire_preuve, signer_identifiants, verifier_identifiants
@@ -49,6 +50,7 @@ class Signes:
     juge: Identifiants | None = None                                  # jugement de la zone, pour filtrer les preuves valables du groupe
     tombes_ailleurs: Mapping[str, int] = field(default_factory=dict)  # plus grand numéro bloqué des autres séries, tombées comprises
     tombes_leves: frozenset[tuple[str, int]] = frozenset()            # levées valables vues dans le dossier, tombées comprises
+    cert_pem: str = ""                                                # certificat du dernier document signé de cette série
 
     def mort(self, origine: str) -> int:
         """Plus grand numéro bloqué, tous documents réunis."""
@@ -75,7 +77,7 @@ def vue(groupe: str | None) -> str:
 def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime, suite: bool = True, groupe: str | None = None) -> Signes:
     """``suite`` : calculer aussi le mandat du prochain document, ce qui peut demander d'attendre. Un sous-contrôleur garde le sien : un vol du principal ne le change pas."""
     trouves = _versions(dossier).get(groupe, {})
-    corps, brules, revoquees, suspendus, dernier, ecarte = None, dict[str, int](), list[int](), set[str](), None, False
+    corps, brules, revoquees, suspendus, dernier, ecarte, dernier_brut = None, dict[str, int](), list[int](), set[str](), None, False, None
     admis = vues.admission(dossier, maintenant)
     for version, chemin in sorted(trouves.items()):
         brut = do.lire_fichier(chemin, vues.taille(MAX_IDENTIFIANTS))
@@ -90,12 +92,13 @@ def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, ma
             revoquees.append(version)
         ecarte = revoquee
         suspendus |= d.suspendus
-        corps, dernier = do.corps_de(brut), d
+        corps, dernier, dernier_brut = do.corps_de(brut), d, brut
     mandat = dernier.mandat if dernier else 1
     if groupe is None:
         mandat = vues.mandat(dossier, confiance, organisation, zone, mandat, maintenant) if suite else 1
+    cert_pem = l.lire_objet(dernier_brut, vues.taille(MAX_IDENTIFIANTS)).get("cert_pem", "") if dernier_brut else ""
     return Signes(max(trouves, default=0), corps, brules, max(trouves, default=0) - len(trouves), tuple(revoquees), ecarte, mandat,
-                  tuple(sorted(suspendus - dernier.suspendus)) if dernier else (), groupe)
+                  tuple(sorted(suspendus - dernier.suspendus)) if dernier else (), groupe, cert_pem=cert_pem)
 
 
 def _preuve_autorisee(juge: Identifiants | None, brute: dict[str, Any], organisation: str, zone: str,
@@ -216,10 +219,23 @@ def _preuve_valable(deja: Signes, brute: dict[str, Any], organisation: str, zone
     return _preuve_autorisee(deja.juge, brute, organisation, zone, groupe)
 
 
-def _taille_corps_ok(corps: dict[str, Any], brules: Mapping[str, int], suspendus: set[str], deja: Signes, maintenant: datetime) -> bool:
+_MAX_SIG_B64 = ((MAX_SIGNATURE + 2) // 3) * 4   # base64 d'une signature DER maximale
+_MARGE_CERT = 64                                # variation mineure d'un certificat renouvelé
+
+
+def _taille_signee(corps: dict[str, Any], brules: Mapping[str, int], suspendus: set[str], deja: Signes, maintenant: datetime) -> int:
+    """Taille estimée (ou exacte à la signature près) du document tel que signé, échappement JSON inclus."""
     texte = l.ecrire_json({**corps, "mandat": deja.mandat, "version": deja.version + 1, "emis": l.ecrire_date(maintenant),
                            "brules": dict(brules), "suspendus": sorted(suspendus)})
-    return len(texte.encode("utf-8")) <= MAX_IDENTIFIANTS - 8192
+    if deja.cert_pem:
+        marge = 256 if deja.revoquees else _MARGE_CERT
+        return len(l.ecrire_json({"corps": texte, "cert_pem": deja.cert_pem, "sig": "A" * _MAX_SIG_B64}).encode("utf-8")) + marge
+    return len(l.ecrire_json({"corps": texte, "cert_pem": "", "sig": "A" * _MAX_SIG_B64}).encode("utf-8")) + MAX_CERT_PEM
+
+
+def _delta_echappe(objet: Any) -> int:
+    """Majorant en octets d'un ajout une fois doublement encodé en JSON dans ``corps``."""
+    return len(l.ecrire_json(l.ecrire_json(objet)).encode("utf-8"))
 
 
 def _reprendre_des_groupes(deja: Signes, corps: dict[str, Any], brules: dict[str, int], suspendus: set[str],
@@ -228,18 +244,26 @@ def _reprendre_des_groupes(deja: Signes, corps: dict[str, Any], brules: dict[str
     """Quand le contrôleur bloque un sous-contrôleur ou une machine d'un groupe, reprend ce qui manque et tient dans les bornes."""
     if deja.groupe is not None:
         return []
+    brules_controleur = set(brules)
     connus = {(p["texte"], p["cle"]) for p in corps["preuves"]}
     repris: list[tuple[str, str, str, int]] = []
-    marge_octets = MAX_IDENTIFIANTS - 8192
-    taille_courante = len(l.ecrire_json({
-        **corps, "mandat": deja.mandat, "version": deja.version + 1, "emis": l.ecrire_date(maintenant),
-        "brules": brules, "suspendus": sorted(suspendus)}).encode("utf-8"))
+    taille_courante = _taille_signee(corps, brules, suspendus, deja, maintenant)
 
-    def peut_ajouter(delta_octets: int, longueur_apres: int) -> bool:
-        return longueur_apres <= MAX_ENTREES and taille_courante + delta_octets <= marge_octets
-
-    def verif_rapide(delta: int) -> bool:
-        return taille_courante + delta <= marge_octets - 32768 or _taille_corps_ok(corps, brules, suspendus, deja, maintenant)
+    def essayer_ajout(delta_octets: int, longueur_apres: int, appliquer: Callable[[], None], annuler: Callable[[], None]) -> bool:
+        nonlocal taille_courante
+        if longueur_apres > MAX_ENTREES:
+            return False
+        if taille_courante + delta_octets <= MAX_IDENTIFIANTS:
+            appliquer()
+            taille_courante += delta_octets
+            return True
+        appliquer()
+        reel = _taille_signee(corps, brules, suspendus, deja, maintenant)
+        if reel <= MAX_IDENTIFIANTS:
+            taille_courante = reel
+            return True
+        annuler()
+        return False
 
     for nom in dict.fromkeys(machines):
         origine = l.separer_numero(l.machine(nom, "machine"))[0]
@@ -248,32 +272,26 @@ def _reprendre_des_groupes(deja: Signes, corps: dict[str, Any], brules: dict[str
             g_doc = l.lire_objet(g_corps, MAX_IDENTIFIANTS)
             for m, n in sorted(g_brules.items()):
                 if deja.membres.get(m) == origine and n > brules.get(m, 0):
-                    delta = len(l.ecrire_json({m: n}).encode("utf-8"))
-                    deja_cle = m in brules
-                    if peut_ajouter(delta, len(brules) + (0 if deja_cle else 1)):
-                        ancien_n = brules.get(m)
+                    deja_cle, ancien_n = m in brules, brules.get(m)
+
+                    def _appliquer_b(m: str = m, n: int = n) -> None:
                         brules[m] = n
-                        if verif_rapide(delta):
-                            taille_courante += delta
-                            repris.append((origine, "brule", m, n))
-                            continue
+
+                    def _annuler_b(m: str = m, ancien_n: int | None = ancien_n) -> None:
                         if ancien_n is None:
                             del brules[m]
                         else:
                             brules[m] = ancien_n
-                    if non_repris is not None:
+
+                    if essayer_ajout(_delta_echappe({m: n}), len(brules) + (0 if deja_cle else 1), _appliquer_b, _annuler_b):
+                        repris.append((origine, "brule", m, n))
+                    elif non_repris is not None:
                         non_repris.append(m)
             for m in sorted(g_doc["suspendus"]):
                 if deja.membres.get(m) == origine and m not in suspendus:
-                    delta = len(l.ecrire_json(m).encode("utf-8")) + 2
-                    if peut_ajouter(delta, len(suspendus) + 1):
-                        suspendus.add(m)
-                        if verif_rapide(delta):
-                            taille_courante += delta
-                            repris.append((origine, "suspendu", m, 0))
-                            continue
-                        suspendus.remove(m)
-                    if non_repris is not None:
+                    if essayer_ajout(_delta_echappe(m), len(suspendus) + 1, lambda m=m: suspendus.add(m), lambda m=m: suspendus.remove(m)):
+                        repris.append((origine, "suspendu", m, 0))
+                    elif non_repris is not None:
                         non_repris.append(m)
             for brute in g_doc["preuves"]:
                 if (brute["texte"], brute["cle"]) in connus:
@@ -281,16 +299,12 @@ def _reprendre_des_groupes(deja: Signes, corps: dict[str, Any], brules: dict[str
                 o = _preuve_valable(deja, brute, organisation, zone, origine)
                 if o is None or deja.membres.get(o["machine"]) != origine:
                     continue
-                delta = len(l.ecrire_json(brute).encode("utf-8")) + 2
-                if peut_ajouter(delta, len(corps["preuves"]) + 1):
-                    corps["preuves"].append(brute)
-                    if verif_rapide(delta):
-                        connus.add((brute["texte"], brute["cle"]))
-                        taille_courante += delta
-                        repris.append((origine, "preuve", o["machine"], o["valable"]))
-                        continue
-                    corps["preuves"].pop()
-                if non_repris is not None:
+                if o["valable"] == 1 and o["machine"] in brules_controleur:
+                    continue
+                if essayer_ajout(_delta_echappe(brute), len(corps["preuves"]) + 1, lambda b=brute: corps["preuves"].append(b), corps["preuves"].pop):
+                    connus.add((brute["texte"], brute["cle"]))
+                    repris.append((origine, "preuve", o["machine"], o["valable"]))
+                elif non_repris is not None:
                     non_repris.append(f"preuve de {o['machine']}")
         elif (g := deja.membres.get(origine)) in deja.groupes and origine in brules:
             g_doc = l.lire_objet(deja.groupes[g][1], MAX_IDENTIFIANTS)
@@ -301,16 +315,10 @@ def _reprendre_des_groupes(deja: Signes, corps: dict[str, Any], brules: dict[str
                 if o is None:
                     continue
                 if o["machine"] == origine and o["brule"] == brules[origine] and o["valable"] > brules[origine]:
-                    delta = len(l.ecrire_json(brute).encode("utf-8")) + 2
-                    if peut_ajouter(delta, len(corps["preuves"]) + 1):
-                        corps["preuves"].append(brute)
-                        if verif_rapide(delta):
-                            connus.add((brute["texte"], brute["cle"]))
-                            taille_courante += delta
-                            repris.append((g, "preuve", o["machine"], o["valable"]))
-                            continue
-                        corps["preuves"].pop()
-                    if non_repris is not None:
+                    if essayer_ajout(_delta_echappe(brute), len(corps["preuves"]) + 1, lambda b=brute: corps["preuves"].append(b), corps["preuves"].pop):
+                        connus.add((brute["texte"], brute["cle"]))
+                        repris.append((g, "preuve", o["machine"], o["valable"]))
+                    elif non_repris is not None:
                         non_repris.append(f"preuve de {o['machine']}")
     return repris
 

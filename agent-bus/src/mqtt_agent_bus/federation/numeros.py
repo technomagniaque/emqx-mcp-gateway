@@ -287,11 +287,19 @@ class Identifiants:
 
     def numero(self, zone: str, groupe: str, origine: str) -> int | None:
         """Seul numéro valable ; ``None`` tant qu'aucune preuve ne le désigne. Entre un remplacement et une levée du même
-        numéro, le remplacement l'emporte : la première machine reste morte."""
-        brule = self.brule(zone, groupe, origine)
+        numéro, le remplacement l'emporte : la première machine reste morte ; une levée du groupe ne lève pas le blocage du contrôleur."""
+        p_ctrl, p_grp = self._places(zone, groupe, origine)
+        b_ctrl, b_grp = self._brules.get(p_ctrl, 0), self._brules.get(p_grp, 0)
+        brule = max(b_ctrl, b_grp)
         if not brule:
             return 1
-        return max(self._valables.get((p, brule), 0) for p in self._places(zone, groupe, origine)) or None
+        if remp := max((v for p in (p_ctrl, p_grp) if (v := self._valables.get((p, brule), 0)) > 1), default=0):
+            return remp
+        if self._valables.get((p_ctrl, brule), 0) == 1:
+            return 1
+        if self._valables.get((p_grp, brule), 0) == 1 and (not b_ctrl or self._valables.get((p_ctrl, b_ctrl), 0) == 1):
+            return 1
+        return None
 
     def admise(self, organisation: str, zone: str, p: Signee) -> bool:
         """Accord valable pour **toute la zone** : seul un tel accord ouvre un droit."""
