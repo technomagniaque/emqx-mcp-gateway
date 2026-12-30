@@ -73,7 +73,7 @@ def test_la_regle_qui_ouvre_le_chef_a_un_autre_groupe_n_ouvre_rien(s, capsys):  
 
 
 QUI = ((Type.AGENT, "ia-g", "serveur-g"), (Type.TELEPHONE, "mobile-g", "serveur-g"), (Type.TELEPHONE, "mobile-h", "serveur-h"), (Type.TELEPHONE, "mobile-z", "principal"),
-       (Type.SOUSCONTROLEUR, "serveur-g", None), (Type.SOUSCONTROLEUR, "serveur-h", None), (Type.AGENT, "serveur-b", None))
+       (Type.SOUSCONTROLEUR, "serveur-g", None), (Type.SOUSCONTROLEUR, "serveur-h", None), (Type.AGENT, "serveur-b", "principal"))
 VERS = tuple(f"claude@{m}" for m in ("ia-g", "mobile-g", "mobile-h", "serveur-g", "serveur-h", "serveur-b"))
 SUJETS = ("a", "b/x", "b/y")
 
