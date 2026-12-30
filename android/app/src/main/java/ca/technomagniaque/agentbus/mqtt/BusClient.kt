@@ -111,6 +111,8 @@ class BusClient(
         private const val MAX_RECENT_SENT = 500
         private const val MIN_RETRY_S = 1L
         private const val MAX_RETRY_S = 60L
+        private const val STORAGE_RETRY_MIN_S = 5L
+        private const val STORAGE_RETRY_MAX_S = 300L
         private const val PRESENCE_DISCONNECT_ACK_MS = 400L
         private const val RENVOI_INITIAL_S = 60L
         private const val RENVOI_MAX_S = 240L
@@ -241,6 +243,8 @@ class BusClient(
     private var retry: ScheduledFuture<*>? = null
     private var renvoiPlanifie: ScheduledFuture<*>? = null
     private var retryDelayS = MIN_RETRY_S
+    @Volatile private var storageRetryDelayS = STORAGE_RETRY_MIN_S
+    private val reconnexionStockageEnCours = AtomicBoolean(false)
     @Volatile private var stopped = false
 
     init {
@@ -540,6 +544,43 @@ class BusClient(
         val delay = retryDelayS
         retryDelayS = (retryDelayS * 2).coerceAtMost(MAX_RETRY_S)
         runCatching { retry = exec.schedule({ establish() }, delay, TimeUnit.SECONDS) }
+    }
+
+    /**
+     * Après `stockage_indisponible`, ferme proprement la connexion courante afin que le broker
+     * libère les accusés retenus et représente tout, avec délai croissant de 5 s à 5 min.
+     */
+    private fun declencherReconnexionStockage(raison: String) {
+        if (stopped || exec.isShutdown) return
+        if (!reconnexionStockageEnCours.compareAndSet(false, true)) return
+        val delaiS: Long
+        synchronized(closeLock) {
+            delaiS = storageRetryDelayS
+            storageRetryDelayS = (storageRetryDelayS * 2).coerceAtMost(STORAGE_RETRY_MAX_S)
+        }
+        updateIfRunning {
+            it.copy(
+                connection = "reconnexion… (stockage indisponible, $delaiS s)",
+                tls = "",
+                lastError = "Stockage indisponible : $raison — fermeture et reconnexion dans $delaiS s.",
+            )
+        }
+        runCatching {
+            retry?.cancel(false)
+            retry = null
+            exec.execute {
+                try {
+                    if (stopped) return@execute
+                    closeCurrent(graceful = true)
+                    if (stopped) return@execute
+                    retry = exec.schedule({ establish() }, delaiS, TimeUnit.SECONDS)
+                } finally {
+                    reconnexionStockageEnCours.set(false)
+                }
+            }
+        }.onFailure {
+            reconnexionStockageEnCours.set(false)
+        }
     }
 
     private fun closeCurrent(
@@ -1201,6 +1242,8 @@ class BusClient(
                     if (res.erreurEcriture != null) {
                         rejetCode = "stockage_indisponible"
                         rejetErreur = listOfNotNull(res.erreurEcriture, errEcartees).joinToString(" ; ")
+                    } else if (res.retenues.isNotEmpty()) {
+                        synchronized(closeLock) { storageRetryDelayS = STORAGE_RETRY_MIN_S }
                     }
                     val nouvelAvertissementStockage = listOfNotNull(
                         boitePersistante?.avertissementChargement,
@@ -1233,7 +1276,7 @@ class BusClient(
             )
             if (msg == null) {
                 if (rejetCode == "stockage_indisponible") {
-                    rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }
+                    declencherReconnexionStockage(rejetErreur ?: "stockage indisponible")
                     return false
                 }
                 if (rejetCode == "rejeu" && zone != null) {
@@ -1246,10 +1289,12 @@ class BusClient(
                 val expire = msg.expireEpochSec?.let { Instant.ofEpochSecond(it) }
                     ?: now.plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
                 try {
-                    boitePersistante.enregistrerMessageEtRejeu(msg, expire, now)
+                    boitePersistante.enregistrerMessageEtRejeu(msg, expire, now).also {
+                        synchronized(closeLock) { storageRetryDelayS = STORAGE_RETRY_MIN_S }
+                    }
                 } catch (e: ErreurFederationProtocole) {
                     if (e.code == "stockage_indisponible") {
-                        updateIfRunning { it.copy(lastError = "Enveloppe non enregistrée (${e.code}) : ${e.message}") }
+                        declencherReconnexionStockage("Enveloppe non enregistrée (${e.code}) : ${e.message}")
                         return false
                     }
                     if (e.code == "rejeu" && msg.organisation != null && msg.zoneOrigine != null) {

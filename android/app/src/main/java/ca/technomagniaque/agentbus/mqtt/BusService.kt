@@ -341,7 +341,7 @@ class BusService : Service() {
             val text = when (conn) {
                 "connecté" -> getString(R.string.notif_connected)
                 "reconnexion…" -> getString(R.string.notif_connecting)
-                else -> if (conn.startsWith("connexion")) getString(R.string.notif_connecting)
+                else -> if (conn.startsWith("connexion") || conn.startsWith("reconnexion")) getString(R.string.notif_connecting)
                     else getString(R.string.notif_disconnected)
             }.let { if (conn == "connecté" && s.endpoint.isNotEmpty()) "$it — ${s.endpoint}" else it }
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))

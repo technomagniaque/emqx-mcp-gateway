@@ -145,7 +145,10 @@ class BoiteAvantRejeuA106Test {
             }
         } as Mqtt5Publish
 
-    private fun fauxClient(publications: MutableList<Pair<String, String>>): Mqtt5AsyncClient {
+    private fun fauxClient(
+        publications: MutableList<Pair<String, String>>,
+        onDisconnect: (() -> Unit)? = null,
+    ): Mqtt5AsyncClient {
         val fakeResult = Proxy.newProxyInstance(
             Mqtt5PublishResult::class.java.classLoader,
             arrayOf(Mqtt5PublishResult::class.java),
@@ -174,7 +177,10 @@ class BoiteAvantRejeuA106Test {
             when (m.name) {
                 "publishWith" -> fakeSend
                 "getState" -> MqttClientState.CONNECTED
-                "disconnect" -> CompletableFuture.completedFuture(null)
+                "disconnect" -> {
+                    onDisconnect?.invoke()
+                    CompletableFuture.completedFuture(null)
+                }
                 else -> null
             }
         } as Mqtt5AsyncClient
@@ -239,7 +245,8 @@ class BoiteAvantRejeuA106Test {
             boitePersistante = magasin,
             clock = Clock.fixed(now, ZoneOffset.UTC),
         )
-        client.attacherClientPourTest(fauxClient(publications))
+        val fermeture1 = java.util.concurrent.CountDownLatch(1)
+        client.attacherClientPourTest(fauxClient(publications) { fermeture1.countDown() })
 
         val idMsg = "msg-a106-a1"
         val env = signerEnveloppe(auteur, passerelle, now, idMsg, zone.identiteMachine).toByteArray(Charsets.UTF_8)
@@ -259,8 +266,11 @@ class BoiteAvantRejeuA106Test {
         assertEquals("aucune clé ne doit être retenue en mémoire si la boîte n'est pas écrite", 0, magasin.registre.tailleActuelle())
         assertEquals("aucune clé ne doit être écrite dans le fichier anti-rejeu", false, File(dir, "${fichierBoite.name}.rejeu").exists())
 
-        // 2) Lever le blocage : le message représenté est livré, puis pris et PUBACK.
+        // 2) Attendre la fermeture propre provoquée par stockage_indisponible, lever le blocage et simuler la reconnexion :
+        // sur le même magasin, le message représenté est livré, puis pris et PUBACK.
+        assertTrue("fermeture propre attendue après stockage_indisponible", fermeture1.await(3, java.util.concurrent.TimeUnit.SECONDS))
         bloqueurBoiteTmp.deleteRecursively()
+        client.attacherClientPourTest(fauxClient(publications))
         val acks2 = AtomicInteger(0)
         client.traiterPublicationPourTest(fauxPublish(topicDescente, env, acks2), "organisation-a/passerelle-1")
 
