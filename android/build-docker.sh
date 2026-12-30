@@ -3,6 +3,19 @@ set -euo pipefail
 
 # Compilation reproductible dans Docker sur le Tuxedo/Z640 (aucun SDK Android sur l'hôte).
 # Génère si besoin une clé de signature d'APK ECDSA P-256 hors Git dans ~/.local/state/agentbus-android/.
+# Option --sans-cle (ou AGENTBUS_SANS_CLE=1) : lance testDebugUnitTest, bundleRelease (non signé)
+# et lintRelease sans exiger ni monter aucune clé de signature.
+
+SANS_CLE="${AGENTBUS_SANS_CLE:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --sans-cle) SANS_CLE="1" ;;
+        *)
+            echo "Option inconnue : $arg (options : --sans-cle)" >&2
+            exit 2
+            ;;
+    esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE_NAME="agentbus-android-builder:latest"
@@ -12,11 +25,40 @@ KEYSTORE_HOST="${STATE_DIR}/agentbus-debug.p12"
 PASS_HOST="${STATE_DIR}/keystore.pass"
 KEY_ALIAS="agentbus-debug"
 
-mkdir -p "${STATE_DIR}" "${CACHE_DIR}/home" "${CACHE_DIR}/android"
-chmod 0700 "${STATE_DIR}"
+mkdir -p "${CACHE_DIR}/home" "${CACHE_DIR}/android"
+if [[ "${SANS_CLE}" != "1" ]]; then
+    mkdir -p "${STATE_DIR}"
+    chmod 0700 "${STATE_DIR}"
+fi
 
 echo "[1/4] Construction de l'image Docker ${IMAGE_NAME}..."
 docker build -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
+
+DOCKER_ENV_ARGS=()
+DOCKER_VOL_ARGS=()
+if [[ -n "${AGENTBUS_MOTS_INTERDITS_FILE:-}" && -f "${AGENTBUS_MOTS_INTERDITS_FILE}" ]]; then
+    DOCKER_VOL_ARGS+=(-v "${AGENTBUS_MOTS_INTERDITS_FILE}:/mots-interdits.txt:ro")
+    DOCKER_ENV_ARGS+=(-e "AGENTBUS_MOTS_INTERDITS_FILE=/mots-interdits.txt")
+fi
+
+if [[ "${SANS_CLE}" == "1" ]]; then
+    echo "[2/4] Mode sans clé : aucune clé de signature montée."
+    echo "[3/4] Tests unitaires + bundleRelease (non signé) + lintRelease dans Docker..."
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        -v "${SCRIPT_DIR}:/workspace" \
+        -v "${CACHE_DIR}:/gradle-cache" \
+        "${DOCKER_VOL_ARGS[@]}" \
+        -e "HOME=/gradle-cache/home" \
+        -e "ANDROID_USER_HOME=/gradle-cache/android" \
+        "${DOCKER_ENV_ARGS[@]}" \
+        "${IMAGE_NAME}" \
+        gradle --no-daemon testDebugUnitTest bundleRelease lintRelease
+    AAB_PATH="${SCRIPT_DIR}/app/build/outputs/bundle/release/app-release.aab"
+    echo "[4/4] AAB non signé prêt : ${AAB_PATH}"
+    sha256sum "${AAB_PATH}"
+    exit 0
+fi
 
 # Clé de signature de l'APK : restaurée depuis le dépôt privé de clés chiffré GPG si présent, pour que
 # l'application conserve le même certificat signataire d'une machine de compilation à l'autre.
@@ -64,14 +106,7 @@ else
     exit 1
 fi
 
-DOCKER_ENV_ARGS=()
-DOCKER_VOL_ARGS=()
-if [[ -n "${AGENTBUS_MOTS_INTERDITS_FILE:-}" && -f "${AGENTBUS_MOTS_INTERDITS_FILE}" ]]; then
-    DOCKER_VOL_ARGS+=(-v "${AGENTBUS_MOTS_INTERDITS_FILE}:/mots-interdits.txt:ro")
-    DOCKER_ENV_ARGS+=(-e "AGENTBUS_MOTS_INTERDITS_FILE=/mots-interdits.txt")
-fi
-
-echo "[3/4] Tests unitaires + compilation APK dans Docker..."
+echo "[3/4] Tests unitaires + APK debug + bundleRelease (non signé) + lintRelease dans Docker..."
 docker run --rm \
     --user "$(id -u):$(id -g)" \
     -v "${SCRIPT_DIR}:/workspace" \
@@ -86,10 +121,11 @@ docker run --rm \
     -e "AGENTBUS_SIGNING_KEY_PASSWORD_FILE=/signing/keystore.pass" \
     "${DOCKER_ENV_ARGS[@]}" \
     "${IMAGE_NAME}" \
-    gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+    gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest bundleRelease lintRelease
 
 APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/debug/app-debug.apk"
 APK_TEST_PATH="${SCRIPT_DIR}/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+AAB_PATH="${SCRIPT_DIR}/app/build/outputs/bundle/release/app-release.aab"
 echo "[4/4] Vérification de la signature des deux APK (application + instrumentation debug)..."
 for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk; do
     docker run --rm \
@@ -99,6 +135,7 @@ for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/andro
         apksigner verify --print-certs "/workspace/${apk}"
 done
 
-echo "APK prêts : ${APK_PATH}"
-echo "            ${APK_TEST_PATH}"
-sha256sum "${APK_PATH}" "${APK_TEST_PATH}"
+echo "APK/AAB prêts : ${APK_PATH}"
+echo "                ${APK_TEST_PATH}"
+echo "                ${AAB_PATH}"
+sha256sum "${APK_PATH}" "${APK_TEST_PATH}" "${AAB_PATH}"
