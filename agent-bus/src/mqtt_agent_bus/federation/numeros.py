@@ -166,12 +166,15 @@ class Identifiants:
     def __init__(self, documents: Iterable[Document] = (), reglages: Iterable[Reglages] = (),
                  deja_admises: Iterable[tuple[str, str, str, str]] = (), nominations: Iterable[Nominations] = (),
                  cles_ordres: Iterable[ClesOrdres] = (),
-                 telephones_attribues: Iterable[tuple[str, str, str]] = (), accords_morts: Set[str] = frozenset()):
+                 telephones_attribues: Iterable[tuple[str, str, str]] = (), accords_morts: Set[str] = frozenset(),
+                 traces: Iterable[Document] = ()):
         """``deja_admises`` : (organisation, zone, empreinte, portée) des preuves acceptées avant la perte de leur
         administrateur. Portée : son groupe, vide pour toute la zone ; sans elle, recopier la preuve d'un responsable perdu
         l'étendrait à toute la zone. ``telephones_attribues`` : (zone, groupe qualifié, nom d'origine). Le document de clés d'un
-        sous-contrôleur est ignoré pour tout autre téléphone. ``accords_morts`` : retirés d'un document de clés (``etat.py``)."""
+        sous-contrôleur est ignoré pour tout autre téléphone. ``accords_morts`` : retirés d'un document de clés (``etat.py``).
+        ``traces`` : blocages et preuves d'un groupe gardés en mémoire après révocation du signataire ; absents de ``documents``."""
         self.documents = tuple(documents)
+        tous = (*self.documents, *traces)
         self.reglages = {(r.organisation, r.zone): r for r in reglages}
         self._deja_admises: dict[tuple[str, str, str], set[str | None]] = {}
         for organisation, zone, empreinte, portee in deja_admises:
@@ -182,10 +185,11 @@ class Identifiants:
         self._suspendus: set[_Place] = set()
         self._groupes: dict[tuple[str, str, str], set[str]] = {}         # groupes dont le document cite cette machine
         self._valables: dict[tuple[_Place, int], int] = {}               # (place, numéro mort) -> numéro valable
-        for d in self.documents:
+        for d in tous:
             for m, n in d.brules.items():
                 place = self._place(d, m)
                 self._brules[place] = max(n, self._brules.get(place, 0))
+        for d in self.documents:
             self._suspendus.update(self._place(d, m) for m in d.suspendus)
         self._nominateurs: dict[tuple[str, str], frozenset[str]] = {}
         self._cles: dict[tuple[str, str], dict[str, str | None]] = {}    # clé -> portée
@@ -207,7 +211,7 @@ class Identifiants:
         self._cles_ordres: dict[_Place, tuple[str, str]] = {             # ici le nom exact -> (clé, signataire)
             (k.organisation, k.zone, k.groupe, m): (cle, k.signataire) for k in cles_ordres for m, cle in k.cles.items()
             if (id(k), m) in accordees and (k.groupe is None or (k.zone, f"{k.organisation}/{k.groupe}", separer_numero(m)[0]) in attribues)}
-        for d in self.documents:
+        for d in tous:
             r = self.reglages.get((d.organisation, d.zone))
             for p in d.preuves:
                 if r is None or (p.valable == 1 and not r.levee):

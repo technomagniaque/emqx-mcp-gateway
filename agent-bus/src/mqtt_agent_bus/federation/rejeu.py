@@ -29,7 +29,7 @@ class Rejeu:
 
     def __init__(self, dossiers: Sequence[Path], maintenant: datetime, tolerant: bool = False):
         """``tolerant`` : pour regarder seulement ; un fichier illisible va dans ``illisibles`` au lieu de tout arrêter."""
-        self.maintenant, self.etat = maintenant, Etat(":memory:")
+        self.maintenant, self.etat = maintenant, Etat(":memory:", memoire_blocages=False)
         self.locale = Confiance.charger(dossiers[0] / "confiance.json")
         self.textes, self.illisibles, emis = dict[Path, str](), dict[Path, ErreurFederation](), dict[Path, datetime]()
         for p in (p for d in dossiers for p in sorted((d / "documents").glob("*.json")) if p.name.partition("-")[0] in RECEVOIR):

@@ -315,7 +315,8 @@ publique P-256 (SubjectPublicKeyInfo DER, base64) ; `sig` = ECDSA-SHA256 (DER, b
 - **Administrateur perdu** : une preuve déjà admise tient, même après un redémarrage ; une preuve jamais vue est refusée. Une passerelle neuve
   refuse donc ce que les autres acceptent, jusqu'à la reprise dans `decisions`. Une preuve douteuse se tue en bloquant son numéro.
 - **Secours révoqué** : ses réglages tombent, et avec eux toutes les preuves admises grâce à eux, sauf s'ils sont gardés.
-- *Limite* : si un signataire est révoqué sans que son document soit gardé ni recopié, ses blocages tombent. Un vol s'écrit donc toujours
+- *Limite* : pour le document d'un contrôleur, si son signataire est révoqué sans que le document soit gardé ni recopié, ses blocages tombent.
+  Pour le document d'un groupe déjà admis (`groupe` non nul), la passerelle garde en mémoire les numéros bloqués et les preuves de ce document si son signataire est révoqué (jamais les suspensions, ni les machines hors du groupe ; un document gardé du même signataire coupe les traces postérieures à sa version). Un vol s'écrit donc toujours
   **aussi** dans une liste de révocation.
 - **Taille** : 1 Mio, soit environ 2 300 machines remplacées à la fois. Seule la preuve du **dernier** blocage d'une machine sert : l'outil
   retire les plus anciennes, et celles des machines qui ne reviendront pas ; leur blocage reste (`brules` : 10 000 noms). L'outil avertit aux
