@@ -46,8 +46,9 @@ Méthode : recherches Web sur la documentation officielle Google Play Console, A
   - Source : [App testing requirements for new personal developer accounts](https://support.google.com/googleplay/android-developer/answer/14151465) (consultée le 2026-12-22).
 - **Piste de test interne (*internal testing*)** :
   - Utilisable **dès que le compte développeur est vérifié et actif**, sans attendre les 14 jours ni les 12 testeurs (jusqu'à 100 testeurs par liste de courriels, déploiement quasi immédiat pour les versions suivantes ; le tout premier envoi d'une application neuve peut subir un contrôle technique initial).
+  - Selon l'aide Google Play vérifiée le **2026-12-30**, le **formulaire de sécurité des données** (*Data safety*) n'est pas exigé tant que l'application reste uniquement sur la piste interne, mais la déclaration d'une permission restreinte ou d'un service au premier plan peut tout de même bloquer les changements.
   - La piste de test interne permet donc au développeur d'installer et de tester l'application via Play dès l'ouverture vérifiée du compte, mais **ne remplace pas** la piste de **test fermé** (12 testeurs × 14 jours) requise pour débloquer la production.
-  - Sources : [Set up an open, closed, or internal test](https://support.google.com/googleplay/android-developer/answer/9845334), [App testing requirements for new personal developer accounts](https://support.google.com/googleplay/android-developer/answer/14151465) (consultées le 2026-12-22).
+  - Sources : [Set up an open, closed, or internal test](https://support.google.com/googleplay/android-developer/answer/9845334), [App testing requirements for new personal developer accounts](https://support.google.com/googleplay/android-developer/answer/14151465), [Provide information for Google Play's Data safety section](https://support.google.com/googleplay/android-developer/answer/10787469), [Permissions policy](https://support.google.com/googleplay/android-developer/answer/9214102) (consultées les 2026-12-22 et 2026-12-30).
 
 ---
 
@@ -99,7 +100,7 @@ Méthode : recherches Web sur la documentation officielle Google Play Console, A
 ### 2. `targetSdk` exigé aujourd'hui (2026-12-22) et prochaine échéance
 
 - **Exigé aujourd'hui (`2026-12-22`) pour toute nouvelle application et toute mise à jour** : **Android 16 (API level 36)** minimum (échéance entrée en vigueur le **31 août 2026**, fenêtre d'extension close le **1er novembre 2026**).
-  - Notre configuration actuelle dans [`android/app/build.gradle.kts`](../app/build.gradle.kts) définit déjà `compileSdk = 36` et `targetSdk = 36` : elle est conforme aujourd'hui.
+  - Notre configuration actuelle dans [`android/app/build.gradle.kts`](../app/build.gradle.kts) définit **`compileSdk = 37`** (requis par `androidx.appfunctions:appfunctions:1.0.0`) et **`targetSdk = 36`** : elle est conforme aux exigences Google Play actuelles.
 - **Maintien de visibilité des applications existantes** : les applications existantes doivent cibler au moins **Android 15 (API level 35)** pour rester installables par les nouveaux utilisateurs sur les versions récentes d'Android.
 - **Prochaine échéance** : d'après la cadence annuelle officielle de Google Play (cibler dans l'année suivant la dernière version majeure), l'exigence de passage à **Android 17 (API level 37)** pour les nouvelles applications et mises à jour est attendue autour du **31 août 2027** (date exacte 2027 non encore figée au centième près dans la fiche d'aide Play consultée, calendrier officiel annuel fin août).
 - Sources : [Target API level requirements for Google Play apps](https://support.google.com/googleplay/android-developer/answer/11926878) (consultée le 2026-12-22).
@@ -132,8 +133,8 @@ Méthode : recherches Web sur la documentation officielle Google Play Console, A
     1. une description claire de la fonctionnalité déclenchant le service ;
     2. l'impact utilisateur si la tâche est différée ou interrompue par le système ;
     3. un **lien vidéo** (ex. YouTube non répertorié) démontrant dans l'application réelle le parcours utilisateur qui active le service et la notification persistante visible.
-  - **Point de vigilance critique à vérifier avant l'envoi** : la documentation Google Play précise que le type `remoteMessaging` est destiné au transfert de messages texte d'un appareil à un autre pour assurer la continuité d'une tâche de messagerie lorsque l'utilisateur change d'appareil. Or notre service maintient une session MQTT persistante pour recevoir des messages/ordres du bus. Il faudra justifier très précisément cet usage en revue Play, ou évaluer s'il est accepté par l'équipe de révision Play (sinon, envisager FCM + réveil court ou `connectedDevice`/`dataSync` selon les règles exactes autorisées pour notre protocole au lot d'intégration).
-  - Sources : [Understanding foreground service and full-screen intent requirements](https://support.google.com/googleplay/android-developer/answer/14188267) (consultée le 2026-12-22).
+  - **Point de vigilance critique à vérifier avant la piste fermée** : la documentation Google Play précise que le type `remoteMessaging` est destiné au transfert de messages texte vers un autre appareil pour assurer la continuité d'une tâche de messagerie. Or notre service maintient une session MQTT persistante pour recevoir des messages/ordres du bus — un usage qui s'en approche sans y correspondre exactement, d'où un **risque de refus en révision Play**. Il faudra préparer une description précise, le choix du cas d'usage et le lien vidéo avant la piste fermée (sinon, envisager FCM + réveil court ou un type autorisé).
+  - Sources : [Understanding foreground service and full-screen intent requirements](https://support.google.com/googleplay/android-developer/answer/14188267), [Foreground service permissions](https://support.google.com/googleplay/android-developer/answer/13392821), [Foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types) (consultées les 2026-12-22 et 2026-12-30).
 - **Formulaire de sécurité des données (*Data safety*)** :
   - **Obligatoire** même si aucune donnée n'est collectée vers un serveur du développeur (il faut soumettre le formulaire et une URL de **politique de confidentialité**).
   - Ce qui doit être déclaré exactement en cohérence avec notre architecture produit neutre :
@@ -184,3 +185,12 @@ Dès le **premier envoi** d'un `.aab` (ou `.apk`) dans une fiche d'application G
   - [Jetpack AppFunctions releases (1.0.0)](https://developer.android.com/jetpack/androidx/releases/appfunctions#1.0.0) (et métadonnées Maven `dl.google.com/dl/android/maven2/androidx/appfunctions/appfunctions/1.0.0/appfunctions-1.0.0.pom`)
   - [Android Gradle plugin 9.1 release notes](https://developer.android.com/build/releases/gradle-plugin)
   - [KSP Gradle Plugin Portal (`com.google.devtools.ksp`)](https://plugins.gradle.org/plugin/com.google.devtools.ksp)
+
+---
+
+## Partie IV — Vérification des développeurs Android hors Google Play (ajout du 2026-12-30)
+
+- **Déploiement mondial annoncé pour 2027** (dès janvier 2027 selon la presse spécialisée ; date spécifique pour le Canada **`non trouvé`** dans la documentation officielle consultée).
+- **Effet sur l'installation directe (APK hors Play Store)** : un APK signé par un développeur non vérifié deviendrait plus difficile à installer hors de Google Play (délai supplémentaire de 24 h annoncé).
+- **Conséquence** : un essai privé immédiat sur un téléphone de test n'est pas concerné, mais les installations ultérieures hors Play Store pourraient l'être une fois la mesure déployée.
+- Sources : [Android developer verification](https://developer.android.com/developer-verification), [Android sideloading rules / developer verification global timeline (presse)](https://androidauthority.com/android-sideloading-rules-developer-verification-global-3737188) (consultées le 2026-12-30).
