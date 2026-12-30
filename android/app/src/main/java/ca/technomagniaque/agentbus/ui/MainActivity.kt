@@ -670,6 +670,9 @@ class MainActivity : AppCompatActivity() {
             if (s.messagesEnAttenteIds.isNotEmpty()) {
                 append("\nen attente de remise : ").append(s.messagesEnAttenteIds.size).append(" message(s)")
             }
+            if (s.revocationsAbimees) {
+                append("\nALERTE RÉVOCATIONS : fichier local abîmé — révocations précédentes non garanties")
+            }
             s.avertissementStockage?.let { append("\nalerte stockage : ").append(it) }
             s.lastError?.let { append("\nerreur : ").append(it) }
         }

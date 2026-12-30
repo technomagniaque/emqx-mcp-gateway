@@ -91,7 +91,7 @@ class BusService : Service() {
         }
 
         fun effacerRevocations(context: Context): Boolean =
-            MagasinRevocations(java.io.File(context.filesDir, "agentbus-revocations.json")).effacer()
+            MagasinRevocations.effacerFichiers(java.io.File(context.filesDir, "agentbus-revocations.json"))
 
         fun address(): Address? = client?.address
 
@@ -324,6 +324,7 @@ class BusService : Service() {
                 boitePersistante = boiteEtRejeu,
             )
             client = c
+            onState(gen, c.etatActuel())
             c.connect()
             unwatchNetwork = endpoints.watch { c.onNetworkChanged() }
             handler.postDelayed(refresh, BusProtocol.PRESENCE_REFRESH_SEC * 1000)

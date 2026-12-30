@@ -58,6 +58,7 @@ data class BusState(
     val messagesEnAttenteIds: List<String> = emptyList(),
     val ordresNonConfirmes: List<OrdreEnIncertitude> = emptyList(),
     val avertissementStockage: String? = null,
+    val revocationsAbimees: Boolean = false,
 ) {
     fun aOrdreNonConfirme(now: Instant = Instant.now()): Boolean =
         ordresNonConfirmes.any { it.expireA.isAfter(now) }
@@ -131,11 +132,17 @@ class BusClient(
         } else {
             confiance
         }
+    private val avertissementInitialStockage: String? = listOfNotNull(
+        boitePersistante?.avertissementChargement,
+        magasinRevocations?.avertissementChargement,
+    ).joinToString("\n").takeIf { it.isNotEmpty() }
+
     @Volatile private var state = BusState(
         address = me.toString(),
         inbox = boitePersistante?.messages().orEmpty(),
-        lastError = boitePersistante?.avertissementChargement,
-        avertissementStockage = boitePersistante?.avertissementChargement,
+        lastError = avertissementInitialStockage,
+        avertissementStockage = avertissementInitialStockage,
+        revocationsAbimees = magasinRevocations?.fichierAbime == true,
         derniereRevocation = magasinRevocations?.derniereEmission()?.let { LectureStricteProtocole.ecrireDateUtc(it) },
         revocationSilencieuse = magasinRevocations?.derniereEmission()?.let {
             java.time.Duration.between(it, Instant.now()) > Revocations.SILENCE_MAX
@@ -751,6 +758,8 @@ class BusClient(
     internal fun representerEnAttentePourTest(): Int = representerMessagesEnAttente(tous = true)
 
     internal fun chargerInboxPourTest(): List<BusMessage> = state.inbox
+
+    internal fun etatActuel(): BusState = state
 
     internal fun aOrdreEnIncertitude(now: Instant = clock.instant()): Boolean = synchronized(ordresIncertains) {
         ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }

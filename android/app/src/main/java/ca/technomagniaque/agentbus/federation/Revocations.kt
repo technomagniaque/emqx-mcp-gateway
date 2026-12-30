@@ -2,6 +2,7 @@ package ca.technomagniaque.agentbus.federation
 
 import ca.technomagniaque.agentbus.bus.CanonicalJson
 import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -297,6 +298,16 @@ class MagasinRevocations(private val fichier: File? = null) {
     private var derniereEmission: Instant? = null
     private var derniereReception: Instant? = null
 
+    @Volatile
+    var fichierAbime: Boolean = false
+        private set
+
+    @Volatile
+    var avertissementChargement: String? = null
+        private set
+
+    private var blocageEcritureSurAbime = false
+
     init {
         chargerSiPresent()
     }
@@ -304,32 +315,94 @@ class MagasinRevocations(private val fichier: File? = null) {
     companion object {
         private const val MAX_ANCIENNES = 16
         private val TYPES_ECARTES = setOf("certificat_revoque", "groupe_revoque")
+
+        fun effacerFichiers(fichier: File): Boolean {
+            val okTmp = File(fichier.parentFile, "${fichier.name}.tmp").let { !it.exists() || it.delete() }
+            val okPrincipal = !fichier.exists() || fichier.delete()
+            val okCopies = fichier.parentFile
+                ?.listFiles { _, name -> name.startsWith("${fichier.name}.illisible-") }
+                ?.all { it.delete() } ?: true
+            return okTmp && okPrincipal && okCopies
+        }
     }
 
     private fun cleDocument(liste: ListeRevocations): String =
         "revocations/${liste.organisation}/${liste.signataire}/${liste.pourZone ?: ""}"
 
+    private fun renommerDeCote(f: File): File? {
+        val parent = f.parentFile
+        val base = "${f.name}.illisible-${System.currentTimeMillis()}"
+        var cand = File(parent, base)
+        var idx = 1
+        while (cand.exists()) {
+            cand = File(parent, "$base-${idx++}")
+        }
+        return if (f.renameTo(cand)) cand else null
+    }
+
     private fun chargerSiPresent() {
         val f = fichier ?: return
-        if (!f.isFile) return
-        val obj = CanonicalJson.parseStrictObject(f.readText(Charsets.UTF_8), 8 * 1024 * 1024)
-        @Suppress("UNCHECKED_CAST")
-        val docs = obj["documents"] as? Map<String, Any?> ?: emptyMap()
-        for ((k, v) in docs) {
-            if (v is String) documents[k] = v
+        if (!f.exists()) return
+        if (!f.isFile) {
+            fichierAbime = true
+            blocageEcritureSurAbime = true
+            avertissementChargement =
+                "Fichier des révocations inaccessible (${f.name} n'est pas un fichier) : les révocations précédentes ne sont plus garanties."
+            return
         }
-        (obj["derniere_emission"] as? String)?.takeIf { it.isNotEmpty() }?.let {
-            derniereEmission = Instant.parse(it)
-        }
-        (obj["derniere_reception"] as? String)?.takeIf { it.isNotEmpty() }?.let {
-            derniereReception = Instant.parse(it)
+        try {
+            val brut = f.readText(Charsets.UTF_8)
+            val obj = CanonicalJson.parseStrictObject(brut, 8 * 1024 * 1024)
+            val v = (obj["v"] as? Number)?.toLong()
+            if (v != 1L) throw IllegalArgumentException("version de révocations invalide : $v")
+            val docsRaw = obj["documents"] as? Map<*, *>
+                ?: throw IllegalArgumentException("champ 'documents' invalide")
+            val docsCharges = linkedMapOf<String, String>()
+            for ((k, valeur) in docsRaw) {
+                if (k !is String || valeur !is String) {
+                    throw IllegalArgumentException("entrée 'documents' invalide")
+                }
+                docsCharges[k] = valeur
+            }
+            val emis = (obj["derniere_emission"] as? String)?.takeIf { it.isNotEmpty() }?.let {
+                Instant.parse(it)
+            }
+            val recep = (obj["derniere_reception"] as? String)?.takeIf { it.isNotEmpty() }?.let {
+                Instant.parse(it)
+            }
+            documents.putAll(docsCharges)
+            derniereEmission = emis
+            derniereReception = recep
+        } catch (e: Throwable) {
+            documents.clear()
+            derniereEmission = null
+            derniereReception = null
+            fichierAbime = true
+            val copie = renommerDeCote(f)
+            if (copie != null) {
+                avertissementChargement =
+                    "Fichier des révocations abîmé (${e.message ?: e::class.java.simpleName}), conservé sous ${copie.name} : les révocations précédentes ne sont plus garanties."
+            } else {
+                blocageEcritureSurAbime = true
+                avertissementChargement =
+                    "Fichier des révocations abîmé (${e.message ?: e::class.java.simpleName}) et conservé sans remplacement : les révocations précédentes ne sont plus garanties."
+            }
         }
     }
 
     private fun sauvegarderAtomique() {
         val f = fichier ?: return
-        f.parentFile?.mkdirs()
-        val tmp = File(f.parentFile, "${f.name}.tmp")
+        if (blocageEcritureSurAbime) {
+            throw ErreurFederationProtocole(
+                "stockage_indisponible",
+                avertissementChargement ?: "fichier des révocations inaccessible",
+            )
+        }
+        val parent = f.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw java.io.IOException("impossible de créer ${parent.absolutePath}")
+        }
+        val tmp = File(parent, "${f.name}.tmp")
         val payload = CanonicalJson.compact(
             linkedMapOf(
                 "v" to 1,
@@ -338,8 +411,16 @@ class MagasinRevocations(private val fichier: File? = null) {
                 "derniere_reception" to (derniereReception?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""),
             ),
         )
-        tmp.writeText(payload, Charsets.UTF_8)
-        check(tmp.renameTo(f)) { "écriture atomique de ${f.name} impossible" }
+        FileOutputStream(tmp).use { out ->
+            out.write(payload.toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+        if (!tmp.renameTo(f)) {
+            if (f.exists() && (!f.isFile || !f.delete())) {
+                throw java.io.IOException("impossible de remplacer ${f.name}")
+            }
+            check(tmp.renameTo(f)) { "écriture atomique de ${f.name} impossible" }
+        }
     }
 
     fun documentsGardes(): List<String> = synchronized(verrou) { documents.values.toList() }
@@ -495,8 +576,10 @@ class MagasinRevocations(private val fichier: File? = null) {
         documents.clear()
         derniereEmission = null
         derniereReception = null
+        fichierAbime = false
+        avertissementChargement = null
+        blocageEcritureSurAbime = false
         val f = fichier ?: return@synchronized true
-        File(f.parentFile, "${f.name}.tmp").delete()
-        !f.exists() || f.delete()
+        effacerFichiers(f)
     }
 }
