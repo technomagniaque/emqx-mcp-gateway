@@ -48,7 +48,7 @@ ORIGINE, FERMEE, ETAT = "ac-appareils.origine.pem", "ac-fermee.pem", "entree-eta
 POSEE = "telephones.posee.crl"
 _CRL = re.compile(r"-----BEGIN X509 CRL-----\n[A-Za-z0-9+/=\n]+-----END X509 CRL-----\n?")
 _SCHEMA = {"v": l.version_1, "depot": _CHEMIN, "port": _port, "telephones": l.facultatif(_port), "final": _CHEMIN}
-_SCHEMA_ZONE = {"v": l.version_1, "depot": _CHEMIN, "organisation": l.identifiant, "zone": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN, "machines": l.quelconque}
+_SCHEMA_ZONE = {"v": l.version_1, "depot": _CHEMIN, "organisation": l.identifiant, "zone": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN, "machines": l.quelconque, "coupure": l.booleen}
 
 
 def porte_fermee() -> tuple[str, str]:
