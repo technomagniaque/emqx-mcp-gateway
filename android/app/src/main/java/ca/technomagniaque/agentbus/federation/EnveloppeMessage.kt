@@ -76,7 +76,7 @@ data class AvisRefusPasserelle(
             code == "rejeu" ->
                 "Message déjà pris en charge ($ref) : doublon ignoré."
             code == "cle_ordres_inconnue" ->
-                "Clé d'ordres en attente de l'accord d'un administrateur ($ref) : aucun administrateur de la zone n'a encore confirmé votre clé d'ordres."
+                "Clé d'ordres en attente de l'accord d'un administrateur ($ref) : aucun administrateur de la zone n'a encore confirmé votre clé d'ordres (refus passager : l'ordre reste en attente et repartira tout seul jusqu'à son expiration)."
             code == "service_en_reprise" ->
                 "Passerelle en reprise ($ref) : refus passager, le service redémarre — le message reste en attente et sera représenté."
             code == "identifiant_perime" ->

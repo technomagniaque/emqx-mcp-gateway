@@ -15,6 +15,8 @@ data class MessageEnAttenteStocke(
     val payload: ByteArray,
     val expireA: Instant,
     val delaiSec: Long,
+    val estOrdre: Boolean = false,
+    val avisPassagerCode: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -23,7 +25,9 @@ data class MessageEnAttenteStocke(
             topic == other.topic &&
             payload.contentEquals(other.payload) &&
             expireA == other.expireA &&
-            delaiSec == other.delaiSec
+            delaiSec == other.delaiSec &&
+            estOrdre == other.estOrdre &&
+            avisPassagerCode == other.avisPassagerCode
     }
 
     override fun hashCode(): Int {
@@ -32,6 +36,8 @@ data class MessageEnAttenteStocke(
         result = 31 * result + payload.contentHashCode()
         result = 31 * result + expireA.hashCode()
         result = 31 * result + delaiSec.hashCode()
+        result = 31 * result + estOrdre.hashCode()
+        result = 31 * result + (avisPassagerCode?.hashCode() ?: 0)
         return result
     }
 }
@@ -108,12 +114,16 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
                 val expSec = (m["expire_epoch_sec"] as? Number)?.toLong()
                     ?: throw IllegalArgumentException("expiration absente")
                 val delaiSec = (m["delai_sec"] as? Number)?.toLong() ?: 60L
+                val estOrdre = m["est_ordre"] == true
+                val avisPassagerCode = (m["avis_passager_code"] as? String)?.takeIf { it.isNotBlank() }
                 entries[id] = MessageEnAttenteStocke(
                     id = id,
                     topic = topic,
                     payload = payload,
                     expireA = Instant.ofEpochSecond(expSec),
                     delaiSec = delaiSec,
+                    estOrdre = estOrdre,
+                    avisPassagerCode = avisPassagerCode,
                 )
             }
         } catch (_: OutOfMemoryError) {
@@ -152,13 +162,16 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
                     premier = false
                     writer.write(
                         CanonicalJson.compact(
-                            linkedMapOf(
+                            linkedMapOf<String, Any?>(
                                 "id" to m.id,
                                 "topic" to m.topic,
                                 "payload_b64" to enc.encodeToString(m.payload),
                                 "expire_epoch_sec" to m.expireA.epochSecond,
                                 "delai_sec" to m.delaiSec,
-                            ),
+                                "est_ordre" to m.estOrdre,
+                            ).apply {
+                                if (m.avisPassagerCode != null) put("avis_passager_code", m.avisPassagerCode)
+                            },
                         ),
                     )
                 }

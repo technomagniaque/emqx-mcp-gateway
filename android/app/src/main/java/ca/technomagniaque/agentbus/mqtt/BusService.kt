@@ -117,7 +117,13 @@ class BusService : Service() {
         }
 
         fun aOrdreEnIncertitude(): Boolean =
-            client?.aOrdreEnIncertitude() ?: _state.value.aOrdreNonConfirme()
+            client?.aOrdreEnIncertitude() ?: (_state.value.aOrdreNonConfirme() || _state.value.ordreEnAttenteActif() != null)
+
+        fun ordreEnAttenteActif(): OrdreEnAttente? =
+            client?.ordreEnAttenteActif() ?: _state.value.ordreEnAttenteActif()
+
+        fun abandonnerOrdreEnAttente(id: String): Boolean =
+            client?.abandonnerOrdreEnAttente(id) ?: false
 
         fun reselect() {
             client?.onNetworkChanged()

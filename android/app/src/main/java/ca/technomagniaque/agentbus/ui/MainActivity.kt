@@ -75,6 +75,14 @@ open class MainActivity : AppCompatActivity() {
             "Vos ordres sont coupés, demandez une nouvelle invitation."
         const val MESSAGE_ORDRE_NON_CONFIRME =
             "Envoi non confirmé, il peut encore arriver — attendez la confirmation, un avis ou l'expiration avant de signer de nouveau."
+
+        fun formaterOrdreEnAttente(
+            expireA: Instant,
+            zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+        ): String {
+            val hhmm = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(zoneId).format(expireA)
+            return "Ordre en attente : il repartira tout seul jusqu'à $hhmm, ne le signez pas de nouveau."
+        }
     }
 
     private lateinit var joinSection: LinearLayout
@@ -97,7 +105,9 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var orderTo: EditText
     private lateinit var orderText: EditText
     private lateinit var orderStatus: TextView
+    private lateinit var abandonOrderButton: Button
     private lateinit var aiStatus: TextView
+    private var ordreEnAttenteCourantId: String? = null
 
     private val clientInscription: ClientInscription by lazy { creerClientInscription() }
     private val controleurInvitation: ControleurInvitation by lazy { ControleurInvitation(clientInscription) }
@@ -205,6 +215,11 @@ open class MainActivity : AppCompatActivity() {
         orderTo = EditText(this).apply { hint = "contrôleur de votre groupe"; inputType = InputType.TYPE_CLASS_TEXT }
         orderText = EditText(this).apply { hint = "ordre pour votre contrôleur"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
         orderStatus = TextView(this).apply { text = "Signé par la clé matérielle d'ordres (empreinte à chaque ordre)." }
+        abandonOrderButton = Button(this).apply {
+            text = "Abandonner cet ordre"
+            visibility = View.GONE
+            setOnClickListener { onAbandonnerOrdreEnAttente() }
+        }
         val sendOrder = Button(this).apply { text = "Signer (empreinte) et envoyer l'ordre"; setOnClickListener { onSendOrder() } }
         aiStatus = TextView(this)
         val maCleOrdresButton = Button(this).apply {
@@ -218,7 +233,7 @@ open class MainActivity : AppCompatActivity() {
         zoneSection.addView(label("Connexion")); zoneSection.addView(status)
         zoneSection.addView(label("Agents en ligne")); zoneSection.addView(agents)
         zoneSection.addView(label("Envoyer un message")); zoneSection.addView(to); zoneSection.addView(text); zoneSection.addView(toggleOptionsAvancees); zoneSection.addView(optionsAvanceesPanel); zoneSection.addView(send)
-        zoneSection.addView(label("Ordre signé (biométrie)")); zoneSection.addView(orderStatus); zoneSection.addView(orderTo); zoneSection.addView(orderText); zoneSection.addView(sendOrder)
+        zoneSection.addView(label("Ordre signé (biométrie)")); zoneSection.addView(orderStatus); zoneSection.addView(abandonOrderButton); zoneSection.addView(orderTo); zoneSection.addView(orderText); zoneSection.addView(sendOrder)
         zoneSection.addView(label("Boîte de réception")); zoneSection.addView(inbox)
         zoneSection.addView(label("Assistant Gemini & AppFunctions")); zoneSection.addView(aiStatus); zoneSection.addView(testerOutils)
         zoneSection.addView(label("Gestion de la zone")); zoneSection.addView(quitterZoneButton)
@@ -717,15 +732,27 @@ open class MainActivity : AppCompatActivity() {
             val zone = m.resumeZone()?.let { " $it" } ?: ""
             "${m.receivedAt}  de ${m.from}$sig$zone\n${m.text}"
         }
-        if (s.dernierAvisRefus == null &&
-            s.aOrdreNonConfirme() &&
-            s.lastError?.contains("envoi non confirmé", ignoreCase = true) == true &&
-            !orderStatus.text.toString().contains("envoi non confirmé", ignoreCase = true)
-        ) {
-            orderStatus.text = MESSAGE_ORDRE_NON_CONFIRME
+        val attente = s.ordreEnAttenteActif(Instant.now())
+        if (attente != null) {
+            ordreEnAttenteCourantId = attente.id
+            abandonOrderButton.visibility = View.VISIBLE
+            val detail = s.dernierAvisRefus?.takeIf { it.id == attente.id }?.let { "\n${it.messageLisible()}" }.orEmpty()
+            orderStatus.text = formaterOrdreEnAttente(attente.expireA) + detail
+        } else {
+            ordreEnAttenteCourantId = null
+            abandonOrderButton.visibility = View.GONE
+            if (s.dernierAvisRefus == null &&
+                s.aOrdreNonConfirme() &&
+                s.lastError?.contains("envoi non confirmé", ignoreCase = true) == true &&
+                !orderStatus.text.toString().contains("envoi non confirmé", ignoreCase = true)
+            ) {
+                orderStatus.text = MESSAGE_ORDRE_NON_CONFIRME
+            }
+            s.dernierAvisRefus?.let { avis ->
+                orderStatus.text = avis.messageLisible()
+            }
         }
         s.dernierAvisRefus?.let { avis ->
-            orderStatus.text = avis.messageLisible()
             proposerRemplacantControleurSiPertinent(avis)
         }
     }
@@ -804,10 +831,30 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun verifierOrdreNonConfirmeEtSignaler(): Boolean {
+        val attente = BusService.ordreEnAttenteActif()
+        if (attente != null) {
+            val msg = formaterOrdreEnAttente(attente.expireA)
+            orderStatus.text = msg
+            toast(msg)
+            return true
+        }
         if (!BusService.aOrdreEnIncertitude()) return false
         orderStatus.text = MESSAGE_ORDRE_NON_CONFIRME
         toast(MESSAGE_ORDRE_NON_CONFIRME)
         return true
+    }
+
+    private fun onAbandonnerOrdreEnAttente() {
+        val id = ordreEnAttenteCourantId ?: BusService.ordreEnAttenteActif()?.id ?: return
+        val ok = BusService.abandonnerOrdreEnAttente(id)
+        val msg = if (ok) {
+            "Ordre $id retiré de la file locale : aucun nouvel essai ne partira. " +
+                "Cela n'annule pas un envoi déjà pris en charge par la passerelle."
+        } else {
+            "Ordre $id déjà retiré ou introuvable."
+        }
+        orderStatus.text = msg
+        toast(msg)
     }
 
     private fun onSendOrder() {
