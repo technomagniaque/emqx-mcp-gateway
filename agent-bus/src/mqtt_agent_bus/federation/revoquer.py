@@ -79,9 +79,17 @@ class Cas:
             return None
 
     def gardes(self) -> tuple[str, ...]:
-        """Documents que sa dernière liste en vigueur garde : la suivante les redit, sinon ils tomberaient."""
+        """Documents que sa dernière liste en vigueur garde : la suivante les redit, sauf les identifiants d'un groupe remplacés ici."""
         d = max(self.miennes, key=lambda x: (x.mandat, x.version), default=None)
-        return d.documents_gardes if d else ()
+        if not d:
+            return ()
+        en_place = set(self.vue.en_place.values())
+        remplaces = {
+            rv.empreinte_du_corps(b)
+            for p, b in self.vue.r.admis.items()
+            if p.name.startswith("identifiants-") and b not in en_place and lire_identifiants(b).groupe is not None
+        }
+        return tuple(e for e in d.documents_gardes if e not in remplaces)
 
     def signer(self, cles: Iterable[Cle], gardes: Iterable[str]) -> str:
         tout, derniere = set(cles), self.derniere
