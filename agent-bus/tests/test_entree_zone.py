@@ -37,7 +37,8 @@ DU_GROUPE = ("ia-g1", "poste-g")                    # invité, et certifié hors
 
 
 class Zone:
-    def __init__(self, tmp):
+    def __init__(self, tmp, coupure=False):
+        """``coupure`` : un blocage redémarre Mosquitto (``test_entree_zone_coupure.py``) ; sans elle, on voit ce que font les règles seules."""
         self.e, self.tmp, self.connecteur, self.ici, self.n, self.fils = Essai(), tmp, Etat(":memory:"), tmp / "mosquitto", 0, []
         self.ici.mkdir()
         self.port, self.invites, self.depot = port_libre(), port_libre(), tmp / "documents.json"
@@ -47,6 +48,8 @@ class Zone:
                            mq.CONF: mq.configuration(self.port, str(self.ici), appareils=self.invites), **ez.fichiers(self.depot, ORG, ZONE, self.e.texte_confiance, regles, MACHINES | INVITEES)}.items():
             (self.ici / nom).write_text(texte)
             (self.ici / nom).chmod(0o600)
+        if "coupure" in (c := json.loads((self.ici / "entree.json").read_text())):
+            (self.ici / "entree.json").write_text(json.dumps({**c, "coupure": coupure}))
         with open(self.ici / "journal", "a") as j:
             self.p = subprocess.Popen(["mosquitto", "-c", str(self.ici / mq.CONF)], stdout=j, stderr=j)
         self.attribuer(1)
