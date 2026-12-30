@@ -9,7 +9,10 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.nio.ByteBuffer
 
-/** Décodeur QR pur utilisant ZXing (`QRCodeReader`), testable sur JVM à partir du plan Y (luminance). */
+/**
+ * Décodeur QR pur utilisant ZXing (`QRCodeReader`), testable sur JVM à partir du plan Y (luminance).
+ * Secours de [LecteurQrNatif]. ZXing lit mal un QR dense, vu en biais et couché : l'image est aussi essayée tournée.
+ */
 object QrDecoder {
 
     private val HINTS = mapOf(
@@ -23,6 +26,20 @@ object QrDecoder {
         height: Int,
     ): String? {
         if (width <= 0 || height <= 0 || planY.size < width * height) return null
+        return decoderTelQuel(planY, width, height)
+            ?: decoderTelQuel(tournerQuart(planY, width, height), height, width)
+    }
+
+    /** Quart de tour dans le sens horaire : le résultat mesure [height] de large et [width] de haut. */
+    fun tournerQuart(planY: ByteArray, width: Int, height: Int): ByteArray {
+        val out = ByteArray(width * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) out[x * height + (height - 1 - y)] = planY[y * width + x]
+        }
+        return out
+    }
+
+    private fun decoderTelQuel(planY: ByteArray, width: Int, height: Int): String? {
         val source = PlanarYUVLuminanceSource(
             planY,
             width,
