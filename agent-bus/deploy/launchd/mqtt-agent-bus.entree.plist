@@ -10,7 +10,7 @@
     <string>/usr/local/mqtt-agent-bus/venv/bin/mqtt-agent-bus</string>
     <string>entree</string>
     <string>--fichier</string>
-    <string>/usr/local/var/lib/mqtt-agent-bus-mosquitto/entree.json</string>
+    <string>/usr/local/var/lib/mqtt-agent-bus-mosquitto/mosquitto/entree.json</string>
     <string>--launchd</string>
   </array>
   <key>RunAtLoad</key><true/>

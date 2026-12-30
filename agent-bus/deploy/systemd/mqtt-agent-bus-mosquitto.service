@@ -8,7 +8,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 User=mosquitto
-ExecStart=/usr/sbin/mosquitto -c /var/lib/mqtt-agent-bus-mosquitto/mosquitto.conf
+ExecStart=/usr/sbin/mosquitto -c /var/lib/mqtt-agent-bus-mosquitto/mosquitto/mosquitto.conf
 ExecReload=/bin/kill -HUP $MAINPID
 # « always », et non « on-failure » : mqtt-agent-bus-entree l'arrête proprement pour couper les connexions d'un membre révoqué.
 Restart=always

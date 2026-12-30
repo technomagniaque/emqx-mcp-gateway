@@ -9,7 +9,7 @@ Type=simple
 # Le compte de Mosquitto : il réécrit ses listes et lui envoie des signaux, rien de plus.
 User=mosquitto
 # Pas d'ExecStartPre --verifier : son code 78 ne serait pas excepté, et systemd relancerait sans fin. Le programme juge tout lui-même.
-ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus entree --fichier /var/lib/mqtt-agent-bus-mosquitto/entree.json
+ExecStart=/opt/mqtt-agent-bus/venv/bin/mqtt-agent-bus entree --fichier /var/lib/mqtt-agent-bus-mosquitto/mosquitto/entree.json
 Restart=on-failure
 RestartSec=5
 # 78 : fichier à corriger ; recommencer ne servirait à rien.
