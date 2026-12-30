@@ -468,9 +468,10 @@ class ClientInscription(
             val caRepCert = CertificateChainValidator.parsePem(caRepPem.toByteArray(Charsets.US_ASCII))
             val confiance = ouverte.confiance
                 ?: throw IllegalStateException("confiance scellée absente de l'invitation ouverte")
-            val autoritesAppareils = confiance.organisations[ouverte.organisationId]?.ancresAppareils.orEmpty()
-                .filter { CertificateChainValidator.sha256Certificat(it) !in confiance.certificatsRevoques }
-                .ifEmpty { listOf(ouverte.caCert) }
+            val autoritesAppareils = confiance.autoritesAppareilsActives(ouverte.organisationId)
+            require(autoritesAppareils.isNotEmpty()) {
+                "aucune autorité d'appareils active dans la confiance de la zone"
+            }
             val caRepSha256 = CertificateChainValidator.sha256Certificat(caRepCert)
             require(
                 CertificateChainValidator.empreinteCorrespond(caRepCert, ouverte.caSha256) ||
@@ -620,6 +621,7 @@ class ClientInscription(
     fun renouvelerSiNecessaire(
         zone: MaZone,
         identiteTls: ClientIdentity?,
+        confianceActive: ConfianceLocale? = null,
     ): ResultatRenouvellement {
         val now = clock.instant()
         val fournisseur = fournisseurClesParMachine(zone.identiteMachine)
@@ -657,8 +659,18 @@ class ClientInscription(
             return ResultatRenouvellement.AJour(expActuelle, renouvele = false)
         }
 
-        val confianceInit = runCatching { zone.confianceLocale() }.getOrNull()
-        val autoritesConnues = zone.autoritesAppareils(confianceInit)
+        val confiance = confianceActive ?: runCatching { zone.confianceLocale() }.getOrNull()
+            ?: return ResultatRenouvellement.Refus(
+                ErreursInscription.expliquer("ac_invalide", "confiance locale illisible"),
+                "confiance locale illisible",
+            )
+        val autoritesConnues = zone.autoritesAppareils(confiance)
+        if (autoritesConnues.isEmpty()) {
+            return ResultatRenouvellement.Refus(
+                ErreursInscription.expliquer("ac_invalide", "aucune autorité d'appareils active"),
+                "aucune autorité d'appareils active",
+            )
+        }
         val reqBytes = CanonicalJson.compact(linkedMapOf("roles" to listOf("tls", "ordres"))).toByteArray(Charsets.UTF_8)
         val rep = try {
             transport.postMtlsMultiAc(
@@ -699,8 +711,10 @@ class ClientInscription(
             require(machineRep == zone.identiteMachine) { "machine changée lors du renouvellement" }
             val nowInstant = clock.instant()
             val nowDate = Date.from(nowInstant)
-            val confiance = zone.confianceLocale()
             val autoritesAppareils = zone.autoritesAppareils(confiance)
+            if (autoritesAppareils.isEmpty()) {
+                throw ErreurFederationProtocole("autorite_non_permise", "aucune autorité d'appareils active")
+            }
             val caRep = CertificateChainValidator.parsePem((obj["ca_pem"] as? String).orEmpty().toByteArray(Charsets.US_ASCII))
             CertificateChainValidator.controlerAc(caRep, nowDate)
             val caRepSha256 = CertificateChainValidator.sha256Certificat(caRep)

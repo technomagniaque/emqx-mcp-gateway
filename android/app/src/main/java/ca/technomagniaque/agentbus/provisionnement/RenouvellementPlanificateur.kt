@@ -18,9 +18,11 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZoneStore
+import ca.technomagniaque.agentbus.federation.MagasinRevocations
 import ca.technomagniaque.agentbus.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -223,13 +225,17 @@ class RenouvellementWorker(
                 )
             } else {
                 val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
+                val magasinRevocations = MagasinRevocations(File(applicationContext.filesDir, "agentbus-revocations.json"))
+                val confianceActive = runCatching {
+                    magasinRevocations.appliquerSur(zone.confianceLocale())
+                }.getOrNull()
                 val client = ClientInscription(
                     transport = ClientHttpsTls13(),
                     fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
                     fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
                     planificateur = planif,
                 )
-                client.renouvelerSiNecessaire(zone, identite)
+                client.renouvelerSiNecessaire(zone, identite, confianceActive)
             }
             DependancesRenouvellement(zone, expMin, res)
         }

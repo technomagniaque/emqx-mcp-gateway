@@ -5,8 +5,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
+import ca.technomagniaque.agentbus.federation.ConfianceLocale
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MaZoneStore
+import ca.technomagniaque.agentbus.federation.MagasinRevocations
+import java.io.File
 import java.net.InetAddress
 import java.security.Security
 import java.security.cert.X509Certificate
@@ -21,9 +24,13 @@ class NetworkEndpoints(private val context: Context) {
         /** Fournisseur JCA de l'Android Keystore qui signe avec les clés opaques (`NONEwithECDSA`). */
         const val KEYSTORE_SIGNER_PROVIDER = "AndroidKeyStoreBCWorkaround"
 
-        /** Vérifie que [leaf] est émis et signé par l'une des AC d'appareils autorisées de [zone] (A62). */
-        fun certificatEmisParAutoriteZone(leaf: X509Certificate, zone: MaZone): Boolean =
-            zone.autoritesAppareils().any { ac ->
+        /** Vérifie que [leaf] est émis et signé par l'une des AC d'appareils actives de [zone] (A62, A87). */
+        fun certificatEmisParAutoriteZone(
+            leaf: X509Certificate,
+            zone: MaZone,
+            confiance: ConfianceLocale? = null,
+        ): Boolean =
+            zone.autoritesAppareils(confiance).any { ac ->
                 leaf.issuerX500Principal == ac.subjectX500Principal &&
                     runCatching { leaf.verify(ac.publicKey) }.isSuccess
             }
@@ -64,7 +71,11 @@ class NetworkEndpoints(private val context: Context) {
         val chain = km.certificateChain(alias)
         val leaf = chain.firstOrNull()
             ?: return InternetAvailability.Unavailable("certificat $alias absent")
-        if (!certificatEmisParAutoriteZone(leaf, zone)) {
+        val confianceActive = runCatching {
+            MagasinRevocations(File(context.filesDir, "agentbus-revocations.json"))
+                .appliquerSur(zone.confianceLocale())
+        }.getOrNull() ?: return InternetAvailability.Unavailable("confiance locale illisible")
+        if (!certificatEmisParAutoriteZone(leaf, zone, confianceActive)) {
             return InternetAvailability.Unavailable("certificat $alias non émis par une AC d'appareils autorisée")
         }
         val signer = Security.getProvider(KEYSTORE_SIGNER_PROVIDER)

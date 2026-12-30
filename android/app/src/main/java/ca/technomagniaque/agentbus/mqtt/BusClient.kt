@@ -15,8 +15,10 @@ import ca.technomagniaque.agentbus.federation.ErreurFederationProtocole
 import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MagasinRevocations
+import ca.technomagniaque.agentbus.federation.PaireRevocationPanne
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import ca.technomagniaque.agentbus.federation.RegistreOrdresIncertains
+import ca.technomagniaque.agentbus.federation.RelaisPanne
 import ca.technomagniaque.agentbus.federation.Revocations
 import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
 import com.hivemq.client.mqtt.MqttClientState
@@ -452,6 +454,7 @@ class BusClient(
         }
         val issuersAppareils = if (z != null) {
             z.autoritesAppareils(conf).map { it.subjectX500Principal }
+                .ifEmpty { return null to "aucune autorité d'appareils active" }
         } else {
             listOf(ca.subjectX500Principal)
         }
@@ -1219,59 +1222,16 @@ class BusClient(
                     rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}"
                 },
                 estMessageEnvoyeRecemment = { id -> estMessageEnvoyeRecemment(id) },
+                onRevocationsDePanneRecues = { textes, pannes ->
+                    traiterLotRevocations(baseConf, conf, textes, pannes, now) { code, err ->
+                        rejetCode = code
+                        rejetErreur = err
+                    }
+                },
                 onRevocationsRecues = { textes ->
-                    val b = baseConf ?: return@parseIncoming
-                    val res = if (magasinRevocations != null) {
-                        magasinRevocations.recevoirLot(textes, b, now)
-                    } else {
-                        val j = Revocations.juger(conf ?: b, textes, now)
-                        MagasinRevocations.ResultatLotRevocations(
-                            confiance = j.confiance,
-                            retenues = j.retenues.values.toList(),
-                            ecartees = j.ecartees,
-                        )
-                    }
-                    confianceActive = res.confiance
-                    val emis = magasinRevocations?.derniereEmission()
-                        ?: res.retenues.maxOfOrNull { it.emis }
-                    val silence = emis?.let { java.time.Duration.between(it, now) > Revocations.SILENCE_MAX }
-                    val emisTxt = emis?.let { LectureStricteProtocole.ecrireDateUtc(it) }
-                    val errEcartees = if (res.ecartees.isNotEmpty()) {
-                        val premiere = res.ecartees.values.first()
-                        val codes = res.ecartees.values.map { it.code }.distinct().joinToString(", ")
-                        "Enveloppe rejetée (${premiere.code}) : liste(s) de révocation écartée(s) ($codes) ; listes valides appliquées."
-                    } else {
-                        null
-                    }
-                    if (res.erreurEcriture != null) {
-                        rejetCode = "stockage_indisponible"
-                        rejetErreur = listOfNotNull(res.erreurEcriture, errEcartees).joinToString(" ; ")
-                    } else if (res.retenues.isNotEmpty()) {
-                        synchronized(closeLock) { storageRetryDelayS = STORAGE_RETRY_MIN_S }
-                    }
-                    val nouvelAvertissementStockage = listOfNotNull(
-                        boitePersistante?.avertissementChargement,
-                        magasinRevocations?.avertissementChargement,
-                        registreOrdresIncertainsEffectif?.avertissementChargement,
-                    ).joinToString("\n").takeIf { it.isNotEmpty() }
-                    val revAbimeesActuelles = magasinRevocations?.fichierAbime == true
-                    if (emisTxt != null || errEcartees != null || !revAbimeesActuelles) {
-                        updateIfRunning { st ->
-                            val alerteLevee = st.revocationsAbimees && !revAbimeesActuelles
-                            val nouvelleErreur = when {
-                                res.erreurEcriture != null -> st.lastError
-                                errEcartees != null -> errEcartees
-                                alerteLevee && st.lastError?.contains("révocations", ignoreCase = true) == true -> null
-                                else -> st.lastError
-                            }
-                            st.copy(
-                                derniereRevocation = emisTxt ?: st.derniereRevocation,
-                                revocationSilencieuse = silence ?: st.revocationSilencieuse,
-                                revocationsAbimees = revAbimeesActuelles,
-                                avertissementStockage = nouvelAvertissementStockage,
-                                lastError = nouvelleErreur,
-                            )
-                        }
+                    traiterLotRevocations(baseConf, conf, textes, emptyList(), now) { code, err ->
+                        rejetCode = code
+                        rejetErreur = err
                     }
                 },
                 onPrisRecus = { cles ->
@@ -1358,6 +1318,75 @@ class BusClient(
         } catch (t: Throwable) {
             updateIfRunning { it.copy(lastError = "réception ignorée : ${t.message ?: t::class.java.simpleName}") }
             return true
+        }
+    }
+
+    private fun traiterLotRevocations(
+        baseConf: ConfianceLocale?,
+        conf: ConfianceLocale?,
+        textes: List<String>,
+        pannes: List<PaireRevocationPanne>,
+        now: Instant,
+        onRejet: (String, String) -> Unit,
+    ) {
+        val b = baseConf ?: return
+        val res = if (magasinRevocations != null) {
+            magasinRevocations.recevoirLot(textes, b, now, pannes)
+        } else {
+            val j = Revocations.juger(conf ?: b, textes, now)
+            val (confFinale, ecarteesPanne) = if (pannes.isEmpty()) {
+                j.confiance to emptyMap()
+            } else {
+                RelaisPanne.appliquer(j.confiance, pannes, now)
+            }
+            val toutesEcartees = LinkedHashMap(j.ecartees)
+            ecarteesPanne.forEach { (p, e) -> toutesEcartees[p.liste] = e }
+            MagasinRevocations.ResultatLotRevocations(
+                confiance = confFinale,
+                retenues = j.retenues.values.toList(),
+                ecartees = toutesEcartees,
+            )
+        }
+        confianceActive = res.confiance
+        val emis = magasinRevocations?.derniereEmission()
+            ?: res.retenues.maxOfOrNull { it.emis }
+        val silence = emis?.let { java.time.Duration.between(it, now) > Revocations.SILENCE_MAX }
+        val emisTxt = emis?.let { LectureStricteProtocole.ecrireDateUtc(it) }
+        val errEcartees = if (res.ecartees.isNotEmpty()) {
+            val premiere = res.ecartees.values.first()
+            val codes = res.ecartees.values.map { it.code }.distinct().joinToString(", ")
+            "Enveloppe rejetée (${premiere.code}) : liste(s) de révocation écartée(s) ($codes) ; listes valides appliquées."
+        } else {
+            null
+        }
+        if (res.erreurEcriture != null) {
+            onRejet("stockage_indisponible", listOfNotNull(res.erreurEcriture, errEcartees).joinToString(" ; "))
+        } else if (res.retenues.isNotEmpty()) {
+            synchronized(closeLock) { storageRetryDelayS = STORAGE_RETRY_MIN_S }
+        }
+        val nouvelAvertissementStockage = listOfNotNull(
+            boitePersistante?.avertissementChargement,
+            magasinRevocations?.avertissementChargement,
+            registreOrdresIncertainsEffectif?.avertissementChargement,
+        ).joinToString("\n").takeIf { it.isNotEmpty() }
+        val revAbimeesActuelles = magasinRevocations?.fichierAbime == true
+        if (emisTxt != null || errEcartees != null || !revAbimeesActuelles) {
+            updateIfRunning { st ->
+                val alerteLevee = st.revocationsAbimees && !revAbimeesActuelles
+                val nouvelleErreur = when {
+                    res.erreurEcriture != null -> st.lastError
+                    errEcartees != null -> errEcartees
+                    alerteLevee && st.lastError?.contains("révocations", ignoreCase = true) == true -> null
+                    else -> st.lastError
+                }
+                st.copy(
+                    derniereRevocation = emisTxt ?: st.derniereRevocation,
+                    revocationSilencieuse = silence ?: st.revocationSilencieuse,
+                    revocationsAbimees = revAbimeesActuelles,
+                    avertissementStockage = nouvelAvertissementStockage,
+                    lastError = nouvelleErreur,
+                )
+            }
         }
     }
 

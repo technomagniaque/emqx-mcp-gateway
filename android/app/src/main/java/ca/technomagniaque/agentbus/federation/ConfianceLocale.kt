@@ -406,6 +406,30 @@ class ConfianceLocale(
     }
 
     /**
+     * Autorités d'appareils actives pour [organisation], après prise en compte des révocations
+     * locales et des listes signées actives (jamais réduites par un sous-contrôleur ni un intérim limité).
+     */
+    fun autoritesAppareilsActives(organisation: String): List<X509Certificate> {
+        val org = organisations[organisation] ?: return emptyList()
+        if (org.revoquee) return emptyList()
+        val revoqueesParListes = listes.entries.asSequence()
+            .filter { (cle, ex) ->
+                cle.organisation == organisation &&
+                    ex.agit &&
+                    !ex.limitee &&
+                    !ex.dePanne &&
+                    !(LectureStricteProtocole.lireCnMembre(cle.signataire).type == TypeMembre.SOUSCONTROLEUR &&
+                        cle.pourZone == null)
+            }
+            .flatMap { it.value.revoques.asSequence() }
+            .toSet()
+        return org.ancresAppareils.filter { ac ->
+            val emp = empreinte(ac)
+            emp !in certificatsRevoques && emp !in revoqueesParListes
+        }
+    }
+
+    /**
      * Vrai si [marque] est épinglée comme autorité des appareils de [organisation],
      * faux si elle l'est comme autorité hors ligne, `null` sinon (`confiance.py:ancre_des_appareils`).
      */

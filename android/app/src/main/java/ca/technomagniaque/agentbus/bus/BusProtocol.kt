@@ -263,6 +263,7 @@ object BusProtocol {
         estMessageEnvoyeRecemment: ((String) -> Boolean)? = null,
         onRevocationsRecues: ((List<String>) -> Unit)? = null,
         onPrisRecus: ((List<String>) -> Unit)? = null,
+        onRevocationsDePanneRecues: ((List<String>, List<ca.technomagniaque.agentbus.federation.PaireRevocationPanne>) -> Unit)? = null,
     ): BusMessage? {
         val brut = payload.toString(Charsets.UTF_8)
         val avis = try {
@@ -374,11 +375,20 @@ object BusProtocol {
                 }
                 val textes = rawList.filterIsInstance<String>()
                 try {
-                    if (onRevocationsRecues != null) {
-                        onRevocationsRecues(textes)
-                    } else if (confiance != null) {
-                        val (_, ecartees) = ca.technomagniaque.agentbus.federation.Revocations.appliquer(confiance, textes, now)
-                        ecartees.values.firstOrNull()?.let { throw it }
+                    val pannes = data["revocations_de_panne"]?.let {
+                        ca.technomagniaque.agentbus.federation.RelaisPanne.lirePaires(it)
+                    }.orEmpty()
+                    when {
+                        onRevocationsDePanneRecues != null -> onRevocationsDePanneRecues(textes, pannes)
+                        onRevocationsRecues != null -> onRevocationsRecues(textes)
+                        confiance != null -> {
+                            val (apresDocs, ecartees) = ca.technomagniaque.agentbus.federation.Revocations.appliquer(confiance, textes, now)
+                            ecartees.values.firstOrNull()?.let { throw it }
+                            if (pannes.isNotEmpty()) {
+                                val (_, ecarteesPanne) = ca.technomagniaque.agentbus.federation.RelaisPanne.appliquer(apresDocs, pannes, now)
+                                ecarteesPanne.values.firstOrNull()?.let { throw it }
+                            }
+                        }
                     }
                 } catch (e: ErreurFederationProtocole) {
                     onRejetEnveloppe?.invoke(e)
