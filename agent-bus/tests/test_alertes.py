@@ -191,7 +191,7 @@ def test_un_interimaire_ne_multiplie_pas_ses_alertes_en_changeant_de_mandat(z):
     assert len(file(z.c)) == 1
 
 
-OUTIL = ("administration", "attribuer", "bloquer", "configuration_admin", "demandes", "deposer", "documents", "droits_admin", "liens", "liens_admin", "montrer", "nommer", "partage", "phrase", "preparer", "rejeu", "remplacer", "rendre", "revoquer", "verifier", "voler", "vues", "zones")                                   # sans réseau : leurs codes ne quittent jamais le terminal
+OUTIL = ("administration", "attribuer", "bloquer", "configuration_admin", "demandes", "deposer", "documents", "droits_admin", "liens", "liens_admin", "montrer", "montrer_groupe", "nommer", "partage", "phrase", "preparer", "rejeu", "remplacer", "rendre", "revoquer", "verifier", "voler", "vues", "zones")                                   # sans réseau : leurs codes ne quittent jamais le terminal
 
 
 def test_la_liste_des_codes_connus_est_complete():
