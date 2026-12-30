@@ -163,58 +163,48 @@ class ClesEtHorlogeP6Test {
         store.enregistrerNouvelleZone(creerZone(pki))
 
         try {
-            val hookField = MainActivity::class.java.declaredFields.firstOrNull {
-                it.name == "verificationCleOrdresInvalideePourTest"
-            }
-            assertNotNull(
-                "A66 : MainActivity doit vérifier estInvalidee sur la clé d'ordres (hook de test absent)",
-                hookField,
-            )
-            hookField!!.isAccessible = true
-            hookField.set(null, { _: String -> true } as (String) -> Boolean)
+            val controller = Robolectric.buildActivity(MainActivityCleInvalidee::class.java).create().start().resume()
+            val activity = controller.get()
 
-            try {
-                val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
-                val activity = controller.get()
+            val orderText = MainActivity::class.java.getDeclaredField("orderText").apply { isAccessible = true }.get(activity) as EditText
+            val orderStatus = MainActivity::class.java.getDeclaredField("orderStatus").apply { isAccessible = true }.get(activity) as TextView
+            orderText.setText("verifier sauvegardes")
 
-                val orderText = MainActivity::class.java.getDeclaredField("orderText").apply { isAccessible = true }.get(activity) as EditText
-                val orderStatus = MainActivity::class.java.getDeclaredField("orderStatus").apply { isAccessible = true }.get(activity) as TextView
-                orderText.setText("verifier sauvegardes")
-
-                val boutons = mutableListOf<Button>()
-                fun chercher(v: View) {
-                    if (v is Button) boutons += v
-                    if (v is ViewGroup) {
-                        for (i in 0 until v.childCount) chercher(v.getChildAt(i))
-                    }
+            val boutons = mutableListOf<Button>()
+            fun chercher(v: View) {
+                if (v is Button) boutons += v
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) chercher(v.getChildAt(i))
                 }
-                chercher(activity.window.decorView)
-                val btnOrdre = boutons.first { it.text.toString().contains("Signer (empreinte)", ignoreCase = true) }
-                btnOrdre.performClick()
-
-                assertNull(
-                    "A66 : aucun dialogue de signature ne doit s'ouvrir quand la clé d'ordres est invalidée",
-                    ShadowAlertDialog.getLatestAlertDialog(),
-                )
-                val statusText = orderStatus.text.toString()
-                val dernierToast = ShadowToast.getTextOfLatestToast().orEmpty()
-                assertTrue(
-                    "A66 : doit afficher « Vos ordres sont coupés, demandez une nouvelle invitation » (status='$statusText', toast='$dernierToast')",
-                    statusText.contains("Vos ordres sont coupés", ignoreCase = true) &&
-                        statusText.contains("nouvelle invitation", ignoreCase = true),
-                )
-                assertTrue(
-                    "A66 : le toast doit aussi prévenir clairement : '$dernierToast'",
-                    dernierToast.contains("Vos ordres sont coupés", ignoreCase = true) &&
-                        dernierToast.contains("nouvelle invitation", ignoreCase = true),
-                )
-                assertEquals("verifier sauvegardes", orderText.text.toString())
-                controller.destroy()
-            } finally {
-                hookField.set(null, null)
             }
+            chercher(activity.window.decorView)
+            val btnOrdre = boutons.first { it.text.toString().contains("Signer (empreinte)", ignoreCase = true) }
+            btnOrdre.performClick()
+
+            assertNull(
+                "A66 : aucun dialogue de signature ne doit s'ouvrir quand la clé d'ordres est invalidée",
+                ShadowAlertDialog.getLatestAlertDialog(),
+            )
+            val statusText = orderStatus.text.toString()
+            val dernierToast = ShadowToast.getTextOfLatestToast().orEmpty()
+            assertTrue(
+                "A66 : doit afficher « Vos ordres sont coupés, demandez une nouvelle invitation » (status='$statusText', toast='$dernierToast')",
+                statusText.contains("Vos ordres sont coupés", ignoreCase = true) &&
+                    statusText.contains("nouvelle invitation", ignoreCase = true),
+            )
+            assertTrue(
+                "A66 : le toast doit aussi prévenir clairement : '$dernierToast'",
+                dernierToast.contains("Vos ordres sont coupés", ignoreCase = true) &&
+                    dernierToast.contains("nouvelle invitation", ignoreCase = true),
+            )
+            assertEquals("verifier sauvegardes", orderText.text.toString())
+            controller.destroy()
         } finally {
             store.quitterZone(true, {})
         }
+    }
+
+    private class MainActivityCleInvalidee : MainActivity() {
+        override fun estCleOrdresInvalidee(identiteMachine: String): Boolean = true
     }
 }

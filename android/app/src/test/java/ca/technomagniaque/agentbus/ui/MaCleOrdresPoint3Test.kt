@@ -46,9 +46,17 @@ class MaCleOrdresPoint3Test {
 
     @After
     fun nettoyer() {
-        MaCleOrdresActivity.fournisseurClePubliquePourTest = null
+        MaCleOrdresActivityDeTest.clePubliqueInjectee = null
         ca.technomagniaque.agentbus.mqtt.BusService.preparerSessionPourTest(null)
         ca.technomagniaque.agentbus.mqtt.BusService.reinitialiserEtat()
+    }
+
+    private class MaCleOrdresActivityDeTest : MaCleOrdresActivity() {
+        override fun chargerClePubliqueOrdres(alias: String): java.security.PublicKey? = clePubliqueInjectee
+
+        companion object {
+            var clePubliqueInjectee: java.security.PublicKey? = null
+        }
     }
 
     private fun creerZone(): MaZone {
@@ -108,8 +116,9 @@ class MaCleOrdresPoint3Test {
             assertNotNull("le bouton doit ouvrir l'écran Ma clé d'ordres", next)
             assertEquals(MaCleOrdresActivity::class.java.name, next.component?.className)
 
-            MaCleOrdresActivity.fournisseurClePubliquePourTest = { kp.public }
-            val cleActivity = Robolectric.buildActivity(MaCleOrdresActivity::class.java, next).create().start().resume().get()
+            MaCleOrdresActivityDeTest.clePubliqueInjectee = kp.public
+            val intentTest = android.content.Intent(next).setClass(main, MaCleOrdresActivityDeTest::class.java)
+            val cleActivity = Robolectric.buildActivity(MaCleOrdresActivityDeTest::class.java, intentTest).create().start().resume().get()
             assertEquals("Ma clé d'ordres", cleActivity.title.toString())
 
             val tvs = mutableListOf<TextView>()

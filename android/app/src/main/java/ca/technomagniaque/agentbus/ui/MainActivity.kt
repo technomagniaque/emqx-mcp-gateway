@@ -63,7 +63,7 @@ import java.time.Instant
  * - tant qu'aucune zone n'est jointe, affiche uniquement « Rejoindre une zone » en phrases simples ;
  * - une fois inscrit dans la zone du propriétaire, affiche le bus et l'action confirmée « Quitter cette zone ».
  */
-class MainActivity : AppCompatActivity() {
+open class MainActivity : AppCompatActivity() {
 
     companion object {
         const val ACTION_PREPARER_ORDRE_BIOMETRIQUE = "ca.technomagniaque.agentbus.action.PREPARER_ORDRE_BIOMETRIQUE"
@@ -75,9 +75,6 @@ class MainActivity : AppCompatActivity() {
             "Vos ordres sont coupés, demandez une nouvelle invitation."
         const val MESSAGE_ORDRE_NON_CONFIRME =
             "Envoi non confirmé, il peut encore arriver — attendez la confirmation, un avis ou l'expiration avant de signer de nouveau."
-
-        @JvmField
-        internal var verificationCleOrdresInvalideePourTest: ((String) -> Boolean)? = null
     }
 
     private lateinit var joinSection: LinearLayout
@@ -793,12 +790,13 @@ class MainActivity : AppCompatActivity() {
         toast(MESSAGE_CLE_ORDRES_INVALIDEE)
     }
 
+    protected open fun estCleOrdresInvalidee(identiteMachine: String): Boolean = runCatching {
+        val km = KeystoreManager()
+        km.estInvalidee(km.ordresAlias(identiteMachine))
+    }.getOrDefault(false)
+
     private fun verifierCleOrdresInvalideeEtSignaler(zone: MaZone): Boolean {
-        val invalidee = verificationCleOrdresInvalideePourTest?.let { it(zone.identiteMachine) }
-            ?: runCatching {
-                val km = KeystoreManager()
-                km.estInvalidee(km.ordresAlias(zone.identiteMachine))
-            }.getOrDefault(false)
+        val invalidee = estCleOrdresInvalidee(zone.identiteMachine)
         if (invalidee) {
             signalerCleOrdresInvalidee()
         }

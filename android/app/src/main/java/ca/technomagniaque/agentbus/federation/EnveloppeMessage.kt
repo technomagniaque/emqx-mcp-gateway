@@ -147,8 +147,8 @@ object EnveloppeMessage {
         "sujet", "de", "vers", "texte", "fil", "reponse_a", "donnees", "emis", "expire",
     )
 
-    private data class SautBrut(val texte: String, val certPem: String, val sig: ByteArray)
-    private data class EnveloppeBrute(val corps: String, val certPem: String, val sig: ByteArray, val chemin: List<SautBrut>)
+    internal data class SautBrut(val texte: String, val certPem: String, val sig: ByteArray)
+    internal data class EnveloppeBrute(val corps: String, val certPem: String, val sig: ByteArray, val chemin: List<SautBrut>)
 
     fun octetsMessage(corpsBrut: String): ByteArray =
         (PREFIXE_MESSAGE + corpsBrut).toByteArray(Charsets.UTF_8)
@@ -326,99 +326,37 @@ object EnveloppeMessage {
         deposant: String? = null,
         maintenant: Instant,
         antiRejeu: RegistreAntiRejeu? = null,
-    ): EnveloppeVerifiee = verifierEnveloppe(
-        brut = brut,
-        confiance = confiance,
-        moi = moi,
-        zone = zone,
-        deposant = deposant,
-        maintenant = maintenant,
-        antiRejeu = antiRejeu,
-        restreintTelephone = true,
-    )
-
-    internal fun verifierPourTestVecteur(
-        brut: String,
-        confiance: ConfianceLocale,
-        moi: String,
-        zone: String?,
-        deposant: String? = null,
-        maintenant: Instant,
-        antiRejeu: RegistreAntiRejeu? = null,
-        versTelephone: Boolean = false,
-    ): EnveloppeVerifiee = verifierEnveloppe(
-        brut = brut,
-        confiance = confiance,
-        moi = moi,
-        zone = zone,
-        deposant = deposant,
-        maintenant = maintenant,
-        antiRejeu = antiRejeu,
-        restreintTelephone = moi.substringAfter('/').startsWith("telephone-"),
-        versTelephone = versTelephone,
-    )
-
-    private fun verifierEnveloppe(
-        brut: String,
-        confiance: ConfianceLocale,
-        moi: String,
-        zone: String?,
-        deposant: String?,
-        maintenant: Instant,
-        antiRejeu: RegistreAntiRejeu?,
-        restreintTelephone: Boolean,
-        versTelephone: Boolean = false,
     ): EnveloppeVerifiee {
         val b = lireBrut(brut)
         val m = lireCorpsStrict(b.corps)
         val monOrganisation = moi.substringBefore('/')
         val monCn = moi.substringAfter('/', "")
-        val permis = if (restreintTelephone) setOf(TypeMembre.TELEPHONE) else setOf(
-            TypeMembre.TELEPHONE,
-            TypeMembre.PASSERELLE,
-            TypeMembre.CONNECTEUR,
-            TypeMembre.AGENT,
-            TypeMembre.CONTROLEUR,
-            TypeMembre.SOUSCONTROLEUR,
-        )
-        val recepteur = LectureStricteProtocole.lireCnMembre(monCn, permis)
-        val chezUnTelephone = recepteur.type == TypeMembre.TELEPHONE
-        val cibleTelephone = if (recepteur.type == TypeMembre.PASSERELLE) versTelephone else chezUnTelephone
-        if (recepteur.type != TypeMembre.PASSERELLE) {
-            val zoneAttendue = if (chezUnTelephone) zone else recepteur.nom
-            if (m.zoneDestination != zoneAttendue) {
-                LectureStricteProtocole.refus("ce message n'est pas pour cette zone", "zone_non_representee")
-            }
+        val recepteur = LectureStricteProtocole.lireCnMembre(monCn, setOf(TypeMembre.TELEPHONE))
+        if (m.zoneDestination != zone) {
+            LectureStricteProtocole.refus("ce message n'est pas pour cette zone", "zone_non_representee")
         }
-        if (cibleTelephone && m.nature == "ordre") {
+        if (m.nature == "ordre") {
             LectureStricteProtocole.refus("un téléphone ne reçoit jamais d'ordre", "pas_controleur")
         }
         confiance.zone(m.zoneDestination)
 
-        val auteur = if (chezUnTelephone) {
-            auteurSiConnu(b, m, confiance, maintenant)
-        } else {
-            confiance.exigerGestion(m.organisation, m.zoneOrigine)
-            verifierSignatureAuteur(b, m, confiance, maintenant)
-        }
+        val auteur = auteurSiConnu(b, m, confiance, maintenant)
         verifierDates(m, maintenant)
         val sauts = verifierSauts(b, m, confiance, maintenant)
         verifierPremierSaut(sauts.first(), m, auteur, confiance)
         verifierForme(sauts, moi, deposant)
 
-        if (restreintTelephone) {
-            if (!sauts.last().nom.startsWith("$monOrganisation/passerelle-")) {
-                LectureStricteProtocole.refus("un téléphone n'écoute que les passerelles de son organisation", "chemin_incoherent")
-            }
-            if (recepteur.nom != m.vers.machine) {
-                LectureStricteProtocole.refus("ce message est destiné à un autre téléphone", "mauvais_destinataire")
-            }
+        if (!sauts.last().nom.startsWith("$monOrganisation/passerelle-")) {
+            LectureStricteProtocole.refus("un téléphone n'écoute que les passerelles de son organisation", "chemin_incoherent")
+        }
+        if (recepteur.nom != m.vers.machine) {
+            LectureStricteProtocole.refus("ce message est destiné à un autre téléphone", "mauvais_destinataire")
         }
         antiRejeu?.verifierEtEnregistrer(m.organisation, m.zoneOrigine, m.id, m.expire, maintenant)
         return EnveloppeVerifiee(m, auteur, sauts, origineVerifiee = auteur != null)
     }
 
-    private fun lireBrut(brut: String): EnveloppeBrute {
+    internal fun lireBrut(brut: String): EnveloppeBrute {
         val c = LectureStricteProtocole.exigerChampsExacts(
             LectureStricteProtocole.lireObjetJsonStrict(brut, LectureStricteProtocole.MAX_ENVELOPPE),
             CLES_ENVELOPPE,
@@ -465,7 +403,7 @@ object EnveloppeMessage {
         if (adresse.machine == "*") adresse
         else adresse.copy(machine = IdentifiantsZone.separerNumero(adresse.machine).first)
 
-    private fun verifierSignatureAuteur(
+    internal fun verifierSignatureAuteur(
         b: EnveloppeBrute,
         m: MessageEnveloppe,
         confiance: ConfianceLocale,
@@ -521,7 +459,7 @@ object EnveloppeMessage {
         }
     }
 
-    private fun verifierDates(m: MessageEnveloppe, maintenant: Instant) {
+    internal fun verifierDates(m: MessageEnveloppe, maintenant: Instant) {
         val maxEmis = maintenant.plusSeconds(LectureStricteProtocole.TOLERANCE_HORLOGE_S)
         if (!m.expire.isAfter(m.emis) || m.emis.isAfter(maxEmis)) {
             LectureStricteProtocole.refus("dates d'envoi et d'expiration incohérentes", "dates_incoherentes")
@@ -534,7 +472,7 @@ object EnveloppeMessage {
         }
     }
 
-    private fun verifierSauts(
+    internal fun verifierSauts(
         b: EnveloppeBrute,
         m: MessageEnveloppe,
         confiance: ConfianceLocale,
@@ -586,7 +524,7 @@ object EnveloppeMessage {
         return sauts
     }
 
-    private fun verifierPremierSaut(
+    internal fun verifierPremierSaut(
         premier: SautEnveloppe,
         m: MessageEnveloppe,
         auteur: CertificatMembreVerifie?,
@@ -610,7 +548,7 @@ object EnveloppeMessage {
         }
     }
 
-    private fun verifierForme(sauts: List<SautEnveloppe>, moi: String, deposant: String?) {
+    internal fun verifierForme(sauts: List<SautEnveloppe>, moi: String, deposant: String?) {
         if (sauts.drop(1).any { !it.passerelle.startsWith("passerelle-") }) {
             LectureStricteProtocole.refus("seule une passerelle peut relayer", "chemin_incoherent")
         }

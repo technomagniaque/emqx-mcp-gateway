@@ -23,11 +23,9 @@ import java.security.PublicKey
  * de la clé publique d'ordres (DER, SubjectPublicKeyInfo), par groupes de 4, en gros caractères,
  * avec description vocale caractère par caractère pour TalkBack.
  */
-class MaCleOrdresActivity : AppCompatActivity() {
+open class MaCleOrdresActivity : AppCompatActivity() {
 
     companion object {
-        internal var fournisseurClePubliquePourTest: ((String) -> PublicKey?)? = null
-
         fun empreinteVocale(clePublique: PublicKey): String =
             ConfianceLocale.empreinteCourte(ConfianceLocale.empreinteCleSpki(clePublique))
 
@@ -77,8 +75,7 @@ class MaCleOrdresActivity : AppCompatActivity() {
                 },
             )
 
-            val clePub = fournisseurClePubliquePourTest?.invoke(zone.aliasCleOrdres)
-                ?: runCatching { KeystoreManager().certificateChain(zone.aliasCleOrdres).firstOrNull()?.publicKey }.getOrNull()
+            val clePub = chargerClePubliqueOrdres(zone.aliasCleOrdres)
 
             root.addView(
                 TextView(this).apply {
@@ -113,4 +110,7 @@ class MaCleOrdresActivity : AppCompatActivity() {
 
         setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
     }
+
+    protected open fun chargerClePubliqueOrdres(alias: String): PublicKey? =
+        runCatching { KeystoreManager().certificateChain(alias).firstOrNull()?.publicKey }.getOrNull()
 }

@@ -54,9 +54,17 @@ class StatutCleOrdresA89Test {
 
     @After
     fun tearDown() {
-        MaCleOrdresActivity.fournisseurClePubliquePourTest = null
+        MaCleOrdresActivityA89Test.clePubliqueInjectee = null
         BusService.preparerSessionPourTest(null)
         BusService.reinitialiserEtat()
+    }
+
+    private class MaCleOrdresActivityA89Test : MaCleOrdresActivity() {
+        override fun chargerClePubliqueOrdres(alias: String): java.security.PublicKey? = clePubliqueInjectee
+
+        companion object {
+            var clePubliqueInjectee: java.security.PublicKey? = null
+        }
     }
 
     private fun creerZone(): Pair<MaZone, TestPki> {
@@ -263,8 +271,8 @@ class StatutCleOrdresA89Test {
             )
             mainAccepte.finish()
 
-            MaCleOrdresActivity.fournisseurClePubliquePourTest = { kpTls.public }
-            val cleAct = Robolectric.buildActivity(MaCleOrdresActivity::class.java).create().get()
+            MaCleOrdresActivityA89Test.clePubliqueInjectee = kpTls.public
+            val cleAct = Robolectric.buildActivity(MaCleOrdresActivityA89Test::class.java).create().get()
             assertTrue(
                 "A89 : MaCleOrdresActivity doit aussi afficher « acceptée »",
                 extraireTextes(cleAct.window.decorView).any { it.contains("acceptée", ignoreCase = true) },

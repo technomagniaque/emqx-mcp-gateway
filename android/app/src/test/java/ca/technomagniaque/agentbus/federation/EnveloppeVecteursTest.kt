@@ -116,8 +116,8 @@ class EnveloppeVecteursTest {
             val valideAttendu = attendu["valide"] as Boolean
 
             if (valideAttendu) {
-                val res = if (reception == "depot") {
-                    EnveloppeMessage.verifierDepot(
+                val res = when {
+                    reception == "depot" -> EnveloppeMessage.verifierDepot(
                         brut = envBrut,
                         confiance = conf,
                         zone = c["zone"] as String,
@@ -125,11 +125,19 @@ class EnveloppeVecteursTest {
                         telephone = telephone,
                         antiRejeu = rejeu,
                     )
-                } else {
-                    EnveloppeMessage.verifierPourTestVecteur(
+                    moi!!.contains("/telephone-") -> EnveloppeMessage.verifierReceptionTelephone(
                         brut = envBrut,
                         confiance = conf,
-                        moi = moi!!,
+                        moi = moi,
+                        zone = c["zone"] as String,
+                        deposant = c["deposant"] as? String,
+                        maintenant = maintenant,
+                        antiRejeu = rejeu,
+                    )
+                    else -> verifierReceptionRelaisPourVecteur(
+                        brut = envBrut,
+                        confiance = conf,
+                        moi = moi,
                         zone = c["zone"] as? String,
                         deposant = c["deposant"] as? String,
                         maintenant = maintenant,
@@ -143,8 +151,8 @@ class EnveloppeVecteursTest {
             } else {
                 val codeAttendu = attendu["code"] as String
                 try {
-                    if (reception == "depot") {
-                        EnveloppeMessage.verifierDepot(
+                    when {
+                        reception == "depot" -> EnveloppeMessage.verifierDepot(
                             brut = envBrut,
                             confiance = conf,
                             zone = c["zone"] as String,
@@ -152,11 +160,19 @@ class EnveloppeVecteursTest {
                             telephone = telephone,
                             antiRejeu = rejeu,
                         )
-                    } else {
-                        EnveloppeMessage.verifierPourTestVecteur(
+                        moi!!.contains("/telephone-") -> EnveloppeMessage.verifierReceptionTelephone(
                             brut = envBrut,
                             confiance = conf,
-                            moi = moi!!,
+                            moi = moi,
+                            zone = c["zone"] as String,
+                            deposant = c["deposant"] as? String,
+                            maintenant = maintenant,
+                            antiRejeu = rejeu,
+                        )
+                        else -> verifierReceptionRelaisPourVecteur(
+                            brut = envBrut,
+                            confiance = conf,
+                            moi = moi,
                             zone = c["zone"] as? String,
                             deposant = c["deposant"] as? String,
                             maintenant = maintenant,
@@ -178,5 +194,47 @@ class EnveloppeVecteursTest {
         ecartesParRaison.forEach { (raison, noms) ->
             println("ECARTE ($raison) [${noms.size}]: ${noms.joinToString(", ")}")
         }
+    }
+
+    private fun verifierReceptionRelaisPourVecteur(
+        brut: String,
+        confiance: ConfianceLocale,
+        moi: String,
+        zone: String?,
+        deposant: String?,
+        maintenant: java.time.Instant,
+        antiRejeu: RegistreAntiRejeu?,
+        versTelephone: Boolean,
+    ): EnveloppeVerifiee {
+        val b = EnveloppeMessage.lireBrut(brut)
+        val m = EnveloppeMessage.lireCorpsStrict(b.corps)
+        val monCn = moi.substringAfter('/', "")
+        val permis = setOf(
+            TypeMembre.PASSERELLE,
+            TypeMembre.CONNECTEUR,
+            TypeMembre.AGENT,
+            TypeMembre.CONTROLEUR,
+            TypeMembre.SOUSCONTROLEUR,
+        )
+        val recepteur = LectureStricteProtocole.lireCnMembre(monCn, permis)
+        val cibleTelephone = if (recepteur.type == TypeMembre.PASSERELLE) versTelephone else false
+        if (recepteur.type != TypeMembre.PASSERELLE) {
+            val zoneAttendue = zone ?: recepteur.nom
+            if (m.zoneDestination != zoneAttendue) {
+                LectureStricteProtocole.refus("ce message n'est pas pour cette zone", "zone_non_representee")
+            }
+        }
+        if (cibleTelephone && m.nature == "ordre") {
+            LectureStricteProtocole.refus("un téléphone ne reçoit jamais d'ordre", "pas_controleur")
+        }
+        confiance.zone(m.zoneDestination)
+        confiance.exigerGestion(m.organisation, m.zoneOrigine)
+        val auteur = EnveloppeMessage.verifierSignatureAuteur(b, m, confiance, maintenant)
+        EnveloppeMessage.verifierDates(m, maintenant)
+        val sauts = EnveloppeMessage.verifierSauts(b, m, confiance, maintenant)
+        EnveloppeMessage.verifierPremierSaut(sauts.first(), m, auteur, confiance)
+        EnveloppeMessage.verifierForme(sauts, moi, deposant)
+        antiRejeu?.verifierEtEnregistrer(m.organisation, m.zoneOrigine, m.id, m.expire, maintenant)
+        return EnveloppeVerifiee(m, auteur, sauts, origineVerifiee = true)
     }
 }
