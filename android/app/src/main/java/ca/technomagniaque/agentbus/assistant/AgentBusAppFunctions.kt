@@ -232,6 +232,7 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
                     .setContentTitle("Ordre à vérifier et signer")
                     .setContentText("Touchez pour relire le texte complet destiné à ${demande.destinataire}.")
                     .setContentIntent(pi)
+                    .setTimeoutAfter(RegistreDemandesOrdre.DUREE_VALIDITE.toMillis())
                     .setAutoCancel(true)
                     .build()
                 nm.notify(NOTIF_ORDRE_ID, notif)

@@ -64,6 +64,11 @@ object RegistreDemandesOrdre {
         }
     }
 
+    fun aDemandesActives(): Boolean {
+        purgerExpirees(clock.instant())
+        return entrees.isNotEmpty()
+    }
+
     fun viderPourTest() {
         entrees.clear()
         clock = Clock.systemUTC()

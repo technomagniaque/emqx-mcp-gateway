@@ -68,6 +68,9 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val ACTION_PREPARER_ORDRE_BIOMETRIQUE = "ca.technomagniaque.agentbus.action.PREPARER_ORDRE_BIOMETRIQUE"
         const val EXTRA_ORDRE_JETON = "ordre_jeton"
+        private const val CLE_ETAT_ORDRE_DEST = "ordre_assistant_dest"
+        private const val CLE_ETAT_ORDRE_TEXTE = "ordre_assistant_texte"
+        private const val CLE_ETAT_ORDRE_STATUT = "ordre_assistant_statut"
         const val MESSAGE_CLE_ORDRES_INVALIDEE =
             "Vos ordres sont coupés, demandez une nouvelle invitation."
         const val MESSAGE_ORDRE_NON_CONFIRME =
@@ -105,6 +108,8 @@ class MainActivity : AppCompatActivity() {
     private var zoneCourante: MaZone? = null
     private var zoneIllisible = false
     private var dernierAvisRemplacantPropose: String? = null
+    private var demandeOrdreEnAttenteDest: String? = null
+    private var demandeOrdreEnAttenteTexte: String? = null
 
     private val qrLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -231,6 +236,7 @@ class MainActivity : AppCompatActivity() {
 
         actualiserEtatZone()
         restaurerEtatInvitation(savedInstanceState)
+        restaurerEtatOrdre(savedInstanceState)
         traiterIntentInvitation(intent, estRecreation = savedInstanceState != null)
         traiterIntentOrdreAssistant(intent, estRecreation = savedInstanceState != null)
 
@@ -340,19 +346,25 @@ class MainActivity : AppCompatActivity() {
         if (estRecreation || intent?.action != ACTION_PREPARER_ORDRE_BIOMETRIQUE) return
         val jeton = intent.getStringExtra(EXTRA_ORDRE_JETON)
         intent.removeExtra(EXTRA_ORDRE_JETON)
-        ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
         if (jeton.isNullOrBlank()) return
         val demande = when (val res = ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.consommerAvecRaison(jeton)) {
-            is ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Valide -> res.demande
+            is ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Valide -> {
+                ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
+                res.demande
+            }
             ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Expiree -> {
+                ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
                 val msg = "Demande d'ordre expirée (délai de 2 minutes dépassé) — aucune action effectuée."
-                orderStatus.text = msg
+                if (demandeOrdreEnAttenteTexte == null) orderStatus.text = msg
                 toast(msg)
                 return
             }
             ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Introuvable -> {
+                if (!ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.aDemandesActives()) {
+                    ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
+                }
                 val msg = "Demande d'ordre introuvable (application redémarrée ou demande déjà traitée) — veuillez redemander l'ordre."
-                orderStatus.text = msg
+                if (demandeOrdreEnAttenteTexte == null) orderStatus.text = msg
                 toast(msg)
                 return
             }
@@ -371,6 +383,8 @@ class MainActivity : AppCompatActivity() {
             toast(e.message ?: "destination refusée")
             return
         }
+        demandeOrdreEnAttenteDest = demande.destinataire
+        demandeOrdreEnAttenteTexte = demande.texteExact
         orderTo.setText(demande.destinataire)
         orderText.setText(demande.texteExact)
         // Aucune invite biométrique sans un appui explicite de l'utilisateur après relecture du texte complet.
@@ -380,6 +394,25 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         controleurInvitation.etatASauvegarder().forEach { (cle, valeur) -> outState.putString(cle, valeur) }
+        val texteCourant = orderText.text.toString()
+        if (demandeOrdreEnAttenteTexte != null && texteCourant.isNotBlank()) {
+            outState.putString(CLE_ETAT_ORDRE_DEST, orderTo.text.toString())
+            outState.putString(CLE_ETAT_ORDRE_TEXTE, texteCourant)
+            outState.putString(CLE_ETAT_ORDRE_STATUT, orderStatus.text.toString())
+        }
+    }
+
+    private fun restaurerEtatOrdre(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null || zoneCourante == null) return
+        val dest = savedInstanceState.getString(CLE_ETAT_ORDRE_DEST) ?: return
+        val texte = savedInstanceState.getString(CLE_ETAT_ORDRE_TEXTE) ?: return
+        val statut = savedInstanceState.getString(CLE_ETAT_ORDRE_STATUT)
+        demandeOrdreEnAttenteDest = dest
+        demandeOrdreEnAttenteTexte = texte
+        orderTo.setText(dest)
+        orderText.setText(texte)
+        orderStatus.text = statut
+            ?: "Demande d'ordre conservée après rotation — relisez le texte entier ci-dessous puis appuyez sur « Signer (empreinte) et envoyer l'ordre » :\n$texte"
     }
 
     private fun restaurerEtatInvitation(savedInstanceState: Bundle?) {
@@ -853,6 +886,8 @@ class MainActivity : AppCompatActivity() {
         dest: String,
         body: String,
     ) {
+        demandeOrdreEnAttenteDest = null
+        demandeOrdreEnAttenteTexte = null
         val sent = BusService.sendSignedOrder(payload) { err ->
             runOnUiThread {
                 if (err == null) {
