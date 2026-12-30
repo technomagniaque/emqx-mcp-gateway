@@ -31,8 +31,16 @@
 
 Aucune permission de localisation, de contacts ou de microphone n'est demandée.
 
-### 5. Contact et suppression
-Toutes les données de configuration restent stockées localement sur l'appareil et sont effacées lors de la désinstallation de l'application, de l'action « Quitter cette zone », ou de l'effacement du stockage dans les réglages Android.
+### 5. Stockage local, conservation et suppression
+Sont conservés localement sur votre téléphone, dans le stockage privé de l'application (avec sauvegarde automatique Android désactivée, `android:allowBackup="false"`) :
+- les données de configuration de votre zone et de confiance associée ;
+- **les 200 derniers messages reçus** et les identifiants nécessaires à la détection des doublons (anti-rejeu) ;
+- les listes de révocations signées reçues de votre passerelle (ainsi que d'éventuelles copies conservées à l'écart si un fichier local s'avérait illisible).
+
+Vous pouvez effacer l'ensemble de ces messages reçus, réglages, révocations et clés à tout moment :
+- depuis l'application via le bouton **« Quitter cette zone »** (ou « Effacer et recommencer » en cas de configuration illisible) ;
+- dans les **réglages Android** de l'application (Stockage → Effacer les données) ;
+- ou par la **désinstallation de l'application**.
 
 ---
 
@@ -54,3 +62,14 @@ Toutes les données de configuration restent stockées localement sur l'appareil
 
 ### 4. Permissions
 `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_REMOTE_MESSAGING`, `POST_NOTIFICATIONS`, `USE_BIOMETRIC`, `RECEIVE_BOOT_COMPLETED`, and `CAMERA` (local QR scanning only) are requested. No location, contacts, or microphone permissions are used.
+
+### 5. Local Storage, Retention & Deletion
+The following data remains stored locally on your device inside the app's private storage (with Android cloud backup disabled, `android:allowBackup="false"`):
+- your joined zone configuration and trust store;
+- **the last 200 received messages** (message text and metadata) along with anti-replay identifiers;
+- signed revocation lists received from your gateway (and any local backup kept aside if a local file is unreadable).
+
+You can delete all locally stored messages, configuration, revocation lists, and keys at any time by:
+- using **« Quitter cette zone »** inside the app (or clearing unreadable state);
+- clearing the app's **storage** in **Android** system settings; or
+- **uninstalling** the application.
