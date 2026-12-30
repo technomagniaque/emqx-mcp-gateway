@@ -1395,10 +1395,22 @@ def _numero_naif(documents, reglages, groupe, machine):
     suspendu = any(machine in x.suspendus for x in miens(nom))
     if not n:
         return 1, suspendu
-    cles = {a.cle for m, a in reglages.administrateurs.items() if mort(a.groupe or "principal", m) == 0
-            and not any(m in x.suspendus for x in miens(a.groupe or "principal")) and a.groupe in (None, nom)}
-    return max([p.valable for x in miens(nom) for p in x.preuves if (p.machine, p.brule) == (machine, n)
-                and p.cle in cles and (p.valable != 1 or reglages.levee)], default=None), suspendu
+    portees = {a.cle: a.groupe for m, a in reglages.administrateurs.items() if mort(a.groupe or "principal", m) == 0
+               and not any(m in x.suspendus for x in miens(a.groupe or "principal")) and a.groupe in (None, nom)}
+
+    def valables(numero, du_controleur):
+        """Accords donnés à ce numéro : au nom du contrôleur (son document, et un accord pour toute la zone), ou du groupe."""
+        return [p.valable for x in miens(nom) for p in x.preuves if (p.machine, p.brule) == (machine, numero) and p.cle in portees
+                and (p.valable != 1 or reglages.levee) and (x.groupe is None and portees[p.cle] is None) == du_controleur]
+    remplacantes = [v for v in valables(n, True) + valables(n, False) if v > 1]
+    if remplacantes:
+        return max(remplacantes), suspendu
+    if valables(n, True):
+        return 1, suspendu
+    # Une levée du groupe ne touche pas au blocage du contrôleur, que lui seul lève.
+    du_controleur = max([x.brules.get(machine, 0) for x in documents if x.organisation == organisation and x.groupe is None], default=0)
+    libre = not du_controleur or set(valables(du_controleur, True)) == {1}
+    return (1 if valables(n, False) and libre else None), suspendu
 
 
 def test_tables_des_numeros_comparees_a_la_regle_naive():
