@@ -198,12 +198,17 @@ class EntreeZone(Gardien):
                 self._zone,
                 ", ".join(nouveaux),
             )
-            self._ecrire_etat(b_sauves, g_sauves, None)
+            a_couper_sans = serveur if a_couper == serveur or coupe_autorite else None
+            self._ecrire_etat(b_sauves, g_sauves, a_couper_sans)
+            if not coupe_autorite and a_couper_sans is not None and time.monotonic() - self._coupe >= ECART:
+                self._coupe = time.monotonic()
+                journal.warning("Mosquitto redémarre pour couper les connexions d'avant un retrait d'autorité")
+                os.kill(serveur[0], signal.SIGTERM)
             return
         due_avant = a_couper is not None and a_couper == serveur
         if a_couper is not None and not due_avant:
             journal.info("serveur de zone déjà reparti depuis le blocage : file vidée")
-        a_couper_futur = serveur if self._coupure and (nouveaux or due_avant or coupe_autorite) else None
+        a_couper_futur = serveur if (self._coupure and nouveaux) or due_avant or coupe_autorite else None
         if (anciens_b, anciens_g, a_couper) != (b_sauves, g_sauves, a_couper_futur) or abime or not (self._ici / ETAT).exists():
             self._ecrire_etat(b_sauves, g_sauves, a_couper_futur)
         if not coupe_autorite and a_couper_futur is not None and time.monotonic() - self._coupe >= ECART:
@@ -217,9 +222,13 @@ class EntreeZone(Gardien):
         chemin, voulu = self._ici / mq.AC_APPAREILS, ouvertes or (self._ici / FERMEE).read_text(encoding="ascii")
         if voulu == chemin.read_text(encoding="ascii"):
             return False
+        serveur = self._pid()
+        if serveur is not None:
+            anciens_b, anciens_g, _, _ = self._lire_etat()
+            self._ecrire_etat(anciens_b, anciens_g, serveur)
         remplacer(chemin, voulu)
         journal.warning("autorité des appareils révoquée : Mosquitto redémarre sans elle")
-        if serveur := self._pid():
+        if serveur is not None:
             os.kill(serveur[0], signal.SIGTERM)
             return True
         return False
