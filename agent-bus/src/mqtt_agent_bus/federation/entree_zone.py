@@ -35,6 +35,11 @@ def _nom(origine: str, numero: int) -> str:
     return origine if numero == 1 else f"{origine}.r{numero}"
 
 
+def _groupes_exclus(confiance: Confiance, organisation: str) -> set[str]:
+    """Sous-contrôleurs dont le groupe est révoqué pour ``organisation``, même sans liste en vigueur."""
+    return {g for (org_l, _, _), x in confiance.listes.items() if org_l == organisation and x.agit for g in x.groupes if confiance.groupe_exclu(organisation, g)}
+
+
 def refusees(zone: str, confiance: Confiance, attributions: Attributions, identifiants: Identifiants, organisation: str, machines: Mapping[str, str]) -> set[str]:
     """Machines de cette zone qui ne doivent plus rien lire. Un sous-contrôleur n'arrête que les agents que lui attribue le contrôleur.
 
@@ -55,10 +60,12 @@ def refusees(zone: str, confiance: Confiance, attributions: Attributions, identi
         for machine, groupe in identifiants.suspendus(o, zone):
             if compte(machine, groupe):
                 noms |= {machine, *(_nom(m, v) for m, _, _, v in identifiants.blocages(o, zone) if m == machine and v)}
+        exclus = _groupes_exclus(confiance, o)
+        noms |= exclus
         for (z, chef), a in attributions.documents.items():
             organisation, _, nom = chef.partition("/")
-            if (z, organisation) == (zone, o) and confiance.groupe_exclu(o, nom):
-                noms |= {nom, *a.agents}
+            if (z, organisation) == (zone, o) and nom in exclus:
+                noms.update(a.agents)
     return noms
 
 
@@ -83,14 +90,16 @@ class EntreeZone(Gardien):
         blocages: dict[str, int] = {}
         groupes: list[str] = []
         for o in c.zone(self._zone).organisations:
-            for machine, groupe, bloque, _ in identifiants.blocages(o, self._zone):
+            for machine, groupe, bloque, valable in identifiants.blocages(o, self._zone):
                 if groupe is None or machine in listes.identifiants(self._zone, f"{o}/{groupe}", Type.AGENT):
                     cle = f"{o}/{machine}"
-                    blocages[cle] = max(bloque, blocages.get(cle, 0))
-            for (_, chef) in sorted(listes.documents):
-                org_c, _, nom_c = chef.partition("/")
-                if org_c == o and c.groupe_exclu(o, nom_c):
-                    groupes.append(f"{o}/{nom_c}")
+                    if valable != 1:
+                        blocages[cle] = 1
+                    if bloque >= 2:
+                        suite = f"{cle}#2"
+                        blocages[suite] = max(bloque, blocages.get(suite, 0))
+            for g in sorted(_groupes_exclus(c, o)):
+                groupes.append(f"{o}/{g}")
         return {"v": 1, "blocages": blocages, "groupes": sorted(set(groupes))}
 
     def _lire_etat(self) -> tuple[dict[str, int], set[str], tuple[int, int] | None, bool]:
@@ -177,7 +186,7 @@ class EntreeZone(Gardien):
 
     def _couper_si_du(self, present: dict[str, Any], coupe_autorite: bool = False) -> None:
         anciens_b, anciens_g, a_couper, abime = self._lire_etat()
-        nouveaux = [cle.partition("/")[2] for cle, n in present["blocages"].items() if n > anciens_b.get(cle, 0)]
+        nouveaux = [cle.partition("/")[2].partition("#")[0] for cle, n in present["blocages"].items() if n > anciens_b.get(cle, 0)]
         nouveaux += [g.partition("/")[2] for g in present["groupes"] if g not in anciens_g]
         nouveaux = sorted(dict.fromkeys(nouveaux))
         if self._etat.reprise.active:
@@ -222,11 +231,16 @@ class EntreeZone(Gardien):
         chemin, voulu = self._ici / mq.AC_APPAREILS, ouvertes or (self._ici / FERMEE).read_text(encoding="ascii")
         if voulu == chemin.read_text(encoding="ascii"):
             return False
-        serveur = self._pid()
-        if serveur is not None:
+        serveur_avant = self._pid()
+        if serveur_avant is not None:
             anciens_b, anciens_g, _, _ = self._lire_etat()
-            self._ecrire_etat(anciens_b, anciens_g, serveur)
+            self._ecrire_etat(anciens_b, anciens_g, serveur_avant)
         remplacer(chemin, voulu)
+        serveur = self._pid()
+        if serveur is not None and serveur != serveur_avant:
+            if serveur_avant is None:
+                anciens_b, anciens_g, _, _ = self._lire_etat()
+            self._ecrire_etat(anciens_b, anciens_g, serveur)
         journal.warning("autorité des appareils révoquée : Mosquitto redémarre sans elle")
         if serveur is not None:
             os.kill(serveur[0], signal.SIGTERM)
