@@ -575,15 +575,22 @@ class Etat:
                 )])
 
     def _noter_blocages_admis(self, d: Document, brut: str, garde: bool | None = None) -> None:
-        """Garde le dernier document de groupe admis par certificat signataire ; un document gardé efface les traces postérieures de sa série."""
-        cert_id = empreinte(lire_certificat(l.lire_objet(brut, MAX_IDENTIFIANTS)["cert_pem"]))
+        """Garde le dernier document de groupe admis par certificat signataire ; un document gardé efface les traces postérieures du même signataire."""
+        cert = lire_certificat(l.lire_objet(brut, MAX_IDENTIFIANTS)["cert_pem"])
+        cert_id = empreinte(cert)
         est_garde = d.garde if garde is None else garde
         if est_garde:
-            self._base.execute(
-                "DELETE FROM traces_groupe WHERE organisation = ? AND zone = ? AND groupe = ? "
+            sujet = cert.subject
+            for trace_cert, texte in self._base.execute(
+                "SELECT certificat, brut FROM traces_groupe WHERE organisation = ? AND zone = ? AND groupe = ? "
                 "AND (mandat > ? OR (mandat = ? AND version > ?))",
                 (d.organisation, d.zone, d.groupe, d.mandat, d.mandat, d.version),
-            )
+            ).fetchall():
+                if lire_certificat(l.lire_objet(texte, MAX_IDENTIFIANTS)["cert_pem"]).subject == sujet:
+                    self._base.execute(
+                        "DELETE FROM traces_groupe WHERE organisation = ? AND zone = ? AND groupe = ? AND certificat = ?",
+                        (d.organisation, d.zone, d.groupe, trace_cert),
+                    )
         self._base.execute(
             "INSERT OR REPLACE INTO traces_groupe (organisation, zone, groupe, certificat, mandat, version, brut) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -622,7 +629,7 @@ class Etat:
                 continue
             brules_g, preuves_g = par_groupe.setdefault((org, zone, groupe), ({}, []))
             brules_g[m] = n_max
-            preuves_g.extend(pr for pr in preuves_max if pr.machine == m)
+            preuves_g.extend(pr for pr in preuves_max if pr.machine == m and (pr.valable != 1 or not base.brule(zone, f"{org}/{groupe}", m)))
         return tuple(
             Document(org, zone, groupe, 0, 0, maintenant, brules_g, tuple(preuves_g), frozenset(), "")
             for (org, zone, groupe), (brules_g, preuves_g) in par_groupe.items()
