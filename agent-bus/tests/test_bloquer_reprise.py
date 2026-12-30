@@ -16,10 +16,11 @@ def test_bloquer_le_sous_controleur_garde_ses_blocages(g, capsys):  # noqa: F811
     assert numero(g, "mobile-g", refuses=None) is None        # par le document du contrôleur, pas par celui du voleur
 
 
-def test_ce_qu_il_bloque_ensuite_ne_compte_pas(g, capsys):  # noqa: F811
+def test_ce_qu_il_bloque_ensuite_compte_encore(g, capsys):  # noqa: F811
+    """Il ne peut qu'arrêter des membres de son groupe, rien ouvrir."""
     principal(g, capsys, "serveur-g")
     document(g, 1, {"ia-g": 1})
-    assert numero(g, "ia-g", refuses=None) == 1
+    assert numero(g, "ia-g", refuses=None) is None
 
 
 def test_le_blocage_d_un_autre_groupe_n_est_pas_repris(g, capsys):  # noqa: F811
