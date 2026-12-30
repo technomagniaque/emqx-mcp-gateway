@@ -95,6 +95,11 @@ class RevocationsAbimeesA88Test {
         // 2) BusService démarre sans planter malgré agentbus-revocations.json abîmé et alerte MainActivity
         val svcController = Robolectric.buildService(BusService::class.java).create().startCommand(0, 0)
         try {
+            // A112 : le chargement des révocations dans BusService se fait hors du fil principal.
+            val finAttente = System.currentTimeMillis() + 3_000L
+            while (BusService.state.value.avertissementStockage == null && System.currentTimeMillis() < finAttente) {
+                Thread.sleep(20L)
+            }
             val etat = BusService.state.value
             val client = BusClient(
                 ca = zone.caCertificate(),

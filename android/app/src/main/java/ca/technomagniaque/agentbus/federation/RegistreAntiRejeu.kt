@@ -16,7 +16,11 @@ class RegistreAntiRejeu(
     private val verrou = Any()
     private val vus = linkedMapOf<String, Long>()
 
+    @Volatile
     private var chargementValide = true
+
+    @Volatile
+    private var erreurLecturePassagere: String? = null
 
     init {
         if (fichierDisque != null && fichierDisque.exists()) {
@@ -26,29 +30,44 @@ class RegistreAntiRejeu(
 
     internal fun estValideAuChargement(): Boolean = chargementValide
 
+    internal fun erreurLecturePassagere(): String? = erreurLecturePassagere
+
     private fun chargerDepuisDisqueStrict() {
         val f = fichierDisque ?: return
         if (!f.isFile) {
             chargementValide = false
             return
         }
-        val lignes = f.readLines(Charsets.UTF_8)
-        for (ligne in lignes) {
-            if (ligne.isEmpty()) continue
-            val sep = ligne.lastIndexOf('\t')
-            if (sep <= 0) {
-                chargementValide = false
-                vus.clear()
-                return
+        try {
+            val lignes = f.readLines(Charsets.UTF_8)
+            for (ligne in lignes) {
+                if (ligne.isEmpty()) continue
+                val sep = ligne.lastIndexOf('\t')
+                if (sep <= 0) {
+                    chargementValide = false
+                    vus.clear()
+                    return
+                }
+                val cle = ligne.substring(0, sep)
+                val fin = ligne.substring(sep + 1).toLongOrNull()
+                if (fin == null || cle.contains('\u0000')) {
+                    chargementValide = false
+                    vus.clear()
+                    return
+                }
+                vus[cle] = fin
             }
-            val cle = ligne.substring(0, sep)
-            val fin = ligne.substring(sep + 1).toLongOrNull()
-            if (fin == null || cle.contains('\u0000')) {
-                chargementValide = false
-                vus.clear()
-                return
-            }
-            vus[cle] = fin
+        } catch (_: OutOfMemoryError) {
+            vus.clear()
+            erreurLecturePassagere =
+                "Mémoire insuffisante pour relire le registre anti-rejeu : fichier sain conservé (doublons possibles 12 minutes)."
+        } catch (io: java.io.IOException) {
+            vus.clear()
+            erreurLecturePassagere =
+                "Registre anti-rejeu temporairement inaccessible (${io.message ?: io::class.java.simpleName}) : fichier sain conservé (doublons possibles 12 minutes)."
+        } catch (_: Exception) {
+            vus.clear()
+            chargementValide = false
         }
     }
 

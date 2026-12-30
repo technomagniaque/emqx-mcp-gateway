@@ -312,7 +312,10 @@ class BusService : Service() {
                 fichierDisque = java.io.File(filesDir, "agentbus-boite-et-rejeu.json"),
                 chargerAsynchrone = true,
             )
-            val magasinRevocations = MagasinRevocations(java.io.File(filesDir, "agentbus-revocations.json"))
+            val magasinRevocations = MagasinRevocations(
+                fichier = java.io.File(filesDir, "agentbus-revocations.json"),
+                chargerAsynchrone = true,
+            )
             val registreOrdresIncertains = RegistreOrdresIncertains(java.io.File(filesDir, "agentbus-ordres-incertains.json"))
             val registreOrdresSuivis = RegistreOrdresSuivis(java.io.File(filesDir, "agentbus-ordres-suivis.json"))
             val c = BusClient(

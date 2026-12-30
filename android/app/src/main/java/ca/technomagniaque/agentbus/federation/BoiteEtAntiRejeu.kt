@@ -55,6 +55,8 @@ class BoiteEtAntiRejeu(
 
     private val verrou = Any()
     private val fichierRejeu: File? = fichierDisque?.let(::fichierRejeuPour)
+    val chargeeDeFaconSynchrone: Boolean
+        get() = !chargerAsynchrone
     val registre: RegistreAntiRejeu = if (chargerAsynchrone) {
         RegistreAntiRejeu(null)
     } else {
@@ -100,23 +102,36 @@ class BoiteEtAntiRejeu(
     }
 
     private fun chargerInitialComplet() {
-        val fRej = fichierRejeu
-        val reg = if (fRej != null) RegistreAntiRejeu(fRej) else RegistreAntiRejeu(null)
-        synchronized(verrou) {
-            registreActif = reg
-            registre.appliquerSnapshot(reg.exporterSnapshot())
+        try {
+            val fRej = fichierRejeu
+            val reg = if (fRej != null) RegistreAntiRejeu(fRej) else RegistreAntiRejeu(null)
+            synchronized(verrou) {
+                registreActif = reg
+                registre.appliquerSnapshot(reg.exporterSnapshot())
+            }
+            chargerRejeuPerduEtBoiteSynchrone()
+        } catch (_: OutOfMemoryError) {
+            blocageRemplacementFichier = true
+            avertissementChargement = "Mémoire insuffisante pour charger le magasin local."
+        } catch (t: Throwable) {
+            blocageRemplacementFichier = true
+            avertissementChargement = "Chargement du magasin local incomplet (${t.message ?: t::class.java.simpleName})."
         }
-        chargerRejeuPerduEtBoiteSynchrone()
     }
 
     private fun chargerRejeuPerduEtBoiteSynchrone() {
         val now = clock.instant()
         val avertissements = mutableListOf<String>()
 
-        // 1) Vérifier l'intégrité du fichier anti-rejeu séparé (A103)
+        // 1) Vérifier l'intégrité du fichier anti-rejeu séparé (A103, A114)
         val fRej = fichierRejeu
         val fPerdu = fichierDisque?.let(::fichierRejeuPerduPour)
-        if (fRej != null && fRej.exists() && (!fRej.isFile || !registreActif.estValideAuChargement())) {
+        val errPassagereRejeu = registreActif.erreurLecturePassagere()
+        if (errPassagereRejeu != null) {
+            val finFenetre = now.plusSeconds(FENETRE_DOUBLON_POSSIBLE_S)
+            rejeuPerduJusqua = finFenetre
+            avertissements += errPassagereRejeu
+        } else if (fRej != null && fRej.exists() && (!fRej.isFile || !registreActif.estValideAuChargement())) {
             val sauvegarde = renommerFichierIllisible(fRej)
             val finFenetre = now.plusSeconds(FENETRE_DOUBLON_POSSIBLE_S)
             rejeuPerduJusqua = finFenetre

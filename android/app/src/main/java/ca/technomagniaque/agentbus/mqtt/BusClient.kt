@@ -162,22 +162,21 @@ class BusClient(
         registreOrdresIncertains ?: boitePersistante?.fichierOrdresIncertainsVoisin()?.let { RegistreOrdresIncertains(it) }
     private val registreOrdresSuivisEffectif: RegistreOrdresSuivis? =
         registreOrdresSuivis ?: boitePersistante?.fichierOrdresSuivisVoisin()?.let { RegistreOrdresSuivis(it) }
+    private val boiteChargeeSynchrone: Boolean =
+        boitePersistante == null || boitePersistante.chargeeDeFaconSynchrone
+    private val revocationsChargeesSynchrone: Boolean =
+        magasinRevocations == null || magasinRevocations.chargeeDeFaconSynchrone
     @Volatile private var confianceActive: ConfianceLocale? =
-        if (confiance != null && magasinRevocations != null) {
+        if (confiance != null && magasinRevocations != null && revocationsChargeesSynchrone) {
             magasinRevocations.appliquerSur(confiance)
         } else {
             confiance
         }
-    private val boiteChargeeSynchrone: Boolean =
-        boitePersistante == null || runCatching {
-            val f = BoiteEtAntiRejeu::class.java.getDeclaredField("chargerAsynchrone").apply { isAccessible = true }
-            f.getBoolean(boitePersistante) == false
-        }.getOrDefault(true)
     private val ordresIncertainsInitiaux: List<OrdreEnIncertitude> =
         registreOrdresIncertainsEffectif?.actifs(clock.instant()).orEmpty()
     private val avertissementInitialStockage: String? = listOfNotNull(
         if (boiteChargeeSynchrone) boitePersistante?.avertissementChargement else null,
-        magasinRevocations?.avertissementChargement,
+        if (revocationsChargeesSynchrone) magasinRevocations?.avertissementChargement else null,
         registreOrdresIncertainsEffectif?.avertissementChargement,
     ).joinToString("\n").takeIf { it.isNotEmpty() }
 
@@ -189,11 +188,15 @@ class BusClient(
         },
         ordresNonConfirmes = ordresIncertainsInitiaux,
         avertissementStockage = avertissementInitialStockage,
-        revocationsAbimees = magasinRevocations?.fichierAbime == true,
-        derniereRevocation = magasinRevocations?.derniereEmission()?.let { LectureStricteProtocole.ecrireDateUtc(it) },
-        revocationSilencieuse = magasinRevocations?.derniereEmission()?.let {
-            java.time.Duration.between(it, Instant.now()) > Revocations.SILENCE_MAX
-        } ?: false,
+        revocationsAbimees = revocationsChargeesSynchrone && magasinRevocations?.fichierAbime == true,
+        derniereRevocation = if (revocationsChargeesSynchrone) {
+            magasinRevocations?.derniereEmission()?.let { LectureStricteProtocole.ecrireDateUtc(it) }
+        } else null,
+        revocationSilencieuse = if (revocationsChargeesSynchrone) {
+            magasinRevocations?.derniereEmission()?.let {
+                java.time.Duration.between(it, Instant.now()) > Revocations.SILENCE_MAX
+            } ?: false
+        } else false,
     )
 
     init {
@@ -261,15 +264,29 @@ class BusClient(
     @Volatile private var stopped = false
 
     init {
-        if (boitePersistante != null && !boiteChargeeSynchrone) {
+        if ((boitePersistante != null && !boiteChargeeSynchrone) || (magasinRevocations != null && !revocationsChargeesSynchrone)) {
             exec.execute {
-                val msgs = boitePersistante.messages()
-                initialiserBoiteEnMemoire(msgs, boitePersistante.avertissementChargement)
+                if (boitePersistante != null && !boiteChargeeSynchrone) {
+                    val msgs = boitePersistante.messages()
+                    initialiserBoiteEnMemoire(msgs, boitePersistante.avertissementChargement)
+                }
+                if (magasinRevocations != null && !revocationsChargeesSynchrone) {
+                    magasinRevocations.attendreChargement()
+                    if (confiance != null) {
+                        confianceActive = magasinRevocations.appliquerSur(confiance)
+                    }
+                }
                 updateIfRunning { st ->
                     val avert = combinerAvertissementsStockage()
+                    val emis = magasinRevocations?.derniereEmission()
                     st.copy(
                         inbox = synchronized(inbox) { inbox.toList() },
                         avertissementStockage = avert,
+                        revocationsAbimees = magasinRevocations?.fichierAbime == true,
+                        derniereRevocation = emis?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: st.derniereRevocation,
+                        revocationSilencieuse = emis?.let {
+                            java.time.Duration.between(it, clock.instant()) > Revocations.SILENCE_MAX
+                        } ?: st.revocationSilencieuse,
                         lastError = st.lastError ?: avert,
                     )
                 }

@@ -1,11 +1,15 @@
 package ca.technomagniaque.agentbus.federation
 
 import ca.technomagniaque.agentbus.bus.CanonicalJson
+import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStreamWriter
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
 
 data class ListeRevocations(
     val organisation: String,
@@ -295,12 +299,17 @@ object Revocations {
 class MagasinRevocations(
     private val fichier: File? = null,
     private val maxTailleFichierOctets: Int = MAX_TAILLE_FICHIER_OCTETS,
+    private val chargerAsynchrone: Boolean = false,
 ) {
     private val verrou = Any()
     private val documents = linkedMapOf<String, String>()
     private val pannes = linkedMapOf<String, PaireRevocationPanne>()
     private var derniereEmission: Instant? = null
     private var derniereReception: Instant? = null
+    private val chargementPret = CompletableFuture<Unit>()
+
+    val chargeeDeFaconSynchrone: Boolean
+        get() = !chargerAsynchrone
 
     @Volatile
     var fichierAbime: Boolean = false
@@ -314,12 +323,30 @@ class MagasinRevocations(
     private var ecritureEnAttente = false
 
     init {
-        chargerSiPresent()
+        if (chargerAsynchrone) {
+            Thread({
+                try {
+                    chargerSiPresent()
+                } finally {
+                    chargementPret.complete(Unit)
+                }
+            }, "agentbus-charger-revocations").apply { isDaemon = true }.start()
+        } else {
+            try {
+                chargerSiPresent()
+            } finally {
+                chargementPret.complete(Unit)
+            }
+        }
+    }
+
+    fun attendreChargement() {
+        chargementPret.get()
     }
 
     companion object {
         private const val MAX_ANCIENNES = 16
-        const val MAX_TAILLE_FICHIER_OCTETS = 32 * 1024 * 1024
+        const val MAX_TAILLE_FICHIER_OCTETS = 12 * 1024 * 1024
         private val TYPES_ECARTES = setOf("certificat_revoque", "groupe_revoque")
 
         private fun fichierAlerte(fichier: File): File =
@@ -424,10 +451,12 @@ class MagasinRevocations(
             } else {
                 linkedMapOf()
             }
-            documents.putAll(docsCharges)
-            pannes.putAll(pannesCharges)
-            derniereEmission = emis
-            derniereReception = recep
+            synchronized(verrou) {
+                documents.putAll(docsCharges)
+                pannes.putAll(pannesCharges)
+                derniereEmission = emis
+                derniereReception = recep
+            }
             if (alerte.isFile) {
                 val msg = runCatching { alerte.readText(Charsets.UTF_8).trim() }.getOrNull()
                     ?.takeIf { it.isNotEmpty() }
@@ -435,11 +464,37 @@ class MagasinRevocations(
                 fichierAbime = true
                 avertissementChargement = msg
             }
-        } catch (e: Throwable) {
-            documents.clear()
-            pannes.clear()
-            derniereEmission = null
-            derniereReception = null
+        } catch (_: OutOfMemoryError) {
+            // A112 : ne jamais mettre de côté un fichier sain sur manque de mémoire.
+            synchronized(verrou) {
+                documents.clear()
+                pannes.clear()
+                derniereEmission = null
+                derniereReception = null
+            }
+            fichierAbime = true
+            blocageEcritureSurAbime = true
+            avertissementChargement =
+                "Mémoire insuffisante pour relire les révocations locales : le fichier sain est conservé intact."
+        } catch (io: IOException) {
+            // A112 : une erreur de lecture passagère ne doit pas renommer ni remplacer un fichier sain.
+            synchronized(verrou) {
+                documents.clear()
+                pannes.clear()
+                derniereEmission = null
+                derniereReception = null
+            }
+            fichierAbime = true
+            blocageEcritureSurAbime = true
+            avertissementChargement =
+                "Révocations locales temporairement inaccessibles (${io.message ?: io::class.java.simpleName}) : fichier sain conservé intact."
+        } catch (e: Exception) {
+            synchronized(verrou) {
+                documents.clear()
+                pannes.clear()
+                derniereEmission = null
+                derniereReception = null
+            }
             fichierAbime = true
             val copie = renommerDeCote(f)
             val msg = if (copie != null) {
@@ -451,6 +506,28 @@ class MagasinRevocations(
             avertissementChargement = msg
             persisterAlerteDisque(f, msg)
         }
+    }
+
+    private fun tailleJsonEntreeDoc(cle: String, valeur: String): Int =
+        CanonicalJson.compact(cle).toByteArray(Charsets.UTF_8).size +
+            1 +
+            CanonicalJson.compact(valeur).toByteArray(Charsets.UTF_8).size +
+            1
+
+    private fun tailleJsonEntreePanne(cle: String, paire: PaireRevocationPanne): Int =
+        CanonicalJson.compact(cle).toByteArray(Charsets.UTF_8).size +
+            CanonicalJson.compact(paire.acte).toByteArray(Charsets.UTF_8).size +
+            CanonicalJson.compact(paire.liste).toByteArray(Charsets.UTF_8).size +
+            32
+
+    private fun calculerTailleBaseJson(
+        docs: Map<String, String>,
+        pannesMap: Map<String, PaireRevocationPanne>,
+    ): Int {
+        var total = 128
+        docs.forEach { (k, v) -> total += tailleJsonEntreeDoc(k, v) }
+        pannesMap.forEach { (k, p) -> total += tailleJsonEntreePanne(k, p) }
+        return total
     }
 
     private fun encoderChargeOctets(
@@ -481,33 +558,80 @@ class MagasinRevocations(
         }
         val parent = f.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw java.io.IOException("impossible de créer ${parent.absolutePath}")
+            throw IOException("impossible de créer ${parent.absolutePath}")
         }
-        val octets = encoderChargeOctets(documents, derniereEmission, derniereReception, pannes)
-        if (octets.size > maxTailleFichierOctets) {
+        val tailleEstimee = calculerTailleBaseJson(documents, pannes)
+        if (tailleEstimee > maxTailleFichierOctets) {
             throw ErreurFederationProtocole(
                 "trop_de_listes",
-                "taille maximale des révocations dépassée (${octets.size} > $maxTailleFichierOctets octets)",
+                "taille maximale des révocations dépassée ($tailleEstimee > $maxTailleFichierOctets octets)",
             )
         }
         val tmp = File(parent, "${f.name}.tmp")
         FileOutputStream(tmp).use { out ->
-            out.write(octets)
+            val w = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8))
+            val emisStr = derniereEmission?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""
+            val recepStr = derniereReception?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""
+            w.write("{\"derniere_emission\":")
+            w.write(CanonicalJson.compact(emisStr))
+            w.write(",\"derniere_reception\":")
+            w.write(CanonicalJson.compact(recepStr))
+            w.write(",\"documents\":{")
+            var firstDoc = true
+            for ((k, v) in documents.entries.sortedBy { it.key }) {
+                if (!firstDoc) w.write(",")
+                firstDoc = false
+                w.write(CanonicalJson.compact(k))
+                w.write(":")
+                w.write(CanonicalJson.compact(v))
+            }
+            w.write("}")
+            if (pannes.isNotEmpty()) {
+                w.write(",\"pannes\":{")
+                var firstPanne = true
+                for ((k, p) in pannes.entries.sortedBy { it.key }) {
+                    if (!firstPanne) w.write(",")
+                    firstPanne = false
+                    w.write(CanonicalJson.compact(k))
+                    w.write(":{\"acte\":")
+                    w.write(CanonicalJson.compact(p.acte))
+                    w.write(",\"liste\":")
+                    w.write(CanonicalJson.compact(p.liste))
+                    w.write("}")
+                }
+                w.write("}")
+            }
+            w.write(",\"v\":1}")
+            w.flush()
             out.fd.sync()
+        }
+        if (tmp.length() > maxTailleFichierOctets.toLong()) {
+            tmp.delete()
+            throw ErreurFederationProtocole(
+                "trop_de_listes",
+                "taille maximale des révocations dépassée (${tmp.length()} > $maxTailleFichierOctets octets)",
+            )
         }
         if (!tmp.renameTo(f)) {
             if (f.exists() && (!f.isFile || !f.delete())) {
-                throw java.io.IOException("impossible de remplacer ${f.name}")
+                throw IOException("impossible de remplacer ${f.name}")
             }
             check(tmp.renameTo(f)) { "écriture atomique de ${f.name} impossible" }
         }
     }
 
-    fun documentsGardes(): List<String> = synchronized(verrou) { documents.values.toList() }
+    fun documentsGardes(): List<String> {
+        attendreChargement()
+        return synchronized(verrou) { documents.values.toList() }
+    }
 
-    fun derniereEmission(): Instant? = synchronized(verrou) { derniereEmission }
+    fun derniereEmission(): Instant? {
+        attendreChargement()
+        return synchronized(verrou) { derniereEmission }
+    }
 
     fun appliquerSur(base: ConfianceLocale, maintenant: Instant = Instant.now()): ConfianceLocale {
+        attendreChargement()
         val (docs, pannesCopy) = synchronized(verrou) { documents.values.toList() to pannes.values.toList() }
         val apresDocs = if (docs.isEmpty()) base else Revocations.appliquer(base, docs, maintenant).first
         return if (pannesCopy.isEmpty()) apresDocs else RelaisPanne.appliquer(apresDocs, pannesCopy, maintenant).first
@@ -535,124 +659,150 @@ class MagasinRevocations(
         base: ConfianceLocale,
         maintenant: Instant = Instant.now(),
         brutsDePanne: Iterable<PaireRevocationPanne> = emptyList(),
-    ): ResultatLotRevocations = synchronized(verrou) {
-        val nouveaux = bruts.distinct()
-        val nouvellesPannes = brutsDePanne.distinct()
-        if (nouveaux.isEmpty() && nouvellesPannes.isEmpty() && !ecritureEnAttente) {
-            return@synchronized ResultatLotRevocations(appliquerSur(base, maintenant), emptyList(), emptyMap())
-        }
-        val candidats = (documents.values.toList() + nouveaux).distinct()
-        val j = Revocations.juger(base, candidats, maintenant)
-        val ecarteesTotales = LinkedHashMap<String, ErreurFederationProtocole>(j.ecartees)
-        val apres = LinkedHashMap(documents)
-        val retenuesAcceptees = mutableListOf<ListeRevocations>()
-
-        val nouvellesRetenues = LinkedHashMap<String, ListeRevocations>()
-        for (doc in nouveaux) {
-            j.retenues[doc]?.let { nouvellesRetenues[doc] = it }
-        }
-        for (doc in nouveaux) {
-            if (doc in nouvellesRetenues || doc !in j.ecartees) continue
-            val lu = try {
-                Revocations.verifier(doc, base, maintenant)
-            } catch (_: ErreurFederationProtocole) {
-                null
+    ): ResultatLotRevocations {
+        attendreChargement()
+        return synchronized(verrou) {
+            val nouveaux = bruts.distinct()
+            val nouvellesPannes = brutsDePanne.distinct()
+            if (nouveaux.isEmpty() && nouvellesPannes.isEmpty() && !ecritureEnAttente) {
+                return@synchronized ResultatLotRevocations(appliquerSur(base, maintenant), emptyList(), emptyMap())
             }
-            if (lu != null && LectureStricteProtocole.lireCnMembre(lu.signataire).type == TypeMembre.ADMIN) {
-                nouvellesRetenues[doc] = lu
-                ecarteesTotales.remove(doc)
+            val candidats = (documents.values.toList() + nouveaux).distinct()
+            val j = Revocations.juger(base, candidats, maintenant)
+            val ecarteesTotales = LinkedHashMap<String, ErreurFederationProtocole>(j.ecartees)
+            val apres = LinkedHashMap(documents)
+            val retenuesAcceptees = mutableListOf<ListeRevocations>()
+
+            val nouvellesRetenues = LinkedHashMap<String, ListeRevocations>()
+            for (doc in nouveaux) {
+                j.retenues[doc]?.let { nouvellesRetenues[doc] = it }
             }
-        }
-
-        val ordonnees = j.retenues.keys.filter { it in nouvellesRetenues } +
-            nouvellesRetenues.keys.filter { it !in j.retenues }
-
-        var emisMax = derniereEmission
-        var modifie = false
-        for (doc in ordonnees) {
-            val liste = nouvellesRetenues.getValue(doc)
-            val copieApres = LinkedHashMap(apres)
-            try {
-                appliquerDocumentSur(doc, liste, j.ecartees, copieApres)
-                val candidatEmisMax = if (emisMax == null || liste.emis.isAfter(emisMax)) liste.emis else emisMax
-                val tailleOctets = encoderChargeOctets(copieApres, candidatEmisMax, maintenant, pannes).size
-                if (tailleOctets > maxTailleFichierOctets) {
-                    LectureStricteProtocole.refus(
-                        "taille maximale des révocations dépassée ($tailleOctets > $maxTailleFichierOctets octets)",
-                        "trop_de_listes",
-                    )
+            for (doc in nouveaux) {
+                if (doc in nouvellesRetenues || doc !in j.ecartees) continue
+                val lu = try {
+                    Revocations.verifier(doc, base, maintenant)
+                } catch (_: ErreurFederationProtocole) {
+                    null
                 }
-                apres.clear()
-                apres.putAll(copieApres)
-                retenuesAcceptees += liste
-                modifie = true
-                emisMax = candidatEmisMax
-            } catch (e: ErreurFederationProtocole) {
-                ecarteesTotales[doc] = e
-            }
-        }
-
-        if (modifie) {
-            documents.clear()
-            documents.putAll(apres)
-            derniereEmission = emisMax
-            derniereReception = maintenant
-            ecritureEnAttente = true
-        }
-        val confNormale = Revocations.appliquer(base, documents.values, maintenant).first
-        val pannesApres = LinkedHashMap(pannes)
-        var modifiePannes = false
-        for (paire in nouvellesPannes) {
-            try {
-                val liste = RelaisPanne.verifierPaire(paire, confNormale, maintenant)
-                val cle = RelaisPanne.clePaire(liste)
-                val copiePannes = LinkedHashMap(pannesApres)
-                copiePannes[cle] = paire
-                val candidatEmisMax = if (emisMax == null || liste.emis.isAfter(emisMax)) liste.emis else emisMax
-                val tailleOctets = encoderChargeOctets(documents, candidatEmisMax, maintenant, copiePannes).size
-                if (tailleOctets > maxTailleFichierOctets) {
-                    LectureStricteProtocole.refus(
-                        "taille maximale des révocations dépassée ($tailleOctets > $maxTailleFichierOctets octets)",
-                        "trop_de_listes",
-                    )
+                if (lu != null && LectureStricteProtocole.lireCnMembre(lu.signataire).type == TypeMembre.ADMIN) {
+                    nouvellesRetenues[doc] = lu
+                    ecarteesTotales.remove(doc)
                 }
-                if (pannesApres[cle] != paire) {
-                    pannesApres[cle] = paire
-                    modifiePannes = true
+            }
+
+            val ordonnees = j.retenues.keys.filter { it in nouvellesRetenues } +
+                nouvellesRetenues.keys.filter { it !in j.retenues }
+
+            var tailleEstimee = calculerTailleBaseJson(apres, pannes)
+            val taillesDocs = apres.mapValues { (k, v) -> tailleJsonEntreeDoc(k, v) }.toMutableMap()
+
+            var emisMax = derniereEmission
+            var modifie = false
+            for (doc in ordonnees) {
+                val liste = nouvellesRetenues.getValue(doc)
+                val copieApres = LinkedHashMap(apres)
+                try {
+                    appliquerDocumentSur(doc, liste, j.ecartees, copieApres)
+                    val candidatEmisMax = if (emisMax == null || liste.emis.isAfter(emisMax)) liste.emis else emisMax
+                    var nouvelleTaille = tailleEstimee
+                    for ((k, _) in apres) {
+                        if (k !in copieApres) {
+                            nouvelleTaille -= taillesDocs.getValue(k)
+                        }
+                    }
+                    val nouveauxTailles = mutableMapOf<String, Int>()
+                    for ((k, v) in copieApres) {
+                        if (apres[k] !== v) {
+                            val t = tailleJsonEntreeDoc(k, v)
+                            nouvelleTaille += t - (taillesDocs[k] ?: 0)
+                            nouveauxTailles[k] = t
+                        }
+                    }
+                    if (nouvelleTaille > maxTailleFichierOctets) {
+                        LectureStricteProtocole.refus(
+                            "taille maximale des révocations dépassée ($nouvelleTaille > $maxTailleFichierOctets octets)",
+                            "trop_de_listes",
+                        )
+                    }
+                    apres.clear()
+                    apres.putAll(copieApres)
+                    apres.keys.forEach { k -> if (k !in copieApres) taillesDocs.remove(k) }
+                    taillesDocs.keys.retainAll(apres.keys)
+                    taillesDocs.putAll(nouveauxTailles)
+                    tailleEstimee = nouvelleTaille
                     retenuesAcceptees += liste
+                    modifie = true
                     emisMax = candidatEmisMax
+                } catch (e: ErreurFederationProtocole) {
+                    ecarteesTotales[doc] = e
                 }
-            } catch (e: ErreurFederationProtocole) {
-                ecarteesTotales[paire.liste] = e
             }
-        }
-        if (modifiePannes) {
-            pannes.clear()
-            pannes.putAll(pannesApres)
-            derniereEmission = emisMax
-            derniereReception = maintenant
-            ecritureEnAttente = true
-        }
-        // A99 : appliquer toujours la confiance en mémoire d'abord ; en cas d'échec disque,
-        // signaler l'erreur sans masquer la confiance et retenter au lot suivant.
-        val confFinale = if (pannes.isEmpty()) confNormale else RelaisPanne.appliquer(confNormale, pannes.values, maintenant).first
-        var erreurEcriture: String? = null
-        if (modifie || modifiePannes || ecritureEnAttente) {
-            try {
-                sauvegarderAtomique()
-                ecritureEnAttente = false
-            } catch (e: Throwable) {
-                erreurEcriture =
-                    "écriture des révocations sur disque impossible (${e.message ?: e::class.java.simpleName})"
+
+            if (modifie) {
+                documents.clear()
+                documents.putAll(apres)
+                derniereEmission = emisMax
+                derniereReception = maintenant
+                ecritureEnAttente = true
             }
+            val confNormale = Revocations.appliquer(base, documents.values, maintenant).first
+            val pannesApres = LinkedHashMap(pannes)
+            var modifiePannes = false
+            for (paire in nouvellesPannes) {
+                try {
+                    val liste = RelaisPanne.verifierPaire(paire, confNormale, maintenant)
+                    val cle = RelaisPanne.clePaire(liste)
+                    val candidatEmisMax = if (emisMax == null || liste.emis.isAfter(emisMax)) liste.emis else emisMax
+                    val ancienTaille = pannesApres[cle]?.let { tailleJsonEntreePanne(cle, it) } ?: 0
+                    val nouvTaille = tailleJsonEntreePanne(cle, paire)
+                    val nouvelleTaille = tailleEstimee + nouvTaille - ancienTaille
+                    if (nouvelleTaille > maxTailleFichierOctets) {
+                        LectureStricteProtocole.refus(
+                            "taille maximale des révocations dépassée ($nouvelleTaille > $maxTailleFichierOctets octets)",
+                            "trop_de_listes",
+                        )
+                    }
+                    if (pannesApres[cle] != paire) {
+                        pannesApres[cle] = paire
+                        tailleEstimee = nouvelleTaille
+                        modifiePannes = true
+                        retenuesAcceptees += liste
+                        emisMax = candidatEmisMax
+                    }
+                } catch (e: ErreurFederationProtocole) {
+                    ecarteesTotales[paire.liste] = e
+                }
+            }
+            if (modifiePannes) {
+                pannes.clear()
+                pannes.putAll(pannesApres)
+                derniereEmission = emisMax
+                derniereReception = maintenant
+                ecritureEnAttente = true
+            }
+            // A99 : appliquer toujours la confiance en mémoire d'abord ; en cas d'échec disque,
+            // signaler l'erreur sans masquer la confiance et retenter au lot suivant.
+            val confFinale = if (pannes.isEmpty()) confNormale else RelaisPanne.appliquer(confNormale, pannes.values, maintenant).first
+            var erreurEcriture: String? = null
+            if (modifie || modifiePannes || ecritureEnAttente) {
+                try {
+                    sauvegarderAtomique()
+                    ecritureEnAttente = false
+                } catch (e: Throwable) {
+                    erreurEcriture =
+                        "écriture des révocations sur disque impossible (${e.message ?: e::class.java.simpleName})"
+                }
+            }
+            // A101 & A113 : lever l'alerte uniquement si toutes les nouvelles listes du lot sont valides (et écrites).
+            val aucuneNouvelleEcartee = nouveaux.none { it in ecarteesTotales } &&
+                nouvellesPannes.none { it.liste in ecarteesTotales }
+            if (fichierAbime && retenuesAcceptees.isNotEmpty() && aucuneNouvelleEcartee && erreurEcriture == null) {
+                fichierAbime = false
+                avertissementChargement = null
+                fichier?.let(::effacerAlerteDisque)
+            }
+            ResultatLotRevocations(confFinale, retenuesAcceptees, ecarteesTotales, erreurEcriture)
         }
-        // A101 : lever l'alerte uniquement après réception de listes valides (et écriture réussie).
-        if (fichierAbime && retenuesAcceptees.isNotEmpty() && erreurEcriture == null) {
-            fichierAbime = false
-            avertissementChargement = null
-            fichier?.let(::effacerAlerteDisque)
-        }
-        ResultatLotRevocations(confFinale, retenuesAcceptees, ecarteesTotales, erreurEcriture)
     }
 
     private fun appliquerDocumentSur(
@@ -716,16 +866,19 @@ class MagasinRevocations(
         }
     }
 
-    fun effacer(): Boolean = synchronized(verrou) {
-        documents.clear()
-        pannes.clear()
-        derniereEmission = null
-        derniereReception = null
-        fichierAbime = false
-        avertissementChargement = null
-        blocageEcritureSurAbime = false
-        ecritureEnAttente = false
-        val f = fichier ?: return@synchronized true
-        effacerFichiers(f)
+    fun effacer(): Boolean {
+        attendreChargement()
+        return synchronized(verrou) {
+            documents.clear()
+            pannes.clear()
+            derniereEmission = null
+            derniereReception = null
+            fichierAbime = false
+            avertissementChargement = null
+            blocageEcritureSurAbime = false
+            ecritureEnAttente = false
+            val f = fichier ?: return@synchronized true
+            effacerFichiers(f)
+        }
     }
 }
