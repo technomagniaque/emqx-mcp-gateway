@@ -15,6 +15,7 @@ from test_droits_admin import z  # noqa: F401
 from test_revoquer import crt, revoquer
 
 from mqtt_agent_bus.federation import lecture as l
+from mqtt_agent_bus.federation import releve as rv
 from mqtt_agent_bus.federation.identifiants import MAX_ENTREES, MAX_IDENTIFIANTS
 
 
@@ -142,3 +143,29 @@ def test_revoquer_le_controleur_ne_conseille_pas_de_bloquer_le_groupe_principal(
     publier(g, 1, {}, suspendus=["ia-g"])
     dit = revoquer_le_controleur(g, capsys)
     assert "ia-g" in dit and not conseils(dit)
+
+
+# --- verifier : rien d'inutile à reprendre
+
+def test_verifier_ne_dit_rien_d_une_machine_rendue(g, capsys):  # noqa: F811
+    lever(g, capsys)
+    revoquer_le_chef(g, capsys)
+    assert numero(g, "mobile-g", refuses=None) == 1
+    assert not any("mobile-g" in x for x in verifier(g, capsys)[1])
+
+
+def test_verifier_ne_dit_rien_d_une_machine_hors_du_groupe(g, capsys):  # noqa: F811
+    document(g, 1, {"mobile-g": 1, "mobile-h": 1})
+    revoquer_le_chef(g, capsys)
+    dit = verifier(g, capsys)[1]
+    assert any("mobile-g" in x for x in dit) and not any("mobile-h" in x for x in dit)
+
+
+def test_verifier_ne_fait_pas_reprendre_ce_qui_suit_un_document_garde(g, capsys):  # noqa: F811
+    """Garder la version 1, c'est dire que la 2 vient du voleur : son blocage ne se reprend pas."""
+    document(g, 1, {"mobile-g": 1})
+    garde = rv.empreinte_du_corps((g.z / "documents" / "identifiants-serveur-g-1.json").read_text())
+    document(g, 2, {"mobile-g": 1, "ia-g": 1})
+    revoquer_le_chef(g, capsys, "--garder", garde)
+    assert numero(g, "mobile-g", refuses=None) is None and numero(g, "ia-g", refuses=None) == 1
+    assert not any("ia-g" in x or "mobile-g" in x for x in verifier(g, capsys)[1])
