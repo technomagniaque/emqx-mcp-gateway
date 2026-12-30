@@ -492,8 +492,11 @@ class MagasinRevocations(private val fichier: File? = null) {
         var modifie = false
         for (doc in ordonnees) {
             val liste = nouvellesRetenues.getValue(doc)
+            val copieApres = LinkedHashMap(apres)
             try {
-                appliquerDocumentSur(doc, liste, j.ecartees, apres)
+                appliquerDocumentSur(doc, liste, j.ecartees, copieApres)
+                apres.clear()
+                apres.putAll(copieApres)
                 retenuesAcceptees += liste
                 modifie = true
                 if (emisMax == null || liste.emis.isAfter(emisMax)) {
@@ -545,28 +548,32 @@ class MagasinRevocations(private val fichier: File? = null) {
                 }
             }
         } else {
-            val nouveau = liste.contenu()
-            val reprises = apres.entries
-                .filter { (k, v) -> k.startsWith(prefixe) && nouveau.containsAll(Revocations.lireSansVerifier(v).contenu()) }
-                .map { it.key }
-            reprises.forEach { apres.remove(it) }
-            if (derniere != null && !nouveau.containsAll(derniere.contenu())) {
-                val cleAncienne = "$prefixe${derniere.empreinte}"
-                if (cleAncienne !in apres) {
-                    val nbAnciennes = apres.keys.count { it.startsWith(prefixe) }
-                    if (nbAnciennes >= MAX_ANCIENNES) {
-                        LectureStricteProtocole.refus(
-                            "cette liste doit redire tout ce que ce signataire a déjà révoqué",
-                            "trop_de_listes",
-                        )
-                    }
-                    apres[cleAncienne] = gardeActuel
-                }
-            }
+            // Contrôler d'abord l'absence de contradiction et la limite d'anciennes avant de modifier quoi que ce soit.
             if (derniere != null && liste.mandat == derniere.mandat && liste.version == derniere.version &&
                 liste.empreinte != derniere.empreinte && !(liste.garde && revoqueParSecours)
             ) {
                 LectureStricteProtocole.refus("deux listes différentes portent la même version", "document_contradictoire")
+            }
+            val nouveau = liste.contenu()
+            val reprises = apres.entries
+                .filter { (k, v) -> k.startsWith(prefixe) && nouveau.containsAll(Revocations.lireSansVerifier(v).contenu()) }
+                .map { it.key }
+            val cleAncienneDerniere = if (derniere != null && !nouveau.containsAll(derniere.contenu())) {
+                "$prefixe${derniere.empreinte}"
+            } else {
+                null
+            }
+            val ajoutAncienne = cleAncienneDerniere != null && (cleAncienneDerniere !in apres || cleAncienneDerniere in reprises)
+            val nbAnciennesApres = apres.keys.count { it.startsWith(prefixe) && it !in reprises } + if (ajoutAncienne) 1 else 0
+            if (nbAnciennesApres > MAX_ANCIENNES) {
+                LectureStricteProtocole.refus(
+                    "cette liste doit redire tout ce que ce signataire a déjà révoqué",
+                    "trop_de_listes",
+                )
+            }
+            reprises.forEach { apres.remove(it) }
+            if (gardeActuel != null && cleAncienneDerniere != null && cleAncienneDerniere !in apres) {
+                apres[cleAncienneDerniere] = gardeActuel
             }
             apres[docCle] = brut
         }
