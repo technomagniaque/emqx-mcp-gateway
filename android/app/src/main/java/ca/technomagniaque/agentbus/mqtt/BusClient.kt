@@ -193,8 +193,10 @@ class BusClient(
     init {
         for (ord in ordresIncertainsInitiaux) {
             ordresIncertains[ord.id] = ord
-            enregistrerMessageEnvoye(ord.id)
-            enregistrerOrdreEnvoye(ord.id)
+            if (ord.id != RegistreOrdresIncertains.ID_REGISTRE_ILLISIBLE) {
+                enregistrerMessageEnvoye(ord.id)
+                enregistrerOrdreEnvoye(ord.id)
+            }
         }
         if (boitePersistante != null && boiteChargeeSynchrone) {
             initialiserBoiteEnMemoire(boitePersistante.messages(), boitePersistante.avertissementChargement)
@@ -965,9 +967,10 @@ class BusClient(
 
     private fun inscrireOrdreIncertainInitial(id: String, expireA: Instant) {
         val now = clock.instant()
+        val fin = RegistreOrdresIncertains.finBlocage(expireA, now)
         synchronized(ordresIncertains) {
             ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }
-            ordresIncertains[id] = OrdreEnIncertitude(id, expireA)
+            ordresIncertains[id] = OrdreEnIncertitude(id, fin)
         }
         val nonConfirmes = listeOrdresNonConfirmes(now)
         updateIfRunning { it.copy(ordresNonConfirmes = nonConfirmes) }
@@ -994,9 +997,10 @@ class BusClient(
 
     private fun enregistrerOrdreNonConfirme(id: String, expireA: Instant) {
         val now = clock.instant()
+        val fin = RegistreOrdresIncertains.finBlocage(expireA, now)
         synchronized(ordresIncertains) {
             ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }
-            ordresIncertains[id] = OrdreEnIncertitude(id, expireA)
+            ordresIncertains[id] = OrdreEnIncertitude(id, fin)
         }
         val nonConfirmes = listeOrdresNonConfirmes(now)
         updateIfRunning {
