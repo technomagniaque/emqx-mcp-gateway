@@ -146,21 +146,37 @@ class OrdreNonEnvoyeGardeTexteA75Test {
         )
         assertTrue(orderStatus.text.toString().contains("NON envoyé"))
 
-        // 2) Client connecté mais publication MQTT en échec -> garde le texte !
-        val futEchec = CompletableFuture<Mqtt5PublishResult>().apply {
-            completeExceptionally(RuntimeException("broker coupe"))
+        // 2) Client connecté mais refus certain avant/pendant PUBACK -> garde le texte et dit « NON envoyé » !
+        val futRefusCertain = CompletableFuture<Mqtt5PublishResult>().apply {
+            completeExceptionally(com.hivemq.client.mqtt.exceptions.MqttClientStateException("refus publication"))
         }
-        clientDeconnecte.attacherClientPourTest(fakeClientAvecFuture(futEchec))
+        clientDeconnecte.attacherClientPourTest(fakeClientAvecFuture(futRefusCertain))
         orderText.setText(texteCritique)
         method.invoke(activity, payload, "ord-a75-2", "claude@serveur-a", texteCritique)
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
         assertEquals(
-            "A75 : le texte de l'ordre doit être conservé si la publication MQTT échoue",
+            "A75 : le texte de l'ordre doit être conservé sur refus certain de publication",
             texteCritique,
             orderText.text.toString(),
         )
         assertTrue(orderStatus.text.toString().contains("NON envoyé"))
+
+        // 2b) Erreur inconnue (incertaine) -> garde également le texte et prévient
+        val futIncertain = CompletableFuture<Mqtt5PublishResult>().apply {
+            completeExceptionally(RuntimeException("broker coupe"))
+        }
+        clientDeconnecte.attacherClientPourTest(fakeClientAvecFuture(futIncertain))
+        orderText.setText(texteCritique)
+        method.invoke(activity, payload, "ord-a75-2b", "claude@serveur-a", texteCritique)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertEquals(
+            "A75 : le texte de l'ordre doit être conservé si l'envoi reste incertain",
+            texteCritique,
+            orderText.text.toString(),
+        )
+        assertTrue(orderStatus.text.toString().contains("envoi non confirmé", ignoreCase = true))
 
         // 3) Succès effectif -> vide orderText
         val fakeResult = Proxy.newProxyInstance(
