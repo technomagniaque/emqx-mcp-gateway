@@ -79,34 +79,60 @@ class EntreeZone(Gardien):
         self._coupe = float("-inf")
         self._present: dict[str, Any] | None = None
 
-    def _present_coupure(self, c: Confiance, identifiants: Identifiants) -> dict[str, Any]:
+    def _present_coupure(self, c: Confiance, identifiants: Identifiants, listes: Attributions) -> dict[str, Any]:
         blocages: dict[str, int] = {}
         groupes: list[str] = []
         for o in c.zone(self._zone).organisations:
             for machine, groupe, bloque, _ in identifiants.blocages(o, self._zone):
-                cle = f"{o}/{groupe or ''}/{machine}"
-                blocages[cle] = max(bloque, blocages.get(cle, 0))
-            for (_, chef) in sorted(self._etat.attributions(c, self._horloge()).documents):
+                if groupe is None or machine in listes.identifiants(self._zone, f"{o}/{groupe}", Type.AGENT):
+                    cle = f"{o}/{machine}"
+                    blocages[cle] = max(bloque, blocages.get(cle, 0))
+            for (_, chef) in sorted(listes.documents):
                 org_c, _, nom_c = chef.partition("/")
                 if org_c == o and c.groupe_exclu(o, nom_c):
                     groupes.append(f"{o}/{nom_c}")
         return {"v": 1, "blocages": blocages, "groupes": sorted(set(groupes))}
 
-    def _nouveaux_coupes(self, present: dict[str, Any]) -> list[str]:
-        """Noms des machines nouvellement bloquées ou groupes nouvellement révoqués par rapport à ``ETAT``."""
+    def _lire_etat(self) -> tuple[dict[str, int], set[str], tuple[int, int] | None, bool]:
+        """(blocages, groupes, (pid, demarre) à couper, fichier_abime)."""
         etat_chemin = self._ici / ETAT
         if not etat_chemin.exists():
-            ancien = {"blocages": {}, "groupes": []}
-        else:
-            try:
-                ancien = l.lire_objet(etat_chemin.read_text(encoding="utf-8"), MAX_LISTE)
-            except (ErreurFederation, OSError, UnicodeDecodeError):
-                ancien = {"blocages": {}, "groupes": []}
-        anciens_b = ancien.get("blocages") if isinstance(ancien.get("blocages"), dict) else {}
-        anciens_g = set(ancien.get("groupes")) if isinstance(ancien.get("groupes"), list) else set()
-        nouveaux = [cle.rsplit("/", 1)[1] for cle, n in present["blocages"].items() if n > anciens_b.get(cle, 0)]
-        nouveaux += [g.partition("/")[2] for g in present["groupes"] if g not in anciens_g]
-        return sorted(dict.fromkeys(nouveaux))
+            return {}, set(), None, False
+        try:
+            obj = l.lire_objet(etat_chemin.read_text(encoding="utf-8"), MAX_LISTE)
+            blocages, groupes_raw = obj["blocages"], obj["groupes"]
+            if not isinstance(blocages, dict) or not all(
+                isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) for k, v in blocages.items()
+            ):
+                raise ValueError("blocages invalides")
+            if not isinstance(groupes_raw, list) or not all(isinstance(g, str) for g in groupes_raw):
+                raise ValueError("groupes invalides")
+            brut_couper = obj.get("a_couper")
+            if brut_couper is None:
+                a_couper = None
+            elif (
+                isinstance(brut_couper, list)
+                and len(brut_couper) == 2
+                and all(isinstance(x, int) and not isinstance(x, bool) for x in brut_couper)
+            ):
+                a_couper = (brut_couper[0], brut_couper[1])
+            else:
+                raise ValueError("a_couper invalide")
+            return dict(blocages), set(groupes_raw), a_couper, False
+        except (ErreurFederation, KeyError, OSError, TypeError, UnicodeDecodeError, ValueError) as exc:
+            journal.warning("%s mal formé (%s) : traité comme vide", etat_chemin, exc)
+            return {}, set(), None, True
+
+    def _ecrire_etat(self, blocages: Mapping[str, int], groupes: Iterable[str], a_couper: tuple[int, int] | None) -> None:
+        remplacer(
+            self._ici / ETAT,
+            l.ecrire_json({
+                "v": 1,
+                "blocages": dict(blocages),
+                "groupes": sorted(set(groupes)),
+                "a_couper": list(a_couper) if a_couper is not None else None,
+            }),
+        )
 
     def tour(self) -> None:
         maintenant, change = self._horloge(), False
@@ -136,7 +162,7 @@ class EntreeZone(Gardien):
                 remplacer(self._ici / "acl", texte)
                 self._dit = False
                 journal.warning("machines sans accès au serveur de %s : %s", self._zone, ", ".join(sorted(noms)) or "aucune")
-            self._present = self._present_coupure(c, identifiants)
+            self._present = self._present_coupure(c, identifiants, listes)
         # Porte fermée (SIGHUP) toujours AVANT toute coupure et sans l'attendre.
         if not self._dit and (serveur := self._pid()):
             os.kill(serveur[0], signal.SIGHUP)
@@ -146,39 +172,45 @@ class EntreeZone(Gardien):
             coupe_autorite = self._retirer_autorites(c.autorites_ouvertes(self._organisation, maintenant))
             if coupe_autorite:
                 self._coupe = time.monotonic()
-        if not coupe_autorite and self._present is not None:
-            self._couper_si_du(self._present)
+        if self._present is not None:
+            self._couper_si_du(self._present, coupe_autorite)
 
-    def _couper_si_du(self, present: dict[str, Any]) -> None:
-        nouveaux = self._nouveaux_coupes(present)
-        if not nouveaux:
-            if not (self._ici / ETAT).exists():
-                remplacer(self._ici / ETAT, l.ecrire_json(present))
+    def _couper_si_du(self, present: dict[str, Any], coupe_autorite: bool = False) -> None:
+        anciens_b, anciens_g, a_couper, abime = self._lire_etat()
+        nouveaux = [cle.partition("/")[2] for cle, n in present["blocages"].items() if n > anciens_b.get(cle, 0)]
+        nouveaux += [g.partition("/")[2] for g in present["groupes"] if g not in anciens_g]
+        nouveaux = sorted(dict.fromkeys(nouveaux))
+        if self._etat.reprise.active:
+            b_sauves = dict(anciens_b)
+            for cle, n in present["blocages"].items():
+                b_sauves[cle] = max(n, b_sauves.get(cle, 0))
+            g_sauves = anciens_g | set(present["groupes"])
+        else:
+            b_sauves, g_sauves = dict(present["blocages"]), set(present["groupes"])
+        serveur = self._pid()
+        if serveur is None:
+            if (anciens_b, anciens_g, a_couper) != (b_sauves, g_sauves, None) or abime or not (self._ici / ETAT).exists():
+                self._ecrire_etat(b_sauves, g_sauves, None)
             return
-        if not self._coupure:
+        if nouveaux and not self._coupure:
             journal.warning(
                 "coupure désactivée pour %s (%s) : une machine encore reliée peut recevoir ce qui l'attendait déjà",
                 self._zone,
                 ", ".join(nouveaux),
             )
-            remplacer(self._ici / ETAT, l.ecrire_json(present))
+            self._ecrire_etat(b_sauves, g_sauves, None)
             return
-        serveur = self._pid()
-        if serveur is None:
-            return
-        _, demarre = serveur
-        limite = max(
-            (self._ici / "acl").stat().st_mtime_ns,
-            self._depot_chemin.stat().st_mtime_ns if self._depot_chemin.exists() else 0,
-        )
-        if demarre <= limite:
-            if time.monotonic() - self._coupe >= ECART:
-                self._coupe = time.monotonic()
-                journal.warning("Mosquitto redémarre pour couper les connexions d'avant un blocage (%s)", ", ".join(nouveaux))
-                os.kill(serveur[0], signal.SIGTERM)
-            return
-        journal.info("serveur de zone déjà reparti depuis le blocage : file vidée")
-        remplacer(self._ici / ETAT, l.ecrire_json(present))
+        due_avant = a_couper is not None and a_couper == serveur
+        if a_couper is not None and not due_avant:
+            journal.info("serveur de zone déjà reparti depuis le blocage : file vidée")
+        a_couper_futur = serveur if self._coupure and (nouveaux or due_avant or coupe_autorite) else None
+        if (anciens_b, anciens_g, a_couper) != (b_sauves, g_sauves, a_couper_futur) or abime or not (self._ici / ETAT).exists():
+            self._ecrire_etat(b_sauves, g_sauves, a_couper_futur)
+        if not coupe_autorite and a_couper_futur is not None and time.monotonic() - self._coupe >= ECART:
+            self._coupe = time.monotonic()
+            causes = ", ".join(nouveaux) if nouveaux else "coupure en attente"
+            journal.warning("Mosquitto redémarre pour couper les connexions d'avant un blocage (%s)", causes)
+            os.kill(serveur[0], signal.SIGTERM)
 
     def _retirer_autorites(self, ouvertes: str) -> bool:
         """Autorité des appareils révoquée : elle quitte leur écoute. Mosquitto ne relit ses autorités qu'en redémarrant."""
