@@ -1474,6 +1474,7 @@ déclare (§ 9). L'outil ne connaît pas la liste des machines : il demande de v
   comparer avec la version que la zone tient, et refuser bruyamment. D'ici là, `--confirmer` demande de le vérifier.
 - **Tous les documents comptent** : l'outil réunit, comme la passerelle, celui de toute la zone et ceux des groupes, numéros et levées. Bloquer dans l'un ce que l'autre bloque déjà est permis : le blocage tient alors même si
   l'autre signataire est révoqué. Une série d'un autre groupe illisible ou mal signée est dite, et n'empêche pas de bloquer.
+  Lorsqu'un contrôleur bloque un sous-contrôleur (`bloquer <zone> <sous-contrôleur> --voir`), il reprend dans son document les blocages, suspensions et preuves de ce groupe (montrés un par un avant l'accord), sans reprendre ceux d'autres groupes ; si un autre blocage du même groupe arrive ensuite, la même commande le reprend. Lorsqu'un contrôleur bloque une machine dont le blocage vient d'un document de groupe, il reprend aussi la preuve de sa remplaçante. Une preuve recopiée garde sa portée : celle d'un responsable de groupe ne vaut que pour son groupe.
 
 **Un sous-contrôleur bloque et remplace dans son groupe** : `--groupe <sous-contrôleur>` avec `bloquer` et `remplacer`, à `--voir` comme à `--confirmer`, et `--identite` = **son** dossier d'identité. Lui seul signe pour son
 groupe ; le contrôleur bloque les mêmes machines sans `--groupe`. Ses fichiers sont `documents/identifiants-<sous-contrôleur>-<version>.json`, avec leur propre suite de versions.
@@ -1585,7 +1586,8 @@ sous-contrôleur, qui n'invite que sous ces noms (§ 7).
 - **Versions signées** : dit celles qui manquent au milieu. *Limite* : il ne sait pas qu'une version plus récente existe ailleurs ; `--copie` montre ce qui diffère entre deux copies.
 - **Administrateurs** : « à prévoir » si la dernière version des réglages d'une zone n'en compte aucun pour toute la zone. Il en faut un pour remplacer une machine bloquée et
   lever un vol. Clé d'administrateur donnée sans dossier de zone avec ses réglages : simple rappel, car un vol se déclare avec les deux.
-- Il ne juge ni les signatures ni les droits : c'est `montrer`. Il ne dit pas non plus si le service en marche a relu ses fichiers.
+- **Blocages d'un groupe** : sur un dossier de zone, « À CORRIGER » (code 3) si un signataire de groupe est révoqué et qu'un blocage de son document n'est repris nulle part (ni document du contrôleur, ni `--garder`), avec la commande `bloquer <zone> <nom_d_origine> --voir` ; « À PRÉVOIR » (code 1) si le sous-contrôleur est bloqué mais pas encore révoqué et qu'un blocage ou une suspension du groupe n'est pas encore repris, avec `bloquer <zone> <sous-contrôleur> --voir`.
+- Il ne juge pas si le service en marche a relu ses fichiers ; les signatures et droits complets sont dans `montrer`.
 
 **Montrer** : `montrer <dossier de zone> [--zone z] [--autre-zone <dossier>]…`. Il lit seulement, partout, sans réseau, sans clé ni terminal, et juge le dossier comme le ferait une passerelle neuve.
 
@@ -1610,7 +1612,7 @@ sous-contrôleur, qui n'invite que sous ces noms (§ 7).
 au poste d'un secours, terminal et phrase obligatoires. Il écrit `documents/revocations-<cn du secours>-<version>.json`, valable pour toute l'organisation.
 
 - Avant le « oui », une passerelle en mémoire juge la liste : il montre qui est révoqué, ce qui ne l'est pas encore (un secours, tant qu'un seul autre le demande) et chaque document qui tombe, en
-  signalant ceux qui portent des blocages. Rien n'est gardé d'office : `--garder` cite un document honnête, un par un. Il dit que c'est définitif, et de prévenir les personnes avant.
+  signalant ceux qui portent des blocages. Avant le « oui », si la révocation fait tomber un blocage ou une suspension non repris (par exemple ceux d'un sous-contrôleur ou `--groupe`, hors documents déjà repris ou `--garder`), il nomme chaque machine qui se rouvrirait et donne la commande exacte au poste du contrôleur (`bloquer <zone> <machine…> --voir` avec le numéro bloqué, ou `bloquer <zone> <sous-contrôleur> --voir` pour une suspension), sans jamais refuser la révocation. Rien n'est gardé d'office : `--garder` cite un document honnête, un par un (ou une version antérieure présente et valable de la même série qui tombe, tout en montrant ce qui tombe). Il dit que c'est définitif, et de prévenir les personnes avant.
 - La liste redit toutes celles de ce secours, et rien ne s'en retire. Pleine, elle est refusée.
 - **Signataire révoqué** : les révocations que ses listes portaient seules sont recopiées d'office, chacune avec sa date. S'il est un voleur, `--laisser-tomber` en abandonne une à la fois. Celles d'un
   sous-contrôleur ne sont recopiées que si le certificat visé est dans le dossier et bien écarté aujourd'hui, car celles d'un secours ont plus de force ; les autres sont montrées. Celle d'un

@@ -22,9 +22,14 @@ from .bloquer import faire
 from .demandes import ROLES, _chemin
 from .documents import comptent, lire_fichier
 from .erreurs import ErreurFederation
+from .identifiants import lire_identifiants, verifier_identifiants
 from .liens_admin import ACTUEL, LIENS, _age
+from .membres import PRINCIPAL
+from .numeros import Document
 from .reglages import lire_reglages
+from .rejeu import Rejeu
 from .reseau import maintenant_utc
+from .vues import REVOQUE
 
 RAPPEL, BIENTOT, GRAVE = range(3)
 NIVEAUX = {RAPPEL: "Rappel", BIENTOT: "À PRÉVOIR", GRAVE: "À CORRIGER"}
@@ -98,6 +103,77 @@ class _Tournee:
                 self._versions(dossier, noms)
         if not reconnus:
             self.dire(GRAVE, racine, "aucun certificat, clé ni document ici : est-ce le bon dossier ?")
+            return
+        self._blocages_groupes(racine)
+
+    def _blocages_groupes(self, racine: Path) -> None:
+        docs_dir = racine / "documents"
+        if not (racine / "confiance.json").is_file() or not docs_dir.is_dir():
+            return
+        if not any(docs_dir.glob("identifiants-*-*.json")):
+            return
+        try:
+            r = Rejeu([racine], self.maintenant, tolerant=True)
+        except (ErreurFederation, ValueError, OSError):
+            return
+        try:
+            conf, ident = r.confiance, r.etat.identifiants(r.confiance, self.maintenant)
+            attrs = r.etat.attributions(conf, self.maintenant).documents
+            ctrl_docs: dict[tuple[str, str], Document] = {}
+            grp_docs: dict[tuple[str, str, str], tuple[Path, str, Document]] = {}
+            sans_rev = r.locale.avec_releves(conf.releves).avec_relais(conf.relais)
+            candidats = list(r.admis.items())
+            for p, exc in r.refus.items():
+                if exc.code in REVOQUE and p.parent == docs_dir and p.name.startswith("identifiants-"):
+                    brut = r.textes[p]
+                    try:
+                        verifier_identifiants(brut, sans_rev, min(self.maintenant, lire_identifiants(brut).emis))
+                    except ErreurFederation:
+                        continue
+                    candidats.append((p, brut))
+            for p, brut in sorted(candidats):
+                if p.parent != docs_dir or not p.name.startswith("identifiants-"):
+                    continue
+                d = lire_identifiants(brut)
+                if d.groupe is None:
+                    cle = (d.organisation, d.zone)
+                    if cle not in ctrl_docs or (d.mandat, d.version) > (ctrl_docs[cle].mandat, ctrl_docs[cle].version):
+                        ctrl_docs[cle] = d
+                else:
+                    cle_g = (d.organisation, d.zone, d.groupe)
+                    if cle_g not in grp_docs or (d.mandat, d.version) > (grp_docs[cle_g][2].mandat, grp_docs[cle_g][2].version):
+                        grp_docs[cle_g] = (p, brut, d)
+            for (_, _, groupe), (p, brut, d) in sorted(grp_docs.items()):
+                gr_id = f"{d.organisation}/{groupe}"
+                attr = attrs.get((d.zone, gr_id))
+                membres = frozenset((*attr.telephones, *attr.agents)) if attr else frozenset()
+                if not membres:
+                    continue
+                revoque = False
+                try:
+                    verifier_identifiants(brut, conf, self.maintenant)
+                except ErreurFederation as exc:
+                    revoque = exc.code in REVOQUE
+                if revoque or conf.groupe_exclu(d.organisation, groupe):
+                    leves = {(pr.machine, pr.brule) for pr in d.preuves if pr.valable == 1}
+                    for m, n in sorted(d.brules.items()):
+                        if m in membres and (m, n) not in leves and ident.brule(d.zone, gr_id, m) < n:
+                            self.dire(GRAVE, p, f"zone {d.zone} : {m} (groupe {groupe}) est rouverte depuis la révocation ; la bloquer : bloquer {d.zone} {m} --voir")
+                    continue
+                if ident.numero(d.zone, f"{d.organisation}/{PRINCIPAL}", groupe) is None:
+                    ctrl = ctrl_docs.get((d.organisation, d.zone))
+                    ctrl_brules = ctrl.brules if ctrl else {}
+                    ctrl_susp = set(ctrl.suspendus) if ctrl else set()
+                    ctrl_preuves = {(pr.machine, pr.brule, pr.valable) for pr in ctrl.preuves} if ctrl else set()
+                    manquants = [m for m, n in sorted(d.brules.items()) if m in membres and ctrl_brules.get(m, 0) < n]
+                    manquants += [m for m in sorted(d.suspendus) if m in membres and m not in ctrl_susp and m not in ctrl_brules]
+                    manquants += [pr.machine for pr in d.preuves if pr.valable > 1 and pr.machine in membres
+                                  and ctrl_brules.get(pr.machine, 0) == pr.brule and (pr.machine, pr.brule, pr.valable) not in ctrl_preuves]
+                    if manquants:
+                        noms = ", ".join(dict.fromkeys(manquants))
+                        self.dire(BIENTOT, p, f"zone {d.zone} : {groupe} est bloqué mais pas encore révoqué, reprendre ({noms}) : bloquer {d.zone} {groupe} --voir")
+        finally:
+            r.fermer()
 
     def dire(self, niveau: int, chemin: Path, texte: str) -> None:
         self.constats.append(Constat(niveau, chemin, texte))

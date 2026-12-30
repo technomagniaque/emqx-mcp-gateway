@@ -19,7 +19,8 @@ from .bloquer import faire
 from .certificats import Signataire, empreinte, lire_certificat
 from .confiance import Confiance
 from .erreurs import ErreurFederation
-from .membres import Type, est_secours, lire_cn
+from .identifiants import lire_identifiants
+from .membres import PRINCIPAL, Type, est_secours, lire_cn
 from .montrer import _Vue
 from .reseau import maintenant_utc
 from .revocations import MAX_EMPREINTES, Revocations, lire_revocations, signer_revocations
@@ -89,15 +90,77 @@ class Cas:
             "emis": l.ecrire_date(self.maintenant), "pour_zone": None, "revoques": sorted(v for g, v in tout if g == "certificat"),
             "groupes": sorted(v for g, v in tout if g == "groupe"), "documents_gardes": sorted({*gardes, *self.gardes()})}), self.secours)
 
+    def _appliquer_revocations(self, v: _Vue, liste: str) -> Confiance:
+        v.r.recevoir("revocations", liste, self.maintenant)
+        v.confiance = v.etat.confiance(v.r.locale, self.maintenant)
+        gardes = set(lire_revocations(liste).documents_gardes)
+        for p, b in v.r.admis.items():
+            if not p.name.startswith("identifiants-"):
+                continue
+            d = lire_identifiants(b)
+            if d.empreinte in gardes and b not in v.etat.documents("identifiants"):
+                try:
+                    v.r.recevoir("identifiants", b, self.maintenant)
+                except ErreurFederation:
+                    pass
+        return v.confiance
+
     def apres(self, liste: str) -> tuple[Confiance, dict[Path, str]]:
         """Confiance avec cette liste, et textes qui comptaient et ne compteraient plus."""
         v = self._lire()
         try:
-            v.r.recevoir("revocations", liste, self.maintenant)
-            v.confiance = v.etat.confiance(v.r.locale, self.maintenant)
+            self._appliquer_revocations(v, liste)
             return v.confiance, {p: b for p, b in v.en_place.items() if p not in v.tombes and v._refus(p, b)}
         finally:
             v.r.fermer()
+
+    def rouvertures(self, liste: str, tombes: dict[Path, str]) -> dict[str, tuple[list[str], dict[str, list[str]]]]:
+        """Par zone : (machines bloquées qui se rouvriraient avec le nom bloqué, {sous-contrôleur: [machines suspendues perdues]})."""
+        if not any(p.name.startswith("identifiants-") for p in tombes):
+            return {}
+        v = self._lire()
+        try:
+            conf_apres = self._appliquer_revocations(v, liste)
+            ident_avant = self.vue.identifiants
+            ident_apres = v.etat.identifiants(conf_apres, self.maintenant)
+            attrs = self.vue.etat.attributions(self.confiance, self.maintenant).documents
+        finally:
+            v.r.fermer()
+        par_zone: dict[str, tuple[set[str], dict[str, set[str]]]] = {}
+        for p, b in sorted(tombes.items()):
+            if not p.name.startswith("identifiants-"):
+                continue
+            d = lire_identifiants(b)
+            rouvertes, susp = par_zone.setdefault(d.zone, (set(), {}))
+            if d.groupe is not None:
+                attr = attrs.get((d.zone, f"{d.organisation}/{d.groupe}"))
+                membres = frozenset((*attr.telephones, *attr.agents)) if attr else frozenset()
+            else:
+                membres = None
+            for m in sorted(d.brules):
+                if membres is not None:
+                    if m not in membres:
+                        continue
+                    gr = f"{d.organisation}/{d.groupe}"
+                else:
+                    gr = next((k[1] for k, a in attrs.items() if k[0] == d.zone and k[1].startswith(f"{d.organisation}/")
+                               and m in (*a.telephones, *a.agents)), f"{d.organisation}/{PRINCIPAL}")
+                b_avant = ident_avant.brule(d.zone, gr, m)
+                n_avant, n_apres = ident_avant.numero(d.zone, gr, m), ident_apres.numero(d.zone, gr, m)
+                if b_avant > 0 and n_apres is not None and (n_avant is None or n_apres < n_avant):
+                    rouvertes.add(m if b_avant == 1 else f"{m}.r{b_avant}")
+            for m in sorted(d.suspendus):
+                if membres is not None:
+                    if m not in membres:
+                        continue
+                    gr = f"{d.organisation}/{d.groupe}"
+                else:
+                    gr = next((k[1] for k, a in attrs.items() if k[0] == d.zone and k[1].startswith(f"{d.organisation}/")
+                               and m in (*a.telephones, *a.agents)), f"{d.organisation}/{PRINCIPAL}")
+                if ident_avant.suspendu(d.zone, gr, m) and not ident_apres.suspendu(d.zone, gr, m) and ident_apres.numero(d.zone, gr, m) is not None:
+                    chef = d.groupe if d.groupe is not None else gr.partition("/")[2]
+                    susp.setdefault("" if chef == PRINCIPAL else chef, set()).add(m)
+        return {z: (sorted(r), {g: sorted(ms) for g, ms in sorted(s.items()) if ms}) for z, (r, s) in sorted(par_zone.items()) if r or s}
 
     def ecarte(self, confiance: Confiance, e: str) -> bool:
         try:
@@ -177,6 +240,19 @@ def _revoquer(a: argparse.Namespace) -> None:
               + "\n   ".join(f"bloquer <zone> {m} --voir" for m in agents))
 
 
+def _serie_et_version(p: Path, brut: str) -> tuple[tuple[object, ...], tuple[int, int]]:
+    corps = l.lire_objet(do.corps_de(brut), 1 << 21)
+    signataires = tuple(sorted(empreinte(c) for c in rv.certificats_de(brut)))
+    serie = (
+        p.name.partition("-")[0],
+        corps.get("organisation"),
+        corps.get("zone", corps.get("pour_zone")),
+        corps.get("groupe") or corps.get("souscontroleur") or corps.get("avec") or "",
+        signataires,
+    )
+    return serie, (int(corps.get("mandat", 0)), int(corps.get("version", 0)))
+
+
 def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
     if c.moi in cibles:
         raise ErreurFederation("signataire_refuse", "un secours ne se révoque pas lui-même : il faut deux autres secours")
@@ -194,7 +270,22 @@ def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
         raise ErreurFederation("trop_gros", f"plus de {MAX_EMPREINTES} certificats dans une liste : remplacer l'autorité, ou révoquer par groupe")
     _, tombes = c.apres(c.signer(tout, ()))
     documents = {rv.empreinte_du_corps(b): p for p, b in tombes.items() if not p.name.startswith("revocations-")}
-    if inconnus := sorted(set(a.garder) - documents.keys()):
+    gardables = dict(documents)
+    series_tombes: dict[tuple[object, ...], tuple[int, int]] = {}
+    for p, b in tombes.items():
+        if not p.name.startswith("revocations-"):
+            s, ver = _serie_et_version(p, b)
+            series_tombes[s] = max(ver, series_tombes.get(s, ver))
+    for p, b in c.vue.r.admis.items():
+        if p.name.startswith("revocations-"):
+            continue
+        emp = rv.empreinte_du_corps(b)
+        if emp in gardables:
+            continue
+        s, ver = _serie_et_version(p, b)
+        if (max_v := series_tombes.get(s)) is not None and ver < max_v:
+            gardables[emp] = p
+    if inconnus := sorted(set(a.garder) - gardables.keys()):
         raise ErreurFederation("document_inconnu", f"{inconnus[0]} n'est pas l'empreinte d'un document que cette liste ferait tomber : l'outil les montre tous")
     texte = c.signer(tout, a.garder)
     apres, tombes = c.apres(texte)
@@ -231,8 +322,17 @@ def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
     perdus = sorted((p, b) for p, b in tombes.items() if not p.name.startswith("revocations-"))
     dites.append("Documents qui ne compteront plus, à signer de nouveau, ou à garder s'ils sont honnêtes (--garder <empreinte>) :" + ("" if perdus else " aucun"))
     dites += [_dire_document(p, b) for p, b in perdus]
+    for z, (rouvertes, susp) in c.rouvertures(texte, tombes).items():
+        if rouvertes:
+            dites.append(f"ATTENTION, dans {z}, ces machines se ROUVRIRAIENT aussitôt si rien n'est fait avant : {', '.join(rouvertes)}")
+            dites.append(f"   Avant de révoquer, les bloquer au poste du contrôleur : bloquer {z} {' '.join(rouvertes)} --voir")
+        for g, ms in susp.items():
+            qui = f" de {g}" if g else ""
+            dites.append(f"ATTENTION, dans {z}, ces suspensions{qui} ne compteront plus : {', '.join(ms)}")
+            if g:
+                dites.append(f"   Avant de révoquer, les reprendre au poste du contrôleur : bloquer {z} {g} --voir")
     if a.garder:
-        dites.append(f"Documents gardés à votre demande : {', '.join(sorted(documents[e].name for e in a.garder))}")
+        dites.append(f"Documents gardés à votre demande : {', '.join(sorted(gardables[e].name for e in a.garder))}")
     vues_ici = {v for b in c.vue.en_place.values() if isinstance(v := (d := l.lire_objet(do.corps_de(b), 1 << 21)).get("zone", d.get("pour_zone")), str)}
     if ailleurs := sorted(z for z, x in c.confiance.zones.items() if c.organisation in x.organisations and z not in vues_ici):
         dites.append(f"ZONES NON REGARDÉES : {', '.join(ailleurs)}. Des documents peuvent y tomber aussi : ajouter --autre-zone <dossier>")
