@@ -42,7 +42,21 @@ android {
     val releaseKeyAlias = System.getenv("AGENTBUS_RELEASE_SIGNING_KEY_ALIAS") ?: "agentbus-upload"
     val releaseKeyPassword = readPasswordFile(System.getenv("AGENTBUS_RELEASE_SIGNING_KEY_PASSWORD_FILE")) ?: releaseStorePassword
 
+    // Variante « essai » : application à part, qui s'installe à côté de l'application publiée. Clé jetable, hors Git.
+    val essaiStoreFile = System.getenv("AGENTBUS_ESSAI_SIGNING_STORE_FILE")
+    val essaiStorePassword = readPasswordFile(System.getenv("AGENTBUS_ESSAI_SIGNING_STORE_PASSWORD_FILE"))
+    val essaiKeyAlias = System.getenv("AGENTBUS_ESSAI_SIGNING_KEY_ALIAS") ?: "agentbus-essai"
+
     signingConfigs {
+        if (!essaiStoreFile.isNullOrBlank() && !essaiStorePassword.isNullOrBlank()) {
+            create("essai") {
+                storeFile = file(essaiStoreFile)
+                storePassword = essaiStorePassword
+                keyAlias = essaiKeyAlias
+                keyPassword = essaiStorePassword
+                storeType = "PKCS12"
+            }
+        }
         if (!signingStoreFile.isNullOrBlank() && !signingStorePassword.isNullOrBlank()) {
             getByName("debug") {
                 storeFile = file(signingStoreFile)
@@ -71,6 +85,13 @@ android {
         release {
             isMinifyEnabled = false
             signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+        create("essai") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".essai"
+            versionNameSuffix = "-essai"
+            signingConfig = signingConfigs.findByName("essai")
+            matchingFallbacks += "release"
         }
     }
 

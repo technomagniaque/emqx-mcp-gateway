@@ -96,9 +96,9 @@ class QrScannerActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_CAMERA) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                demarrerOuAttendreSurface()
-            } else {
+            // Accord : rien à faire ici, onResume suit toujours et ouvre l'appareil photo. L'ouvrir aussi ici
+            // l'ouvrait deux fois : la première session était coupée et l'application s'arrêtait.
+            if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this, "Autorisation appareil photo refusée", Toast.LENGTH_LONG).show()
                 finish()
             }

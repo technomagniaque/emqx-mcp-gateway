@@ -22,6 +22,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -225,7 +227,16 @@ open class MainActivity : AppCompatActivity() {
 
         root.addView(joinSection)
         root.addView(zoneSection)
-        setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
+        val defilement = ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) }
+        // Barres du système, encoche et clavier : le contenu se décale au lieu de passer dessous.
+        ViewCompat.setOnApplyWindowInsetsListener(defilement) { vue, marges ->
+            val m = marges.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
+            )
+            vue.setPadding(m.left, m.top, m.right, m.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        setContentView(defilement)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
