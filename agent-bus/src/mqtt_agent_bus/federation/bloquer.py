@@ -45,6 +45,7 @@ class Signes:
     autres: tuple[str, ...] = ()                   # corps des autres documents en vigueur ici
     ailleurs: Mapping[str, int] = field(default_factory=dict)         # leurs numéros bloqués
     membres: Mapping[str, str] = field(default_factory=dict)          # machine -> groupe, dans les listes du contrôleur
+    groupes: Mapping[str, tuple[Mapping[str, int], str]] = field(default_factory=dict)    # groupe -> (brules max, dernier corps) des séries de groupe en vigueur
 
     def mort(self, origine: str) -> int:
         """Plus grand numéro bloqué, tous documents réunis."""
@@ -97,7 +98,7 @@ def signes(dossier: Path, zone: str, organisation: str, confiance: Confiance, ma
 def completer(deja: Signes, dossier: Path, zone: str, organisation: str, confiance: Confiance, maintenant: datetime) -> Signes:
     """Ajoute ce que disent les autres documents, et les listes du contrôleur. Un autre document illisible ou mal signé ne compte pas à la passerelle : il est dit, et n'empêche
     pas de bloquer. Celui d'un signataire révoqué ne compte plus non plus."""
-    autres, ailleurs = list[str](), dict[str, int]()
+    autres, ailleurs, groupes = list[str](), dict[str, int](), dict[str, tuple[Mapping[str, int], str]]()
     for groupe in sorted(_versions(dossier).keys() - {deja.groupe}, key=lambda g: g or ""):
         try:
             d = signes(dossier, zone, organisation, confiance, maintenant, suite=False, groupe=groupe)
@@ -108,13 +109,15 @@ def completer(deja: Signes, dossier: Path, zone: str, organisation: str, confian
             autres.append(d.corps)
             for m, n in d.brules.items():
                 ailleurs[m] = max(n, ailleurs.get(m, 0))
+            if groupe is not None:
+                groupes[groupe] = (d.brules, d.corps)
     r = Rejeu([dossier], maintenant, tolerant=True)
     try:
         listes = r.etat.attributions(r.confiance, maintenant).documents
     finally:
         r.fermer()
     membres = {m: chef.partition("/")[2] for (z, chef), a in listes.items() if z == zone and chef.partition("/")[0] == organisation for m in (*a.telephones, *a.agents)}
-    return replace(deja, autres=tuple(autres), ailleurs=ailleurs, membres=membres)
+    return replace(deja, autres=tuple(autres), ailleurs=ailleurs, membres=membres, groupes=groupes)
 
 
 def exiger_du_groupe(deja: Signes, machines: Iterable[str]) -> None:
@@ -161,8 +164,46 @@ def base(deja: Signes, organisation: str, zone: str) -> dict[str, Any]:
         "v": 1, "organisation": organisation, "zone": zone, "groupe": deja.groupe, "mandat": 1, "preuves": [], "suspendus": []}
 
 
+def _reprendre_des_groupes(deja: Signes, corps: dict[str, Any], brules: dict[str, int], suspendus: set[str],
+                           machines: Iterable[str]) -> list[tuple[str, str, str, int]]:
+    """Quand le contrôleur bloque un sous-contrôleur ou une machine d'un groupe, reprend ce qui manque depuis ce groupe."""
+    if deja.groupe is not None:
+        return []
+    connus = {(p["texte"], p["cle"]) for p in corps["preuves"]}
+    repris: list[tuple[str, str, str, int]] = []
+    for nom in dict.fromkeys(machines):
+        origine = l.separer_numero(l.machine(nom, "machine"))[0]
+        if origine in deja.groupes:
+            g_brules, g_corps = deja.groupes[origine]
+            g_doc = l.lire_objet(g_corps, MAX_IDENTIFIANTS)
+            for m, n in sorted(g_brules.items()):
+                if deja.membres.get(m) == origine and n > brules.get(m, 0):
+                    brules[m] = n
+                    repris.append((origine, "brule", m, n))
+            for m in sorted(g_doc["suspendus"]):
+                if deja.membres.get(m) == origine and m not in suspendus:
+                    suspendus.add(m)
+                    repris.append((origine, "suspendu", m, 0))
+            for brute in g_doc["preuves"]:
+                o = l.lire_objet(brute["texte"], MAX_IDENTIFIANTS)
+                if deja.membres.get(o["machine"]) == origine and (brute["texte"], brute["cle"]) not in connus:
+                    connus.add((brute["texte"], brute["cle"]))
+                    corps["preuves"].append(brute)
+                    repris.append((origine, "preuve", o["machine"], o["valable"]))
+        elif (g := deja.membres.get(origine)) in deja.groupes and origine in brules:
+            g_doc = l.lire_objet(deja.groupes[g][1], MAX_IDENTIFIANTS)
+            for brute in g_doc["preuves"]:
+                o = l.lire_objet(brute["texte"], MAX_IDENTIFIANTS)
+                if (o["machine"] == origine and o["brule"] == brules[origine] and o["valable"] > brules[origine]
+                        and (brute["texte"], brute["cle"]) not in connus):
+                    connus.add((brute["texte"], brute["cle"]))
+                    corps["preuves"].append(brute)
+                    repris.append((g, "preuve", o["machine"], o["valable"]))
+    return repris
+
+
 def nouveau(deja: Signes, organisation: str, zone: str, machines: Iterable[str], controleurs: frozenset[str], maintenant: datetime,
-            suspendre: Iterable[str] = ()) -> tuple[str, dict[str, int]]:
+            suspendre: Iterable[str] = (), repris_out: list[tuple[str, str, str, int]] | None = None) -> tuple[str, dict[str, int]]:
     """(corps suivant, {nom donné: numéro bloqué}). Tout le reste est recopié."""
     corps = base(deja, organisation, zone)
     exiger_du_groupe(deja, machines)
@@ -184,6 +225,9 @@ def nouveau(deja: Signes, organisation: str, zone: str, machines: Iterable[str],
         if nom not in deja.reactives:
             raise ErreurFederation("identifiant_inconnu", f"{nom} : --suspendre ne reprend qu'une suspension déjà faite puis levée dans ce dossier")
         suspendus.add(nom)
+    repris = _reprendre_des_groupes(deja, corps, brules, suspendus, machines)
+    if repris_out is not None:
+        repris_out.extend(repris)
     texte = l.ecrire_json({**corps, "mandat": deja.mandat, "version": deja.version + 1, "emis": l.ecrire_date(maintenant), "brules": brules, "suspendus": sorted(suspendus)})
     return texte, faits
 
@@ -271,14 +315,15 @@ def _voir(args: argparse.Namespace) -> None:
     if not (args.machines or suspendre):
         raise ErreurFederation("champ_invalide", "--voir demande au moins un nom de machine")
     dossier, confiance, organisation, deja, maintenant = lire(args)
+    repris: list[tuple[str, str, str, int]] = []
     corps, faits = nouveau(deja, organisation, args.zone, args.machines, frozenset(a.machine for a in confiance.zone(args.zone).controleurs.values()), maintenant,
-                          suspendre)
+                          suspendre, repris)
     for nom in dict.fromkeys(args.machines):
         if nom not in faits:
             print(f"{nom} est déjà bloqué. Si la machine à arrêter est un remplaçant, donner son nom entier (« .r2 », « .r3 »…).")
     if not faits and deja.perdue:
         print("Ces blocages ne tiennent que par un signataire révoqué depuis : à signer de nouveau.")
-    elif not faits and not suspendre:
+    elif not faits and not suspendre and not repris:
         raise ErreurFederation("rien_a_changer", "tous ces noms sont déjà bloqués")
     reglages = do.en_vigueur(dossier, args.zone, confiance, maintenant)
     administrateurs = {l.separer_numero(n)[0] for n in reglages[0].administrateurs} if reglages else set()
@@ -286,6 +331,8 @@ def _voir(args: argparse.Namespace) -> None:
     vues.ecrire(dossier, vue(deja.groupe), vues.base(deja.corps, deja.revoquees), corps)
     if faits:
         print(f"À bloquer pour toujours dans {args.zone}, au nom de {organisation}{f', groupe {deja.groupe}' if deja.groupe else ''} :")
+    elif repris:
+        print(f"À reprendre dans {args.zone}, au nom de {organisation} :")
     finals = l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
     for nom in faits:
         origine = l.separer_numero(nom)[0]
@@ -296,6 +343,13 @@ def _voir(args: argparse.Namespace) -> None:
               f"{origine}.r{max(finals[origine], deja.ailleurs.get(origine, 0)) + 1} quand un administrateur l'autorisera.")
         if origine in administrateurs:
             print("      C'est aussi un administrateur : ses accords ne compteront plus. Bloqué, il ne revient que par le secours.")
+    for groupe, genre, machine, valeur in repris:
+        if genre == "brule":
+            print(f"   {machine} : repris du groupe {groupe} (bloqué jusqu'au numéro {valeur})")
+        elif genre == "suspendu":
+            print(f"   {machine} : repris du groupe {groupe} (suspendu)")
+        else:
+            print(f"   {machine} : preuve du groupe {groupe} reprise (" + ("vol levé" if valeur == 1 else f"remplacée par {machine}.r{valeur}") + ")")
     for nom in suspendre:
         print(f"   {nom} : de nouveau suspendu, jusqu'à ce qu'une version suivante le réactive.")
     print(vues.FILE_EN_COURS)

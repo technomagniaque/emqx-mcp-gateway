@@ -26,10 +26,10 @@ from .configuration import Configuration, changements, lire_configuration, verif
 from .droits import MAX_DROITS, Droits, confirmer, lire_document, verifier_droits
 from .enveloppe import TOLERANCE_HORLOGE, Message
 from .erreurs import ErreurFederation
-from .identifiants import en_vigueur, exiger_suite, lire_identifiants, verifier_identifiants
+from .identifiants import MAX_IDENTIFIANTS, en_vigueur, exiger_suite, lire_identifiants, lire_preuve, verifier_identifiants
 from .membres import Type, est_secours, lire_cn
 from .nominations import verifier_nominations
-from .numeros import UN_ADMINISTRATEUR, Identifiants, Nominations
+from .numeros import UN_ADMINISTRATEUR, Document, Identifiants, Nominations, Preuve
 from .panne import Acte, decider, lire_acte, lire_vie, verifier_acte, verifier_vie
 from .reglages import empreinte_document, exiger_seuil, lire_reglages, verifier_reglages
 from .releve import (
@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS mandats (titulaire TEXT PRIMARY KEY, mandat INTEGER N
 CREATE TABLE IF NOT EXISTS configurations (
     numero INTEGER PRIMARY KEY AUTOINCREMENT, passerelle TEXT NOT NULL, recu TEXT NOT NULL, version INTEGER NOT NULL, signataire TEXT NOT NULL,
     empreinte TEXT NOT NULL, changements TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS blocages_admis (
+    organisation TEXT NOT NULL, zone TEXT NOT NULL, groupe TEXT NOT NULL, certificat TEXT NOT NULL,
+    machine TEXT NOT NULL, brule INTEGER NOT NULL, mandat INTEGER NOT NULL, version INTEGER NOT NULL, cert_pem TEXT NOT NULL,
+    PRIMARY KEY (organisation, zone, groupe, certificat, machine, brule)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS blocages_preuves (
+    organisation TEXT NOT NULL, zone TEXT NOT NULL, groupe TEXT NOT NULL, certificat TEXT NOT NULL,
+    empreinte TEXT NOT NULL, mandat INTEGER NOT NULL, version INTEGER NOT NULL, brute TEXT NOT NULL,
+    PRIMARY KEY (organisation, zone, groupe, certificat, empreinte)) WITHOUT ROWID;
 """
 
 
@@ -138,8 +146,9 @@ class Sortie:
 
 
 class Etat:
-    def __init__(self, chemin: str | Path):
+    def __init__(self, chemin: str | Path, memoire_blocages: bool = True):
         self._verrou, self.verrou = threading.RLock(), None         # ``verrou`` : fichier tenu par ``lancement.py``
+        self._memoire_blocages = memoire_blocages
         if str(chemin) != ":memory:":
             os.close(os.open(chemin, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600))
         self._base = sqlite3.connect(str(chemin), check_same_thread=False, timeout=5, isolation_level=None)
@@ -471,7 +480,8 @@ class Etat:
         if not self.documents(document):
             suite()
         titulaire = document if d.groupe else f"{d.zone}/{d.organisation}"
-        self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, ecarte, d.garde, suite)
+        self._accepter(document, {titulaire: d.mandat}, d.version, d.empreinte, brut, ecarte, d.garde, suite,
+                       avec=(lambda: self._noter_blocages_admis(d, brut)) if self._memoire_blocages and d.groupe is not None and d.brules else None)
         if est_secours(d.signataire, d.organisation):
             # Gardé à part : un contrôleur volé ne le fait pas oublier en publiant ensuite (``_pour_juger``).
             with self._verrou:
@@ -536,6 +546,91 @@ class Etat:
                                                         k.empreinte, _signataires_revoques(confiance, maintenant)))
         return self.identifiants(confiance, maintenant)
 
+    def _noter_blocages_admis(self, d: Document, brut: str) -> None:
+        """Garde les numéros bloqués et les preuves d'un document de groupe admis, avec la première (mandat, version) qui l'a dit."""
+        enveloppe = l.lire_objet(brut, MAX_IDENTIFIANTS)
+        cert_pem = enveloppe["cert_pem"]
+        cert_id = empreinte(lire_certificat(cert_pem))
+        corps = l.lire_objet(enveloppe["corps"], MAX_IDENTIFIANTS)
+        self._base.executemany(
+            "INSERT INTO blocages_admis (organisation, zone, groupe, certificat, machine, brule, mandat, version, cert_pem) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (organisation, zone, groupe, certificat, machine, brule) DO UPDATE SET "
+            "mandat = CASE WHEN excluded.mandat < mandat OR (excluded.mandat = mandat AND excluded.version < version) THEN excluded.mandat ELSE mandat END, "
+            "version = CASE WHEN excluded.mandat < mandat OR (excluded.mandat = mandat AND excluded.version < version) THEN excluded.version ELSE version END, "
+            "cert_pem = CASE WHEN excluded.mandat < mandat OR (excluded.mandat = mandat AND excluded.version < version) THEN excluded.cert_pem ELSE cert_pem END",
+            [(d.organisation, d.zone, d.groupe, cert_id, m, n, d.mandat, d.version, cert_pem) for m, n in d.brules.items()])
+        preuves = [
+            (d.organisation, d.zone, d.groupe, cert_id, p_obj.empreinte, d.mandat, d.version, json.dumps(raw_p, sort_keys=True))
+            for raw_p, p_obj in zip(corps["preuves"], d.preuves, strict=True) if p_obj.machine in d.brules
+        ]
+        if preuves:
+            self._base.executemany(
+                "INSERT INTO blocages_preuves (organisation, zone, groupe, certificat, empreinte, mandat, version, brute) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (organisation, zone, groupe, certificat, empreinte) DO UPDATE SET "
+                "mandat = CASE WHEN excluded.mandat < mandat OR (excluded.mandat = mandat AND excluded.version < version) THEN excluded.mandat ELSE mandat END, "
+                "version = CASE WHEN excluded.mandat < mandat OR (excluded.mandat = mandat AND excluded.version < version) THEN excluded.version ELSE version END",
+                preuves)
+
+    def _traces_blocages_admis(self, confiance: Confiance, maintenant: datetime, docs_identifiants: Iterable[str]) -> tuple[Document, ...]:
+        """Traces de groupe à retenir quand leur signataire est révoqué ; jamais de suspensions, jamais hors du groupe, et coupées au document gardé."""
+        if not self._memoire_blocages:
+            return ()
+        with self._verrou:
+            lignes_brules = self._base.execute(
+                "SELECT organisation, zone, groupe, certificat, machine, brule, mandat, version, cert_pem FROM blocages_admis"
+            ).fetchall()
+            if not lignes_brules:
+                return ()
+            lignes_preuves = self._base.execute(
+                "SELECT organisation, zone, groupe, certificat, mandat, version, brute FROM blocages_preuves"
+            ).fetchall()
+        gardes_actifs: dict[tuple[str, str, str, str], tuple[int, int]] = {}
+        for brut in docs_identifiants:
+            try:
+                doc = verifier_identifiants(brut, confiance, maintenant)
+            except ErreurFederation:
+                continue
+            if doc.groupe is not None and doc.garde:
+                cert_id = empreinte(lire_certificat(l.lire_objet(brut, MAX_IDENTIFIANTS)["cert_pem"]))
+                cle = (doc.organisation, doc.zone, doc.groupe, cert_id)
+                gardes_actifs[cle] = max((doc.mandat, doc.version), gardes_actifs.get(cle, (0, 0)))
+        par_cle: dict[tuple[str, str, str, str], list[tuple[str, int, int, int, str]]] = {}
+        for org, zone, groupe, cert_id, machine, brule, mandat, version, cert_pem in lignes_brules:
+            par_cle.setdefault((org, zone, groupe, cert_id), []).append((machine, brule, mandat, version, cert_pem))
+        preuves_par_cle: dict[tuple[str, str, str, str], list[tuple[int, int, str]]] = {}
+        for org, zone, groupe, cert_id, mandat, version, brute in lignes_preuves:
+            preuves_par_cle.setdefault((org, zone, groupe, cert_id), []).append((mandat, version, brute))
+        traces: list[Document] = []
+        for cle, entrees in par_cle.items():
+            org, zone, groupe, _ = cle
+            cert_pem = entrees[0][4]
+            try:
+                confiance.verifier(cert_pem, org, maintenant)
+                continue
+            except ErreurFederation as exc:
+                if exc.code not in _ECARTE:
+                    continue
+            plafond = gardes_actifs.get(cle)
+            brules: dict[str, int] = {}
+            for machine, brule, mandat, version, _ in entrees:
+                if plafond is None or (mandat, version) <= plafond:
+                    brules[machine] = max(brule, brules.get(machine, 0))
+            if not brules:
+                continue
+            preuves: list[Preuve] = []
+            for mandat, version, brute in preuves_par_cle.get(cle, ()):
+                if plafond is None or (mandat, version) <= plafond:
+                    try:
+                        _, _, p_obj = lire_preuve(json.loads(brute))
+                    except (ErreurFederation, ValueError):
+                        continue
+                    if p_obj.machine in brules:
+                        preuves.append(p_obj)
+            traces.append(Document(org, zone, groupe, 0, 0, maintenant, brules, tuple(preuves), frozenset(), ""))
+        return tuple(traces)
+
     def identifiants(self, confiance: Confiance, maintenant: datetime) -> Identifiants:
         """Tout ce qui est en vigueur. À refaire au démarrage et après chaque révocation. Note au passage les preuves
         admises, pour qu'elles survivent à la perte de l'administrateur qui les a signées."""
@@ -544,6 +639,8 @@ class Etat:
                                          "JOIN reglages_vus ON empreinte = reglages").fetchall()
             vus = self._base.execute("SELECT nomination, certificats, document FROM nommes JOIN signataires ON id = signataires"
                                      ).fetchall()
+        docs_identifiants = self.documents("identifiants")
+        traces = self._traces_blocages_admis(confiance, maintenant, docs_identifiants)
         reglages, morts = self.documents("reglages"), self.accords_morts(confiance, maintenant)
         revoques = _signataires_revoques(confiance, maintenant)
         # Une nomination vaut tant qu'un document qui la portait n'est pas tombé avec son signataire. Celle du document en place
@@ -551,9 +648,9 @@ class Etat:
         tenues = {"", *(n for n, certificats, document in vus if not revoques(certificats, document))}
 
         def juger_ici() -> Identifiants:
-            return en_vigueur(self.documents("identifiants"), reglages, confiance, maintenant,
+            return en_vigueur(docs_identifiants, reglages, confiance, maintenant,
                               [(p, portee, brut) for p, portee, n, brut in memoire if n in tenues], self.documents("nominations"),
-                              self.documents("cles-ordres"), self.documents("attributions"), morts)[0]
+                              self.documents("cles-ordres"), self.documents("attributions"), morts, traces)[0]
         vigueur = juger_ici()
         nommes = [(n, *_certificats([(d.organisation, d.cert_pem)]), d.empreinte) for n, d in vigueur.nommes()]
         if not tenues.issuperset(n for n, *_ in nommes):

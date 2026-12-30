@@ -11,10 +11,10 @@ from .configuration import MAX_CONFIGURATION
 from .confiance import Confiance
 from .erreurs import ErreurFederation
 from .etat import Etat
-from .identifiants import MAX_IDENTIFIANTS
+from .identifiants import MAX_IDENTIFIANTS, lire_identifiants
 from .reglages import MAX_REGLAGES
 from .releve import MAX_DOCUMENT, lire_vol
-from .revocations import MAX_REVOCATIONS
+from .revocations import MAX_REVOCATIONS, lire_revocations
 
 RECEVOIR = {"reglages": Etat.recevoir_reglages, "nominations": Etat.recevoir_nominations, "succession": Etat.recevoir_succession, "revocations": Etat.recevoir_revocations,
             "identifiants": Etat.recevoir_identifiants, "droits": Etat.recevoir_droits, "configuration": Etat.recevoir_configuration, "vol": Etat.recevoir_vol,
@@ -29,7 +29,7 @@ class Rejeu:
 
     def __init__(self, dossiers: Sequence[Path], maintenant: datetime, tolerant: bool = False):
         """``tolerant`` : pour regarder seulement ; un fichier illisible va dans ``illisibles`` au lieu de tout arrêter."""
-        self.maintenant, self.etat = maintenant, Etat(":memory:")
+        self.maintenant, self.etat = maintenant, Etat(":memory:", memoire_blocages=False)
         self.locale = Confiance.charger(dossiers[0] / "confiance.json")
         self.textes, self.illisibles, emis = dict[Path, str](), dict[Path, ErreurFederation](), dict[Path, datetime]()
         for p in (p for d in dossiers for p in sorted((d / "documents").glob("*.json")) if p.name.partition("-")[0] in RECEVOIR):
@@ -55,6 +55,16 @@ class Rejeu:
                 break
             restent = [p for p in restent if p in self.refus]
         self.confiance = self.etat.confiance(self.locale, maintenant)
+        gardes = {e for p, b in self.admis.items() if p.name.startswith("revocations-") for e in lire_revocations(b).documents_gardes}
+        for p, b in self.admis.items():
+            if not p.name.startswith("identifiants-"):
+                continue
+            d = lire_identifiants(b)
+            if (d.empreinte in gardes or d.empreinte in self.confiance.cites(d.organisation, d.zone)) and b not in self.etat.documents("identifiants"):
+                try:
+                    self.recevoir("identifiants", b, self.maintenant)
+                except ErreurFederation:
+                    pass
 
     def recevoir(self, genre: str, brut: str, quand: datetime) -> None:
         RECEVOIR[genre](self.etat, brut, self.locale if genre in DE_CONFIANCE else self.etat.confiance(self.locale, quand), quand)
