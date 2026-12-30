@@ -48,7 +48,7 @@ ORIGINE, FERMEE, ETAT = "ac-appareils.origine.pem", "ac-fermee.pem", "entree-eta
 POSEE = "telephones.posee.crl"
 _CRL = re.compile(r"-----BEGIN X509 CRL-----\n[A-Za-z0-9+/=\n]+-----END X509 CRL-----\n?")
 _SCHEMA = {"v": l.version_1, "depot": _CHEMIN, "port": _port, "telephones": l.facultatif(_port), "final": _CHEMIN}
-_SCHEMA_ZONE = {"v": l.version_1, "depot": _CHEMIN, "organisation": l.identifiant, "zone": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN}
+_SCHEMA_ZONE = {"v": l.version_1, "depot": _CHEMIN, "organisation": l.identifiant, "zone": l.identifiant, "confiance": _CHEMIN, "base": _CHEMIN, "machines": l.quelconque}
 
 
 def porte_fermee() -> tuple[str, str]:
@@ -256,6 +256,7 @@ def _de_zone(d: _Dossier, c: dict[str, Any], essai: bool) -> Gardien:
 
     for nom in (mq.CONF, "acl", ez.ACL_ORIGINE, c["confiance"]):
         d.lire(nom)
+    c["machines"] = ez.groupes(c["machines"], "machines")
     _exiger_base(d, c)
     locale = Confiance.charger(d.chemin(c["confiance"]))
     locale.exiger_gestion(c["organisation"], c["zone"])

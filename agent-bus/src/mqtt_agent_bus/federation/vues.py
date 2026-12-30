@@ -16,9 +16,12 @@ from .confiance import Confiance
 from .demandes import ecrire_tous
 from .enveloppe import TOLERANCE_HORLOGE
 from .erreurs import ErreurFederation
+from .membres import Type
 from .revocations import MAX_REVOCATIONS, appliquer
 
 VALABLE = timedelta(hours=24)
+FILE_EN_COURS = ("LIMITE : s'il est relié à ce moment-là, un agent peut encore recevoir ce qui l'attendait déjà sur le serveur de sa zone (1000 messages au plus). Rien d'écrit après ne lui parvient. "
+                 "Pour couper net : redémarrer ce serveur, ce qui coupe aussi les autres quelques secondes.")
 REVOQUE = ("certificat_revoque", "groupe_revoque")
 T = TypeVar("T")
 
@@ -175,6 +178,23 @@ def controleur(identite: Path, zone: str) -> Signataire:
     cle, cert = (dossier / f"controleur-{zone}.{x}" for x in ("cle", "crt"))
     if not cert.exists() and len(autres := sorted(dossier.glob("souscontroleur-*.crt"))) == 1:
         cle, cert = autres[0].with_suffix(".cle"), autres[0]
+    return _signataire(cle, cert)
+
+
+def souscontroleur(identite: Path, groupe: str) -> Signataire:
+    """Celui de ce groupe, sous son numéro le plus récent. Personne d'autre ne signe pour un groupe."""
+    prefixe, trouves = f"{Type.SOUSCONTROLEUR.value}-", dict[int, Path]()
+    for p in identite.expanduser().absolute().glob(f"{prefixe}*.crt"):
+        origine, numero = l.separer_numero(p.name.removeprefix(prefixe).removesuffix(".crt"))
+        if origine == groupe:
+            trouves[numero] = p
+    if not trouves:
+        raise ErreurFederation("identite_absente", f"{identite} : pas de certificat du sous-contrôleur {groupe}. Lui seul signe pour son groupe ; le contrôleur bloque sans --groupe")
+    cert = trouves[max(trouves)]
+    return _signataire(cert.with_suffix(".cle"), cert)
+
+
+def _signataire(cle: Path, cert: Path) -> Signataire:
     texte = do.lire_fichier(cle, 4096)
     if cle.stat().st_mode & 0o077:
         raise ErreurFederation("fichier_expose", f"{cle} : une clé ne doit être lisible que par son propriétaire (chmod 600)")

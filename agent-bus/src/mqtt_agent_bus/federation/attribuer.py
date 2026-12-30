@@ -112,6 +112,8 @@ def _voir(a: argparse.Namespace) -> None:
     if all(noms[liste] == ici.deja.noms(liste) for liste in LISTES) and not ici.deja.revoquees and ici.deja.corps:
         raise ErreurFederation("rien_a_changer", "cette liste est déjà la dernière signée")
     _dire(ici, a.zone, corps)
+    if a.retirer:
+        print(vues.FILE_EN_COURS)
     vues.ecrire(ici.dossier, f"attributions-{ici.chef}.json", vues.base(ici.deja.corps, ici.deja.revoquees), corps)
     print("Ces noms sont vus des zones partenaires : neutres, jamais celui d'une personne.\n"
           f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")

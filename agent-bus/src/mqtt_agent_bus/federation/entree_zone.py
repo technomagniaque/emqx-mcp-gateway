@@ -1,4 +1,4 @@
-"""``mqtt-agent-bus entree`` pour le Mosquitto d'une **zone** : une machine bloquée, suspendue, ou d'un groupe révoqué n'y lit et n'y écrit plus rien (contrat § 5).
+"""``mqtt-agent-bus entree`` pour le Mosquitto d'une **zone** : une machine bloquée, suspendue, d'un groupe révoqué ou retirée de la liste de son groupe n'y lit et n'y écrit plus rien (contrat § 5).
 
 Ici, tout passe par les règles d'accès : elles agissent sur une connexion déjà ouverte, sans déranger les autres, et valent quelle que soit l'autorité qui a certifié la machine. Le connecteur
 dépose ses documents signés (``partage.py``) ; ce programme les rejuge avec sa propre confiance et garde ses numéros : le dépôt peut en retenir un, jamais rouvrir."""
@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import signal
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from .confiance import Confiance
 from .entree import FERMEE, PAS, Gardien
 from .erreurs import ErreurFederation
 from .etat import Etat
-from .membres import Type
+from .membres import PRINCIPAL, Type
 from .numeros import Identifiants
 from .partage import Depot
 from .reseau import TOUR, maintenant_utc
@@ -34,9 +34,17 @@ def _nom(origine: str, numero: int) -> str:
     return origine if numero == 1 else f"{origine}.r{numero}"
 
 
-def refusees(zone: str, confiance: Confiance, attributions: Attributions, identifiants: Identifiants) -> set[str]:
-    """Machines de cette zone qui ne doivent plus rien lire. Un sous-contrôleur n'arrête que les agents que lui attribue le contrôleur."""
+def refusees(zone: str, confiance: Confiance, attributions: Attributions, identifiants: Identifiants, organisation: str, machines: Mapping[str, str]) -> set[str]:
+    """Machines de cette zone qui ne doivent plus rien lire. Un sous-contrôleur n'arrête que les agents que lui attribue le contrôleur.
+
+    ``machines`` : nom -> groupe, dit par ``preparer``. Même règle qu'à la passerelle : son groupe doit être celui de la liste en vigueur ; sans liste, il est fermé."""
     noms = set[str]()
+    for nom, groupe in machines.items():
+        origine = l.separer_numero(nom)[0]
+        try:
+            attributions.exiger(zone, origine, Type.AGENT, f"{organisation}/{groupe}")
+        except ErreurFederation:
+            noms |= {nom, origine, *(_nom(origine, n) for m, _, bloque, valable in identifiants.blocages(organisation, zone) if m == origine for n in range(1, max(bloque, valable or 1) + 1))}
     for o in confiance.zone(zone).organisations:
         def compte(machine: str, groupe: str | None, o: str = o) -> bool:
             return groupe is None or machine in attributions.identifiants(zone, f"{o}/{groupe}", Type.AGENT)
@@ -64,6 +72,7 @@ class EntreeZone(Gardien):
     def __init__(self, dossier: Path, c: dict[str, Any], locale: Confiance, etat: Etat, horloge: Callable[[], datetime] = maintenant_utc):
         super().__init__(dossier)
         self._zone, self._organisation, self._locale, self._etat, self._horloge = c["zone"], c["organisation"], locale, etat, horloge
+        self._machines = c["machines"]
         self._depot, self._panne, self._tours, self._dit = Depot(dossier / c["depot"], etat, locale), "", 0, False
 
     def tour(self) -> None:
@@ -82,7 +91,9 @@ class EntreeZone(Gardien):
         self._tours += 1
         if change or self._tours % (TOUR // PAS) == 1:
             c = self._etat.confiance(self._locale, maintenant)
-            noms = refusees(self._zone, c, self._etat.attributions(c, maintenant), self._etat.identifiants(c, maintenant))
+            # Base restaurée : la liste d'un groupe peut être vieille, elle ne compte donc pas.
+            listes = Attributions() if self._etat.reprise.active else self._etat.attributions(c, maintenant)
+            noms = refusees(self._zone, c, listes, self._etat.identifiants(c, maintenant), self._organisation, self._machines)
             if self._etat.reprise.active:
                 noms |= set(re.findall(r"^user agent-(\S+)\ntopic deny #$", (self._ici / "acl").read_text(encoding="utf-8"), re.M))
             texte = acl((self._ici / ACL_ORIGINE).read_text(encoding="utf-8"), noms)
@@ -112,9 +123,13 @@ class EntreeZone(Gardien):
         self._etat.fermer()
 
 
-def fichiers(depot: Path, organisation: str, zone: str, confiance: str, regles: str) -> dict[str, str]:
-    """Ce que ``preparer serveur-de-zone`` ajoute au dossier de Mosquitto."""
-    return {ACL_ORIGINE: regles, "confiance.json": confiance, "entree.json": l.ecrire_json({
-        "v": 1, "depot": str(depot), "organisation": organisation, "zone": zone, "confiance": "confiance.json", "base": "entree.db"})}
+def groupes(valeur: Any, nom: str) -> dict[str, str]:
+    if not isinstance(valeur, dict):
+        raise ErreurFederation("champ_invalide", f"{nom} : objet attendu")
+    return {l.machine(m, nom): l.machine_origine(g, nom) for m, g in valeur.items()}
 
 
+def fichiers(depot: Path, organisation: str, zone: str, confiance: str, regles: str, machines: Mapping[str, str]) -> dict[str, str]:
+    """Ce que ``preparer serveur-de-zone`` ajoute au dossier de Mosquitto. Les machines d'un groupe y sont fermées tant que ``entree`` n'a pas vu leur liste."""
+    return {"acl": acl(regles, (m for m, g in machines.items() if g != PRINCIPAL)), ACL_ORIGINE: regles, "confiance.json": confiance, "entree.json": l.ecrire_json({
+        "v": 1, "depot": str(depot), "organisation": organisation, "zone": zone, "confiance": "confiance.json", "base": "entree.db", "machines": dict(machines)})}

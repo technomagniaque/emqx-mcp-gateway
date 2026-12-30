@@ -10,6 +10,7 @@ from test_demandes import admin, lieu, modele  # noqa: F401
 from test_documents_admin import regler, zone  # noqa: F401
 from test_droits_admin import z  # noqa: F401
 
+from mqtt_agent_bus.federation.bloquer import Signes
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.demandes import ROLES, identites
 from mqtt_agent_bus.federation.erreurs import ErreurFederation
@@ -177,7 +178,7 @@ def test_options_contradictoires(z, capsys):  # noqa: F811
 @pytest.mark.parametrize("levee, bloque, lever, code", [(False, 1, False, None), (False, 1, True, "levee_interdite"), (True, 9999, True, None), (True, 9999, False, "numero_epuise")])
 def test_lever_interdit_ou_dernier_numero(levee, bloque, lever, code):
     juge = SimpleNamespace(est_une_cle=lambda *_: False, numero=lambda *_: None, reglages={("organisation-a", "zone-a"): SimpleNamespace(levee=levee)})
-    deja = SimpleNamespace(brules={"mobile-g": bloque}, corps=None)
+    deja = Signes(brules={"mobile-g": bloque})
     if code is None:
         (texte,) = textes(["mobile-g"], lever, deja, juge, "organisation-a", "zone-a")
         assert json.loads(texte)["valable"] == (1 if lever else 2)

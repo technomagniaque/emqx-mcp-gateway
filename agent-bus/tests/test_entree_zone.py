@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
+import paho.mqtt.client as mqtt
 import pytest
 
 from federation_outils import pem_cle
@@ -30,7 +32,8 @@ from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.revocations import signer_revocations
 
 pytestmark = pytest.mark.skipif(not shutil.which("mosquitto"), reason="mosquitto absent")
-MACHINES, INVITEES = ("poste-a", "poste-b", "serveur-g"), {"ia-g1": "serveur-g", "ia-p1": "principal"}
+MACHINES, INVITEES = {"poste-a": "principal", "poste-b": "principal", "serveur-g": "principal", "poste-g": "serveur-g"}, {"ia-g1": "serveur-g", "ia-p1": "principal"}
+DU_GROUPE = ("ia-g1", "poste-g")                    # invité, et certifié hors ligne
 
 
 class Zone:
@@ -41,24 +44,37 @@ class Zone:
         s = de_serveur(self.e.racine, "serveur-zone-a")
         regles = mq.acl_zone("connecteur-zone-a", MACHINES, invitees=INVITEES)
         for nom, texte in {"ac.pem": self.e.racine.pem, mq.AC_APPAREILS: self.e.appareils.pem, en.FERMEE: en.porte_fermee()[0], "serveur.pem": s.cert_pem, "serveur.key": s.cle_pem, "acl": regles,
-                           mq.CONF: mq.configuration(self.port, str(self.ici), appareils=self.invites), **ez.fichiers(self.depot, ORG, ZONE, self.e.texte_confiance, regles)}.items():
+                           mq.CONF: mq.configuration(self.port, str(self.ici), appareils=self.invites), **ez.fichiers(self.depot, ORG, ZONE, self.e.texte_confiance, regles, MACHINES | INVITEES)}.items():
             (self.ici / nom).write_text(texte)
             (self.ici / nom).chmod(0o600)
         with open(self.ici / "journal", "a") as j:
             self.p = subprocess.Popen(["mosquitto", "-c", str(self.ici / mq.CONF)], stdout=j, stderr=j)
-        texte = l.ecrire_json({"v": 1, "zone": ZONE, "souscontroleur": f"{ORG}/serveur-g", "mandats": {ORG: 1}, "version": 1, "emis": l.ecrire_date(ICI()), "telephones": [], "agents": ["ia-g1"]})
-        self.connecteur.recevoir_attribution(at.signer_attribution(texte, [(ORG, self.e.controleur)]), self.e.confiance, ICI())
-        self.deposer()
+        self.attribuer(1)
         self.g = en.preparer(self.ici / "entree.json")
         assert attendre(lambda: self.g._pid())
         self.tour()
+
+    def attribuer(self, version, agents=DU_GROUPE):
+        texte = l.ecrire_json({"v": 1, "zone": ZONE, "souscontroleur": f"{ORG}/serveur-g", "mandats": {ORG: 1}, "version": version, "emis": l.ecrire_date(ICI()), "telephones": [],
+                               "agents": list(agents)})
+        self.connecteur.recevoir_attribution(at.signer_attribution(texte, [(ORG, self.e.controleur)]), self.e.confiance, ICI())
+        self.deposer()
+
+    def relancer(self):
+        self.g._etat.fermer()
+        os.close(self.g._etat.verrou)
+        self.g = en.preparer(self.ici / "entree.json")
+
+    def fermees(self):
+        return set(re.findall(r"^user agent-(\S+)\ntopic deny #$", (self.ici / "acl").read_text(), re.M))
 
     def tour(self):
         self.g.tour()
         time.sleep(0.4)                             # le signal est traité entre deux tours de Mosquitto
 
-    def deposer(self):
-        partage.deposer(self.depot, self.connecteur, ORG, self.connecteur.confiance(self.e.confiance, ICI()), ICI(), autorites=False)
+    def deposer(self, quand=None):
+        quand = quand or ICI()                      # l'heure du début de l'essai
+        partage.deposer(self.depot, self.connecteur, ORG, self.connecteur.confiance(self.e.confiance, quand), quand, autorites=False)
 
     def bloquer(self, version, brules=(), suspendus=(), groupe=None, qui=None):
         corps = l.ecrire_json({"v": 1, "organisation": ORG, "zone": ZONE, "groupe": groupe, "mandat": 1, "version": version, "emis": l.ecrire_date(ICI()), "brules": dict(brules),
@@ -66,14 +82,14 @@ class Zone:
         self.connecteur.recevoir_identifiants(idf.signer_identifiants(corps, qui or self.e.controleur), self.e.confiance, ICI())
         self.deposer()
 
-    def agent(self, machine, ac=None, port=None, cn=None, exiger=True):
+    def agent(self, machine, ac=None, port=None, cn=None, exiger=True, genre=Fil):
         self.n += 1
         groupe = INVITEES.get(machine)
-        cert, cle = (ac or (self.e.appareils if groupe else self.e.racine)).emettre(cn or f"agent-{machine}", groupes=[groupe or "principal"])
+        cert, cle = (ac or (self.e.appareils if groupe else self.e.racine)).emettre(cn or f"agent-{machine}", groupes=[groupe or MACHINES.get(machine, "principal")])
         a, b = self.tmp / f"{self.n}.pem", self.tmp / f"{self.n}.key"
         a.write_text(cert)
         b.write_text(pem_cle(cle))
-        f = Fil(NS(port=port or (self.invites if groupe else self.port)), reseau.contexte_client(self.e.racine.pem, str(a), str(b)), machine, [f"agents/msg/{machine}/#", "agents/msg/*/#"])
+        f = genre(NS(port=port or (self.invites if groupe else self.port)), reseau.contexte_client(self.e.racine.pem, str(a), str(b)), machine, [f"agents/msg/{machine}/#", "agents/msg/*/#"])
         self.fils.append(f)
         assert attendre(lambda: f.raisons, 15 if exiger else 1.5) or not exiger
         time.sleep(0.3)
@@ -178,7 +194,7 @@ def test_groupe_revoque(z):
     z.deposer()
     z.tour()
     regles = (z.ici / "acl").read_text()
-    assert all(f"user agent-{m}\ntopic deny #" in regles for m in ("ia-g1", "serveur-g")) and regles.count("deny") == 3 and "user OU=serveur-g,CN=agent-ia-g1\ntopic deny #" in regles
+    assert all(f"user agent-{m}\ntopic deny #" in regles for m in (*DU_GROUPE, "serveur-g")) and regles.count("deny") == 4 and "user OU=serveur-g,CN=agent-ia-g1\ntopic deny #" in regles
 
 
 def test_le_depot_ne_rouvre_rien(z, caplog):
@@ -213,7 +229,7 @@ def test_base_restauree_ne_leve_aucun_refus(z):
     z.depot.write_text(vieux.replace('"lots":[', '"lots":[],"x":['))
     z.g = en.preparer(z.ici / "entree.json")
     z.tour()
-    assert (z.ici / "acl").read_text() == ferme
+    assert z.fermees() == {"poste-a", *DU_GROUPE} and "user agent-poste-a\ntopic deny #" in ferme
     z.g._depot.emis = datetime.now(timezone.utc) + timedelta(seconds=5)
     z.tour()
     assert marqueur.exists() and z.g._etat.reprise.active
@@ -231,7 +247,6 @@ def test_base_restauree_ne_leve_aucun_refus(z):
 
 
 def test_vieux_depot_dit_mais_ne_ferme_pas_la_zone(z, caplog):
-    from datetime import timedelta
     z.g._horloge = lambda: ICI() + timedelta(minutes=11)
     z.tour()
     z.tour()
@@ -240,8 +255,193 @@ def test_vieux_depot_dit_mais_ne_ferme_pas_la_zone(z, caplog):
 
 def test_fichier_refuse(z):
     c = json.loads((z.ici / "entree.json").read_text())
-    for change in ({"zone": "zone-b"}, {"zone": "zone-x"}, {"base": ":memory:"}, {"port": 1}):
+    for change in ({"zone": "zone-b"}, {"zone": "zone-x"}, {"base": ":memory:"}, {"port": 1}, {"machines": []}, {"machines": {"ia-g1": "pas un groupe"}}, {"machines": {"pas une machine": "serveur-g"}}):
         (z.ici / "e2.json").write_text(json.dumps({**c, **change}))
         (z.ici / "e2.json").chmod(0o600)
         with pytest.raises(ErreurFederation):
             en.preparer(z.ici / "e2.json", essai=True)
+
+
+class Lent(Fil):
+    """Garde sa session quand il part : ses messages l'attendent sur le serveur."""
+
+    def __init__(self, serveur, tls, cn, sujets=()):
+        self.recus, self.raisons = [], []
+        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"essai-{cn}", protocol=mqtt.MQTTv5)
+        self.c.tls_set_context(tls)
+        self.c.on_message = lambda _c, _u, m: self.recus.append((m.topic, m.payload.decode()))
+        self.c.on_connect = lambda c, _u, _f, r, _p: [self.raisons.append(r), *(c.subscribe(s, qos=1) for s in sujets)]
+        garder = mqtt.Properties(mqtt.PacketTypes.CONNECT)
+        garder.SessionExpiryInterval = 3600
+        self.preparer()
+        self.c.connect_async("127.0.0.1", serveur.port, clean_start=False, properties=garder)
+        self.c.loop_start()
+
+    def preparer(self):
+        pass
+
+
+@pytest.mark.parametrize("m", DU_GROUPE)
+def test_la_liste_d_un_groupe_ferme_aussi_la_lecture(z, m):
+    """Invité ou certifié hors ligne, déjà relié : hors de la liste, plus rien ; remis dedans, il revient. Les autres ne sont pas coupés."""
+    a, b = z.agent(m), z.agent("poste-b")
+    z.ecrire(b, "poste-b", m, "avant")
+    assert textes(a) == ["avant"]
+    z.attribuer(2, [x for x in DU_GROUPE if x != m])
+    z.tour()
+    z.ecrire(b, "poste-b", m, "après")
+    z.ecrire(b, "poste-b", "*", "à tous")
+    z.ecrire(a, m, "poste-b", "du retiré")
+    a.fermer()                                      # un seul nom, une seule connexion : les deux se couperaient l'une l'autre
+    a2 = z.agent(m)
+    z.ecrire(b, "poste-b", m, "encore")
+    assert textes(a) == ["avant"] and not textes(a2) and "du retiré" not in textes(b) and len(b.raisons) == 1 and z.fermees() == {m}
+    z.attribuer(3)
+    z.tour()
+    z.ecrire(b, "poste-b", m, "revenu")
+    assert "revenu" in textes(a2) and not z.fermees()
+
+
+def test_un_message_retenu_ne_se_lit_plus(z):
+    b = z.agent("poste-b")
+    for sujet in ("agents/msg/*/claude/*/agent-poste-b", "agents/msg/ia-g1/claude/*/agent-poste-b"):
+        b.c.publish(sujet, "retenu", qos=1, retain=True)
+    time.sleep(0.4)
+    assert textes(z.agent("ia-g1")) == ["retenu"] * 2
+    z.attribuer(2, ["poste-g"])
+    z.tour()
+    assert not textes(z.agent("ia-g1"))
+
+
+def test_une_session_gardee_ne_rend_pas_sa_file(z):
+    """Parti en gardant sa session : ce qui l'attendait au moment du retrait ne lui est jamais remis."""
+    a, b = z.agent("ia-g1", genre=Lent), z.agent("poste-b")
+    a.fermer()
+    z.ecrire(b, "poste-b", "ia-g1", "en attente")
+    z.attribuer(2, ["poste-g"])
+    z.tour()
+    assert not textes(z.agent("ia-g1", genre=Lent))
+
+
+def test_une_session_gardee_rend_sa_file_sans_retrait(z):
+    """Témoin du précédent : sans retrait, la file arrive bien."""
+    a, b = z.agent("ia-g1", genre=Lent), z.agent("poste-b")
+    a.fermer()
+    z.ecrire(b, "poste-b", "ia-g1", "en attente")
+    assert textes(z.agent("ia-g1", genre=Lent)) == ["en attente"]
+
+
+class SansAccuse(Lent):
+    """Reçoit sans accuser réception : Mosquitto s'arrête à 20 messages, les suivants attendent chez lui."""
+
+    def __init__(self, *a):
+        self.mids = []
+        super().__init__(*a)
+
+    def preparer(self):
+        self.c.manual_ack_set(True)
+        self.c.on_message = lambda _c, _u, m: (self.recus.append((m.topic, m.payload.decode())), self.mids.append(m.mid))
+
+    def accuser(self):
+        for _ in range(5):
+            mids, self.mids = self.mids, []
+            for mid in mids:
+                self.c.ack(mid, 1)
+            time.sleep(0.3)
+
+
+@pytest.mark.parametrize("arret", ["retrait", "blocage"])
+def test_rien_d_ecrit_apres_l_arret_n_arrive_meme_en_retard(z, arret):
+    """Limite écrite au contrat : un client encore relié peut recevoir ce qui l'attendait déjà. Jamais ce qui est écrit après, et plus rien dès que sa connexion est coupée."""
+    a, temoin, b = z.agent("ia-g1", genre=SansAccuse), z.agent("ia-p1"), z.agent("poste-b")
+    for i in range(30):
+        b.c.publish("agents/msg/ia-g1/claude/*/agent-poste-b", f"avant {i}", qos=1)
+    assert attendre(lambda: len(a.recus) == 20)
+    if arret == "retrait":
+        z.attribuer(2, ["poste-g"])
+    else:
+        z.bloquer(1, {"ia-g1": 1})
+    z.tour()
+    z.ecrire(b, "poste-b", "ia-g1", "après")
+    z.ecrire(b, "poste-b", "*", "après, à tous")
+    a.accuser()
+    assert "après, à tous" in textes(temoin)
+    assert set(textes(a)) <= {f"avant {i}" for i in range(30)}
+    print("reçus en tout :", len(a.recus))
+
+
+@pytest.mark.parametrize("arret", ["retrait", "blocage"])
+def test_connexion_coupee_la_file_est_perdue(z, arret):
+    a, b = z.agent("ia-g1", genre=SansAccuse), z.agent("poste-b")
+    for i in range(30):
+        b.c.publish("agents/msg/ia-g1/claude/*/agent-poste-b", f"avant {i}", qos=1)
+    assert attendre(lambda: len(a.recus) == 20)
+    if arret == "retrait":
+        z.attribuer(2, ["poste-g"])
+    else:
+        z.bloquer(1, {"ia-g1": 1})
+    z.tour()
+    a.fermer()
+    assert not textes(z.agent("ia-g1", genre=Lent))
+
+
+def test_sans_liste_le_groupe_reste_ferme(z, tmp_path):
+    """Dès le dossier préparé, avant le premier tour, puis après un redémarrage sans aucun document."""
+    assert set(re.findall(r"^user agent-(\S+)\ntopic deny #$", ez.fichiers(z.depot, ORG, ZONE, z.e.texte_confiance, (z.ici / "acl.origine").read_text(), MACHINES | INVITEES)["acl"], re.M)) == {*DU_GROUPE}
+    z.g._etat.fermer()
+    os.close(z.g._etat.verrou)
+    (z.ici / "entree.db").rename(z.ici / "perdue.db")
+    z.depot.rename(tmp_path / "ailleurs.json")
+    z.g = en.preparer(z.ici / "entree.json")
+    z.tour()
+    assert z.fermees() == {*DU_GROUPE}
+    z.deposer()
+    z.tour()
+    assert not z.fermees()
+
+
+def test_une_ancienne_liste_ne_rend_rien(z):
+    ancien = z.depot.read_text()
+    z.attribuer(2, ["poste-g"])
+    z.tour()
+    z.depot.write_text(ancien)
+    z.tour()
+    assert z.fermees() == {"ia-g1"}
+    z.relancer()
+    z.tour()
+    assert z.fermees() == {"ia-g1"}
+
+
+def test_base_restauree_le_groupe_attend_un_depot_neuf(z):
+    """Tout le dossier revient à avant le retrait, règles comprises : la vieille liste ne prouve plus rien."""
+    vieux, regles = z.depot.read_text(), (z.ici / "acl").read_text()
+    z.attribuer(2, ["poste-g"])
+    z.tour()
+    z.g._etat.fermer()
+    os.close(z.g._etat.verrou)
+    for p in z.ici.glob("entree.db*"):
+        p.rename(z.ici / f"perdue-{p.name}")
+    z.depot.write_text(vieux)
+    (z.ici / "acl").write_text(regles)
+    (z.ici / "entree.db.reprise_requise").write_text("")
+    z.g = en.preparer(z.ici / "entree.json")
+    z.tour()
+    assert z.fermees() == {*DU_GROUPE}
+    time.sleep(1.1)                                 # un dépôt se date à la seconde : celui-ci est plus récent que la restauration
+    z.deposer(datetime.now(timezone.utc))
+    z.tour()
+    assert z.fermees() == {"ia-g1"}
+
+
+def test_le_groupe_ecrit_ici_doit_etre_celui_de_la_liste():
+    """Même règle qu'à la passerelle : dans la liste sans l'avoir dit, ou d'un autre groupe, il est fermé. Une remplaçante suit son nom d'origine, avec tous ses numéros."""
+    e = Essai()
+    def fermees(blocages=(), **machines):
+        machines = {k.replace("_", "-").replace("-r2", ".r2"): v for k, v in machines.items()}
+        i = NS(blocages=lambda o, z: list(blocages), suspendus=lambda o, z: [])
+        return ez.refusees(ZONE, e.confiance, e.attributions, i, ORG, machines)
+    assert fermees(ia_g1="serveur-g", ia_p1="principal", serveur_g="principal") == set()
+    assert fermees(ia_g1="principal") == fermees(ia_g1="serveur-h") == {"ia-g1"}
+    assert fermees(ia_x_r2="serveur-g") == {"ia-x", "ia-x.r2"}                          # même sans connaître encore le remplacement
+    assert fermees([("ia-g1", None, 1, 2)], ia_g1_r2="serveur-g") == {"ia-g1"}
+    assert fermees([("ia-x", None, 1, 2)], ia_x_r2="serveur-g") == {"ia-x", "ia-x.r2"} == fermees([("ia-x", None, 1, 2)], ia_x="serveur-g")
