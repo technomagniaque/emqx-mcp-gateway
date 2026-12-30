@@ -307,6 +307,7 @@ class MagasinRevocations(private val fichier: File? = null) {
         private set
 
     private var blocageEcritureSurAbime = false
+    private var ecritureEnAttente = false
 
     init {
         chargerSiPresent()
@@ -447,6 +448,7 @@ class MagasinRevocations(private val fichier: File? = null) {
         val confiance: ConfianceLocale,
         val retenues: List<ListeRevocations>,
         val ecartees: Map<String, ErreurFederationProtocole>,
+        val erreurEcriture: String? = null,
     )
 
     fun recevoirLot(
@@ -455,7 +457,7 @@ class MagasinRevocations(private val fichier: File? = null) {
         maintenant: Instant = Instant.now(),
     ): ResultatLotRevocations = synchronized(verrou) {
         val nouveaux = bruts.distinct()
-        if (nouveaux.isEmpty()) {
+        if (nouveaux.isEmpty() && !ecritureEnAttente) {
             return@synchronized ResultatLotRevocations(appliquerSur(base, maintenant), emptyList(), emptyMap())
         }
         val candidats = (documents.values.toList() + nouveaux).distinct()
@@ -464,14 +466,10 @@ class MagasinRevocations(private val fichier: File? = null) {
         val apres = LinkedHashMap(documents)
         val retenuesAcceptees = mutableListOf<ListeRevocations>()
 
-        // Traiter d'abord toutes les listes retenues par Revocations.juger (dans l'ordre hiérarchique).
-        // Une erreur propre au magasin sur une liste précise l'écarte sans bloquer les autres.
         val nouvellesRetenues = LinkedHashMap<String, ListeRevocations>()
         for (doc in nouveaux) {
             j.retenues[doc]?.let { nouvellesRetenues[doc] = it }
         }
-        // Admin non retenu en bloc (liste d'admin écartée mais valide en soi ? non, déjà dans j.ecartees ;
-        // préserver toutefois le comportement historique pour un admin déjà connu si utile).
         for (doc in nouveaux) {
             if (doc in nouvellesRetenues || doc !in j.ecartees) continue
             val lu = try {
@@ -512,10 +510,22 @@ class MagasinRevocations(private val fichier: File? = null) {
             documents.putAll(apres)
             derniereEmission = emisMax
             derniereReception = maintenant
-            sauvegarderAtomique()
+            ecritureEnAttente = true
         }
+        // A99 : appliquer toujours la confiance en mémoire d'abord ; en cas d'échec disque,
+        // signaler l'erreur sans masquer la confiance et retenter au lot suivant.
         val confFinale = Revocations.appliquer(base, documents.values, maintenant).first
-        ResultatLotRevocations(confFinale, retenuesAcceptees, ecarteesTotales)
+        var erreurEcriture: String? = null
+        if (modifie || ecritureEnAttente) {
+            try {
+                sauvegarderAtomique()
+                ecritureEnAttente = false
+            } catch (e: Throwable) {
+                erreurEcriture =
+                    "écriture des révocations sur disque impossible (${e.message ?: e::class.java.simpleName})"
+            }
+        }
+        ResultatLotRevocations(confFinale, retenuesAcceptees, ecarteesTotales, erreurEcriture)
     }
 
     private fun appliquerDocumentSur(
@@ -586,6 +596,7 @@ class MagasinRevocations(private val fichier: File? = null) {
         fichierAbime = false
         avertissementChargement = null
         blocageEcritureSurAbime = false
+        ecritureEnAttente = false
         val f = fichier ?: return@synchronized true
         effacerFichiers(f)
     }

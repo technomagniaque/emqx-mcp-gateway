@@ -1159,12 +1159,16 @@ class BusClient(
                     } else {
                         null
                     }
+                    if (res.erreurEcriture != null) {
+                        rejetCode = "stockage_indisponible"
+                        rejetErreur = listOfNotNull(res.erreurEcriture, errEcartees).joinToString(" ; ")
+                    }
                     if (emisTxt != null || errEcartees != null) {
                         updateIfRunning { st ->
                             st.copy(
                                 derniereRevocation = emisTxt ?: st.derniereRevocation,
                                 revocationSilencieuse = silence ?: st.revocationSilencieuse,
-                                lastError = errEcartees ?: st.lastError,
+                                lastError = if (res.erreurEcriture != null) st.lastError else (errEcartees ?: st.lastError),
                             )
                         }
                     }
