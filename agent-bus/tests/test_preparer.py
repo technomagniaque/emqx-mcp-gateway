@@ -267,6 +267,14 @@ def test_blocage_a_l_entree_de_la_zone(pret, capsys):
     assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-y", "--port", 8884) == 0 and "ATTENTION : sans --entree" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("mots,voulu", [((), True), (("--sans-coupure",), False)])
+def test_preparer_sans_coupure(pret, capsys, mots, voulu):
+    f = pret.racine / "partage-zone" / "documents.json"
+    assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", 8884, "--machine", "serveur-a", "--entree", f, *mots) == 0
+    assert json.loads((pret.racine / "s-z" / "mosquitto" / "entree.json").read_text())["coupure"] is voulu
+    assert ("ce qui l'attendait déjà" in capsys.readouterr().out) is not voulu
+
+
 def test_machines_invitees_a_part(pret, capsys):
     """Deux autorités, deux écoutes ; une machine n'est que d'un côté."""
     assert preparer(pret, "serveur-de-zone", "zone-a", "zone", "s-z", "--port", 8884, "--machine", "serveur-a", "--machine-invitee", "ia-1", "--machine-invitee", "ia-2=serveur-g", "--port-appareils", 8885) == 0
