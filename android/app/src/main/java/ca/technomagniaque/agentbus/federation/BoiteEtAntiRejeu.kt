@@ -13,7 +13,7 @@ import java.util.concurrent.CompletableFuture
 
 /**
  * Magasin persistant de la boîte de réception (bornée en octets et gardant `donnees` en texte)
- * et du registre anti-rejeu conservé dans un fichier à part, écrit **avant** la boîte.
+ * et du registre anti-rejeu conservé dans un fichier à part, écrit **après** la boîte.
  */
 class BoiteEtAntiRejeu(
     private val fichierDisque: File? = null,
@@ -186,8 +186,9 @@ class BoiteEtAntiRejeu(
 
     /**
      * Enregistre le message vérifié et sa clé d'anti-rejeu :
-     * l'anti-rejeu est d'abord écrit avec `fd.sync()` dans son propre fichier, puis la boîte
-     * (bornée en nombre et en octets, `donnees` en texte) est persistée avec `fd.sync()`.
+     * la boîte (bornée en nombre et en octets, `donnees` en texte) est d'abord écrite avec `fd.sync()`,
+     * puis l'anti-rejeu est persisté avec `fd.sync()` dans son propre fichier.
+     * Si l'écriture de la boîte échoue, aucune clé n'est retenue en mémoire ni sur disque.
      */
     fun enregistrerMessageEtRejeu(
         msg: BusMessage,
@@ -220,24 +221,29 @@ class BoiteEtAntiRejeu(
             }
 
             val snapshotRejeu = registre.preparerNouvelEtat(org, zoneOrig, msg.id, expire, maintenant)
-            val msgAllégé = msg.allegePourStockage(avecDoublonPossible = msg.doublonPossible || estDoublon)
+            val existantDansBoite = messagesEnMemoire.firstOrNull {
+                it.organisation == org && it.zoneOrigine == zoneOrig && it.id == msg.id
+            }
+            val msgAllégé = existantDansBoite
+                ?: msg.allegePourStockage(avecDoublonPossible = msg.doublonPossible || estDoublon)
 
-            val snapshotInbox = ArrayDeque(messagesEnMemoire)
-            snapshotInbox.addFirst(msgAllégé)
-            var totalOctets = snapshotInbox.sumOf(::tailleEstimeeOctets)
-            while (snapshotInbox.size > maxMessages || (snapshotInbox.size > 1 && totalOctets > maxTotalOctets)) {
-                val retire = snapshotInbox.removeLast()
-                totalOctets -= tailleEstimeeOctets(retire)
+            // 1) Écrire d'abord la boîte (en streaming, données en texte), sans dupliquer un message déjà présent.
+            if (existantDansBoite == null) {
+                val snapshotInbox = ArrayDeque(messagesEnMemoire)
+                snapshotInbox.addFirst(msgAllégé)
+                var totalOctets = snapshotInbox.sumOf(::tailleEstimeeOctets)
+                while (snapshotInbox.size > maxMessages || (snapshotInbox.size > 1 && totalOctets > maxTotalOctets)) {
+                    val retire = snapshotInbox.removeLast()
+                    totalOctets -= tailleEstimeeOctets(retire)
+                }
+                persisterBoiteAtomique(snapshotInbox.toList())
+                messagesEnMemoire.clear()
+                messagesEnMemoire.addAll(snapshotInbox)
             }
 
-            // 1) Écrire d'abord le registre anti-rejeu dans son propre fichier (avec fd.sync).
+            // 2) Écrire ensuite le registre anti-rejeu dans son propre fichier (avec fd.sync).
             registreActif.persisterSnapshot(snapshotRejeu)
             registre.appliquerSnapshot(snapshotRejeu)
-
-            // 2) Écrire ensuite la boîte (en streaming, données en texte).
-            persisterBoiteAtomique(snapshotInbox.toList())
-            messagesEnMemoire.clear()
-            messagesEnMemoire.addAll(snapshotInbox)
             return msgAllégé
         }
     }
@@ -310,11 +316,40 @@ class BoiteEtAntiRejeu(
             synchronized(verrou) {
                 messagesEnMemoire.clear()
                 var total = 0
-                for (msg in loadedInbox.take(maxMessages)) {
+                val clesVues = mutableSetOf<String>()
+                for (msg in loadedInbox) {
+                    if (messagesEnMemoire.size >= maxMessages) break
+                    val org = msg.organisation
+                    val zoneOrig = msg.zoneOrigine
+                    if (org != null && zoneOrig != null && !clesVues.add(RegistreAntiRejeu.cleRejeu(org, zoneOrig, msg.id))) {
+                        continue
+                    }
                     val t = tailleEstimeeOctets(msg)
                     if (messagesEnMemoire.isNotEmpty() && total + t > maxTotalOctets) break
                     messagesEnMemoire.addLast(msg)
                     total += t
+                }
+                // Reprendre dans l'anti-rejeu la clé et l'expiration de chaque message chargé depuis la boîte.
+                val nowEpoch = clock.instant().epochSecond
+                val fusion = registreActif.exporterSnapshot()
+                var rejeuModifie = false
+                for (m in loadedInbox) {
+                    val org = m.organisation ?: continue
+                    val zoneOrig = m.zoneOrigine ?: continue
+                    val exp = m.expireEpochSec ?: continue
+                    val fin = exp + LectureStricteProtocole.TOLERANCE_HORLOGE_S
+                    if (fin >= nowEpoch) {
+                        val cle = RegistreAntiRejeu.cleRejeu(org, zoneOrig, m.id)
+                        val existant = fusion[cle]
+                        if (existant == null || fin > existant) {
+                            fusion[cle] = fin
+                            rejeuModifie = true
+                        }
+                    }
+                }
+                if (rejeuModifie) {
+                    registreActif.appliquerSnapshot(fusion)
+                    registre.appliquerSnapshot(fusion)
                 }
             }
             null
