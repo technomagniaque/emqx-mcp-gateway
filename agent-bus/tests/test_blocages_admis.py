@@ -10,6 +10,7 @@ from test_droits_admin import z  # noqa: F401
 from test_remplacer import accorder
 from test_voler import identite
 
+from mqtt_agent_bus.federation import releve as rv
 from mqtt_agent_bus.federation.confiance import Confiance
 from mqtt_agent_bus.federation.etat import Etat
 from mqtt_agent_bus.federation.rejeu import DE_CONFIANCE, RECEVOIR
@@ -126,3 +127,33 @@ def test_un_document_jamais_admis_ne_laisse_rien(g, p, capsys):  # noqa: F811
     with pytest.raises(Exception, match="révoqué"):
         p.lire()
     assert p.numero("mobile-g") == 1
+
+
+def garder(g, capsys, p, a_part):  # noqa: F811
+    """Version 1 honnête, version 2 qui bloque une machine de plus ; le secours révoque le signataire et garde la 1. ``a_part`` : la 2 n'est plus dans son dossier."""
+    document(g, 1, {"mobile-g": 1})
+    p.lire()
+    document(g, 2, {"mobile-g": 1, "ia-g": 1})
+    assert p.lire().numero("ia-g") is None
+    honnete, suivante = (g.z / "documents" / f"identifiants-serveur-g-{n}.json" for n in (1, 2))
+    if a_part:
+        suivante.rename(g.racine / "suivante.json")
+    dit = revoquer_le_chef(g, capsys, "--garder", rv.empreinte_du_corps(honnete.read_text()))
+    p.vus.discard(honnete.name)                                               # déposée de nouveau, après la liste
+    return dit
+
+
+def test_un_document_garde_n_efface_que_les_traces_posterieures(g, p, capsys):  # noqa: F811
+    garder(g, capsys, p, a_part=True)
+    (g.z / "documents" / "identifiants-serveur-g-1.json").rename(g.racine / "gardee.json")
+    assert p.lire().numero("mobile-g") is None                                # la liste seule : la version gardée n'est pas encore revenue
+    (g.racine / "gardee.json").rename(g.z / "documents" / "identifiants-serveur-g-1.json")
+    assert p.lire().numero("mobile-g") is None and p.numero("ia-g") == 1
+    p.redemarrer()
+    assert p.numero("mobile-g") is None and p.numero("ia-g") == 1
+
+
+def test_garder_une_version_anterieure_nomme_ce_qui_se_rouvrirait(g, p, capsys):  # noqa: F811
+    """La dernière version est dans le dossier : l'outil accepte quand même de garder la précédente, et dit ce que cela rouvre."""
+    dit = garder(g, capsys, p, a_part=False)
+    assert "bloquer zone-a ia-g --voir" in dit and "bloquer zone-a mobile-g" not in dit
