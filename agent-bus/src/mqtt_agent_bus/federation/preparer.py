@@ -218,7 +218,7 @@ def _serveur_de_zone(a: argparse.Namespace, identite: Path, confiance: Path, fin
     if invitees:
         de_zone |= {mosquitto.CONF: mosquitto.configuration(a.port, str(final / "mosquitto"), appareils=a.port_appareils), mosquitto.AC_APPAREILS: autorites, entree.FERMEE: entree.porte_fermee()[0]}
     if a.entree:
-        de_zone |= entree_zone.fichiers(a.entree, sienne, a.nom, do.lire_fichier(confiance), acl, machines | invitees)
+        de_zone |= entree_zone.fichiers(a.entree, sienne, a.nom, do.lire_fichier(confiance), acl, machines | invitees, coupure=not a.sans_coupure)
     return {"mosquitto": de_zone}
 
 
@@ -293,6 +293,7 @@ def _preparer(a: argparse.Namespace) -> None:
         print("Machines qui ont un hub ici : " + (", ".join(dict.fromkeys(a.machine)) or "aucune (--machine)")
               + (f" ; invitées, par le port {a.port_appareils} : {', '.join(a.machine_invitee)}" if a.machine_invitee else ""))
         print(f"À lancer aussi, sous le compte de Mosquitto : mqtt-agent-bus entree --fichier {final / 'mosquitto' / 'entree.json'}. Préparer le connecteur avec le même --entree."
+              + ("\nATTENTION : avec --sans-coupure, une machine encore reliée au moment d'un blocage peut recevoir ce qui l'attendait déjà." if a.sans_coupure else "")
               + ("\nCelles d'un groupe n'entrent qu'une fois la liste de ce groupe signée et arrivée (« attribuer », puis « deposer »)." if any("=" in x for x in (*a.machine, *a.machine_invitee)) else "") if a.entree else
               "ATTENTION : sans --entree, une machine bloquée lit encore son courrier dans la zone, jusqu'à la fin de son certificat.")
     print("Ces dossiers contiennent des clés : ne pas les copier ailleurs. Après un renouvellement, préparer un dossier neuf, puis redémarrer le service.")
@@ -316,6 +317,7 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("--voisine", action="append", default=[], metavar="ORGANISATION/PASSERELLE=HOTE:PORT", help="passerelle qu'elle appelle")
     c.add_argument("--inscription", type=Path, metavar="FICHIER", help="passerelle et inscription : où la première dépose ses documents signés pour le service d'inscription")
     c.add_argument("--entree", type=Path, metavar="FICHIER", help="connecteur et serveur de zone : où le premier dépose ses documents signés pour le second")
+    c.add_argument("--sans-coupure", action="store_true", help="serveur de zone : ne pas redémarrer Mosquitto lors d'un blocage (une machine encore reliée peut recevoir ce qui l'attendait déjà)")
     c.add_argument("--listes", type=Path, metavar="DOSSIER", help="passerelle : où se déposent les listes de révocation (sans lui, le dossier de --inscription)")
     c.add_argument("--liste", type=Path, help="passerelle : liste rendue par « revoquer-lien »")
     c.add_argument("--serveur", metavar="HOTE:PORT", help="connecteur : serveur MQTT de sa zone")

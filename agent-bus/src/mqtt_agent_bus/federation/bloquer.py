@@ -299,6 +299,7 @@ def _voir(args: argparse.Namespace) -> None:
     for nom in suspendre:
         print(f"   {nom} : de nouveau suspendu, jusqu'à ce qu'une version suivante le réactive.")
     print(vues.FILE_EN_COURS)
+    print("Si le serveur de la zone coupe lors d'un blocage (réglage par défaut), il redémarre et ce qui attendait cette machine est perdu ; sinon, une machine encore reliée peut encore le recevoir.")
     if avant := jugement(deja.corps, dossier, args.zone, confiance, maintenant, deja.autres):
         dire_accords_morts(avant, jugement(corps, dossier, args.zone, confiance, maintenant, deja.autres), corps, organisation, args.zone, deja)
     dire_a_relire(deja, corps)
