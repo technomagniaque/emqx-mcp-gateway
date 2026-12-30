@@ -853,7 +853,7 @@ class MainActivity : AppCompatActivity() {
         val sent = BusService.sendSignedOrder(payload) { err ->
             runOnUiThread {
                 if (err == null) {
-                    orderStatus.text = "Ordre $id envoyé à $dest (signé)."
+                    orderStatus.text = "Ordre $id remis au relais pour $dest (en attente de confirmation)."
                     if (orderText.text.toString() == body) {
                         orderText.setText("")
                     }

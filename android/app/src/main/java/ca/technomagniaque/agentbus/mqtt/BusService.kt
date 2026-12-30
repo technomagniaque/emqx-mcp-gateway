@@ -19,6 +19,7 @@ import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZoneStore
 import ca.technomagniaque.agentbus.federation.MagasinRevocations
 import ca.technomagniaque.agentbus.federation.RegistreOrdresIncertains
+import ca.technomagniaque.agentbus.federation.RegistreOrdresSuivis
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import ca.technomagniaque.agentbus.provisionnement.PlanificateurWorkManager
 import ca.technomagniaque.agentbus.ui.MainActivity
@@ -91,8 +92,15 @@ class BusService : Service() {
         fun effacerRevocations(context: Context): Boolean =
             MagasinRevocations.effacerFichiers(java.io.File(context.filesDir, "agentbus-revocations.json"))
 
-        fun effacerOrdresIncertains(context: Context): Boolean =
-            RegistreOrdresIncertains.effacerFichiers(java.io.File(context.filesDir, "agentbus-ordres-incertains.json"))
+        fun effacerOrdresIncertains(context: Context): Boolean {
+            val okIncertains = RegistreOrdresIncertains.effacerFichiers(
+                java.io.File(context.filesDir, "agentbus-ordres-incertains.json"),
+            )
+            val okSuivis = RegistreOrdresSuivis.effacerFichiers(
+                java.io.File(context.filesDir, "agentbus-ordres-suivis.json"),
+            )
+            return okIncertains && okSuivis
+        }
 
         fun address(): Address? = client?.address
 
@@ -306,6 +314,7 @@ class BusService : Service() {
             )
             val magasinRevocations = MagasinRevocations(java.io.File(filesDir, "agentbus-revocations.json"))
             val registreOrdresIncertains = RegistreOrdresIncertains(java.io.File(filesDir, "agentbus-ordres-incertains.json"))
+            val registreOrdresSuivis = RegistreOrdresSuivis(java.io.File(filesDir, "agentbus-ordres-suivis.json"))
             val c = BusClient(
                 ca = zone.caCertificate(),
                 identiteMachine = zone.identiteMachine,
@@ -326,6 +335,7 @@ class BusService : Service() {
                 magasinRevocations = magasinRevocations,
                 boitePersistante = boiteEtRejeu,
                 registreOrdresIncertains = registreOrdresIncertains,
+                registreOrdresSuivis = registreOrdresSuivis,
             )
             client = c
             onState(gen, c.etatActuel())

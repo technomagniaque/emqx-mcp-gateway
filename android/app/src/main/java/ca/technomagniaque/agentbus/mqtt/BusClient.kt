@@ -18,6 +18,7 @@ import ca.technomagniaque.agentbus.federation.MagasinRevocations
 import ca.technomagniaque.agentbus.federation.PaireRevocationPanne
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import ca.technomagniaque.agentbus.federation.RegistreOrdresIncertains
+import ca.technomagniaque.agentbus.federation.RegistreOrdresSuivis
 import ca.technomagniaque.agentbus.federation.RelaisPanne
 import ca.technomagniaque.agentbus.federation.Revocations
 import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
@@ -104,6 +105,7 @@ class BusClient(
     private val boitePersistante: BoiteEtAntiRejeu? = null,
     private val clock: Clock = Clock.systemUTC(),
     private val registreOrdresIncertains: RegistreOrdresIncertains? = null,
+    private val registreOrdresSuivis: RegistreOrdresSuivis? = null,
 ) {
     companion object {
         const val DESCRIPTION = "AgentBus Android (mTLS post-quantique, double pile IPv6)"
@@ -158,6 +160,8 @@ class BusClient(
     private val ordresEnVol = mutableListOf<EnvoiOrdreEnVol>()
     private val registreOrdresIncertainsEffectif: RegistreOrdresIncertains? =
         registreOrdresIncertains ?: boitePersistante?.fichierOrdresIncertainsVoisin()?.let { RegistreOrdresIncertains(it) }
+    private val registreOrdresSuivisEffectif: RegistreOrdresSuivis? =
+        registreOrdresSuivis ?: boitePersistante?.fichierOrdresSuivisVoisin()?.let { RegistreOrdresSuivis(it) }
     @Volatile private var confianceActive: ConfianceLocale? =
         if (confiance != null && magasinRevocations != null) {
             magasinRevocations.appliquerSur(confiance)
@@ -199,6 +203,11 @@ class BusClient(
                 enregistrerMessageEnvoye(ord.id)
                 enregistrerOrdreEnvoye(ord.id)
             }
+        }
+        registreOrdresSuivisEffectif?.actifs(clock.instant())?.forEach { suivi ->
+            enregistrerMessageEnvoye(suivi.id)
+            if (suivi.estOrdre) enregistrerOrdreEnvoye(suivi.id)
+            if (suivi.refuseDefinitivement) enregistrerOrdreRefuseDefinitivement(suivi.id)
         }
         if (boitePersistante != null && boiteChargeeSynchrone) {
             initialiserBoiteEnMemoire(boitePersistante.messages(), boitePersistante.avertissementChargement)
@@ -403,21 +412,8 @@ class BusClient(
                 if (mine == null) emptyList()
                 else ordresEnVol.filter { it.client === mine }.also { ordresEnVol.removeAll(it) }
             }
-            if (etaitCourant && enVolSurMine.isNotEmpty()) {
-                val premierId = enVolSurMine.first().id
-                val now = clock.instant()
-                val nonConfirmes = listeOrdresNonConfirmes(now)
-                updateIfRunning {
-                    it.copy(
-                        connection = "reconnexion…",
-                        tls = "",
-                        lastError = "ordre $premierId : envoi non confirmé, il peut encore arriver",
-                        ordresNonConfirmes = nonConfirmes,
-                    )
-                }
-                for (envoi in enVolSurMine) {
-                    envoi.notifierUneFois("envoi non confirmé, il peut encore arriver")
-                }
+            if (!stopped && enVolSurMine.isNotEmpty()) {
+                signalerOrdresEnVolCoupes(enVolSurMine)
             }
             if (etaitCourant && !stopped && !exec.isShutdown) {
                 runCatching {
@@ -652,7 +648,35 @@ class BusClient(
                 }
             }
         }
+        if (!stopped) {
+            val clientsFermes = toClose.map { it.client }
+            val enVolCoupes = synchronized(ordresEnVol) {
+                ordresEnVol.filter { envoi -> clientsFermes.any { it === envoi.client } }
+                    .also { ordresEnVol.removeAll(it) }
+            }
+            if (enVolCoupes.isNotEmpty()) {
+                signalerOrdresEnVolCoupes(enVolCoupes)
+            }
+        }
         return synchronized(closeLock) { current == null && pendingCloses.isEmpty() }
+    }
+
+    private fun signalerOrdresEnVolCoupes(enVolSurMine: List<EnvoiOrdreEnVol>) {
+        if (enVolSurMine.isEmpty()) return
+        val premierId = enVolSurMine.first().id
+        val now = clock.instant()
+        val nonConfirmes = listeOrdresNonConfirmes(now)
+        updateIfRunning {
+            it.copy(
+                connection = "reconnexion…",
+                tls = "",
+                lastError = "ordre $premierId : envoi non confirmé, il peut encore arriver",
+                ordresNonConfirmes = nonConfirmes,
+            )
+        }
+        for (envoi in enVolSurMine) {
+            envoi.notifierUneFois("envoi non confirmé, il peut encore arriver")
+        }
     }
 
     internal fun chargePresenceDepart(): ByteArray =
@@ -743,12 +767,14 @@ class BusClient(
                 return false
             }
             val bytesEnv = envJson.toByteArray(Charsets.UTF_8)
+            val expireA = clock.instant().plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
             enregistrerMessageEnvoye(msgId)
+            registreOrdresSuivisEffectif?.enregistrer(msgId, expireA, estOrdre = false, maintenant = clock.instant())
             enregistrerMessageEnAttente(
                 id = msgId,
                 topic = monteeTopic!!,
                 payload = bytesEnv,
-                expireA = Instant.now().plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S),
+                expireA = expireA,
             )
             c.publishWith()
                 .topic(monteeTopic)
@@ -807,6 +833,9 @@ class BusClient(
                 onDone("impossible d'enregistrer l'envoi sur disque ($raison)")
                 return
             }
+        }
+        if (msgId != null) {
+            registreOrdresSuivisEffectif?.enregistrer(msgId, expireA, estOrdre = true, maintenant = clock.instant())
         }
         // A96 : inscrire l'ordre comme incertain dès avant publishWith, pour bloquer toute double signature
         // et prévenir immédiatement si le client courant se déconnecte sans PUBACK (session gardée 24 h).
@@ -1055,6 +1084,7 @@ class BusClient(
         if (idAvis != null) {
             if (!avis.estPassager() && avis.code != "rejeu") {
                 enregistrerOrdreRefuseDefinitivement(idAvis)
+                registreOrdresSuivisEffectif?.marquerRefuseDefinitivement(idAvis, now)
             }
             registreOrdresIncertainsEffectif?.retirer(idAvis, now)
             synchronized(ordresIncertains) {
