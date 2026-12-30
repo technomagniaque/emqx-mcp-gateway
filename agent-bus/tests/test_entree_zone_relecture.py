@@ -27,14 +27,16 @@ from mqtt_agent_bus.federation.preuves import preuve
 
 
 def rendre(s, version, machine, brule, valable, groupe=None, qui=None, brules=None):  # noqa: F811
-    """Un numéro remis en service, avec l'accord du secours."""
+    """Un numéro remis en service, avec l'accord du secours ; les accords des autres machines sont recopiés, comme le fait ``bloquer``."""
     texte = l.ecrire_json({"v": 1, "organisation": ORG, "zone": ZONE, "machine": machine, "brule": brule, "valable": valable})
     s.accords = [*getattr(s, "accords", []), hashlib.sha256(texte.encode()).hexdigest()]
     commun = {"v": 1, "organisation": ORG, "zone": ZONE, "emis": l.ecrire_date(ICI())}
     reglages = l.ecrire_json({**commun, "version": len(s.accords), "levee": True, "ouverture": "sensible", "nomination": "secours", "seuil": 1, "successeur": "principal_et_administrateur", "vol": 1,
                               "secours_partage": "deux_juges", "genres": ["phrase"], "administrateurs": {"cle-bureau": {"genre": "phrase", "cle": "0" * 64, "groupe": None}}, "decisions": s.accords})
     s.connecteur.recevoir_reglages(rg.signer_reglages(reglages, [s.e.secours]), s.e.confiance, ICI())
-    corps = l.ecrire_json({**commun, "groupe": groupe, "mandat": 1, "version": version, "brules": brules or {machine: brule}, "preuves": [preuve(texte)], "suspendus": []})
+    s.preuves = {**getattr(s, "preuves", {}), (groupe, machine): preuve(texte)}
+    corps = l.ecrire_json({**commun, "groupe": groupe, "mandat": 1, "version": version, "brules": brules or {machine: brule},
+                           "preuves": [p for (g, _), p in s.preuves.items() if g == groupe], "suspendus": []})
     s.connecteur.recevoir_identifiants(idf.signer_identifiants(corps, qui or s.e.controleur), s.e.confiance, ICI())
     s.deposer()
 
@@ -86,7 +88,35 @@ def test_une_levee_ou_une_remplacante_ne_coupe_pas(s):  # noqa: F811
     rendre(s, 3, "poste-b", 1, 2, brules={"poste-a": 1, "poste-b": 1})
     s.tour()
     une_minute(s)
-    assert not coupures(s) and "poste-b" in s.fermees() and "poste-b.r2" not in s.fermees()
+    assert not coupures(s) and "poste-b" in s.fermees() and not {"poste-a", "poste-b.r2"} & s.fermees()
+
+
+@pytest.mark.parametrize("premier", ["controleur", "sous_controleur"])
+def test_rebloquee_au_numero_2_par_l_autre_signataire(s, premier):  # noqa: F811
+    """La levée rend le premier numéro, le remplaçant reste refusé : rebloquer au même numéro 2 referme le premier, donc coupe."""
+    chef, principal = {"groupe": "serveur-g", "qui": s.e.chef_g}, {}
+    un, deux = (principal, chef) if premier == "controleur" else (chef, principal)
+    coupee(s, 1, {"ia-g1": 2}, **un)
+    s.plus_tard(61)
+    rendre(s, 2, "ia-g1", 2, 1, **un)
+    s.tour()
+    assert not coupures(s) and "ia-g1" not in s.fermees() and "ia-g1.r2" in s.fermees()
+    remise(s)
+    s.bloquer(1, {"ia-g1": 2}, **deux)
+    s.tour()
+    assert "ia-g1" in s.fermees() and coupures(s) == 1
+
+
+def test_remplacante_bloquee_et_premier_numero_rendu_d_un_seul_coup(s):  # noqa: F811
+    """Deux documents entre deux tours : la remplaçante encore reliée vient d'être refusée, la levée ne le cache pas."""
+    coupee(s, 1, {"poste-a": 1})
+    rendre(s, 2, "poste-a", 1, 2)
+    s.tour()
+    remise(s)
+    assert "poste-a.r2" not in s.fermees()
+    rendre(s, 3, "poste-a", 2, 1)
+    s.tour()
+    assert "poste-a.r2" in s.fermees() and "poste-a" not in s.fermees() and coupures(s) == 1
 
 
 # --- le serveur repart pendant le retrait d'une autorité
