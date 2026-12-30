@@ -292,7 +292,10 @@ object Revocations {
  * Magasin persistant des listes de révocation retenues sur disque (`agentbus-revocations.json`),
  * survivant au redémarrage de l'application et gardant la date de la dernière liste reçue (§ 2).
  */
-class MagasinRevocations(private val fichier: File? = null) {
+class MagasinRevocations(
+    private val fichier: File? = null,
+    private val maxTailleFichierOctets: Int = MAX_TAILLE_FICHIER_OCTETS,
+) {
     private val verrou = Any()
     private val documents = linkedMapOf<String, String>()
     private var derniereEmission: Instant? = null
@@ -315,15 +318,21 @@ class MagasinRevocations(private val fichier: File? = null) {
 
     companion object {
         private const val MAX_ANCIENNES = 16
+        const val MAX_TAILLE_FICHIER_OCTETS = 32 * 1024 * 1024
         private val TYPES_ECARTES = setOf("certificat_revoque", "groupe_revoque")
+
+        private fun fichierAlerte(fichier: File): File =
+            File(fichier.parentFile, "${fichier.name}.alerte")
 
         fun effacerFichiers(fichier: File): Boolean {
             val okTmp = File(fichier.parentFile, "${fichier.name}.tmp").let { !it.exists() || it.delete() }
+            val okAlerte = fichierAlerte(fichier).let { !it.exists() || it.delete() }
+            val okAlerteTmp = File(fichier.parentFile, "${fichier.name}.alerte.tmp").let { !it.exists() || it.delete() }
             val okPrincipal = !fichier.exists() || fichier.delete()
             val okCopies = fichier.parentFile
                 ?.listFiles { _, name -> name.startsWith("${fichier.name}.illisible-") }
                 ?.all { it.delete() } ?: true
-            return okTmp && okPrincipal && okCopies
+            return okTmp && okAlerte && okAlerteTmp && okPrincipal && okCopies
         }
     }
 
@@ -341,19 +350,57 @@ class MagasinRevocations(private val fichier: File? = null) {
         return if (f.renameTo(cand)) cand else null
     }
 
+    private fun persisterAlerteDisque(f: File, message: String) {
+        val parent = f.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val cible = fichierAlerte(f)
+        val tmp = File(parent, "${cible.name}.tmp")
+        runCatching {
+            FileOutputStream(tmp).use { out ->
+                out.write(message.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(cible)) {
+                cible.delete()
+                tmp.renameTo(cible)
+            }
+        }
+    }
+
+    private fun effacerAlerteDisque(f: File) {
+        runCatching {
+            File(f.parentFile, "${fichierAlerte(f).name}.tmp").delete()
+            fichierAlerte(f).delete()
+        }
+    }
+
     private fun chargerSiPresent() {
         val f = fichier ?: return
-        if (!f.exists()) return
+        val alerte = fichierAlerte(f)
+        if (!f.exists()) {
+            if (alerte.isFile) {
+                val msg = runCatching { alerte.readText(Charsets.UTF_8).trim() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "Fichier des révocations abîmé : les révocations précédentes ne sont plus garanties."
+                fichierAbime = true
+                avertissementChargement = msg
+            }
+            return
+        }
         if (!f.isFile) {
+            val msg = "Fichier des révocations inaccessible (${f.name} n'est pas un fichier) : les révocations précédentes ne sont plus garanties."
             fichierAbime = true
             blocageEcritureSurAbime = true
-            avertissementChargement =
-                "Fichier des révocations inaccessible (${f.name} n'est pas un fichier) : les révocations précédentes ne sont plus garanties."
+            avertissementChargement = msg
+            persisterAlerteDisque(f, msg)
             return
         }
         try {
+            if (f.length() > maxTailleFichierOctets.toLong()) {
+                throw IllegalArgumentException("fichier des révocations trop volumineux (${f.length()} octets)")
+            }
             val brut = f.readText(Charsets.UTF_8)
-            val obj = CanonicalJson.parseStrictObject(brut, 8 * 1024 * 1024)
+            val obj = CanonicalJson.parseStrictObject(brut, maxTailleFichierOctets)
             val v = (obj["v"] as? Number)?.toLong()
             if (v != 1L) throw IllegalArgumentException("version de révocations invalide : $v")
             val docsRaw = obj["documents"] as? Map<*, *>
@@ -374,21 +421,44 @@ class MagasinRevocations(private val fichier: File? = null) {
             documents.putAll(docsCharges)
             derniereEmission = emis
             derniereReception = recep
+            if (alerte.isFile) {
+                val msg = runCatching { alerte.readText(Charsets.UTF_8).trim() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "Fichier des révocations précédemment abîmé : en attente de listes valides de la passerelle."
+                fichierAbime = true
+                avertissementChargement = msg
+            }
         } catch (e: Throwable) {
             documents.clear()
             derniereEmission = null
             derniereReception = null
             fichierAbime = true
             val copie = renommerDeCote(f)
-            if (copie != null) {
-                avertissementChargement =
-                    "Fichier des révocations abîmé (${e.message ?: e::class.java.simpleName}), conservé sous ${copie.name} : les révocations précédentes ne sont plus garanties."
+            val msg = if (copie != null) {
+                "Fichier des révocations abîmé (${e.message ?: e::class.java.simpleName}), conservé sous ${copie.name} : les révocations précédentes ne sont plus garanties."
             } else {
                 blocageEcritureSurAbime = true
-                avertissementChargement =
-                    "Fichier des révocations abîmé (${e.message ?: e::class.java.simpleName}) et conservé sans remplacement : les révocations précédentes ne sont plus garanties."
+                "Fichier des révocations abîmé (${e.message ?: e::class.java.simpleName}) et conservé sans remplacement : les révocations précédentes ne sont plus garanties."
             }
+            avertissementChargement = msg
+            persisterAlerteDisque(f, msg)
         }
+    }
+
+    private fun encoderChargeOctets(
+        docs: Map<String, String>,
+        emis: Instant?,
+        recep: Instant?,
+    ): ByteArray {
+        val payload = CanonicalJson.compact(
+            linkedMapOf(
+                "v" to 1,
+                "documents" to docs,
+                "derniere_emission" to (emis?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""),
+                "derniere_reception" to (recep?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""),
+            ),
+        )
+        return payload.toByteArray(Charsets.UTF_8)
     }
 
     private fun sauvegarderAtomique() {
@@ -403,17 +473,16 @@ class MagasinRevocations(private val fichier: File? = null) {
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             throw java.io.IOException("impossible de créer ${parent.absolutePath}")
         }
+        val octets = encoderChargeOctets(documents, derniereEmission, derniereReception)
+        if (octets.size > maxTailleFichierOctets) {
+            throw ErreurFederationProtocole(
+                "trop_de_listes",
+                "taille maximale des révocations dépassée (${octets.size} > $maxTailleFichierOctets octets)",
+            )
+        }
         val tmp = File(parent, "${f.name}.tmp")
-        val payload = CanonicalJson.compact(
-            linkedMapOf(
-                "v" to 1,
-                "documents" to documents,
-                "derniere_emission" to (derniereEmission?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""),
-                "derniere_reception" to (derniereReception?.let { LectureStricteProtocole.ecrireDateUtc(it) } ?: ""),
-            ),
-        )
         FileOutputStream(tmp).use { out ->
-            out.write(payload.toByteArray(Charsets.UTF_8))
+            out.write(octets)
             out.fd.sync()
         }
         if (!tmp.renameTo(f)) {
@@ -493,13 +562,19 @@ class MagasinRevocations(private val fichier: File? = null) {
             val copieApres = LinkedHashMap(apres)
             try {
                 appliquerDocumentSur(doc, liste, j.ecartees, copieApres)
+                val candidatEmisMax = if (emisMax == null || liste.emis.isAfter(emisMax)) liste.emis else emisMax
+                val tailleOctets = encoderChargeOctets(copieApres, candidatEmisMax, maintenant).size
+                if (tailleOctets > maxTailleFichierOctets) {
+                    LectureStricteProtocole.refus(
+                        "taille maximale des révocations dépassée ($tailleOctets > $maxTailleFichierOctets octets)",
+                        "trop_de_listes",
+                    )
+                }
                 apres.clear()
                 apres.putAll(copieApres)
                 retenuesAcceptees += liste
                 modifie = true
-                if (emisMax == null || liste.emis.isAfter(emisMax)) {
-                    emisMax = liste.emis
-                }
+                emisMax = candidatEmisMax
             } catch (e: ErreurFederationProtocole) {
                 ecarteesTotales[doc] = e
             }
@@ -524,6 +599,12 @@ class MagasinRevocations(private val fichier: File? = null) {
                 erreurEcriture =
                     "écriture des révocations sur disque impossible (${e.message ?: e::class.java.simpleName})"
             }
+        }
+        // A101 : lever l'alerte uniquement après réception de listes valides (et écriture réussie).
+        if (fichierAbime && retenuesAcceptees.isNotEmpty() && erreurEcriture == null) {
+            fichierAbime = false
+            avertissementChargement = null
+            fichier?.let(::effacerAlerteDisque)
         }
         ResultatLotRevocations(confFinale, retenuesAcceptees, ecarteesTotales, erreurEcriture)
     }

@@ -1163,12 +1163,27 @@ class BusClient(
                         rejetCode = "stockage_indisponible"
                         rejetErreur = listOfNotNull(res.erreurEcriture, errEcartees).joinToString(" ; ")
                     }
-                    if (emisTxt != null || errEcartees != null) {
+                    val nouvelAvertissementStockage = listOfNotNull(
+                        boitePersistante?.avertissementChargement,
+                        magasinRevocations?.avertissementChargement,
+                        registreOrdresIncertainsEffectif?.avertissementChargement,
+                    ).joinToString("\n").takeIf { it.isNotEmpty() }
+                    val revAbimeesActuelles = magasinRevocations?.fichierAbime == true
+                    if (emisTxt != null || errEcartees != null || !revAbimeesActuelles) {
                         updateIfRunning { st ->
+                            val alerteLevee = st.revocationsAbimees && !revAbimeesActuelles
+                            val nouvelleErreur = when {
+                                res.erreurEcriture != null -> st.lastError
+                                errEcartees != null -> errEcartees
+                                alerteLevee && st.lastError?.contains("révocations", ignoreCase = true) == true -> null
+                                else -> st.lastError
+                            }
                             st.copy(
                                 derniereRevocation = emisTxt ?: st.derniereRevocation,
                                 revocationSilencieuse = silence ?: st.revocationSilencieuse,
-                                lastError = if (res.erreurEcriture != null) st.lastError else (errEcartees ?: st.lastError),
+                                revocationsAbimees = revAbimeesActuelles,
+                                avertissementStockage = nouvelAvertissementStockage,
+                                lastError = nouvelleErreur,
                             )
                         }
                     }
