@@ -19,10 +19,11 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from . import lecture as l
 from .bloquer import faire
+from .certificats import empreinte, lire_certificat
 from .demandes import ROLES, _chemin
 from .documents import comptent, lire_fichier
 from .erreurs import ErreurFederation
-from .identifiants import lire_identifiants, verifier_identifiants
+from .identifiants import MAX_IDENTIFIANTS, lire_identifiants, verifier_identifiants
 from .liens_admin import ACTUEL, LIENS, _age
 from .membres import PRINCIPAL
 from .numeros import Document
@@ -120,7 +121,8 @@ class _Tournee:
             conf, ident = r.confiance, r.etat.identifiants(r.confiance, self.maintenant)
             attrs = r.etat.attributions(conf, self.maintenant).documents
             ctrl_docs: dict[tuple[str, str], Document] = {}
-            grp_docs: dict[tuple[str, str, str], tuple[Path, str, Document]] = {}
+            grp_docs: dict[tuple[str, str, str, str], tuple[Path, str, Document]] = {}
+            gardes_par_sig: dict[tuple[str, str, str, str], tuple[int, int]] = {}
             sans_rev = r.locale.avec_releves(conf.releves).avec_relais(conf.relais)
             candidats = list(r.admis.items())
             for p, exc in r.refus.items():
@@ -140,10 +142,17 @@ class _Tournee:
                     if cle not in ctrl_docs or (d.mandat, d.version) > (ctrl_docs[cle].mandat, ctrl_docs[cle].version):
                         ctrl_docs[cle] = d
                 else:
-                    cle_g = (d.organisation, d.zone, d.groupe)
+                    cert_id = empreinte(lire_certificat(l.lire_objet(brut, MAX_IDENTIFIANTS)["cert_pem"]))
+                    cle_g = (d.organisation, d.zone, d.groupe, cert_id)
                     if cle_g not in grp_docs or (d.mandat, d.version) > (grp_docs[cle_g][2].mandat, grp_docs[cle_g][2].version):
                         grp_docs[cle_g] = (p, brut, d)
-            for (_, _, groupe), (p, brut, d) in sorted(grp_docs.items()):
+                    try:
+                        d_v = verifier_identifiants(brut, conf, self.maintenant)
+                    except ErreurFederation:
+                        continue
+                    if d_v.garde and not conf.groupe_exclu(d.organisation, d.groupe):
+                        gardes_par_sig[cle_g] = max((d_v.mandat, d_v.version), gardes_par_sig.get(cle_g, (0, 0)))
+            for (_, _, groupe, cert_id), (p, brut, d) in sorted(grp_docs.items()):
                 gr_id = f"{d.organisation}/{groupe}"
                 attr = attrs.get((d.zone, gr_id))
                 membres = frozenset((*attr.telephones, *attr.agents)) if attr else frozenset()
@@ -155,6 +164,8 @@ class _Tournee:
                 except ErreurFederation as exc:
                     revoque = exc.code in REVOQUE
                 if revoque or conf.groupe_exclu(d.organisation, groupe):
+                    if (plafond := gardes_par_sig.get((d.organisation, d.zone, groupe, cert_id))) is not None:
+                        continue
                     leves = {(pr.machine, pr.brule) for pr in d.preuves if pr.valable == 1}
                     for m, n in sorted(d.brules.items()):
                         if m in membres and (m, n) not in leves and ident.brule(d.zone, gr_id, m) < n:

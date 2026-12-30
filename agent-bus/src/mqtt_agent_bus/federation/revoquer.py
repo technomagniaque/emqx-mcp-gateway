@@ -114,8 +114,8 @@ class Cas:
         finally:
             v.r.fermer()
 
-    def rouvertures(self, liste: str, tombes: dict[Path, str]) -> dict[str, tuple[list[str], dict[str, list[str]]]]:
-        """Par zone : (machines bloquées qui se rouvriraient avec le nom bloqué, {sous-contrôleur: [machines suspendues perdues]})."""
+    def rouvertures(self, liste: str, tombes: dict[Path, str]) -> dict[str, tuple[list[str], list[str], list[str], dict[str, list[str]], list[str]]]:
+        """Par zone : (rouvertes_par_groupe, rouvertes_par_controleur, remplaçantes_coupées_par_groupe, {sous-contrôleur: [susp_perdues]}, susp_perdues_controleur)."""
         if not any(p.name.startswith("identifiants-") for p in tombes):
             return {}
         v = self._lire()
@@ -126,18 +126,20 @@ class Cas:
             attrs = self.vue.etat.attributions(self.confiance, self.maintenant).documents
         finally:
             v.r.fermer()
-        par_zone: dict[str, tuple[set[str], dict[str, set[str]]]] = {}
+        # Par zone : rouvertes_grp, rouvertes_ctrl, coupees_grp, susp_grp, susp_ctrl
+        par_zone: dict[str, tuple[set[str], set[str], dict[str, str], dict[str, set[str]], set[str]]] = {}
         for p, b in sorted(tombes.items()):
             if not p.name.startswith("identifiants-"):
                 continue
             d = lire_identifiants(b)
-            rouvertes, susp = par_zone.setdefault(d.zone, (set(), {}))
+            r_grp, r_ctrl, c_grp, s_grp, s_ctrl = par_zone.setdefault(d.zone, (set(), set(), {}, {}, set()))
             if d.groupe is not None:
                 attr = attrs.get((d.zone, f"{d.organisation}/{d.groupe}"))
                 membres = frozenset((*attr.telephones, *attr.agents)) if attr else frozenset()
             else:
                 membres = None
-            for m in sorted(d.brules):
+            cibles = sorted({*d.brules, *(pr.machine for pr in d.preuves)})
+            for m in cibles:
                 if membres is not None:
                     if m not in membres:
                         continue
@@ -148,7 +150,14 @@ class Cas:
                 b_avant = ident_avant.brule(d.zone, gr, m)
                 n_avant, n_apres = ident_avant.numero(d.zone, gr, m), ident_apres.numero(d.zone, gr, m)
                 if b_avant > 0 and n_apres is not None and (n_avant is None or n_apres < n_avant):
-                    rouvertes.add(m if b_avant == 1 else f"{m}.r{b_avant}")
+                    nom_b = m if b_avant == 1 else f"{m}.r{b_avant}"
+                    (r_grp if d.groupe is not None else r_ctrl).add(nom_b)
+                elif n_avant is not None and n_apres is None:
+                    nom_v = ident_avant.nom_en_vigueur(d.zone, gr, m) or m
+                    if d.groupe is not None:
+                        c_grp.setdefault(m, nom_v)
+                    else:
+                        r_ctrl.add(nom_v)
             for m in sorted(d.suspendus):
                 if membres is not None:
                     if m not in membres:
@@ -158,9 +167,14 @@ class Cas:
                     gr = next((k[1] for k, a in attrs.items() if k[0] == d.zone and k[1].startswith(f"{d.organisation}/")
                                and m in (*a.telephones, *a.agents)), f"{d.organisation}/{PRINCIPAL}")
                 if ident_avant.suspendu(d.zone, gr, m) and not ident_apres.suspendu(d.zone, gr, m) and ident_apres.numero(d.zone, gr, m) is not None:
-                    chef = d.groupe if d.groupe is not None else gr.partition("/")[2]
-                    susp.setdefault("" if chef == PRINCIPAL else chef, set()).add(m)
-        return {z: (sorted(r), {g: sorted(ms) for g, ms in sorted(s.items()) if ms}) for z, (r, s) in sorted(par_zone.items()) if r or s}
+                    if d.groupe is not None:
+                        s_grp.setdefault(d.groupe, set()).add(m)
+                    else:
+                        s_ctrl.add(m)
+        return {
+            z: (sorted(rg), sorted(rc), sorted(cg), {g: sorted(ms) for g, ms in sorted(sg.items()) if ms}, sorted(sc))
+            for z, (rg, rc, cg, sg, sc) in sorted(par_zone.items()) if rg or rc or cg or sg or sc
+        }
 
     def ecarte(self, confiance: Confiance, e: str) -> bool:
         try:
@@ -322,15 +336,20 @@ def _preparer(c: Cas, cibles: set[str], a: argparse.Namespace) -> str:
     perdus = sorted((p, b) for p, b in tombes.items() if not p.name.startswith("revocations-"))
     dites.append("Documents qui ne compteront plus, à signer de nouveau, ou à garder s'ils sont honnêtes (--garder <empreinte>) :" + ("" if perdus else " aucun"))
     dites += [_dire_document(p, b) for p, b in perdus]
-    for z, (rouvertes, susp) in c.rouvertures(texte, tombes).items():
-        if rouvertes:
-            dites.append(f"ATTENTION, dans {z}, ces machines se ROUVRIRAIENT aussitôt si rien n'est fait avant : {', '.join(rouvertes)}")
-            dites.append(f"   Avant de révoquer, les bloquer au poste du contrôleur : bloquer {z} {' '.join(rouvertes)} --voir")
-        for g, ms in susp.items():
-            qui = f" de {g}" if g else ""
-            dites.append(f"ATTENTION, dans {z}, ces suspensions{qui} ne compteront plus : {', '.join(ms)}")
-            if g:
-                dites.append(f"   Avant de révoquer, les reprendre au poste du contrôleur : bloquer {z} {g} --voir")
+    for z, (r_grp, r_ctrl, c_grp, s_grp, s_ctrl) in c.rouvertures(texte, tombes).items():
+        if r_grp:
+            dites.append(f"ATTENTION, dans {z}, ces machines se ROUVRIRAIENT aussitôt si rien n'est fait avant : {', '.join(r_grp)}")
+            dites.append(f"   Avant de révoquer, les bloquer au poste du contrôleur : bloquer {z} {' '.join(r_grp)} --voir")
+        if c_grp:
+            dites.append(f"ATTENTION, dans {z}, ces remplaçantes en règle seraient COUPÉES sans leur preuve de groupe : {', '.join(c_grp)}")
+            dites.append(f"   Avant de révoquer, reprendre la preuve au poste du contrôleur : bloquer {z} {' '.join(c_grp)} --voir")
+        if r_ctrl:
+            dites.append(f"ATTENTION, dans {z}, le document du contrôleur tombe aussi ({', '.join(r_ctrl)}) : utiliser --garder <empreinte> s'il est honnête, ou les reprendre ensuite avec le nouveau contrôleur")
+        for g, ms in s_grp.items():
+            dites.append(f"ATTENTION, dans {z}, ces suspensions de {g} ne compteront plus : {', '.join(ms)}")
+            dites.append(f"   Avant de révoquer, les reprendre au poste du contrôleur : bloquer {z} {g} --voir")
+        if s_ctrl:
+            dites.append(f"ATTENTION, dans {z}, ces suspensions du contrôleur ne compteront plus : {', '.join(s_ctrl)} (utiliser --garder <empreinte> ou les reprendre ensuite avec le nouveau contrôleur)")
     if a.garder:
         dites.append(f"Documents gardés à votre demande : {', '.join(sorted(gardables[e].name for e in a.garder))}")
     vues_ici = {v for b in c.vue.en_place.values() if isinstance(v := (d := l.lire_objet(do.corps_de(b), 1 << 21)).get("zone", d.get("pour_zone")), str)}
