@@ -331,6 +331,22 @@ class Confiance:
                 raise ErreurFederation("groupe_revoque", "sous-contrôleur révoqué, avec tout son groupe")
         return bool(contre or vols)
 
+    def document_garde_remplacement(self, cert_place_pem: str, organisation: str, maintenant: datetime, document: str) -> bool:
+        """Vrai si au moins une liste active écarte ``cert_place_pem`` (sous-contrôleur) et cite ``document``."""
+        o = self._organisation(organisation)
+        try:
+            cert = verifier_feuille(cert_place_pem, organisation, o.ancres, o.ancres_appareils, self.revoques, maintenant)
+        except ErreurFederation:
+            return False
+        if cert.membre.type is not Type.SOUSCONTROLEUR:
+            return False
+        listes = [(s, z, x) for (org, s, z), x in self.listes.items() if org == organisation]
+        du_secours = [(s, z, x) for s, z, x in listes if est_secours(s, organisation)]
+        contre = [(s, x) for s, z, x in du_secours if x.agit and _ecarte(cert, s, z, x)]
+        if not contre:
+            contre = [(s, x) for s, z, x in listes if x.agit and _ecarte(cert, s, z, x)]
+        return bool(contre) and all(document in liste.gardes for _, liste in contre)
+
     @property
     def relais_en_cours(self) -> dict[tuple[str, str], Relais]:
         """Par organisation et zone, l'intérimaire d'une panne qui agit maintenant."""
