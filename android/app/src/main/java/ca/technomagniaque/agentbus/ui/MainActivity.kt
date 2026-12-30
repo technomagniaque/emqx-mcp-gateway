@@ -597,6 +597,9 @@ class MainActivity : AppCompatActivity() {
                             check(BusService.effacerRevocations(this@MainActivity)) {
                                 "effacement des listes de révocation impossible"
                             }
+                            check(BusService.effacerOrdresIncertains(this@MainActivity)) {
+                                "effacement des ordres non confirmés impossible"
+                            }
                         },
                     )
                 }

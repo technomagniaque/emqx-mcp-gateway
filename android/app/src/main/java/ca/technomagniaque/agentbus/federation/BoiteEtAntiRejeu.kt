@@ -43,6 +43,9 @@ class BoiteEtAntiRejeu(
 
     fun messages(): List<BusMessage> = synchronized(verrou) { messagesEnMemoire.toList() }
 
+    internal fun fichierOrdresIncertainsVoisin(): File? =
+        fichierDisque?.parentFile?.let { File(it, "agentbus-ordres-incertains.json") }
+
     /**
      * Enregistre **atomiquement** un message vérifié et sa clé d'anti-rejeu sur disque.
      * Jette [ErreurFederationProtocole] (`rejeu` ou `stockage_indisponible`) sans rien modifier

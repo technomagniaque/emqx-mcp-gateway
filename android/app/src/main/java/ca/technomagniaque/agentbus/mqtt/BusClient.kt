@@ -16,6 +16,7 @@ import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MagasinRevocations
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
+import ca.technomagniaque.agentbus.federation.RegistreOrdresIncertains
 import ca.technomagniaque.agentbus.federation.Revocations
 import ca.technomagniaque.agentbus.tls.TlsHandshakeInfo
 import com.hivemq.client.mqtt.MqttClientState
@@ -100,6 +101,7 @@ class BusClient(
     private val magasinRevocations: MagasinRevocations? = null,
     private val boitePersistante: BoiteEtAntiRejeu? = null,
     private val clock: Clock = Clock.systemUTC(),
+    private val registreOrdresIncertains: RegistreOrdresIncertains? = null,
 ) {
     companion object {
         const val DESCRIPTION = "AgentBus Android (mTLS post-quantique, double pile IPv6)"
@@ -149,21 +151,29 @@ class BusClient(
     private val messagesEnAttente = linkedMapOf<String, MessageEnAttente>()
     private val ordresIncertains = linkedMapOf<String, OrdreEnIncertitude>()
     private val ordresEnVol = mutableListOf<EnvoiOrdreEnVol>()
+    private val registreOrdresIncertainsEffectif: RegistreOrdresIncertains? =
+        registreOrdresIncertains ?: boitePersistante?.fichierOrdresIncertainsVoisin()?.let { RegistreOrdresIncertains(it) }
     @Volatile private var confianceActive: ConfianceLocale? =
         if (confiance != null && magasinRevocations != null) {
             magasinRevocations.appliquerSur(confiance)
         } else {
             confiance
         }
+    private val ordresIncertainsInitiaux: List<OrdreEnIncertitude> =
+        registreOrdresIncertainsEffectif?.actifs(clock.instant()).orEmpty()
     private val avertissementInitialStockage: String? = listOfNotNull(
         boitePersistante?.avertissementChargement,
         magasinRevocations?.avertissementChargement,
+        registreOrdresIncertainsEffectif?.avertissementChargement,
     ).joinToString("\n").takeIf { it.isNotEmpty() }
 
     @Volatile private var state = BusState(
         address = me.toString(),
         inbox = boitePersistante?.messages().orEmpty(),
-        lastError = avertissementInitialStockage,
+        lastError = avertissementInitialStockage ?: ordresIncertainsInitiaux.firstOrNull()?.let {
+            "ordre ${it.id} : envoi non confirmé, il peut encore arriver"
+        },
+        ordresNonConfirmes = ordresIncertainsInitiaux,
         avertissementStockage = avertissementInitialStockage,
         revocationsAbimees = magasinRevocations?.fichierAbime == true,
         derniereRevocation = magasinRevocations?.derniereEmission()?.let { LectureStricteProtocole.ecrireDateUtc(it) },
@@ -173,6 +183,11 @@ class BusClient(
     )
 
     init {
+        for (ord in ordresIncertainsInitiaux) {
+            ordresIncertains[ord.id] = ord
+            enregistrerMessageEnvoye(ord.id)
+            enregistrerOrdreEnvoye(ord.id)
+        }
         boitePersistante?.messages()?.let { initMsgs ->
             synchronized(inbox) {
                 inbox.addAll(initMsgs)
@@ -702,6 +717,17 @@ class BusClient(
         }
         val payloadBytes = CanonicalJson.compact(payload).toByteArray(Charsets.UTF_8)
         val expireA = extraireExpirePayload(payload) ?: clock.instant().plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
+        // A97 : écrire + fsync l'incertitude sur disque AVANT l'envoi MQTT ; si l'écriture échoue, ne pas envoyer.
+        if (msgId != null && registreOrdresIncertainsEffectif != null) {
+            try {
+                registreOrdresIncertainsEffectif.enregistrer(msgId, expireA, clock.instant())
+            } catch (e: Exception) {
+                val raison = e.message ?: e::class.java.simpleName
+                updateIfRunning { it.copy(lastError = "ordre $msgId NON envoyé : impossible d'enregistrer l'incertitude ($raison)") }
+                onDone("impossible d'enregistrer l'envoi sur disque ($raison)")
+                return
+            }
+        }
         // A96 : inscrire l'ordre comme incertain dès avant publishWith, pour bloquer toute double signature
         // et prévenir immédiatement si le client courant se déconnecte sans PUBACK (session gardée 24 h).
         val envoiEnVol = if (msgId != null) {
@@ -874,6 +900,7 @@ class BusClient(
 
     private fun retirerOrdreIncertain(id: String) {
         val now = clock.instant()
+        registreOrdresIncertainsEffectif?.retirer(id, now)
         val retire = synchronized(ordresIncertains) {
             val exp = ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }
             (ordresIncertains.remove(id) != null) || exp
@@ -944,6 +971,7 @@ class BusClient(
         val idAvis = avis.id
         var incertitudeModifiee = false
         if (idAvis != null) {
+            registreOrdresIncertainsEffectif?.retirer(idAvis, now)
             synchronized(ordresIncertains) {
                 if (ordresIncertains.remove(idAvis) != null) incertitudeModifiee = true
                 if (ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }) incertitudeModifiee = true
@@ -1243,8 +1271,11 @@ class BusClient(
         synchronized(ordresIncertains) {
             for (cle in cles) {
                 val id = cle.substringAfterLast('/')
-                if (id.isNotEmpty() && ordresIncertains.remove(id) != null) {
-                    incertitudeModifiee = true
+                if (id.isNotEmpty()) {
+                    registreOrdresIncertainsEffectif?.retirer(id, now)
+                    if (ordresIncertains.remove(id) != null) {
+                        incertitudeModifiee = true
+                    }
                 }
             }
             if (ordresIncertains.entries.removeIf { !it.value.expireA.isAfter(now) }) {
