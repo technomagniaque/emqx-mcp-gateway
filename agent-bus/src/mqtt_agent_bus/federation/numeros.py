@@ -185,6 +185,7 @@ class Identifiants:
         self._suspendus: set[_Place] = set()
         self._groupes: dict[tuple[str, str, str], set[str]] = {}         # groupes dont le document cite cette machine
         self._valables: dict[tuple[_Place, int], int] = {}               # (place, numéro mort) -> numéro valable
+        self._levees_controleur: set[tuple[_Place, int]] = set()         # (place, numéro mort) levés dans un document du contrôleur
         for d in tous:
             for m, n in d.brules.items():
                 place = self._place(d, m)
@@ -220,6 +221,8 @@ class Identifiants:
                     if portee is None or d.groupe in (None, portee):
                         vise = self._place(d, p.machine, portee), p.brule
                         self._valables[vise] = max(p.valable, self._valables.get(vise, 0))
+                        if d.groupe is None and p.valable == 1:
+                            self._levees_controleur.add(vise)
 
     def _place(self, d: Document, machine: str, portee: str | None = None) -> _Place:
         groupe = d.groupe or portee
@@ -295,9 +298,11 @@ class Identifiants:
             return 1
         if remp := max((v for p in (p_ctrl, p_grp) if (v := self._valables.get((p, brule), 0)) > 1), default=0):
             return remp
-        if self._valables.get((p_ctrl, brule), 0) == 1:
+        if (p_ctrl, brule) in self._levees_controleur or (p_grp, brule) in self._levees_controleur:
             return 1
-        if self._valables.get((p_grp, brule), 0) == 1 and (not b_ctrl or self._valables.get((p_ctrl, b_ctrl), 0) == 1):
+        if self._valables.get((p_grp, brule), 0) == 1 and (
+            not b_ctrl or (p_ctrl, b_ctrl) in self._levees_controleur or (p_grp, b_ctrl) in self._levees_controleur
+        ):
             return 1
         return None
 

@@ -23,6 +23,7 @@ ZONE = "zone-a"
 GROUPE = f"{ORG}/serveur-g"
 MACHINE = "mobile-g"
 CLE_ADMIN = "a" * 64
+CLE_RESP = "b" * 64
 MAINTENANT = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
 
 
@@ -40,13 +41,16 @@ def _reglages() -> Reglages:
         vol=1,
         secours_partage=DEUX_JUGES,
         genres=frozenset({PHRASE}),
-        administrateurs={"adm-1": Administrateur(PHRASE, CLE_ADMIN)},
+        administrateurs={
+            "adm-1": Administrateur(PHRASE, CLE_ADMIN),
+            "resp-1": Administrateur(PHRASE, CLE_RESP, groupe="serveur-g"),
+        },
         decisions=frozenset(),
         empreinte="0" * 64,
     )
 
 
-def _doc(groupe: str | None, brules: dict[str, int], *preuves: tuple[int, int]) -> Document:
+def _doc(groupe: str | None, brules: dict[str, int], *preuves: tuple[int, int] | tuple[int, int, str]) -> Document:
     return Document(
         organisation=ORG,
         zone=ZONE,
@@ -55,15 +59,19 @@ def _doc(groupe: str | None, brules: dict[str, int], *preuves: tuple[int, int]) 
         version=1,
         emis=MAINTENANT,
         brules=brules,
-        preuves=tuple(Preuve(MACHINE, brule, valable, f"{brule}-{valable}".ljust(64, "0"), CLE_ADMIN) for brule, valable in preuves),
+        preuves=tuple(
+            Preuve(MACHINE, b, v, f"{b}-{v}-{cle[:4]}".ljust(64, "0"), cle)
+            for p in preuves
+            for b, v, cle in [(p if len(p) == 3 else (*p, CLE_ADMIN))]
+        ),
         suspendus=frozenset(),
         empreinte="1" * 64,
     )
 
 
-def _numero(docs: list[Document], ordre_inverse: bool) -> int | None:
+def _numero(docs: list[Document], ordre_inverse: bool, groupe: str = GROUPE) -> int | None:
     suite = list(reversed(docs)) if ordre_inverse else docs
-    return Identifiants(suite, [_reglages()]).numero(ZONE, GROUPE, MACHINE)
+    return Identifiants(suite, [_reglages()]).numero(ZONE, groupe, MACHINE)
 
 
 ORDRES = pytest.mark.parametrize("ordre_inverse", [False, True])
@@ -122,4 +130,22 @@ def test_bloque_sans_preuve_donne_none(ordre_inverse: bool) -> None:
     """Règle 4 : sans preuve au plus grand numéro bloqué -> None."""
     d_ctrl = _doc(None, {MACHINE: 1})
     d_grp = _doc("serveur-g", {MACHINE: 2})
+    assert _numero([d_ctrl, d_grp], ordre_inverse) is None
+
+
+@ORDRES
+def test_accord_du_responsable_dans_le_document_du_controleur_compte_pour_ce_groupe(ordre_inverse: bool) -> None:
+    """Recopié par le contrôleur, l'accord du responsable lève aussi le blocage du groupe, sans s'étendre hors de ce groupe."""
+    d_ctrl = _doc(None, {MACHINE: 1}, (1, 1, CLE_RESP))
+    d_grp = _doc("serveur-g", {MACHINE: 1})
+    assert _numero([d_ctrl, d_grp], ordre_inverse) == 1
+    assert _numero([d_ctrl, d_grp], ordre_inverse, f"{ORG}/principal") is None
+    assert _numero([d_ctrl, d_grp], ordre_inverse, f"{ORG}/serveur-h") is None
+
+
+@ORDRES
+def test_accord_du_responsable_dans_le_document_du_groupe_seul_ne_leve_pas_le_controleur(ordre_inverse: bool) -> None:
+    """Le même accord, présent seulement dans le document du groupe, ne lève pas le blocage du contrôleur."""
+    d_ctrl = _doc(None, {MACHINE: 1})
+    d_grp = _doc("serveur-g", {MACHINE: 1}, (1, 1, CLE_RESP))
     assert _numero([d_ctrl, d_grp], ordre_inverse) is None
