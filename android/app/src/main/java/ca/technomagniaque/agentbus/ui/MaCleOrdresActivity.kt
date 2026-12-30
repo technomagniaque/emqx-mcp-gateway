@@ -108,7 +108,9 @@ open class MaCleOrdresActivity : AppCompatActivity() {
         }
         root.addView(retour)
 
-        setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
+        val scroll = ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) }
+        setContentView(scroll)
+        MargesEcran.appliquerSurScroll(this, scroll)
     }
 
     protected open fun chargerClePubliqueOrdres(alias: String): PublicKey? =

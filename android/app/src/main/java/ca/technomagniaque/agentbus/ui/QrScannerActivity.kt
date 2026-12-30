@@ -57,6 +57,7 @@ class QrScannerActivity : AppCompatActivity() {
             textSize = 15f
             setPadding(32, 48, 32, 32)
         }
+        val baseMargeBasse = 48
         val annuler = Button(this).apply {
             text = "Annuler"
             setOnClickListener { finish() }
@@ -69,10 +70,21 @@ class QrScannerActivity : AppCompatActivity() {
         root.addView(
             annuler,
             FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = 48
+                bottomMargin = baseMargeBasse
             },
         )
         setContentView(root)
+        MargesEcran.appliquerSurOverlayCamera(
+            activity = this,
+            root = root,
+            info = info,
+            annuler = annuler,
+            infoPadGauche = 32,
+            infoPadHaut = 48,
+            infoPadDroite = 32,
+            infoPadBas = 32,
+            annulerMargeBasse = baseMargeBasse,
+        )
     }
 
     override fun onResume() {
