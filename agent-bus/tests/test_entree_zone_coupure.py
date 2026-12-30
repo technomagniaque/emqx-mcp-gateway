@@ -177,16 +177,16 @@ def test_preparer_ecrit_le_choix(tmp_path, mots, voulu):
     assert json.loads(f["entree.json"])["coupure"] is voulu
 
 
-# --- un sous-contrôleur bloqué ne bloque plus personne
+# --- les blocages d'un sous-contrôleur bloqué
 
 @pytest.mark.parametrize("ordre", ["chef_d_abord", "chef_ensuite"])
-def test_les_blocages_d_un_sous_controleur_bloque_ne_comptent_plus(s, ordre):
-    """Même réponse quel que soit l'ordre d'arrivée."""
+def test_les_blocages_d_un_sous_controleur_bloque_comptent_toujours(s, ordre):
+    """Un blocage ne se rouvre jamais tout seul, quel que soit l'ordre d'arrivée."""
     gestes = [lambda: s.bloquer(1, {"serveur-g": 1}), lambda: s.bloquer(1, {"ia-g1": 1}, groupe="serveur-g", qui=s.e.chef_g)]
     for geste in gestes if ordre == "chef_d_abord" else gestes[::-1]:
         geste()
     s.tour()
-    assert "serveur-g" in s.fermees() and "ia-g1" not in s.fermees()
+    assert {"serveur-g", "ia-g1"} <= s.fermees()
 
 
 def test_repris_par_le_controleur_le_blocage_reste(s):

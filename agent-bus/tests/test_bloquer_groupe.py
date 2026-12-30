@@ -77,11 +77,11 @@ def refuse(g, capsys, code, *mots, commande=bloquer):
     assert code in capsys.readouterr().err
 
 
-def document(g, version, brules, chef="g", **plus):
+def document(g, version, brules, chef="g", identite=None, **plus):
     """Ce qu'un sous-contrôleur signerait sans l'outil."""
     c = {"v": 1, "organisation": "organisation-a", "zone": "zone-a", "groupe": f"serveur-{chef}", "mandat": 1, "version": version, "emis": l.ecrire_date(maintenant_utc()),
          "brules": brules, "preuves": [], "suspendus": [], **plus}
-    signataire = vues.controleur(g.racine / chef, "zone-a")
+    signataire = vues.controleur(g.racine / (identite or chef), "zone-a")
     (g.z / "documents" / f"identifiants-serveur-{chef}-{version}.json").write_text(signer_identifiants(l.ecrire_json(c), signataire))
 
 
