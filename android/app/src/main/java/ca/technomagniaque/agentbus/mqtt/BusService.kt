@@ -84,11 +84,8 @@ class BusService : Service() {
             val ancien = java.io.File(context.filesDir, "agentbus-rejeu.tsv")
             val boite = java.io.File(context.filesDir, "agentbus-boite-et-rejeu.json")
             val okAncien = !ancien.exists() || ancien.delete()
-            val okBoite = !boite.exists() || boite.delete()
-            val okIllisibles = context.filesDir
-                .listFiles { _, name -> name.startsWith("agentbus-boite-et-rejeu.json.illisible-") }
-                ?.all { it.delete() } ?: true
-            return okAncien && okBoite && okIllisibles
+            val okBoite = ca.technomagniaque.agentbus.federation.BoiteEtAntiRejeu.effacerFichiers(boite)
+            return okAncien && okBoite
         }
 
         fun effacerRevocations(context: Context): Boolean =
@@ -304,7 +301,8 @@ class BusService : Service() {
         if (client == null) {
             val endpoints = NetworkEndpoints(this)
             val boiteEtRejeu = ca.technomagniaque.agentbus.federation.BoiteEtAntiRejeu(
-                java.io.File(filesDir, "agentbus-boite-et-rejeu.json"),
+                fichierDisque = java.io.File(filesDir, "agentbus-boite-et-rejeu.json"),
+                chargerAsynchrone = true,
             )
             val magasinRevocations = MagasinRevocations(java.io.File(filesDir, "agentbus-revocations.json"))
             val registreOrdresIncertains = RegistreOrdresIncertains(java.io.File(filesDir, "agentbus-ordres-incertains.json"))

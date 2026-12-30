@@ -16,25 +16,38 @@ class RegistreAntiRejeu(
     private val verrou = Any()
     private val vus = linkedMapOf<String, Long>()
 
+    private var chargementValide = true
+
     init {
-        if (fichierDisque != null && fichierDisque.isFile) {
-            chargerDepuisDisque()
+        if (fichierDisque != null && fichierDisque.exists()) {
+            chargerDepuisDisqueStrict()
         }
     }
 
-    companion object {
-        fun cleRejeu(organisation: String, zoneOrigine: String, id: String): String =
-            "$organisation/$zoneOrigine/$id"
-    }
+    internal fun estValideAuChargement(): Boolean = chargementValide
 
-    private fun chargerDepuisDisque() {
+    private fun chargerDepuisDisqueStrict() {
         val f = fichierDisque ?: return
-        val lignes = runCatching { f.readLines(Charsets.UTF_8) }.getOrNull().orEmpty()
+        if (!f.isFile) {
+            chargementValide = false
+            return
+        }
+        val lignes = f.readLines(Charsets.UTF_8)
         for (ligne in lignes) {
+            if (ligne.isEmpty()) continue
             val sep = ligne.lastIndexOf('\t')
-            if (sep <= 0) continue
+            if (sep <= 0) {
+                chargementValide = false
+                vus.clear()
+                return
+            }
             val cle = ligne.substring(0, sep)
-            val fin = ligne.substring(sep + 1).toLongOrNull() ?: continue
+            val fin = ligne.substring(sep + 1).toLongOrNull()
+            if (fin == null || cle.contains('\u0000')) {
+                chargementValide = false
+                vus.clear()
+                return
+            }
             vus[cle] = fin
         }
     }
@@ -112,10 +125,27 @@ class RegistreAntiRejeu(
 
     fun tailleActuelle(): Int = synchronized(verrou) { vus.size }
 
+    companion object {
+        fun cleRejeu(organisation: String, zoneOrigine: String, id: String): String =
+            "$organisation/$zoneOrigine/$id"
+    }
+
+    internal fun persisterSnapshot(snapshot: Map<String, Long>) {
+        synchronized(verrou) {
+            persisterSurDisqueSaufErreur(snapshot)
+            vus.clear()
+            vus.putAll(snapshot)
+        }
+    }
+
     fun effacer() {
         synchronized(verrou) {
             vus.clear()
-            fichierDisque?.delete()
+            fichierDisque?.let { f ->
+                File(f.parentFile, "${f.name}.tmp").delete()
+                f.delete()
+                f.parentFile?.listFiles { _, n -> n.startsWith("${f.name}.illisible-") }?.forEach { it.delete() }
+            }
         }
     }
 

@@ -159,17 +159,22 @@ class BusClient(
         } else {
             confiance
         }
+    private val boiteChargeeSynchrone: Boolean =
+        boitePersistante == null || runCatching {
+            val f = BoiteEtAntiRejeu::class.java.getDeclaredField("chargerAsynchrone").apply { isAccessible = true }
+            f.getBoolean(boitePersistante) == false
+        }.getOrDefault(true)
     private val ordresIncertainsInitiaux: List<OrdreEnIncertitude> =
         registreOrdresIncertainsEffectif?.actifs(clock.instant()).orEmpty()
     private val avertissementInitialStockage: String? = listOfNotNull(
-        boitePersistante?.avertissementChargement,
+        if (boiteChargeeSynchrone) boitePersistante?.avertissementChargement else null,
         magasinRevocations?.avertissementChargement,
         registreOrdresIncertainsEffectif?.avertissementChargement,
     ).joinToString("\n").takeIf { it.isNotEmpty() }
 
     @Volatile private var state = BusState(
         address = me.toString(),
-        inbox = boitePersistante?.messages().orEmpty(),
+        inbox = if (boiteChargeeSynchrone) boitePersistante?.messages().orEmpty() else emptyList(),
         lastError = avertissementInitialStockage ?: ordresIncertainsInitiaux.firstOrNull()?.let {
             "ordre ${it.id} : envoi non confirmé, il peut encore arriver"
         },
@@ -188,17 +193,28 @@ class BusClient(
             enregistrerMessageEnvoye(ord.id)
             enregistrerOrdreEnvoye(ord.id)
         }
-        boitePersistante?.messages()?.let { initMsgs ->
-            synchronized(inbox) {
-                inbox.addAll(initMsgs)
-                for (m in initMsgs) {
-                    val cleSeen = if (m.organisation != null && m.zoneOrigine != null) {
-                        "${m.organisation}/${m.zoneOrigine}/${m.id}"
-                    } else {
-                        m.id
-                    }
-                    seen.add(cleSeen)
+        if (boitePersistante != null && boiteChargeeSynchrone) {
+            initialiserBoiteEnMemoire(boitePersistante.messages(), boitePersistante.avertissementChargement)
+        }
+    }
+
+    private fun combinerAvertissementsStockage(): String? = listOfNotNull(
+        boitePersistante?.avertissementChargement,
+        magasinRevocations?.avertissementChargement,
+        registreOrdresIncertainsEffectif?.avertissementChargement,
+    ).joinToString("\n").takeIf { it.isNotEmpty() }
+
+    private fun initialiserBoiteEnMemoire(initMsgs: List<BusMessage>, @Suppress("UNUSED_PARAMETER") avert: String?) {
+        synchronized(inbox) {
+            inbox.clear()
+            inbox.addAll(initMsgs)
+            for (m in initMsgs) {
+                val cleSeen = if (m.organisation != null && m.zoneOrigine != null) {
+                    "${m.organisation}/${m.zoneOrigine}/${m.id}"
+                } else {
+                    m.id
                 }
+                seen.add(cleSeen)
             }
         }
     }
@@ -225,6 +241,23 @@ class BusClient(
     private var renvoiPlanifie: ScheduledFuture<*>? = null
     private var retryDelayS = MIN_RETRY_S
     @Volatile private var stopped = false
+
+    init {
+        if (boitePersistante != null && !boiteChargeeSynchrone) {
+            exec.execute {
+                val msgs = boitePersistante.messages()
+                initialiserBoiteEnMemoire(msgs, boitePersistante.avertissementChargement)
+                updateIfRunning { st ->
+                    val avert = combinerAvertissementsStockage()
+                    st.copy(
+                        inbox = synchronized(inbox) { inbox.toList() },
+                        avertissementStockage = avert,
+                        lastError = st.lastError ?: avert,
+                    )
+                }
+            }
+        }
+    }
 
     fun connect() {
         stopped = false
@@ -1203,7 +1236,7 @@ class BusClient(
                 rejetErreur?.let { err -> updateIfRunning { it.copy(lastError = err) } }
                 return true
             }
-            if (msg.avisRefus == null && zone != null && boitePersistante != null) {
+            val messageRecu: BusMessage = if (msg.avisRefus == null && zone != null && boitePersistante != null) {
                 val expire = msg.expireEpochSec?.let { Instant.ofEpochSecond(it) }
                     ?: now.plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
                 try {
@@ -1219,29 +1252,36 @@ class BusClient(
                     updateIfRunning { it.copy(lastError = "Enveloppe rejetée (${e.code}) : ${e.message}") }
                     return true
                 }
+            } else {
+                msg.allegePourStockage()
             }
             synchronized(inbox) {
-                if (msg.avisRefus == null) {
-                    val cleSeen = if (msg.organisation != null && msg.zoneOrigine != null) {
-                        "${msg.organisation}/${msg.zoneOrigine}/${msg.id}"
+                if (messageRecu.avisRefus == null) {
+                    val cleSeen = if (messageRecu.organisation != null && messageRecu.zoneOrigine != null) {
+                        "${messageRecu.organisation}/${messageRecu.zoneOrigine}/${messageRecu.id}"
                     } else {
-                        msg.id
+                        messageRecu.id
                     }
                     if (!seen.add(cleSeen)) {
-                        if (zone != null && msg.organisation != null && msg.zoneOrigine != null) {
+                        if (zone != null && messageRecu.organisation != null && messageRecu.zoneOrigine != null) {
                             publierPris(cleSeen)
                         }
                         return true
                     }
                     if (seen.size > 2000) seen.remove(seen.first())
                 }
-                inbox.addFirst(msg)
-                while (inbox.size > MAX_INBOX) inbox.removeLast()
+                if (messageRecu.avisRefus == null && zone != null && boitePersistante != null) {
+                    inbox.clear()
+                    inbox.addAll(boitePersistante.messages())
+                } else {
+                    inbox.addFirst(messageRecu)
+                    while (inbox.size > MAX_INBOX) inbox.removeLast()
+                }
             }
-            if (msg.avisRefus == null && zone != null && msg.organisation != null && msg.zoneOrigine != null) {
-                publierPris(RegistreAntiRejeu.cleRejeu(msg.organisation, msg.zoneOrigine, msg.id))
+            if (messageRecu.avisRefus == null && zone != null && messageRecu.organisation != null && messageRecu.zoneOrigine != null) {
+                publierPris(RegistreAntiRejeu.cleRejeu(messageRecu.organisation, messageRecu.zoneOrigine, messageRecu.id))
             }
-            msg.avisRefus?.let { traiterAvisRefus(it) }
+            messageRecu.avisRefus?.let { traiterAvisRefus(it) }
             val idsAttente = idsMessagesEnAttente()
             updateIfRunning {
                 val nouveauStatutCle = if (msg.avisRefus?.code == "cle_ordres_inconnue") {

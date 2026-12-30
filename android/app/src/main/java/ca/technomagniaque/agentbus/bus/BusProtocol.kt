@@ -11,14 +11,14 @@ import java.time.Instant
 import java.util.UUID
 
 /** Message reçu dans la boîte de réception (enveloppe fédérée § 4, avis passerelle, ou bus local). */
-data class BusMessage(
+class BusMessage(
     val id: String,
     val from: String,
     val to: String,
     val text: String,
     val thread: String?,
     val replyTo: String?,
-    val data: Any?,
+    data: Any?,
     val sentAt: String?,
     val senderAccount: String,
     val signaturePresente: Boolean = false,
@@ -31,35 +31,155 @@ data class BusMessage(
     val provenanceNonVerifiee: String? = null,
     val avisRefus: AvisRefusPasserelle? = null,
     val expireEpochSec: Long? = null,
+    val dataJson: String? = null,
+    val doublonPossible: Boolean = false,
 ) {
+    private val dataBrute: Any? = if (dataJson == null) data else null
+
+    /** Décodage paresseux à l'affichage ; la boîte et la mémoire ne retiennent que [dataJson]. */
+    val data: Any?
+        get() = dataBrute ?: dataJson?.let { runCatching { CanonicalJson.parse(it) }.getOrNull() }
+
+    /** Copie allégée qui ne retient aucune arborescence décodée en mémoire. */
+    fun allegePourStockage(avecDoublonPossible: Boolean = doublonPossible): BusMessage {
+        val json = dataJson ?: dataBrute?.let { CanonicalJson.compact(it) }
+        return BusMessage(
+            id = id,
+            from = from,
+            to = to,
+            text = text,
+            thread = thread,
+            replyTo = replyTo,
+            data = null,
+            sentAt = sentAt,
+            senderAccount = senderAccount,
+            signaturePresente = signaturePresente,
+            signatureVerifiee = signatureVerifiee,
+            receivedAt = receivedAt,
+            organisation = organisation,
+            zoneOrigine = zoneOrigine,
+            zoneDestination = zoneDestination,
+            cheminSauts = cheminSauts,
+            provenanceNonVerifiee = provenanceNonVerifiee,
+            avisRefus = avisRefus,
+            expireEpochSec = expireEpochSec,
+            dataJson = json,
+            doublonPossible = avecDoublonPossible,
+        )
+    }
+
     /** Libellé d'état de signature : jamais « vérifiée » sans preuve cryptographique locale. */
-    fun etiquetteSignature(): String = when {
-        avisRefus != null -> ""
-        provenanceNonVerifiee != null -> " [$provenanceNonVerifiee]"
-        signatureVerifiee -> " [signature vérifiée]"
-        signaturePresente -> " [signature non vérifiée]"
-        else -> ""
+    fun etiquetteSignature(): String {
+        val base = when {
+            avisRefus != null -> ""
+            provenanceNonVerifiee != null -> " [$provenanceNonVerifiee]"
+            signatureVerifiee -> " [signature vérifiée]"
+            signaturePresente -> " [signature non vérifiée]"
+            else -> ""
+        }
+        return if (doublonPossible) "$base [doublon possible]" else base
     }
 
     /** Libellé de zone pour l'affichage (`null` uniquement pour un message local sans enveloppe). */
-    fun resumeZone(): String? = when {
-        avisRefus != null -> when (avisRefus.code) {
-            "non_lu" -> "[lecture non confirmée]"
-            "rejeu" -> "[déjà pris en charge]"
-            else -> "[avis passerelle ${avisRefus.code}]"
-        }
-        provenanceNonVerifiee != null -> "[$provenanceNonVerifiee]"
-        zoneOrigine != null -> {
-            val base = if (zoneDestination != null && zoneOrigine != zoneDestination) {
-                "inter-zone $zoneOrigine -> $zoneDestination"
-            } else {
-                "zone $zoneOrigine"
+    fun resumeZone(): String? {
+        val base = when {
+            avisRefus != null -> when (avisRefus.code) {
+                "non_lu" -> "[lecture non confirmée]"
+                "rejeu" -> "[déjà pris en charge]"
+                else -> "[avis passerelle ${avisRefus.code}]"
             }
-            val sauts = if (cheminSauts > 0) ", $cheminSauts saut(s)" else ""
-            "[$base$sauts]"
+            provenanceNonVerifiee != null -> "[$provenanceNonVerifiee]"
+            zoneOrigine != null -> {
+                val dest = if (zoneDestination != null && zoneOrigine != zoneDestination) {
+                    "inter-zone $zoneOrigine -> $zoneDestination"
+                } else {
+                    "zone $zoneOrigine"
+                }
+                val sauts = if (cheminSauts > 0) ", $cheminSauts saut(s)" else ""
+                "[$dest$sauts]"
+            }
+            else -> null
         }
-        else -> null
+        return when {
+            !doublonPossible -> base
+            base == null -> "[doublon possible]"
+            else -> "$base [doublon possible]"
+        }
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BusMessage) return false
+        return id == other.id &&
+            from == other.from &&
+            to == other.to &&
+            text == other.text &&
+            thread == other.thread &&
+            replyTo == other.replyTo &&
+            dataJson == other.dataJson &&
+            dataBrute == other.dataBrute &&
+            sentAt == other.sentAt &&
+            senderAccount == other.senderAccount &&
+            signaturePresente == other.signaturePresente &&
+            signatureVerifiee == other.signatureVerifiee &&
+            receivedAt == other.receivedAt &&
+            organisation == other.organisation &&
+            zoneOrigine == other.zoneOrigine &&
+            zoneDestination == other.zoneDestination &&
+            cheminSauts == other.cheminSauts &&
+            provenanceNonVerifiee == other.provenanceNonVerifiee &&
+            avisRefus == other.avisRefus &&
+            expireEpochSec == other.expireEpochSec &&
+            doublonPossible == other.doublonPossible
+    }
+
+    override fun hashCode(): Int = java.util.Objects.hash(id, from, to, text, receivedAt, doublonPossible)
+
+    fun copy(
+        id: String = this.id,
+        from: String = this.from,
+        to: String = this.to,
+        text: String = this.text,
+        thread: String? = this.thread,
+        replyTo: String? = this.replyTo,
+        data: Any? = this.dataBrute,
+        sentAt: String? = this.sentAt,
+        senderAccount: String = this.senderAccount,
+        signaturePresente: Boolean = this.signaturePresente,
+        signatureVerifiee: Boolean = this.signatureVerifiee,
+        receivedAt: String = this.receivedAt,
+        organisation: String? = this.organisation,
+        zoneOrigine: String? = this.zoneOrigine,
+        zoneDestination: String? = this.zoneDestination,
+        cheminSauts: Int = this.cheminSauts,
+        provenanceNonVerifiee: String? = this.provenanceNonVerifiee,
+        avisRefus: AvisRefusPasserelle? = this.avisRefus,
+        expireEpochSec: Long? = this.expireEpochSec,
+        dataJson: String? = if (data === this.dataBrute) this.dataJson else null,
+        doublonPossible: Boolean = this.doublonPossible,
+    ): BusMessage = BusMessage(
+        id = id,
+        from = from,
+        to = to,
+        text = text,
+        thread = thread,
+        replyTo = replyTo,
+        data = data,
+        sentAt = sentAt,
+        senderAccount = senderAccount,
+        signaturePresente = signaturePresente,
+        signatureVerifiee = signatureVerifiee,
+        receivedAt = receivedAt,
+        organisation = organisation,
+        zoneOrigine = zoneOrigine,
+        zoneDestination = zoneDestination,
+        cheminSauts = cheminSauts,
+        provenanceNonVerifiee = provenanceNonVerifiee,
+        avisRefus = avisRefus,
+        expireEpochSec = expireEpochSec,
+        dataJson = dataJson,
+        doublonPossible = doublonPossible,
+    )
 }
 
 /** Agent présent sur le bus (topic `agents/presence/<host>/<kind>/<instance>` ou passerelle). */
@@ -223,7 +343,7 @@ object BusProtocol {
                 text = m.texte,
                 thread = m.fil,
                 replyTo = m.reponseA,
-                data = m.donnees,
+                data = null,
                 sentAt = LectureStricteProtocole.ecrireDateUtc(m.emis),
                 senderAccount = verif.chemin.lastOrNull()?.nom ?: "passerelle",
                 signaturePresente = true,
@@ -235,6 +355,7 @@ object BusProtocol {
                 cheminSauts = verif.chemin.size,
                 provenanceNonVerifiee = if (verif.origineVerifiee) null else EnveloppeMessage.TEXTE_ORIGINE_INCONNUE,
                 expireEpochSec = m.expire.epochSecond,
+                dataJson = m.donnees?.let { CanonicalJson.compact(it) },
             )
         }
 
@@ -293,12 +414,13 @@ object BusProtocol {
             text = data["text"]?.toString() ?: "",
             thread = data["thread"] as? String,
             replyTo = data["reply_to"] as? String,
-            data = data["data"],
+            data = null,
             sentAt = data["sent_at"] as? String,
             senderAccount = Addressing.senderAccountFromTopic(topic),
             signaturePresente = data["signature"] is Map<*, *>,
             signatureVerifiee = false,
             receivedAt = OrderSignature.isoUtc(now),
+            dataJson = data["data"]?.let { CanonicalJson.compact(it) },
         )
     }
 
