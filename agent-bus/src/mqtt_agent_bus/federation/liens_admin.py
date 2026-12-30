@@ -119,7 +119,7 @@ def _identite_pour_demande(dossier: Path, organisation: str | None = None) -> tu
     """(nom qualifié du membre, vrai si l'organisation vient d'une autorité installée)."""
     if organisation is not None:
         l.identifiant(organisation, "organisation")
-    if (dossier / dm.AC).exists():
+    if os.path.lexists(dossier / dm.AC):
         inst = dm._organisation(lire_certificat(dm._lire(dossier / dm.AC, MAX_CERT_PEM)))
         if organisation is not None and organisation != inst:
             raise ErreurFederation("organisation_differente", f"{dossier / dm.AC} est de l'organisation {inst}, pas de {organisation}")
