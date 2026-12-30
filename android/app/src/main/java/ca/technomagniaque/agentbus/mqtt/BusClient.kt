@@ -148,6 +148,7 @@ class BusClient(
     private val seen = LinkedHashSet<String>()
     private val recentSentIds = ArrayDeque<String>()
     private val ordresEnvoyesIds = ArrayDeque<String>()
+    private val ordresRefusesDefinitivementIds = ArrayDeque<String>()
     private val messagesEnAttente = linkedMapOf<String, MessageEnAttente>()
     private val ordresIncertains = linkedMapOf<String, OrdreEnIncertitude>()
     private val ordresEnVol = mutableListOf<EnvoiOrdreEnVol>()
@@ -1004,6 +1005,9 @@ class BusClient(
         val idAvis = avis.id
         var incertitudeModifiee = false
         if (idAvis != null) {
+            if (!avis.estPassager() && avis.code != "rejeu") {
+                enregistrerOrdreRefuseDefinitivement(idAvis)
+            }
             registreOrdresIncertainsEffectif?.retirer(idAvis, now)
             synchronized(ordresIncertains) {
                 if (ordresIncertains.remove(idAvis) != null) incertitudeModifiee = true
@@ -1098,28 +1102,30 @@ class BusClient(
         return runCatching { LectureStricteProtocole.dateUtcStrict(expireStr, "expire") }.getOrNull()
     }
 
-    private fun enregistrerOrdreEnvoye(id: String) {
-        synchronized(ordresEnvoyesIds) {
-            if (ordresEnvoyesIds.contains(id)) return
-            ordresEnvoyesIds.addLast(id)
-            while (ordresEnvoyesIds.size > MAX_RECENT_SENT) {
-                ordresEnvoyesIds.removeFirst()
+    private fun ajouterDansFileBornee(file: ArrayDeque<String>, id: String) {
+        synchronized(file) {
+            if (file.contains(id)) return
+            file.addLast(id)
+            while (file.size > MAX_RECENT_SENT) {
+                file.removeFirst()
             }
         }
     }
+
+    private fun enregistrerOrdreEnvoye(id: String) =
+        ajouterDansFileBornee(ordresEnvoyesIds, id)
 
     private fun estOrdreEnvoye(id: String): Boolean =
         synchronized(ordresEnvoyesIds) { ordresEnvoyesIds.contains(id) }
 
-    private fun enregistrerMessageEnvoye(id: String) {
-        synchronized(recentSentIds) {
-            if (recentSentIds.contains(id)) return
-            recentSentIds.addLast(id)
-            while (recentSentIds.size > MAX_RECENT_SENT) {
-                recentSentIds.removeFirst()
-            }
-        }
-    }
+    private fun enregistrerOrdreRefuseDefinitivement(id: String) =
+        ajouterDansFileBornee(ordresRefusesDefinitivementIds, id)
+
+    private fun estOrdreRefuseDefinitivement(id: String): Boolean =
+        synchronized(ordresRefusesDefinitivementIds) { ordresRefusesDefinitivementIds.contains(id) }
+
+    private fun enregistrerMessageEnvoye(id: String) =
+        ajouterDansFileBornee(recentSentIds, id)
 
     private fun estMessageEnvoyeRecemment(id: String): Boolean =
         synchronized(recentSentIds) { recentSentIds.contains(id) }
@@ -1284,10 +1290,13 @@ class BusClient(
             messageRecu.avisRefus?.let { traiterAvisRefus(it) }
             val idsAttente = idsMessagesEnAttente()
             updateIfRunning {
-                val nouveauStatutCle = if (msg.avisRefus?.code == "cle_ordres_inconnue") {
-                    StatutCleOrdresTelephone.EN_ATTENTE_ACCORD
-                } else {
-                    it.statutCleOrdres
+                val nouveauStatutCle = when {
+                    msg.avisRefus?.code == "cle_ordres_inconnue" -> StatutCleOrdresTelephone.EN_ATTENTE_ACCORD
+                    msg.avisRefus?.code == "rejeu" &&
+                        msg.avisRefus.id != null &&
+                        estOrdreEnvoye(msg.avisRefus.id) &&
+                        !estOrdreRefuseDefinitivement(msg.avisRefus.id) -> StatutCleOrdresTelephone.ACCEPTEE
+                    else -> it.statutCleOrdres
                 }
                 it.copy(
                     inbox = synchronized(inbox) { inbox.toList() },
@@ -1344,7 +1353,7 @@ class BusClient(
         var ordrePris = false
         for (cle in cles) {
             val id = cle.substringAfterLast('/')
-            if (id.isNotEmpty() && estOrdreEnvoye(id)) {
+            if (id.isNotEmpty() && estOrdreEnvoye(id) && !estOrdreRefuseDefinitivement(id)) {
                 ordrePris = true
                 break
             }
