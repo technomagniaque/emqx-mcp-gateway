@@ -158,6 +158,19 @@ def test_une_levee_dont_l_administrateur_est_parti_ne_retient_pas_l_outil(g, p, 
     assert p.lire().numero("mobile-g") is None
 
 
+def test_l_outil_retient_le_plus_grand_numero_de_toutes_les_versions(g, capsys):  # noqa: F811
+    """La version 2, d'un nouveau certificat, dit moins que la 1 ; les deux sont tombées, et le contrôleur avait déjà signé le numéro 1."""
+    document(g, 1, {"mobile-g": 5})
+    revoquer_le_chef(g, capsys)
+    identite(g, "souscontroleur", "serveur-g", "g3")
+    document(g, 2, {"mobile-g": 2}, identite="g3")
+    assert revoquer(g, g.racine / "g3" / "souscontroleur-serveur-g.crt") == 0
+    g.terminal = False
+    publier(g, 1, {"mobile-g": 1})
+    principal(g, capsys, "mobile-g")
+    assert bloques_par_le_controleur(g) == {"mobile-g": 5}
+
+
 @pytest.mark.parametrize("abime", [b"", b"[]", b"{}", b'{"corps":1}', b"\xff\xfe", b"null", b'{"corps":"{}","cert_pem":"","sig":""}', "dossier", "lien"])
 def test_un_fichier_abime_n_empeche_pas_de_bloquer(g, capsys, abime):  # noqa: F811
     document(g, 1, {"mobile-g": 3})
