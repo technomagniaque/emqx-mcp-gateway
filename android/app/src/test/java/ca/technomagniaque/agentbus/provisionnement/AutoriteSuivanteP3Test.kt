@@ -212,7 +212,7 @@ class AutoriteSuivanteP3Test {
         val identiteInitiale = ClientIdentity(aliasTls, { kpTls.private }, { chaines.getValue(aliasTls) })
 
         // 1) Passage à la seconde AC (CA2, épinglée dans ac_appareils_pem) -> doit réussir !
-        val resCa2 = clientInsc.renouvelerSiNecessaire(zone, identiteInitiale)
+        val resCa2 = clientInsc.renouvelerSiNecessaire(zone, identiteInitiale, zone.confianceLocale())
         assertTrue(
             "P3 : le renouvellement par la seconde autorité (CA2) devait être accepté : $resCa2",
             resCa2 is ResultatRenouvellement.AJour && resCa2.renouvele,
@@ -279,7 +279,7 @@ class AutoriteSuivanteP3Test {
             planificateur = planificateur,
             clock = Clock.fixed(now.plus(Duration.ofDays(60)), ZoneOffset.UTC),
         )
-        val resCa3 = clientInscTard.renouvelerSiNecessaire(zone, identiteInitiale)
+        val resCa3 = clientInscTard.renouvelerSiNecessaire(zone, identiteInitiale, zone.confianceLocale())
         assertTrue(
             "P3 : une troisième autorité absente de ac_appareils_pem doit être refusée : $resCa3",
             resCa3 is ResultatRenouvellement.Refus,

@@ -468,7 +468,7 @@ class InscriptionTlsHostileTest {
             val pubInitiale = f.clePublique(z.aliasCleTls).encoded
 
             // Renouvellement silencieux mTLS (certificats initiaux à 30 j < 45 j)
-            val ren = client.renouvelerSiNecessaire(z, f.identiteClient(z.aliasCleTls))
+            val ren = client.renouvelerSiNecessaire(z, f.identiteClient(z.aliasCleTls), z.confianceLocale())
             assertTrue("renouveler attendu AJour(renouvele=true), reçu $ren", ren is ResultatRenouvellement.AJour && ren.renouvele)
             assertTrue(serialInitial != f.certificatActuel(z.aliasCleTls)!!.serialNumber)
             assertTrue("mêmes clés publiques sans CSR au renouvellement", pubInitiale.contentEquals(f.clePublique(z.aliasCleTls).encoded))
@@ -481,7 +481,7 @@ class InscriptionTlsHostileTest {
                 planifies = planifies,
             )
             planifies.clear()
-            val susp = clesClientAvance.renouvelerSiNecessaire(z, f.identiteClient(z.aliasCleTls))
+            val susp = clesClientAvance.renouvelerSiNecessaire(z, f.identiteClient(z.aliasCleTls), z.confianceLocale())
             assertTrue("identifiant_suspendu attendu, reçu $susp", susp is ResultatRenouvellement.Suspendu)
             assertTrue(f.existe(z.aliasCleTls))
             assertTrue(planifies.isNotEmpty())

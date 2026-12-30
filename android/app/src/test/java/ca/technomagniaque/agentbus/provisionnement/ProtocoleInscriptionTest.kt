@@ -713,7 +713,7 @@ class ProtocoleInscriptionTest {
             },
             clock = Clock.fixed(now, ZoneOffset.UTC),
         )
-        val resAbsente = client.renouvelerSiNecessaire(zone, identiteTls = null)
+        val resAbsente = client.renouvelerSiNecessaire(zone, identiteTls = null, confianceActive = zone.confianceLocale())
         assertTrue(resAbsente is ResultatRenouvellement.Refus)
         assertEquals("cle_refusee", (resAbsente as ResultatRenouvellement.Refus).erreur.code)
     }

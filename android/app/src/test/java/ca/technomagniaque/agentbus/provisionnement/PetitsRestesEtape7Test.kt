@@ -404,7 +404,7 @@ class PetitsRestesEtape7Test {
 
         // Essai A43 : renouvelerSiNecessaire devant un certificat TLS intercepté rend un refus non définitif.
         val id = ClientIdentity("telephone-mob-64-tls", { cles.getValue("telephone-mob-64-tls").first.private }, { arrayOf(cles.getValue("telephone-mob-64-tls").second) })
-        val ren = client.renouvelerSiNecessaire(zoneInscrite!!, id)
+        val ren = client.renouvelerSiNecessaire(zoneInscrite!!, id, zoneInscrite!!.confianceLocale())
         assertTrue("certificat intercepté attendu en Refus", ren is ResultatRenouvellement.Refus)
         assertFalse("A43 : un certificat intercepté au renouvellement ne doit pas être un refus définitif", (ren as ResultatRenouvellement.Refus).estDefinitif)
     }

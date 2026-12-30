@@ -620,7 +620,7 @@ class ClientInscription(
     fun renouvelerSiNecessaire(
         zone: MaZone,
         identiteTls: ClientIdentity?,
-        confianceActive: ConfianceLocale? = null,
+        confianceActive: ConfianceLocale,
     ): ResultatRenouvellement {
         val now = clock.instant()
         val fournisseur = fournisseurClesParMachine(zone.identiteMachine)
@@ -658,11 +658,7 @@ class ClientInscription(
             return ResultatRenouvellement.AJour(expActuelle, renouvele = false)
         }
 
-        val confiance = confianceActive ?: runCatching { zone.confianceLocale() }.getOrNull()
-            ?: return ResultatRenouvellement.Refus(
-                ErreursInscription.expliquer("ac_invalide", "confiance locale illisible"),
-                "confiance locale illisible",
-            )
+        val confiance = confianceActive
         val autoritesConnues = zone.autoritesAppareils(confiance)
         if (autoritesConnues.isEmpty()) {
             return ResultatRenouvellement.Refus(

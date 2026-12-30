@@ -124,7 +124,7 @@ class ClesEtHorlogeP6Test {
         )
 
         val identite = ClientIdentity(aliasTls, { leafTls.keyPair.private }, { chaines.getValue(aliasTls) })
-        val res = client.renouvelerSiNecessaire(zone, identite)
+        val res = client.renouvelerSiNecessaire(zone, identite, zone.confianceLocale())
         assertTrue("Refus attendu : $res", res is ResultatRenouvellement.Refus)
         val refus = res as ResultatRenouvellement.Refus
         assertTrue(refus.estDefinitif)

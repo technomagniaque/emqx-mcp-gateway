@@ -176,6 +176,15 @@ class RenouvellementWorker(
         /** Point d'extension pour les essais Robolectric / work-testing (JVM sans AndroidKeyStore). */
         internal var fabriqueTest: ((Context) -> DependancesRenouvellement)? = null
 
+        /** Charge la confiance locale enrichie des listes de révocations signées persistées sur disque. */
+        internal fun chargerConfianceActive(
+            context: Context,
+            zone: ca.technomagniaque.agentbus.federation.MaZone,
+        ): ca.technomagniaque.agentbus.federation.ConfianceLocale {
+            val magasinRevocations = MagasinRevocations(File(context.filesDir, "agentbus-revocations.json"))
+            return magasinRevocations.appliquerSur(zone.confianceLocale())
+        }
+
         fun notifierAlerte(context: Context, titre: String, message: String) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             nm.createNotificationChannel(
@@ -225,17 +234,26 @@ class RenouvellementWorker(
                 )
             } else {
                 val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
-                val magasinRevocations = MagasinRevocations(File(applicationContext.filesDir, "agentbus-revocations.json"))
-                val confianceActive = runCatching {
-                    magasinRevocations.appliquerSur(zone.confianceLocale())
-                }.getOrNull()
-                val client = ClientInscription(
-                    transport = ClientHttpsTls13(),
-                    fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
-                    fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
-                    planificateur = planif,
-                )
-                client.renouvelerSiNecessaire(zone, identite, confianceActive)
+                val confianceResult = runCatching { chargerConfianceActive(applicationContext, zone) }
+                val confianceActive = confianceResult.getOrNull()
+                if (confianceActive == null) {
+                    val e = confianceResult.exceptionOrNull()
+                    ResultatRenouvellement.Refus(
+                        ErreursInscription.expliquer(
+                            "ac_invalide",
+                            e?.message ?: e?.javaClass?.simpleName ?: "confiance illisible",
+                        ),
+                        "confiance ou révocations illisibles",
+                    )
+                } else {
+                    val client = ClientInscription(
+                        transport = ClientHttpsTls13(),
+                        fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
+                        fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
+                        planificateur = planif,
+                    )
+                    client.renouvelerSiNecessaire(zone, identite, confianceActive)
+                }
             }
             DependancesRenouvellement(zone, expMin, res)
         }

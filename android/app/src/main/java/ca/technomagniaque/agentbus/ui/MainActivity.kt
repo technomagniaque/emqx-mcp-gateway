@@ -314,7 +314,10 @@ open class MainActivity : AppCompatActivity() {
                     )
                 } else {
                     val identite = runCatching { km.tlsIdentity(zone.aliasCleTls) }.getOrNull()
-                    runCatching { clientInscription.renouvelerSiNecessaire(zone, identite) }
+                    runCatching {
+                        val confianceActive = RenouvellementWorker.chargerConfianceActive(applicationContext, zone)
+                        clientInscription.renouvelerSiNecessaire(zone, identite, confianceActive)
+                    }
                         .getOrElse { e ->
                             ResultatRenouvellement.Refus(
                                 ca.technomagniaque.agentbus.provisionnement.ErreursInscription.expliquer(

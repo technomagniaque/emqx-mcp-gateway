@@ -257,6 +257,7 @@ class RevocationsPartoutEtPannesA87A90Test {
         val res = client.renouvelerSiNecessaire(
             zoneRevoquee,
             ClientIdentity(aliasTls, { kpTls.private }, { chaines.getValue(aliasTls) }),
+            zoneRevoquee.confianceLocale(),
         )
         assertTrue("liste d'autorités révoquée = refus attendu, reçu : $res", res is ResultatRenouvellement.Refus)
         assertEquals("aucune requête mTLS ne doit partir si aucune autorité d'appareils n'est active", 0, appelsReseau.get())
