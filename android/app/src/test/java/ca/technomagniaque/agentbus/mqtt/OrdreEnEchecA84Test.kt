@@ -306,10 +306,15 @@ class OrdreEnEchecA84Test {
         btnOrdre.performClick()
         assertNull(ShadowAlertDialog.getLatestAlertDialog())
 
+        // A108 : la signature reste bloquée pendant les 120 s de tolérance d'horloge après expiration.
         maintenant = expire.plus(Duration.ofSeconds(1))
         btnOrdre.performClick()
+        assertNull("Avant expiration + 120 s, la signature doit rester bloquée", ShadowAlertDialog.getLatestAlertDialog())
+
+        maintenant = expire.plus(Duration.ofSeconds(121))
+        btnOrdre.performClick()
         val dlg3 = ShadowAlertDialog.getLatestAlertDialog()
-        assertTrue("Après expiration de l'ordre non confirmé, on peut signer de nouveau", dlg3 != null && dlg3.isShowing)
+        assertTrue("Après expiration + 120 s de l'ordre non confirmé, on peut signer de nouveau", dlg3 != null && dlg3.isShowing)
         dlg3?.dismiss()
         ShadowAlertDialog.reset()
 
