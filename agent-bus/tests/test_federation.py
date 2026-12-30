@@ -1399,9 +1399,9 @@ def _numero_naif(documents, reglages, groupe, machine):
                and not any(m in x.suspendus for x in miens(a.groupe or "principal")) and a.groupe in (None, nom)}
 
     def valables(numero, du_controleur):
-        """Accords donnés à ce numéro : au nom du contrôleur (son document, et un accord pour toute la zone), ou du groupe."""
+        """Accords donnés à ce numéro, dans le document du contrôleur (il les a acceptés, même ceux du responsable du groupe) ou du groupe."""
         return [p.valable for x in miens(nom) for p in x.preuves if (p.machine, p.brule) == (machine, numero) and p.cle in portees
-                and (p.valable != 1 or reglages.levee) and (x.groupe is None and portees[p.cle] is None) == du_controleur]
+                and (p.valable != 1 or reglages.levee) and (x.groupe is None) == du_controleur]
     remplacantes = [v for v in valables(n, True) + valables(n, False) if v > 1]
     if remplacantes:
         return max(remplacantes), suspendu
