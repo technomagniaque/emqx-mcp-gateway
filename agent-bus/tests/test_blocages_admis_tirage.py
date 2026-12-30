@@ -32,7 +32,7 @@ from mqtt_agent_bus.federation.identifiants import octets_autorisation, signer_i
 from mqtt_agent_bus.federation.preuves import preuve
 from mqtt_agent_bus.federation.rejeu import DE_CONFIANCE, RECEVOIR
 from mqtt_agent_bus.federation.reseau import maintenant_utc
-from mqtt_agent_bus.federation.revocations import signer_revocations
+from mqtt_agent_bus.federation.revocations import lire_revocations, signer_revocations
 
 MACHINES = ("mobile-g", "ia-g")
 
@@ -169,6 +169,62 @@ def test_l_outil_retient_le_plus_grand_numero_de_toutes_les_versions(g, capsys):
     publier(g, 1, {"mobile-g": 1})
     principal(g, capsys, "mobile-g")
     assert bloques_par_le_controleur(g) == {"mobile-g": 5}
+
+
+def garder_puis_remplacer(g, p, premier, lue=True):  # noqa: F811
+    """La version 1 bloque mobile-g ; la 2, fausse, est écartée en gardant la 1 ; la 3 la remplace, puis son signataire est révoqué. ``lue`` : la passerelle reçoit la 3 à temps."""
+    for d in ("g3", "g4"):
+        identite(g, "souscontroleur", "serveur-g", d)
+    crt = {d: g.racine / d / "souscontroleur-serveur-g.crt" for d in ("g", "g3", "g4")}
+    document(g, 1, {"mobile-g": 1}, preuves=accordees(g, ("mobile-g", 1, 2)))
+    p.lire()
+    un = g.z / "documents" / "identifiants-serveur-g-1.json"
+    document(g, 2, {"mobile-g": 1, "ia-g": 1}, identite="g3")
+    p.lire()
+    assert revoquer(g, crt["g3"], *([crt["g"]] if premier == "revoque" else []), "--garder", rv.empreinte_du_corps(un.read_text())) == 0
+    assert reposer(p, un).numero("ia-g") == 1 and p.numero("mobile-g") == 2
+    avant = l.ecrire_date(maintenant_utc())
+    while l.ecrire_date(maintenant_utc()) == avant:
+        time.sleep(.05)
+    document(g, 3, {"mobile-g": 2}, identite="g4")
+    if lue:
+        assert p.lire().numero("mobile-g") is None
+    else:
+        p.vus.add("identifiants-serveur-g-3.json")
+    assert revoquer(g, crt["g4"]) == 0
+    return un
+
+
+@pytest.mark.parametrize("premier", ["revoque", "en_regle"])
+def test_une_passerelle_qui_n_a_pas_la_suite_ne_rouvre_rien(g, p, premier):  # noqa: F811
+    """Elle en est restée à la version 1 quand arrive la liste qui révoque le signataire de la 3 : ce que la 1 bloquait reste bloqué, sa remplaçante reste admise."""
+    un = garder_puis_remplacer(g, p, premier, lue=False)
+    for _ in range(2):
+        assert p.lire().numero("mobile-g") == 2 and p.numero("ia-g") == 1
+        p.redemarrer()
+    p.vus.discard("identifiants-serveur-g-3.json")
+    with pytest.raises(ErreurFederation, match="révoqué"):
+        p.lire()
+    p.vus.add("identifiants-serveur-g-3.json")
+    try:
+        reposer(p, un)
+    except ErreurFederation:
+        pass
+    assert p.numero("mobile-g") == 2 and p.numero("ia-g") == 1
+
+
+@pytest.mark.parametrize("remplacee_", [True, False])
+def test_la_liste_suivante_ne_redit_que_les_textes_encore_en_place(g, p, remplacee_):  # noqa: F811
+    """Un texte gardé et pas encore remplacé se redit toujours, sinon il tomberait."""
+    if remplacee_:
+        un = garder_puis_remplacer(g, p, "revoque")
+    else:
+        document(g, 1, {"mobile-g": 1})
+        un = g.z / "documents" / "identifiants-serveur-g-1.json"
+        assert revoquer(g, g.racine / "g" / "souscontroleur-serveur-g.crt", "--garder", rv.empreinte_du_corps(un.read_text())) == 0
+        assert revoquer(g, "ab" * 32) == 0
+    derniere = lire_revocations((g.z / "documents" / "revocations-admin-organisation-a-1-2.json").read_text())
+    assert (rv.empreinte_du_corps(un.read_text()) in derniere.documents_gardes) == (not remplacee_)
 
 
 @pytest.mark.parametrize("abime", [b"", b"[]", b"{}", b'{"corps":1}', b"\xff\xfe", b"null", b'{"corps":"{}","cert_pem":"","sig":""}', "dossier", "lien"])
