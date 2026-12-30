@@ -6,7 +6,7 @@ import json
 from types import SimpleNamespace as NS
 
 import pytest
-from test_bloquer_groupe import G, accorder, attribuer, finir, g, principal, remplacer, signer  # noqa: F401
+from test_bloquer_groupe import G, accorder, attribuer, document, finir, g, principal, publier, remplacer, signer  # noqa: F401
 from test_demandes import admin, lieu, modele  # noqa: F401
 from test_documents_admin import zone  # noqa: F401
 from test_droits_admin import z  # noqa: F401
@@ -85,6 +85,15 @@ def test_bloque_remplace_suspendu(g, capsys):  # noqa: F811
     lu = etat(g, capsys)
     assert lu["souscontroleur"] == {"nom": "serveur-g", "etat": "bloque", "nom_en_vigueur": None}
     assert lu["membres"][1]["etat"] == "en_service"             # bloquer le sous-contrôleur n'arrête pas ses membres
+    assert "ne bloque pas ses membres" in voir(g, capsys)
+
+
+def test_un_membre_et_un_sous_controleur_suspendus_se_voient(g, capsys):  # noqa: F811
+    publier(g, 1, {}, suspendus=["serveur-g"])
+    document(g, 1, {}, suspendus=["ia-g"])
+    lu = etat(g, capsys)
+    assert lu["souscontroleur"] == {"nom": "serveur-g", "etat": "suspendu", "nom_en_vigueur": None}
+    assert lu["membres"][0] == {"nom": "ia-g", "genre": "agent", "etat": "suspendu", "nom_en_vigueur": None} and lu["membres"][1]["etat"] == "en_service"
     assert "ne bloque pas ses membres" in voir(g, capsys)
 
 
