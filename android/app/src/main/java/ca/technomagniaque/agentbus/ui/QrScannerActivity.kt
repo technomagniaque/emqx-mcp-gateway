@@ -14,9 +14,11 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.provider.Settings
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -25,6 +27,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -49,6 +52,7 @@ class QrScannerActivity : AppCompatActivity() {
     private lateinit var preview: TextureView
     private lateinit var info: TextView
     private lateinit var reessayer: Button
+    private lateinit var ouvrirReglages: Button
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
     @Volatile private var cameraDevice: CameraDevice? = null
@@ -56,6 +60,7 @@ class QrScannerActivity : AppCompatActivity() {
     @Volatile private var imageReader: ImageReader? = null
     @Volatile private var enResume = false
     @Volatile private var demandePermissionEnCours = false
+    @Volatile private var permissionRefusee = false
     @Volatile private var cameraOuvertureEnCours = false
     @Volatile private var sessionGeneration = 0L
     private val dejaTrouve = AtomicBoolean(false)
@@ -91,6 +96,26 @@ class QrScannerActivity : AppCompatActivity() {
             visibility = View.GONE
             setOnClickListener { relancerApresErreur() }
         }
+        ouvrirReglages = Button(this).apply {
+            text = "Ouvrir les réglages"
+            visibility = View.GONE
+            setOnClickListener {
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null),
+                        ),
+                    )
+                }
+            }
+        }
+        val zoneActionsErreur = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(reessayer, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(ouvrirReglages, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
         root.addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(
             info,
@@ -103,7 +128,7 @@ class QrScannerActivity : AppCompatActivity() {
             },
         )
         root.addView(
-            reessayer,
+            zoneActionsErreur,
             FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER),
         )
         setContentView(root)
@@ -127,12 +152,14 @@ class QrScannerActivity : AppCompatActivity() {
             bgThread = HandlerThread("agentbus-qr-cam").also { it.start(); bgHandler = Handler(it.looper) }
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            if (!demandePermissionEnCours) {
+            if (!permissionRefusee && !demandePermissionEnCours) {
                 demandePermissionEnCours = true
                 requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
             }
             return
         }
+        permissionRefusee = false
+        ouvrirReglages.visibility = View.GONE
         demarrerSiPret()
     }
 
@@ -150,21 +177,33 @@ class QrScannerActivity : AppCompatActivity() {
         if (requestCode == REQ_CAMERA) {
             demandePermissionEnCours = false
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                permissionRefusee = false
+                ouvrirReglages.visibility = View.GONE
                 demarrerSiPret()
             } else {
-                afficherErreurCamera("Autorisation appareil photo refusée")
+                permissionRefusee = true
+                val peutRedemander = shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+                if (peutRedemander) {
+                    ouvrirReglages.visibility = View.GONE
+                    afficherErreurCamera("Autorisation appareil photo refusée")
+                } else {
+                    ouvrirReglages.visibility = View.VISIBLE
+                    afficherErreurCamera("Autorisation appareil photo refusée ou bloquée — activez-la dans les réglages")
+                }
             }
         }
     }
 
     private fun relancerApresErreur() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            permissionRefusee = false
             if (!demandePermissionEnCours) {
                 demandePermissionEnCours = true
                 requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
             }
             return
         }
+        ouvrirReglages.visibility = View.GONE
         demarrerSiPret()
     }
 
