@@ -1,5 +1,6 @@
 package ca.technomagniaque.agentbus.ui.qt
 
+import ca.technomagniaque.agentbus.bus.CanonicalJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,5 +110,30 @@ class ThemeQmlTest {
         assertEquals(emptyList<String>(), visibles.map { it.name })
         assertTrue(File(racine, "theme/ORIGINE.md").readText().contains("18a7a9820d635df6eff5ee88123afcc9a1e17e8e"))
         assertTrue(File(racine, "theme/polices/OFL-Inter.txt").readText().contains("SIL OPEN FONT LICENSE", ignoreCase = true))
+    }
+
+    @Test
+    fun textesDeLicenceIdentiquesAuxFichiersDuDepot() {
+        val js = File(racine, "licences/textes.js").readText()
+        val embarques = Regex("texte: (\".*\") \\},").findAll(js).map { CanonicalJson.parse(it.groupValues[1]) }.toList()
+        val attendus = listOf(File("../LICENSE"), File(racine, "licences/LGPL-3.0.txt"), File(racine, "theme/polices/OFL-Inter.txt"))
+            .map { it.readText().trim() }
+        assertEquals(attendus, embarques)
+    }
+
+    @Test
+    fun fondAndroidIdentiqueAuTheme() {
+        val xml = File("src/essaiQt/res/values/colors.xml").readText()
+        assertTrue(xml.contains("interface_qt_fond_sombre\">${couleur("fond", true)}<"))
+        assertTrue(xml.contains("interface_qt_fond_clair\">${couleur("fond", false)}<"))
+    }
+
+    @Test
+    fun actionsDeLEcranToutesConnuesDeKotlin() {
+        val demandees = fichiers.flatMap { f -> Regex("action: \"([a-z_]+)\"").findAll(f.readText()).map { it.groupValues[1] } }.toSet()
+        assertEquals(
+            setOf("scanner_qr", "verifier_lien", "verifier_code", "rejoindre", "envoyer_message", "ouvrir_cle_ordres", "ouvrir_ancienne_interface"),
+            demandees,
+        )
     }
 }

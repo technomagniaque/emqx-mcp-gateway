@@ -33,11 +33,11 @@ target_link_options(agentbus_qt_essai PRIVATE
     "-Wl,-z,max-page-size=16384"
 )
 
-set_source_files_properties(qml/EcranEssai.qml PROPERTIES
+set_source_files_properties(qml/Principal.qml PROPERTIES
     QT_QML_GENERATE_ANDROID_JAVA_CLASS TRUE
 )
 
-set_source_files_properties(qml/theme/Theme.qml PROPERTIES
+set_source_files_properties(qml/Textes.qml qml/theme/Theme.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
@@ -45,7 +45,18 @@ qt_add_qml_module(agentbus_qt_essai
     URI AgentBusQt
     VERSION 1.0
     QML_FILES
-        qml/EcranEssai.qml
+        qml/Principal.qml
+        qml/Textes.qml
+        qml/ecrans/BarreBas.qml
+        qml/ecrans/Bulle.qml
+        qml/ecrans/EcranAccueil.qml
+        qml/ecrans/EcranLicences.qml
+        qml/ecrans/EcranMessages.qml
+        qml/ecrans/EcranReglages.qml
+        qml/ecrans/EcranRejoindre.qml
+        qml/ecrans/EnTete.qml
+        qml/ecrans/PageDefilante.qml
+        qml/licences/textes.js
         qml/theme/AnneauFocus.qml
         qml/theme/Bandeau.qml
         qml/theme/Bouton.qml

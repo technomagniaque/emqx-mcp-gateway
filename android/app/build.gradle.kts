@@ -113,7 +113,7 @@ android {
         create("essaiQt") {
             initWith(getByName("release"))
             applicationIdSuffix = ".essaiqt"
-            versionNameSuffix = "-qt.0"
+            versionNameSuffix = "-qt.1"
             signingConfig = signingConfigs.findByName("essaiQt")
             matchingFallbacks += "release"
             ndk {
@@ -170,7 +170,7 @@ android {
 // Chaque APK d'essai s'installe par-dessus le précédent : numéro à augmenter à chaque livraison.
 androidComponents {
     onVariants(selector().withBuildType("essai")) { variante -> variante.outputs.forEach { it.versionCode.set(2) } }
-    onVariants(selector().withBuildType("essaiQt")) { variante -> variante.outputs.forEach { it.versionCode.set(1) } }
+    onVariants(selector().withBuildType("essaiQt")) { variante -> variante.outputs.forEach { it.versionCode.set(2) } }
 }
 
 val publicationSigneeRelease = !System.getenv("AGENTBUS_RELEASE_SIGNING_STORE_FILE").isNullOrBlank()

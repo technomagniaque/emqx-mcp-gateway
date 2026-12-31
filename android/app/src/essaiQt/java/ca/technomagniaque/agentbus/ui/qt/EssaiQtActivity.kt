@@ -1,170 +1,262 @@
 package ca.technomagniaque.agentbus.ui.qt
 
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import ca.technomagniaque.agentbus.R
-import ca.technomagniaque.agentbus.qt.agentbus_qt_essai.AgentBusQt.EcranEssai
+import ca.technomagniaque.agentbus.mqtt.BusService
+import ca.technomagniaque.agentbus.provisionnement.ControleurInvitation
+import ca.technomagniaque.agentbus.provisionnement.PlanificateurWorkManager
+import ca.technomagniaque.agentbus.provisionnement.ResultatOuvertureControleur
+import ca.technomagniaque.agentbus.provisionnement.ResultatRejoindreControleur
+import ca.technomagniaque.agentbus.qt.agentbus_qt_essai.AgentBusQt.Principal
+import ca.technomagniaque.agentbus.ui.LogiqueInterface
+import ca.technomagniaque.agentbus.ui.MaCleOrdresActivity
 import ca.technomagniaque.agentbus.ui.MainActivity
 import ca.technomagniaque.agentbus.ui.MargesEcran
+import ca.technomagniaque.agentbus.ui.QrScannerActivity
+import ca.technomagniaque.agentbus.ui.ResultatEnvoiMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.qtproject.qt.android.QtQmlStatus
 import org.qtproject.qt.android.QtQmlStatusChangeListener
 import org.qtproject.qt.android.QtQuickView
 import org.qtproject.qt.android.QtQuickViewContent
 
 /**
- * Activité de preuve Qt Quick for Android (lot 0, variante essaiQt).
- *
- * - Charge un unique écran QML embarqué via [QtQuickView].
- * - Transmet le nom de l'application et une valeur issue de Kotlin (aucun secret).
- * - Reçoit le signal du bouton QML côté Kotlin et affiche le retour.
- * - Donne accès à l'ancienne interface native et y bascule automatiquement si Qt ne démarre pas.
+ * Interface Qt de la variante essaiQt. Cette activité relie l'écran QML à la logique commune :
+ * elle lui donne un état en JSON ([EtatEcran]) et n'accepte que les demandes de [ActionEcran].
+ * Si Qt ne démarre pas, l'ancienne interface s'ouvre toute seule.
  */
-class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener {
+class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEcran {
 
     companion object {
         private const val TAG = "EssaiQtActivity"
-        private const val CLE_APPUIS = "essai_qt_appuis"
+        private const val CLE_BROUILLON = "interface_qt_brouillon"
+        private const val DELAI_DEMARRAGE_MS = 20_000L
+        private val CLES_INVITATION = listOf(
+            ControleurInvitation.CLE_DERNIERE_EMPREINTE,
+            ControleurInvitation.CLE_APERCU_TITRE,
+            ControleurInvitation.CLE_APERCU_RESUME,
+            ControleurInvitation.CLE_APERCU_AVERTISSEMENT,
+        )
     }
 
-    private lateinit var etat: EtatEssaiQt
-    private lateinit var statutNatif: TextView
-    private var contenuQml: EcranEssai? = null
-    private var idEcouteurBouton: Int = -1
-    private var repliEffectue: Boolean = false
+    private val controleur by lazy { ControleurInvitation(LogiqueInterface.creerClientInscription(this)) }
+    private lateinit var presentateur: PresentateurQt
+    private lateinit var racine: FrameLayout
+    private var ecran: Principal? = null
+    private var pret = false
+    private var repliEffectue = false
+    private var brouillon = Brouillon()
+    private var demandesRetour = 0
+    private val ecouteurs = mutableListOf<Int>()
+
+    private val retour = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            demandesRetour++
+            ecran?.demandeRetour = demandesRetour
+        }
+    }
+
+    private val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        presentateur.scannerFerme()
+        if (res.resultCode == Activity.RESULT_OK) {
+            val texte = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_TEXTE)?.trim().orEmpty()
+            if (texte.isNotEmpty() && presentateur.commencerVerification()) verifierLien(texte)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
-        etat = EtatEssaiQt.initial(
-            nomApplication = getString(R.string.app_name),
-            sdkInt = Build.VERSION.SDK_INT,
-            abiPrincipale = abi,
+        presentateur = PresentateurQt(
+            effets = this,
+            publier = { json -> if (pret) ecran?.etatJson = json },
+            version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
         )
-        val appuisSauves = savedInstanceState?.getInt(CLE_APPUIS, 0) ?: 0
-        repeat(appuisSauves.coerceAtLeast(0)) {
-            etat = etat.enregistrerAppui()
-        }
+        brouillon = Brouillon.lire(savedInstanceState?.getString(CLE_BROUILLON))
+        restaurerInvitation(savedInstanceState)
 
-        val racine = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
-        }
-
-        val conteneurQt = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
-        }
-
-        val barreNative = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (16 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad / 2, pad, pad)
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-        }
-
-        statutNatif = TextView(this).apply {
-            text = formaterStatutNatif(etat)
-            textSize = 14f
-        }
-
-        val boutonAncienneInterface = Button(this).apply {
-            text = "Ancienne interface"
-            setOnClickListener { ouvrirAncienneInterface(terminer = false) }
-        }
-
-        barreNative.addView(statutNatif)
-        barreNative.addView(boutonAncienneInterface)
-
-        racine.addView(conteneurQt)
-        racine.addView(barreNative)
+        racine = FrameLayout(this)
         setContentView(racine)
         MargesEcran.appliquerSurRacine(this, racine)
+        appliquerAffichage(resources.configuration)
+        onBackPressedDispatcher.addCallback(this, retour)
 
-        try {
-            val qmlView = QtQuickView(this)
-            val ecran = EcranEssai()
-            ecran.setStatusChangeListener(this)
-            contenuQml = ecran
-            conteneurQt.addView(qmlView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            qmlView.loadContent(ecran)
-        } catch (t: Throwable) {
-            Log.e(TAG, "Échec de démarrage QtQuickView, repli vers l'ancienne interface", t)
-            if (EtatEssaiQt.doitReplierSurAncienneInterface(statutErreur = false, exception = t)) {
-                ouvrirAncienneInterface(terminer = true)
-            }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-    }
+        if (!demarrerQt()) return
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putInt(CLE_APPUIS, etat.nombreAppuis)
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        contenuQml?.modeSombre = estModeSombre(newConfig)
-    }
-
-    override fun onDestroy() {
-        val ecran = contenuQml
-        if (ecran != null && idEcouteurBouton >= 0) {
-            runCatching { ecran.disconnectSignalListener(idEcouteurBouton) }
-            idEcouteurBouton = -1
-        }
-        super.onDestroy()
-    }
-
-    override fun onStatusChanged(status: QtQmlStatus?, content: QtQuickViewContent?) {
-        Log.i(TAG, "Statut QtQuickView : $status")
-        if (EtatEssaiQt.doitReplierSurAncienneInterface(statutErreur = (status == QtQmlStatus.ERROR), exception = null)) {
-            Log.e(TAG, "Statut QtQmlStatus.ERROR, repli automatique vers l'ancienne interface")
-            runOnUiThread { ouvrirAncienneInterface(terminer = true) }
-            return
-        }
-        if (status == QtQmlStatus.READY && content === contenuQml) {
-            val ecran = contenuQml ?: return
-            ecran.densiteAndroid = resources.displayMetrics.density.toDouble()
-            ecran.nomApplication = etat.nomApplication
-            ecran.valeurKotlin = etat.valeurKotlin
-            ecran.etatRetour = etat.etatRetour
-            ecran.modeSombre = estModeSombre(resources.configuration)
-            if (idEcouteurBouton < 0) {
-                idEcouteurBouton = ecran.connectBoutonAppuyeListener { _: String, _: Void? ->
-                    runOnUiThread {
-                        etat = etat.enregistrerAppui()
-                        ecran.etatRetour = etat.etatRetour
-                        statutNatif.text = formaterStatutNatif(etat)
-                        Log.i(TAG, "Signal QML boutonAppuye reçu dans Kotlin (${etat.nombreAppuis})")
-                    }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { BusService.state.collect { presentateur.definirBus(it) } }
+                if (!pret) {
+                    delay(DELAI_DEMARRAGE_MS)
+                    if (!pret) replier("Qt n'a pas fini de démarrer après $DELAI_DEMARRAGE_MS ms", null)
                 }
             }
         }
     }
 
-    private fun estModeSombre(config: Configuration): Boolean =
-        (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    private fun demarrerQt(): Boolean = try {
+        val vue = QtQuickView(this)
+        val contenu = Principal()
+        contenu.setStatusChangeListener(this)
+        ecran = contenu
+        racine.addView(vue, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        vue.loadContent(contenu)
+        true
+    } catch (t: Throwable) {
+        replier("Échec de démarrage de Qt", t)
+        false
+    }
 
-    private fun formaterStatutNatif(e: EtatEssaiQt): String =
-        if (e.nombreAppuis == 0) {
-            "Kotlin prêt : en attente d'un appui depuis QML"
-        } else {
-            "Kotlin : ${e.etatRetour}"
+    override fun onStatusChanged(status: QtQmlStatus?, content: QtQuickViewContent?) {
+        Log.i(TAG, "Statut QtQuickView : $status")
+        runOnUiThread {
+            if (EtatEssaiQt.doitReplierSurAncienneInterface(statutErreur = status == QtQmlStatus.ERROR, exception = null)) {
+                replier("L'écran QML n'a pas pu être chargé", null)
+            } else if (status == QtQmlStatus.READY && content === ecran && !pret) {
+                brancher(ecran ?: return@runOnUiThread)
+            }
         }
+    }
 
-    private fun ouvrirAncienneInterface(terminer: Boolean) {
-        if (terminer && repliEffectue) return
-        if (terminer) repliEffectue = true
-        startActivity(Intent(this, MainActivity::class.java))
-        if (terminer) finish()
+    private fun brancher(e: Principal) {
+        ecouteurs += e.connectActionListener { _: String, json: String? ->
+            runOnUiThread { if (!isDestroyed && !presentateur.recevoir(json)) Log.w(TAG, "Demande de l'écran refusée") }
+        }
+        ecouteurs += e.connectBrouillonModifieListener { _: String, json: String? ->
+            runOnUiThread { brouillon = Brouillon.lire(json) }
+        }
+        ecouteurs += e.connectRetourPossibleListener { _: String, possible: Boolean? ->
+            runOnUiThread { retour.isEnabled = possible == true }
+        }
+        e.densiteAndroid = resources.displayMetrics.density.toDouble()
+        e.brouillonInitial = brouillon.toJson()
+        pret = true
+        presentateur.rafraichir(force = true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // La zone a pu changer dans l'ancienne interface, et le fuseau dans les réglages du téléphone.
+        relireZone()
+        presentateur.rafraichir()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(CLE_BROUILLON, brouillon.toJson())
+        controleur.etatASauvegarder().forEach { (cle, valeur) -> outState.putString(cle, valeur) }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ecran?.takeIf { pret }?.densiteAndroid = resources.displayMetrics.density.toDouble()
+        appliquerAffichage(newConfig)
+    }
+
+    override fun onDestroy() {
+        ecran?.let { e -> ecouteurs.forEach { id -> runCatching { e.disconnectSignalListener(id) } } }
+        ecouteurs.clear()
+        super.onDestroy()
+    }
+
+    private fun appliquerAffichage(config: Configuration) {
+        val sombre = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        // Les barres d'Android et la zone du clavier prennent la couleur de fond du thème.
+        racine.setBackgroundColor(getColor(if (sombre) R.color.interface_qt_fond_sombre else R.color.interface_qt_fond_clair))
+        WindowCompat.getInsetsController(window, racine).apply {
+            isAppearanceLightStatusBars = !sombre
+            isAppearanceLightNavigationBars = !sombre
+        }
+        presentateur.definirAffichage(sombre, config.fontScale.toDouble())
+    }
+
+    private fun relireZone() {
+        val (zone, erreur) = LogiqueInterface.lireZone(this)
+        val refusDefinitif = PlanificateurWorkManager(applicationContext).refusDefinitifDejaNotifie()
+        presentateur.definirZone(zone, erreur, accesRetire = zone != null && refusDefinitif)
+        if (zone != null) LogiqueInterface.demarrerZone(this)
+    }
+
+    // --- invitation ---------------------------------------------------------------------
+
+    private fun restaurerInvitation(etat: Bundle?) {
+        if (etat == null) return
+        controleur.restaurerEtat(CLES_INVITATION.associateWith { etat.getString(it) })
+        if (controleur.apercuEnAttente() != null) {
+            presentateur.invitationRefusee(ControleurInvitation.MESSAGE_ROUVRIR_APRES_ROTATION)
+        }
+    }
+
+    override fun ouvrirScanner() = scanner.launch(Intent(this, QrScannerActivity::class.java))
+
+    override fun verifierLien(lien: String) = ouvrirInvitation { controleur.ouvrirLien(lien) }
+
+    override fun verifierCode(adresse: String, code: String) =
+        ouvrirInvitation { controleur.ouvrirSaisieManuelle(adresse, code) }
+
+    private fun ouvrirInvitation(ouvrir: () -> ResultatOuvertureControleur) {
+        lifecycleScope.launch {
+            when (val r = withContext(Dispatchers.IO) { ouvrir() }) {
+                is ResultatOuvertureControleur.ApercuPret ->
+                    presentateur.invitationPrete(r.apercu.titre, r.apercu.resume, r.apercu.avertissement)
+                is ResultatOuvertureControleur.Refusee -> presentateur.invitationRefusee(r.explication.texteComplet)
+                is ResultatOuvertureControleur.DejaTraitee -> presentateur.invitationRefusee("")
+            }
+        }
+    }
+
+    override fun rejoindre() {
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                LogiqueInterface.inscrire(this@EssaiQtActivity, controleur, LogiqueInterface.nomAppareil())
+            }
+            when (r) {
+                is ResultatRejoindreControleur.Inscrit -> {
+                    PlanificateurWorkManager(applicationContext).marquerRefusDefinitifNotifie(false)
+                    relireZone()
+                }
+                is ResultatRejoindreControleur.Echec ->
+                    presentateur.inscriptionEchouee(r.explication.texteComplet, controleur.aInvitationEnAttente())
+                is ResultatRejoindreControleur.AucuneInvitation -> presentateur.invitationRefusee(r.message)
+            }
+        }
+    }
+
+    // --- autres demandes ------------------------------------------------------------------
+
+    override fun envoyer(adresse: String, zoneCible: String?, texte: String): ResultatEnvoiMessage =
+        LogiqueInterface.envoyerMessage(adresse, texte, zoneCible, sujet = null)
+
+    override fun ouvrirCleOrdres() = startActivity(Intent(this, MaCleOrdresActivity::class.java))
+
+    override fun ouvrirAncienneInterface() = startActivity(Intent(this, MainActivity::class.java))
+
+    private fun replier(raison: String, erreur: Throwable?) {
+        if (repliEffectue) return
+        repliEffectue = true
+        Log.e(TAG, "$raison : ouverture de l'ancienne interface", erreur)
+        ouvrirAncienneInterface()
+        finish()
     }
 }

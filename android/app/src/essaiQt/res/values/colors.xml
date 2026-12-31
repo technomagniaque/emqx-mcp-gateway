@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mêmes valeurs que « fond » dans qml/theme/Theme.qml : un essai le vérifie. -->
+    <color name="interface_qt_fond_sombre">#141318</color>
+    <color name="interface_qt_fond_clair">#F5F4F7</color>
+</resources>
