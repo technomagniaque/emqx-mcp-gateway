@@ -9,6 +9,9 @@ local.properties
 .DS_Store
 *.apk
 *.aab
+*.aar
+qt-aar/out/
+qt-aar/build-*/
 *.keystore
 *.jks
 *.p12
