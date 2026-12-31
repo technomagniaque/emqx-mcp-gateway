@@ -83,6 +83,14 @@ open class MainActivity : AppCompatActivity() {
             val hhmm = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(zoneId).format(expireA)
             return "Ordre en attente : il repartira tout seul jusqu'à $hhmm, ne le signez pas de nouveau."
         }
+
+        fun formaterOrdreSansAvis(
+            expireA: Instant,
+            zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+        ): String {
+            val hhmm = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(zoneId).format(expireA)
+            return "Ordre envoyé, pas encore confirmé par la passerelle (en attente jusqu'à $hhmm)."
+        }
     }
 
     private lateinit var joinSection: LinearLayout
@@ -741,8 +749,12 @@ open class MainActivity : AppCompatActivity() {
         if (attente != null) {
             ordreEnAttenteCourantId = attente.id
             abandonOrderButton.visibility = View.VISIBLE
-            val detail = s.dernierAvisRefus?.takeIf { it.id == attente.id }?.let { "\n${it.messageLisible()}" }.orEmpty()
-            orderStatus.text = formaterOrdreEnAttente(attente.expireA) + detail
+            orderStatus.text = if (attente.codeAvis == null) {
+                formaterOrdreSansAvis(attente.expireA)
+            } else {
+                val detail = s.dernierAvisRefus?.takeIf { it.id == attente.id }?.let { "\n${it.messageLisible()}" }.orEmpty()
+                formaterOrdreEnAttente(attente.expireA) + detail
+            }
         } else {
             ordreEnAttenteCourantId = null
             abandonOrderButton.visibility = View.GONE
@@ -754,7 +766,11 @@ open class MainActivity : AppCompatActivity() {
                 orderStatus.text = MESSAGE_ORDRE_NON_CONFIRME
             }
             s.dernierAvisRefus?.let { avis ->
-                orderStatus.text = avis.messageLisible()
+                orderStatus.text = if (avis.id != null && avis.id in s.ordresAbandonnesIds) {
+                    "Avis reçu pour l'ordre abandonné ${avis.id} (${avis.code}) : ordre déjà retiré de la file locale, aucun nouvel essai ne partira."
+                } else {
+                    avis.messageLisible()
+                }
             }
         }
         s.dernierAvisRefus?.let { avis ->
@@ -838,7 +854,11 @@ open class MainActivity : AppCompatActivity() {
     private fun verifierOrdreNonConfirmeEtSignaler(): Boolean {
         val attente = BusService.ordreEnAttenteActif()
         if (attente != null) {
-            val msg = formaterOrdreEnAttente(attente.expireA)
+            val msg = if (attente.codeAvis == null) {
+                formaterOrdreSansAvis(attente.expireA)
+            } else {
+                formaterOrdreEnAttente(attente.expireA)
+            }
             orderStatus.text = msg
             toast(msg)
             return true
@@ -853,8 +873,8 @@ open class MainActivity : AppCompatActivity() {
         val id = ordreEnAttenteCourantId ?: BusService.ordreEnAttenteActif()?.id ?: return
         val ok = BusService.abandonnerOrdreEnAttente(id)
         val msg = if (ok) {
-            "Ordre $id retiré de la file locale : aucun nouvel essai ne partira. " +
-                "Cela n'annule pas un envoi déjà pris en charge par la passerelle."
+            "Ordre $id retiré de la file locale : aucun nouvel essai ne partira, mais il peut encore arriver s'il est déjà parti " +
+                "(cela n'annule pas un envoi déjà pris en charge par la passerelle)."
         } else {
             "Ordre $id déjà retiré ou introuvable."
         }
@@ -941,7 +961,7 @@ open class MainActivity : AppCompatActivity() {
         val sent = BusService.sendSignedOrder(payload) { err ->
             runOnUiThread {
                 if (err == null) {
-                    orderStatus.text = "Ordre $id remis au relais pour $dest (en attente de confirmation)."
+                    orderStatus.text = "Ordre envoyé, pas encore confirmé par la passerelle (ordre $id pour $dest, en attente)."
                     if (orderText.text.toString() == body) {
                         orderText.setText("")
                     }

@@ -11,6 +11,7 @@ data class OrdreSuivi(
     val expireA: Instant,
     val estOrdre: Boolean,
     val refuseDefinitivement: Boolean,
+    val abandonne: Boolean = false,
 )
 
 /**
@@ -74,7 +75,8 @@ class RegistreOrdresSuivis(private val fichier: File? = null) {
                     ?: throw IllegalArgumentException("expiration absente")
                 val estOrdre = m["est_ordre"] == true
                 val refuseDef = m["refuse_definitivement"] == true
-                entries[id] = OrdreSuivi(id, Instant.ofEpochSecond(expSec), estOrdre, refuseDef)
+                val abandonne = m["abandonne"] == true
+                entries[id] = OrdreSuivi(id, Instant.ofEpochSecond(expSec), estOrdre, refuseDef, abandonne)
             }
         } catch (_: OutOfMemoryError) {
             blocageEcriture = true
@@ -102,6 +104,7 @@ class RegistreOrdresSuivis(private val fichier: File? = null) {
                         "expire_epoch_sec" to o.expireA.epochSecond,
                         "est_ordre" to o.estOrdre,
                         "refuse_definitivement" to o.refuseDefinitivement,
+                        "abandonne" to o.abandonne,
                     )
                 },
             ),
@@ -152,6 +155,32 @@ class RegistreOrdresSuivis(private val fichier: File? = null) {
             val existant = entries[id] ?: return
             if (!existant.refuseDefinitivement) {
                 entries[id] = existant.copy(refuseDefinitivement = true)
+                persisterAtomique(entries)
+            }
+        }
+    }
+
+    fun marquerAbandonne(id: String, maintenant: Instant) {
+        synchronized(verrou) {
+            entries.entries.removeIf { !it.value.expireA.isAfter(maintenant) }
+            val existant = entries[id]
+            if (existant != null) {
+                if (!existant.abandonne) {
+                    entries[id] = existant.copy(abandonne = true)
+                    persisterAtomique(entries)
+                }
+            } else {
+                entries[id] = OrdreSuivi(
+                    id = id,
+                    expireA = maintenant.plusSeconds(LectureStricteProtocole.DUREE_MAX_S + TOLERANCE_S),
+                    estOrdre = true,
+                    refuseDefinitivement = false,
+                    abandonne = true,
+                )
+                while (entries.size > MAX_ENTREES) {
+                    val oldest = entries.keys.firstOrNull() ?: break
+                    entries.remove(oldest)
+                }
                 persisterAtomique(entries)
             }
         }

@@ -55,11 +55,11 @@ data class OrdreEnIncertitude(
     val expireA: Instant,
 )
 
-/** Ordre ayant reçu un avis passager de la passerelle : reste en file et bloque toute nouvelle signature (A115). */
+/** Ordre en file d'attente de remise : bloque toute nouvelle signature (avec ou sans avis reçu, A115/A129). */
 data class OrdreEnAttente(
     val id: String,
     val expireA: Instant,
-    val codeAvis: String,
+    val codeAvis: String? = null,
 )
 
 /** État observable de la connexion au bus. */
@@ -78,6 +78,7 @@ data class BusState(
     val messagesEnAttenteIds: List<String> = emptyList(),
     val ordresNonConfirmes: List<OrdreEnIncertitude> = emptyList(),
     val ordresEnAttente: List<OrdreEnAttente> = emptyList(),
+    val ordresAbandonnesIds: Set<String> = emptySet(),
     val avertissementStockage: String? = null,
     val revocationsAbimees: Boolean = false,
 ) {
@@ -171,6 +172,7 @@ class BusClient(
     private val recentSentIds = ArrayDeque<String>()
     private val ordresEnvoyesIds = ArrayDeque<String>()
     private val ordresRefusesDefinitivementIds = ArrayDeque<String>()
+    private val ordresAbandonnesIds = ArrayDeque<String>()
     private val messagesEnAttente = linkedMapOf<String, MessageEnAttente>()
     private val avisPassagersOrdresRecus = linkedMapOf<String, String>()
     private val ordresIncertains = linkedMapOf<String, OrdreEnIncertitude>()
@@ -185,8 +187,8 @@ class BusClient(
         registreMessagesAttenteEffectif?.actifs(clock.instant()).orEmpty()
     private val ordresEnAttenteInitiaux: List<OrdreEnAttente> =
         messagesAttenteInitiaux
-            .filter { it.estOrdre && it.avisPassagerCode != null && it.expireA.isAfter(clock.instant()) }
-            .map { OrdreEnAttente(it.id, it.expireA, it.avisPassagerCode!!) }
+            .filter { it.estOrdre && it.expireA.isAfter(clock.instant()) }
+            .map { OrdreEnAttente(it.id, it.expireA, it.avisPassagerCode) }
     private val boiteChargeeSynchrone: Boolean =
         boitePersistante == null || boitePersistante.chargeeDeFaconSynchrone
     private val revocationsChargeesSynchrone: Boolean =
@@ -239,6 +241,7 @@ class BusClient(
             enregistrerMessageEnvoye(suivi.id)
             if (suivi.estOrdre) enregistrerOrdreEnvoye(suivi.id)
             if (suivi.refuseDefinitivement) enregistrerOrdreRefuseDefinitivement(suivi.id)
+            if (suivi.abandonne) enregistrerOrdreAbandonne(suivi.id)
         }
         val nowInit = clock.instant()
         synchronized(messagesEnAttente) {
@@ -257,15 +260,19 @@ class BusClient(
                 enregistrerMessageEnvoye(m.id)
                 if (m.estOrdre) {
                     enregistrerOrdreEnvoye(m.id)
-                    if (m.avisPassagerCode != null && m.expireA.isAfter(nowInit)) {
+                    if (m.expireA.isAfter(nowInit)) {
                         val fin = RegistreOrdresIncertains.finBlocage(m.expireA, nowInit)
                         ordresIncertains.putIfAbsent(m.id, OrdreEnIncertitude(m.id, fin))
                     }
                 }
             }
         }
-        if (ordresEnAttenteInitiaux.isNotEmpty()) {
-            state = state.copy(ordresNonConfirmes = listeOrdresNonConfirmes(nowInit))
+        val abIds = snapshotOrdresAbandonnes()
+        if (ordresEnAttenteInitiaux.isNotEmpty() || abIds.isNotEmpty()) {
+            state = state.copy(
+                ordresNonConfirmes = listeOrdresNonConfirmes(nowInit),
+                ordresAbandonnesIds = abIds,
+            )
         }
         if (boitePersistante != null && boiteChargeeSynchrone) {
             initialiserBoiteEnMemoire(boitePersistante.messages(), boitePersistante.avertissementChargement)
@@ -1071,6 +1078,8 @@ class BusClient(
 
     fun abandonnerOrdreEnAttente(id: String): Boolean {
         val now = clock.instant()
+        enregistrerOrdreAbandonne(id)
+        registreOrdresSuivisEffectif?.marquerAbandonne(id, now)
         val retireFile = synchronized(messagesEnAttente) {
             val existant = messagesEnAttente[id]
             if (existant != null && existant.estOrdre) {
@@ -1100,11 +1109,13 @@ class BusClient(
             val ids = idsMessagesEnAttente()
             val enAttente = listeOrdresEnAttente(now)
             val nonConfirmes = listeOrdresNonConfirmes(now)
+            val abandonnes = snapshotOrdresAbandonnes()
             updateIfRunning { st ->
                 st.copy(
                     messagesEnAttenteIds = ids,
                     ordresEnAttente = enAttente,
                     ordresNonConfirmes = nonConfirmes,
+                    ordresAbandonnesIds = abandonnes,
                     dernierAvisRefus = if (st.dernierAvisRefus?.id == id) null else st.dernierAvisRefus,
                     lastError = if (st.lastError?.contains(id) == true && enAttente.isEmpty() && nonConfirmes.isEmpty()) null else st.lastError,
                 )
@@ -1199,8 +1210,8 @@ class BusClient(
     private fun listeOrdresEnAttente(now: Instant = clock.instant()): List<OrdreEnAttente> =
         synchronized(messagesEnAttente) {
             messagesEnAttente.values
-                .filter { it.estOrdre && it.avisPassagerCode != null && it.expireA.isAfter(now) }
-                .map { OrdreEnAttente(it.id, it.expireA, it.avisPassagerCode!!) }
+                .filter { it.estOrdre && it.expireA.isAfter(now) }
+                .map { OrdreEnAttente(it.id, it.expireA, it.avisPassagerCode) }
         }
 
     private fun retirerMessageEnAttente(id: String) {
@@ -1261,7 +1272,8 @@ class BusClient(
         var modifie = false
         val idAvis = avis.id
         var incertitudeModifiee = false
-        val estAvisPassagerOrdre = avis.estPassager() && idAvis != null && estOrdreEnvoye(idAvis)
+        val dejaAbandonne = idAvis != null && estOrdreAbandonne(idAvis)
+        val estAvisPassagerOrdre = !dejaAbandonne && avis.estPassager() && idAvis != null && estOrdreEnvoye(idAvis)
         if (idAvis != null) {
             if (!avis.estPassager() && avis.code != "rejeu") {
                 enregistrerOrdreRefuseDefinitivement(idAvis)
@@ -1285,7 +1297,7 @@ class BusClient(
                     modifie = true
                 }
             }
-            if (!avis.estPassager()) {
+            if (!avis.estPassager() || dejaAbandonne) {
                 if (idAvis != null && messagesEnAttente.remove(idAvis) != null) modifie = true
             } else if (idAvis != null) {
                 val entree = messagesEnAttente[idAvis]
@@ -1320,7 +1332,7 @@ class BusClient(
                 ordresIncertains[idAvis] = OrdreEnIncertitude(idAvis, fin)
             }
         }
-        if (avis.estPassager()) {
+        if (avis.estPassager() && !dejaAbandonne) {
             planifierProchainRenvoi()
         }
         if (modifie) {
@@ -1430,6 +1442,15 @@ class BusClient(
 
     private fun estOrdreRefuseDefinitivement(id: String): Boolean =
         synchronized(ordresRefusesDefinitivementIds) { ordresRefusesDefinitivementIds.contains(id) }
+
+    private fun enregistrerOrdreAbandonne(id: String) =
+        ajouterDansFileBornee(ordresAbandonnesIds, id)
+
+    private fun estOrdreAbandonne(id: String): Boolean =
+        synchronized(ordresAbandonnesIds) { ordresAbandonnesIds.contains(id) }
+
+    private fun snapshotOrdresAbandonnes(): Set<String> =
+        synchronized(ordresAbandonnesIds) { ordresAbandonnesIds.toSet() }
 
     private fun enregistrerMessageEnvoye(id: String) =
         ajouterDansFileBornee(recentSentIds, id)
