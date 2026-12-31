@@ -46,8 +46,12 @@
 | `Qt6::QuickLayouts` (qtdeclarative) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtdeclarative-6.12.1.spdx` | **Compatible GPL-3.0** |
 | `Qt6::QuickTemplates2` (qtdeclarative) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtdeclarative-6.12.1.spdx` | **Compatible GPL-3.0** |
 | `Qt6::QuickControls2Basic` (qtdeclarative) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtdeclarative-6.12.1.spdx` | **Compatible GPL-3.0** |
+| `Qt6::QuickControls2BasicStyleImpl` (qtdeclarative) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtdeclarative-6.12.1.spdx` | **Compatible GPL-3.0** |
+| `Qt6::QuickControls2Impl` (qtdeclarative) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtdeclarative-6.12.1.spdx` | **Compatible GPL-3.0** |
 | `Qt6::QuickControls2` (qtdeclarative) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtdeclarative-6.12.1.spdx` | **Compatible GPL-3.0** |
+| `Qt6::QuickShapes` (qtdeclarative) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtdeclarative-6.12.1.spdx` | **Compatible GPL-3.0** |
 | `Qt6::Svg` (qtsvg) | `6.12.1` | `LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | `sbom/qtsvg-6.12.1.spdx` | **Compatible GPL-3.0** |
+| `libc++_shared.so` (Android NDK LLVM) | `30.0.16248370` | `Apache-2.0 WITH LLVM-exception` | `ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/NOTICE` | **Compatible GPL-3.0** |
 
 > Note (écart à signaler au § 3.4) : dans les binaires officiels non modifiés de Qt `6.12.1`, `libQt6Qml_arm64-v8a.so` et `libQt6Quick_arm64-v8a.so` déclarent `DT_NEEDED: libQt6Network_arm64-v8a.so` (et `libQt6OpenGL_arm64-v8a.so`). Notre code ne lie jamais `Qt6::Network` et ne charge aucun QML par réseau, mais la bibliothèque partagée `libQt6Network` est tirée transitivement par `libQt6Qml` officiel non modifié. Aucun module interdit sous GPLv3 seul (`QtMqtt`, `QtGraphs`, `QtQuick3D`, `QtVirtualKeyboard`, `QtLottie`, `QtQuickTimeline`, `QtNetworkAuth`, `QtCanvasPainter`, `QtHttpServer`, `QtGrpc`, `QtCoap`) n'est inclus.
 

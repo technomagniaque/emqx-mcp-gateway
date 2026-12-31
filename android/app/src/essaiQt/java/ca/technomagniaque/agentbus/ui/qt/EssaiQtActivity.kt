@@ -133,6 +133,7 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener {
         }
         if (status == QtQmlStatus.READY && content === contenuQml) {
             val ecran = contenuQml ?: return
+            ecran.densiteAndroid = resources.displayMetrics.density.toDouble()
             ecran.nomApplication = etat.nomApplication
             ecran.valeurKotlin = etat.valeurKotlin
             ecran.etatRetour = etat.etatRetour
