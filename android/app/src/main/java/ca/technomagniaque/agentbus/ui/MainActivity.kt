@@ -5,7 +5,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -38,13 +37,9 @@ import ca.technomagniaque.agentbus.bus.OrdreSigne
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MaZoneStore
-import ca.technomagniaque.agentbus.federation.ZoneIllisibleException
 import ca.technomagniaque.agentbus.mqtt.BusService
 import ca.technomagniaque.agentbus.mqtt.BusState
-import ca.technomagniaque.agentbus.provisionnement.AndroidAttestationAppareil
-import ca.technomagniaque.agentbus.provisionnement.AndroidFournisseurCles
 import ca.technomagniaque.agentbus.provisionnement.ApercuInvitationHumain
-import ca.technomagniaque.agentbus.provisionnement.ClientHttpsTls13
 import ca.technomagniaque.agentbus.provisionnement.ClientInscription
 import ca.technomagniaque.agentbus.provisionnement.ControleurInvitation
 import ca.technomagniaque.agentbus.provisionnement.DecisionRenouvellement
@@ -117,7 +112,7 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var aiStatus: TextView
     private var ordreEnAttenteCourantId: String? = null
 
-    private val clientInscription: ClientInscription by lazy { creerClientInscription() }
+    private val clientInscription: ClientInscription by lazy { LogiqueInterface.creerClientInscription(this) }
     private val controleurInvitation: ControleurInvitation by lazy { ControleurInvitation(clientInscription) }
     private val premierPlan = GestionnairePremierPlan()
     private var zoneCourante: MaZone? = null
@@ -131,16 +126,6 @@ open class MainActivity : AppCompatActivity() {
             val scanned = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_TEXTE)?.trim().orEmpty()
             if (scanned.isNotEmpty()) analyserEtAfficherInvitation(scanned)
         }
-    }
-
-    private fun creerClientInscription(): ClientInscription {
-        val km by lazy { KeystoreManager() }
-        return ClientInscription(
-            transport = ClientHttpsTls13(),
-            fournisseurClesParMachine = { machine -> AndroidFournisseurCles(applicationContext, machine, km) },
-            fournisseurAttestationParMachine = { AndroidAttestationAppareil(km) },
-            planificateur = PlanificateurWorkManager(applicationContext),
-        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -270,11 +255,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun actualiserEtatZone() {
-        val (zone, erreur) = try {
-            MaZoneStore(this).charger() to null
-        } catch (e: ZoneIllisibleException) {
-            null to (e.message ?: "configuration de zone illisible")
-        }
+        val (zone, erreur) = LogiqueInterface.lireZone(this)
         zoneCourante = zone
         zoneIllisible = erreur != null
         if (zone == null) {
@@ -296,8 +277,7 @@ open class MainActivity : AppCompatActivity() {
             if (orderTo.text.isBlank()) {
                 orderTo.setText(zone.groupe.controleurAdresse)
             }
-            PlanificateurWorkManager(applicationContext).assurerTachePeriodique()
-            BusService.start(this)
+            LogiqueInterface.demarrerZone(this)
             refreshAssistant()
             verifierRenouvellementSilencieux(zone)
         }
@@ -479,11 +459,11 @@ open class MainActivity : AppCompatActivity() {
 
         if (zoneIllisible && !estRecreation) {
             joinButton.isEnabled = false
-            toast("La zone enregistrée est illisible. Appuyez d'abord sur « Effacer et recommencer ».")
+            toast(LogiqueInterface.OBSTACLE_ZONE_ILLISIBLE)
             return
         }
         if (zoneCourante != null && !estRecreation) {
-            toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
+            toast(LogiqueInterface.OBSTACLE_ZONE_EXISTANTE)
             return
         }
         simpleStatus.text = "Vérification sécurisée de l'invitation auprès de la passerelle…"
@@ -511,11 +491,11 @@ open class MainActivity : AppCompatActivity() {
         if (adresse.isEmpty() || code.isEmpty()) return toast("saisissez l'adresse de la passerelle et le code à 16 caractères")
         if (zoneIllisible) {
             joinButton.isEnabled = false
-            toast("La zone enregistrée est illisible. Appuyez d'abord sur « Effacer et recommencer ».")
+            toast(LogiqueInterface.OBSTACLE_ZONE_ILLISIBLE)
             return
         }
         if (zoneCourante != null) {
-            toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
+            toast(LogiqueInterface.OBSTACLE_ZONE_EXISTANTE)
             return
         }
         simpleStatus.text = "Vérification sécurisée du serveur et du code…"
@@ -529,11 +509,11 @@ open class MainActivity : AppCompatActivity() {
     private fun analyserEtAfficherInvitation(entree: String) {
         if (zoneIllisible) {
             joinButton.isEnabled = false
-            toast("La zone enregistrée est illisible. Appuyez d'abord sur « Effacer et recommencer ».")
+            toast(LogiqueInterface.OBSTACLE_ZONE_ILLISIBLE)
             return
         }
         if (zoneCourante != null) {
-            toast("Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre.")
+            toast(LogiqueInterface.OBSTACLE_ZONE_EXISTANTE)
             return
         }
         simpleStatus.text = "Vérification sécurisée de l'invitation auprès de la passerelle…"
@@ -562,9 +542,9 @@ open class MainActivity : AppCompatActivity() {
     private fun onConfirmerRejoindre() {
         joinButton.isEnabled = false
         simpleStatus.text = "Inscription matérielle et émission des certificats en cours…"
-        val nomAppareil = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" }
+        val nomAppareil = LogiqueInterface.nomAppareil()
         lifecycleScope.launch {
-            val res = withContext(Dispatchers.IO) { executerInscriptionConfirmation(nomAppareil) }
+            val res = withContext(Dispatchers.IO) { LogiqueInterface.inscrire(this@MainActivity, controleurInvitation, nomAppareil) }
             when (res) {
                 is ResultatRejoindreControleur.Inscrit -> {
                     PlanificateurWorkManager(applicationContext).marquerRefusDefinitifNotifie(false)
@@ -584,15 +564,6 @@ open class MainActivity : AppCompatActivity() {
                 }
             }
         }
-    }
-
-    private fun executerInscriptionConfirmation(nomAppareil: String): ResultatRejoindreControleur {
-        val store = MaZoneStore(this@MainActivity)
-        return controleurInvitation.confirmerRejoindre(
-            nomAppareil = nomAppareil,
-            verifierAvantEcriture = { store.verifierNouvelleZoneAutorisee() },
-            enregistrerZone = { zone -> store.enregistrerNouvelleZone(zone) },
-        )
     }
 
     private fun onDemanderQuitterZone() {
@@ -816,20 +787,9 @@ open class MainActivity : AppCompatActivity() {
         if (dest.isEmpty() || body.isBlank()) return
         val zoneCible = zoneCibleInput.text.toString().trim().takeIf { it.isNotEmpty() }
         val sujet = sujetInput.text.toString().trim().takeIf { it.isNotEmpty() }
-        try {
-            if (zoneCible != null) {
-                ca.technomagniaque.agentbus.federation.LectureStricteProtocole.identifiant(zoneCible, "zone_destination")
-            }
-            if (sujet != null) {
-                ca.technomagniaque.agentbus.federation.LectureStricteProtocole.sujet(sujet, "sujet")
-            }
-            if (BusService.send(dest, body, zoneCible = zoneCible, sujet = sujet)) {
-                text.setText("")
-            } else {
-                toast(BusService.state.value.lastError ?: "envoi impossible : non connecté")
-            }
-        } catch (e: Exception) {
-            toast(e.message ?: "paramètres d'envoi invalides")
+        when (val r = LogiqueInterface.envoyerMessage(dest, body, zoneCible, sujet)) {
+            is ResultatEnvoiMessage.Parti -> text.setText("")
+            is ResultatEnvoiMessage.Refuse -> toast(r.raison)
         }
     }
 
