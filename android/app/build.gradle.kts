@@ -42,7 +42,22 @@ android {
     val releaseKeyAlias = System.getenv("AGENTBUS_RELEASE_SIGNING_KEY_ALIAS") ?: "agentbus-upload"
     val releaseKeyPassword = readPasswordFile(System.getenv("AGENTBUS_RELEASE_SIGNING_KEY_PASSWORD_FILE")) ?: releaseStorePassword
 
+    // Variante « essai » : application à part, installable à côté de l'application publiée. Clé jetable, hors Git.
+    val essaiStoreFile = System.getenv("AGENTBUS_ESSAI_SIGNING_STORE_FILE")
+    val essaiStorePassword = readPasswordFile(System.getenv("AGENTBUS_ESSAI_SIGNING_STORE_PASSWORD_FILE"))
+    val essaiKeyAlias = System.getenv("AGENTBUS_ESSAI_SIGNING_KEY_ALIAS") ?: "agentbus-essai"
+    val essaiKeyPassword = readPasswordFile(System.getenv("AGENTBUS_ESSAI_SIGNING_KEY_PASSWORD_FILE")) ?: essaiStorePassword
+
     signingConfigs {
+        if (!essaiStoreFile.isNullOrBlank() && !essaiStorePassword.isNullOrBlank()) {
+            create("essai") {
+                storeFile = file(essaiStoreFile)
+                storePassword = essaiStorePassword
+                keyAlias = essaiKeyAlias
+                keyPassword = essaiKeyPassword
+                storeType = "PKCS12"
+            }
+        }
         if (!signingStoreFile.isNullOrBlank() && !signingStorePassword.isNullOrBlank()) {
             getByName("debug") {
                 storeFile = file(signingStoreFile)
@@ -71,6 +86,13 @@ android {
         release {
             isMinifyEnabled = false
             signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+        create("essai") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".essai"
+            versionNameSuffix = "-essai.2"
+            signingConfig = signingConfigs.findByName("essai")
+            matchingFallbacks += "release"
         }
     }
 
@@ -106,6 +128,11 @@ android {
             kotlin.directories.add("../buildSrc/src/main/kotlin")
         }
     }
+}
+
+// Chaque APK d'essai s'installe par-dessus le précédent : numéro à augmenter à chaque livraison.
+androidComponents {
+    onVariants(selector().withBuildType("essai")) { variante -> variante.outputs.forEach { it.versionCode.set(2) } }
 }
 
 val publicationSigneeRelease = !System.getenv("AGENTBUS_RELEASE_SIGNING_STORE_FILE").isNullOrBlank()
@@ -180,7 +207,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.appfunctions:appfunctions:1.0.0")
     ksp("androidx.appfunctions:appfunctions-compiler:1.0.0")
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("io.github.zxing-cpp:android:3.1.1@aar")
 
     implementation("com.hivemq:hivemq-mqtt-client:1.3.3")
     // Même version que celle exigée par HiveMQ 1.3.3 : SslContext injecté (tls/HiveMqTls.kt).

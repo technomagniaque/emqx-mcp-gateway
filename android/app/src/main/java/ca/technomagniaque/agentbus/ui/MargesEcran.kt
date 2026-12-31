@@ -41,6 +41,8 @@ internal object MargesEcran {
         infoPadDroite: Int,
         infoPadBas: Int,
         annulerMargeBasse: Int,
+        vueBasseSupplementaire: View? = null,
+        margeBasseSupplementaire: Int = 0,
     ) {
         WindowCompat.setDecorFitsSystemWindows(activity.window, false)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
@@ -56,6 +58,12 @@ internal object MargesEcran {
                 lp.rightMargin = insets.right
                 lp.bottomMargin = annulerMargeBasse + insets.bottom
                 annuler.layoutParams = lp
+            }
+            (vueBasseSupplementaire?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.leftMargin = insets.left
+                lp.rightMargin = insets.right
+                lp.bottomMargin = margeBasseSupplementaire + insets.bottom
+                vueBasseSupplementaire.layoutParams = lp
             }
             WindowInsetsCompat.CONSUMED
         }

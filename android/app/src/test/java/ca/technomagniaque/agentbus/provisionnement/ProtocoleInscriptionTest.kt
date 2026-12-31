@@ -12,9 +12,8 @@ import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.NiveauCriticite
 import ca.technomagniaque.agentbus.tls.ClientIdentity
 import ca.technomagniaque.agentbus.tls.TestPki
-import ca.technomagniaque.agentbus.ui.QrDecoder
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
+import ca.technomagniaque.agentbus.ui.LecteurQrNatif
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -23,6 +22,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.PublicKey
@@ -452,16 +452,18 @@ class ProtocoleInscriptionTest {
     }
 
     @Test
-    fun qrDecoderLitLienHttpsDansPlanY() {
-        val lien = "https://site.example/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9ndy5leGFtcGxlOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9"
-        val matrice = QRCodeWriter().encode(lien, BarcodeFormat.QR_CODE, 240, 240)
-        val y = ByteArray(240 * 240) { idx ->
-            val px = idx % 240
-            val py = idx / 240
-            if (matrice.get(px, py)) 0 else 255.toByte()
-        }
-        val lu = QrDecoder.decodePlanY(y, 240, 240)
-        assertEquals(lien, lu)
+    fun lecteurQrNatifExtraitPlanYAvecRemplissageEtDelequeAuDecodeur() {
+        val attendu = "https://site.example/join#d=eyJ2IjoyLCJzIjoiaHR0cHM6Ly9ndy5leGFtcGxlOjg0NDMiLCJjIjoiQUJDREVGR0hKS01OUFFSUyJ9"
+        val buf = ByteBuffer.wrap(
+            byteArrayOf(
+                10, 20, 99,
+                30, 40, 88,
+            ),
+        )
+        val y = LecteurQrNatif.extrairePlanY(buf, width = 2, height = 2, rowStride = 3)
+        assertArrayEquals(byteArrayOf(10, 20, 30, 40), y)
+        val lecteur = LecteurQrNatif { _, w, h -> if (w == 2 && h == 2) attendu else null }
+        assertEquals(attendu, lecteur.lire(y, 2, 2))
     }
 
     @Test
