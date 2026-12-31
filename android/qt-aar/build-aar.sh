@@ -65,8 +65,12 @@ cp -f "${AAR_SRC}" "/qt-aar/out/agentbus-qt-${ABI}.aar"
 CHECK_DIR="/tmp/check-${ABI}"
 mkdir -p "${CHECK_DIR}"
 unzip -q "/qt-aar/out/agentbus-qt-${ABI}.aar" -d "${CHECK_DIR}"
-if find "${CHECK_DIR}/jni" -name '*qmldbg*' -o -name '*qmltooling*' | grep -q .; then
-    echo "ERREUR : greffon de débogage QML trouvé dans l'AAR" >&2
+# libQt6Network vient avec libQt6Qml officiel ; aucun greffon TLS ou réseau ne doit l'accompagner.
+INTERDITS="$(find "${CHECK_DIR}/jni" \( -iname '*qmldbg*' -o -iname '*qmltooling*' -o -iname '*plugins_tls*' \
+    -o -iname '*backend*tls*' -o -iname '*opensslbackend*' -o -iname '*certonlybackend*' -o -iname '*networkinformation*' \) -print)"
+if [[ -n "${INTERDITS}" ]]; then
+    echo "ERREUR : greffon interdit (débogage QML, TLS ou réseau) dans l'AAR :" >&2
+    echo "${INTERDITS}" >&2
     exit 1
 fi
 BAD=0
@@ -83,7 +87,7 @@ if (( BAD > 0 )); then
     exit 1
 fi
 SO_COUNT="$(find "${CHECK_DIR}/jni" -name '*.so' | wc -l)"
-echo "Vérification AAR OK : ${SO_COUNT} fichiers .so alignés >= 16 Ko, 0 greffon qmldbg."
+echo "Vérification AAR OK : ${SO_COUNT} fichiers .so alignés >= 16 Ko, 0 greffon qmldbg, tls ou réseau."
 EOF
 
 AAR_OUT="${OUT_DIR}/agentbus-qt-${ABI}.aar"

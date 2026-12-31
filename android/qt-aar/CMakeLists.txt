@@ -11,6 +11,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS
     Quick
     QuickControls2
     QuickLayouts
+    Svg
 )
 
 qt_standard_project_setup(REQUIRES 6.12)
@@ -36,11 +37,40 @@ set_source_files_properties(qml/EcranEssai.qml PROPERTIES
     QT_QML_GENERATE_ANDROID_JAVA_CLASS TRUE
 )
 
+set_source_files_properties(qml/theme/Theme.qml PROPERTIES
+    QT_QML_SINGLETON_TYPE TRUE
+)
+
 qt_add_qml_module(agentbus_qt_essai
     URI AgentBusQt
     VERSION 1.0
     QML_FILES
         qml/EcranEssai.qml
+        qml/theme/AnneauFocus.qml
+        qml/theme/Bandeau.qml
+        qml/theme/Bouton.qml
+        qml/theme/Carte.qml
+        qml/theme/ChampTexte.qml
+        qml/theme/Icone.qml
+        qml/theme/Interrupteur.qml
+        qml/theme/LigneReglage.qml
+        qml/theme/Repere.qml
+        qml/theme/Texte.qml
+        qml/theme/Theme.qml
+    RESOURCES
+        qml/theme/icones/cadenas.svg
+        qml/theme/icones/coche.svg
+        qml/theme/icones/code.svg
+        qml/theme/icones/envoyer.svg
+        qml/theme/icones/information.svg
+        qml/theme/icones/lien.svg
+        qml/theme/icones/maison.svg
+        qml/theme/icones/message.svg
+        qml/theme/icones/precedent.svg
+        qml/theme/icones/reglages.svg
+        qml/theme/icones/suivant.svg
+        qml/theme/polices/Inter-Regular.ttf
+        qml/theme/polices/Inter-SemiBold.ttf
 )
 
 target_link_libraries(agentbus_qt_essai PRIVATE
@@ -50,6 +80,7 @@ target_link_libraries(agentbus_qt_essai PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::QuickLayouts
+    Qt6::Svg
 )
 
 # Exclure les greffons de débogage QML, TLS et réseau de l'AAR livré (§ 3.4).

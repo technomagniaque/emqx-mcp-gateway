@@ -1,0 +1,113 @@
+package ca.technomagniaque.agentbus.ui.qt
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.pow
+
+/** Règles du thème lues dans les sources QML : contraste, couleurs, texte brut, modules permis. */
+class ThemeQmlTest {
+
+    private val racine = File("../qt-aar/qml")
+    private val theme = File(racine, "theme/Theme.qml").readText()
+    private val fichiers = racine.walkTopDown().filter { it.extension == "qml" }.toList()
+
+    private fun sansCommentaires(f: File) = f.readLines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
+
+    private fun couleur(nom: String, sombre: Boolean): String {
+        val d = Regex("property color $nom: (.+)").find(theme)?.groupValues?.get(1) ?: error("couleur $nom absente")
+        val valeurs = Regex("\"(#[0-9A-F]{6})\"").findAll(d).map { it.groupValues[1] }.toList()
+        return if (valeurs.size == 1 || sombre) valeurs[0] else valeurs[1]
+    }
+
+    private fun luminance(hex: String): Double {
+        val (r, v, b) = listOf(1, 3, 5).map { i ->
+            val c = hex.substring(i, i + 2).toInt(16) / 255.0
+            if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * r + 0.7152 * v + 0.0722 * b
+    }
+
+    private fun contraste(a: String, b: String): Double {
+        val (x, y) = listOf(luminance(a), luminance(b)).sortedDescending()
+        return (x + 0.05) / (y + 0.05)
+    }
+
+    @Test
+    fun contrasteDeChaqueCoupleTexteEtFond() {
+        val surfaces = listOf("fond", "carte", "cartePressee", "champ", "champPresse", "champInactif")
+        val textes = listOf("texte", "texteSecondaire", "texteInactif", "texteAccent", "erreur", "attention", "succes")
+        val couples = textes.flatMap { t -> surfaces.map { t to it } } + listOf(
+            "texteSurAccent" to "accent",
+            "texteSurAccent" to "accentPresse",
+            "texteSurAccentInactif" to "accentInactif",
+        )
+        val faibles = listOf(true, false).flatMap { sombre ->
+            couples.mapNotNull { (t, f) ->
+                val c = contraste(couleur(t, sombre), couleur(f, sombre))
+                if (c < 4.5) "$t sur $f (${if (sombre) "sombre" else "clair"}) : %.2f".format(c) else null
+            }
+        }
+        assertEquals("contraste sous 4,5:1", emptyList<String>(), faibles)
+    }
+
+    @Test
+    fun couleursImposeesParLeCahier() {
+        val attendu = mapOf(
+            "fond" to ("#141318" to "#F5F4F7"), "carte" to ("#212026" to "#FFFFFF"), "champ" to ("#26252B" to "#FDFDFD"),
+            "texte" to ("#F1F0F4" to "#17151C"), "texteSecondaire" to ("#B5B3BC" to "#54525B"),
+            "accent" to ("#7B3CFF" to "#7B3CFF"), "texteAccent" to ("#B48CFF" to "#6A2FE6"),
+            "erreur" to ("#FF6B85" to "#C4264B"), "attention" to ("#FFC857" to "#945E00"), "succes" to ("#5FE0A1" to "#0E7A47"),
+        )
+        attendu.forEach { (nom, v) -> assertEquals(nom, v, couleur(nom, true) to couleur(nom, false)) }
+    }
+
+    @Test
+    fun aucuneCouleurHorsDuTheme() {
+        val motif = Regex("\"#[0-9A-Fa-f]{3,8}\"|Qt\\.(rgba|hsla|hsva|lighter|darker|alpha|tint)\\(|color: *\"")
+        val fautes = fichiers.filter { it.name != "Theme.qml" }.flatMap { f ->
+            motif.findAll(sansCommentaires(f)).map { "${f.name} : ${it.value}" }
+        }
+        assertEquals(emptyList<String>(), fautes)
+    }
+
+    @Test
+    fun texteBrutPartout() {
+        fichiers.filter { it.name != "Texte.qml" }.forEach { f ->
+            val s = sansCommentaires(f)
+            assertTrue("${f.name} : utiliser Texte, pas Text ni Label", !Regex("(?m)^\\s*(Text|Label) \\{").containsMatchIn(s))
+            assertTrue("${f.name} : format de texte", !Regex("textFormat: *(?!TextEdit\\.PlainText|Text\\.PlainText)").containsMatchIn(s))
+        }
+        assertTrue(File(racine, "theme/Texte.qml").readText().contains("textFormat: Text.PlainText"))
+    }
+
+    @Test
+    fun modulesPermisSeulement() {
+        val permis = setOf(
+            "QtQuick", "QtQuick.Layouts", "QtQuick.Templates", "QtQuick.Controls.Basic", "QtQuick.Controls.impl",
+            "QtQuick.Window", "AgentBusQt",
+        )
+        val importes = fichiers.flatMap { f -> Regex("(?m)^import ([A-Za-z.]+)").findAll(f.readText()).map { it.groupValues[1] } }
+        assertEquals(emptySet<String>(), importes.toSet() - permis)
+        val reseau = fichiers.filter { Regex("XMLHttpRequest|https?://|WebSocket|createQmlObject").containsMatchIn(sansCommentaires(it)) }.map { it.name }
+        assertEquals("aucun accès réseau ni code QML fabriqué", emptyList<String>(), reseau - "Textes.qml")
+    }
+
+    @Test
+    fun chaqueFichierEstDansLeModuleCMake() {
+        val cmake = File("../qt-aar/CMakeLists.txt").readText()
+        val absents = racine.walkTopDown().filter { it.extension in setOf("qml", "js", "svg", "ttf") }
+            .map { "qml/" + it.relativeTo(racine).path }.filterNot { cmake.contains(it) }.toList()
+        assertEquals(emptyList<String>(), absents)
+        assertTrue(!cmake.contains("Qt6::Network"))
+    }
+
+    @Test
+    fun nomDuThemeDOrigineSeulementDansLesLicences() {
+        val visibles = fichiers.filter { it.name != "Textes.qml" && sansCommentaires(it).contains("raye", ignoreCase = true) }
+        assertEquals(emptyList<String>(), visibles.map { it.name })
+        assertTrue(File(racine, "theme/ORIGINE.md").readText().contains("18a7a9820d635df6eff5ee88123afcc9a1e17e8e"))
+        assertTrue(File(racine, "theme/polices/OFL-Inter.txt").readText().contains("SIL OPEN FONT LICENSE", ignoreCase = true))
+    }
+}

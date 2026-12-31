@@ -81,3 +81,11 @@ docker run --rm \
 
 stat -c 'APK essaiQt (%n) : %s octets' "${APK_PATH}"
 sha256sum "${APK_PATH}"
+
+# Même contrôle que sur l'AAR, sur ce qui sera vraiment installé (§ 3.4).
+if INTERDITS="$(unzip -Z1 "${APK_PATH}" 'lib/*' | grep -iE 'qmldbg|qmltooling|plugins_tls|opensslbackend|certonlybackend|networkinformation')"; then
+    echo "ERREUR : greffon interdit (débogage QML, TLS ou réseau) dans l'APK :" >&2
+    echo "${INTERDITS}" >&2
+    exit 1
+fi
+echo "Greffons : aucun qmldbg, tls ou réseau dans l'APK."
