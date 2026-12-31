@@ -189,7 +189,8 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
         internal fun construireIntentOrdre(context: Context, jeton: String): Intent =
             NotificationsDemandeOrdre.construireIntentOrdre(context, jeton)
 
-        internal fun notifierDemandeOrdre(
+        @Suppress("unused")
+        private fun notifierDemandeOrdre(
             context: Context,
             intent: Intent,
             demande: DemandeConfirmationBiometrique,
