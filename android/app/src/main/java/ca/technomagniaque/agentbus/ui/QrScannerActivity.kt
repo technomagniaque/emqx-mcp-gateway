@@ -46,6 +46,7 @@ class QrScannerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_QR_TEXTE = "qr_texte"
         private const val REQ_CAMERA = 101
+        private const val DELAI_FERMETURE_CAMERA_EN_VOL_MS = 2_000L
         private const val TEXTE_ACCUEIL = "Cadrez le code QR d'invitation dans l'écran"
     }
 
@@ -64,6 +65,7 @@ class QrScannerActivity : AppCompatActivity() {
     @Volatile private var cameraOuvertureEnCours = false
     @Volatile private var sessionGeneration = 0L
     private val dejaTrouve = AtomicBoolean(false)
+    private val threadsFermetureEnAttente = java.util.Collections.synchronizedSet(mutableSetOf<HandlerThread>())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -165,8 +167,25 @@ class QrScannerActivity : AppCompatActivity() {
 
     override fun onPause() {
         enResume = false
+        val threadEnAttente = if (cameraOuvertureEnCours) bgThread else null
+        val handlerEnAttente = bgHandler
         fermerCamera()
-        bgThread?.quitSafely()
+        if (threadEnAttente == null) {
+            bgThread?.quitSafely()
+        } else {
+            // A130 : laisser le HandlerThread vivant le temps que onOpened/onDisconnected/onError
+            // ferme proprement la caméra ouverte en vol, puis quitter avec un délai maximal borné.
+            threadsFermetureEnAttente.add(threadEnAttente)
+            val posteDelai = handlerEnAttente?.postDelayed({
+                if (threadsFermetureEnAttente.remove(threadEnAttente)) {
+                    threadEnAttente.quitSafely()
+                }
+            }, DELAI_FERMETURE_CAMERA_EN_VOL_MS) ?: false
+            if (!posteDelai) {
+                threadsFermetureEnAttente.remove(threadEnAttente)
+                threadEnAttente.quitSafely()
+            }
+        }
         bgThread = null
         bgHandler = null
         super.onPause()
@@ -253,12 +272,15 @@ class QrScannerActivity : AppCompatActivity() {
                     }
                 }, bgHandler)
             }
+            val threadCallback = bgThread
+            val handlerCallback = bgHandler
             imageReader = reader
             mgr.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     if (!enResume || gen != sessionGeneration) {
                         runCatching { camera.close() }
                         cameraOuvertureEnCours = false
+                        libererThreadSiOrphelin(threadCallback)
                         return
                     }
                     cameraDevice = camera
@@ -305,17 +327,27 @@ class QrScannerActivity : AppCompatActivity() {
                 override fun onDisconnected(camera: CameraDevice) {
                     runCatching { camera.close() }
                     if (cameraDevice === camera) cameraDevice = null
+                    libererThreadSiOrphelin(threadCallback)
                     gererErreurCamera(gen, "Appareil photo déconnecté")
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     runCatching { camera.close() }
                     if (cameraDevice === camera) cameraDevice = null
+                    libererThreadSiOrphelin(threadCallback)
                     gererErreurCamera(gen, "Erreur de l'appareil photo ($error)")
                 }
-            }, bgHandler)
+            }, handlerCallback)
         } catch (t: Throwable) {
+            libererThreadSiOrphelin(bgThread)
             gererErreurCamera(gen, "Impossible d'ouvrir l'appareil photo", t)
+        }
+    }
+
+    private fun libererThreadSiOrphelin(threadCallback: HandlerThread?) {
+        if (threadCallback == null) return
+        if (threadsFermetureEnAttente.remove(threadCallback) || threadCallback !== bgThread) {
+            threadCallback.quitSafely()
         }
     }
 
