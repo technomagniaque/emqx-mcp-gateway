@@ -219,7 +219,7 @@ Item {
                         Texte {
                             x: saisie.leftPadding
                             y: saisie.topPadding
-                            width: saisie.availableWidth
+                            width: saisie.width - saisie.leftPadding - saisie.rightPadding
                             visible: saisie.text === "" && saisie.preeditText === ""
                             text: Textes.votreMessage
                             color: Theme.texteInactif

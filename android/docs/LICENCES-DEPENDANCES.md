@@ -20,7 +20,6 @@
 | **Thème de l'interface Qt** | composants QML tirés de https://github.com/Raye-Linux/theme `18a7a98`, modifiés (`qt-aar/qml/theme/ORIGINE.md`) | GPL-3.0-or-later (`debian/copyright`) | **Compatible GPL-3.0** |
 | **Icônes de l'interface Qt** | 8 icônes de la même source, modifiées | CC BY-SA 4.0 (compatible vers GPL-3.0) | **Compatible GPL-3.0** |
 | **Police Inter 4.1** | `Inter-Regular.ttf`, `Inter-SemiBold.ttf`, non modifiées | SIL OFL 1.1 (texte joint) | **Compatible GPL-3.0** (police livrée avec l'application) |
-| **Thème Raye Linux (`18a7a98`, prévu au lot 1)** | Composants QML + tokens (`techoraye`), icônes (`techoraye`, hors `style/`) | Composants : `GPL-3.0-or-later` ; icônes : `CC BY-SA 4.0` (compatible vers GPL-3.0) | **Compatible GPL-3.0** (non encore intégré au lot 0) |
 
 ## 2. Obligations LGPLv3 / GPLv3 pour Google Play et point ouvert App Store
 
