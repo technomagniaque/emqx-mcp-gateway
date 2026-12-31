@@ -136,7 +136,7 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
         )
         return ExecuteurAppFunctionsAgentBus(
             catalogue = catalogue,
-            ouvrirConfirmationOrdre = { demande -> ouvrirEcranOrdre(applicationContext, demande) },
+            ouvrirConfirmationOrdre = { demande -> NotificationsDemandeOrdre.ouvrirEcranOrdre(applicationContext, demande) },
         )
     }
 
@@ -186,57 +186,72 @@ abstract class AgentBusAppFunctionsEntryPoint : AppFunctionService() {
     ): ReponseOutilAppFunction = executeur().demanderOrdreBiometrique(destinataire, texte, zoneCible)
 
     companion object {
-        private const val CANAL_ORDRES = "agentbus_ordres"
-        private const val NOTIF_ORDRE_ID = 2
-
         internal fun construireIntentOrdre(context: Context, jeton: String): Intent =
-            Intent(context, MainActivity::class.java).apply {
-                action = MainActivity.ACTION_PREPARER_ORDRE_BIOMETRIQUE
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(MainActivity.EXTRA_ORDRE_JETON, jeton)
-            }
+            NotificationsDemandeOrdre.construireIntentOrdre(context, jeton)
 
-        private fun ouvrirEcranOrdre(context: Context, demande: DemandeConfirmationBiometrique): Boolean {
-            val jeton = RegistreDemandesOrdre.enregistrer(demande)
-            val intent = construireIntentOrdre(context, jeton)
-            notifierDemandeOrdre(context, intent, demande)
-            // Tentative best-effort : la notification garantit l'accès même si le système bloque startActivity.
-            runCatching { context.startActivity(intent) }
-            return false
-        }
-
-        internal fun annulerNotificationOrdre(context: Context) {
-            runCatching {
-                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ORDRE_ID)
-            }
-        }
-
-        private fun notifierDemandeOrdre(
+        internal fun notifierDemandeOrdre(
             context: Context,
             intent: Intent,
             demande: DemandeConfirmationBiometrique,
-        ) {
-            runCatching {
-                val nm = context.getSystemService(NotificationManager::class.java) ?: return
-                nm.createNotificationChannel(
-                    NotificationChannel(CANAL_ORDRES, "Demandes d'ordre", NotificationManager.IMPORTANCE_HIGH)
-                )
-                val pi = PendingIntent.getActivity(
-                    context,
-                    NOTIF_ORDRE_ID,
-                    intent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-                val notif = Notification.Builder(context, CANAL_ORDRES)
-                    .setSmallIcon(android.R.drawable.stat_notify_more)
-                    .setContentTitle("Ordre à vérifier et signer")
-                    .setContentText("Touchez pour relire le texte complet destiné à ${demande.destinataire}.")
-                    .setContentIntent(pi)
-                    .setTimeoutAfter(RegistreDemandesOrdre.DUREE_VALIDITE.toMillis())
-                    .setAutoCancel(true)
-                    .build()
-                nm.notify(NOTIF_ORDRE_ID, notif)
-            }
+        ) = NotificationsDemandeOrdre.notifierDemandeOrdre(context, intent, demande)
+    }
+}
+
+/**
+ * Gestion des notifications de demande d'ordre utilisable dès Android 15 (API 35) sans hériter
+ * de `AppFunctionService` (`@RequiresApi(36)`) (A124).
+ */
+internal object NotificationsDemandeOrdre {
+    private const val CANAL_ORDRES = "agentbus_ordres"
+    private const val NOTIF_ORDRE_ID = 2
+
+    internal fun construireIntentOrdre(context: Context, jeton: String): Intent =
+        Intent(context, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_PREPARER_ORDRE_BIOMETRIQUE
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(MainActivity.EXTRA_ORDRE_JETON, jeton)
+        }
+
+    internal fun ouvrirEcranOrdre(context: Context, demande: DemandeConfirmationBiometrique): Boolean {
+        val jeton = RegistreDemandesOrdre.enregistrer(demande)
+        val intent = construireIntentOrdre(context, jeton)
+        notifierDemandeOrdre(context, intent, demande)
+        // Tentative best-effort : la notification garantit l'accès même si le système bloque startActivity.
+        runCatching { context.startActivity(intent) }
+        return false
+    }
+
+    internal fun annulerNotificationOrdre(context: Context) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ORDRE_ID)
+        }
+    }
+
+    internal fun notifierDemandeOrdre(
+        context: Context,
+        intent: Intent,
+        demande: DemandeConfirmationBiometrique,
+    ) {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            nm.createNotificationChannel(
+                NotificationChannel(CANAL_ORDRES, "Demandes d'ordre", NotificationManager.IMPORTANCE_HIGH)
+            )
+            val pi = PendingIntent.getActivity(
+                context,
+                NOTIF_ORDRE_ID,
+                intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val notif = Notification.Builder(context, CANAL_ORDRES)
+                .setSmallIcon(android.R.drawable.stat_notify_more)
+                .setContentTitle("Ordre à vérifier et signer")
+                .setContentText("Touchez pour relire le texte complet destiné à ${demande.destinataire}.")
+                .setContentIntent(pi)
+                .setTimeoutAfter(RegistreDemandesOrdre.DUREE_VALIDITE.toMillis())
+                .setAutoCancel(true)
+                .build()
+            nm.notify(NOTIF_ORDRE_ID, notif)
         }
     }
 }

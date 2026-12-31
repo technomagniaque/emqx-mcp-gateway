@@ -374,11 +374,11 @@ open class MainActivity : AppCompatActivity() {
         if (jeton.isNullOrBlank()) return
         val demande = when (val res = ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.consommerAvecRaison(jeton)) {
             is ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Valide -> {
-                ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
+                ca.technomagniaque.agentbus.assistant.NotificationsDemandeOrdre.annulerNotificationOrdre(this)
                 res.demande
             }
             ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Expiree -> {
-                ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
+                ca.technomagniaque.agentbus.assistant.NotificationsDemandeOrdre.annulerNotificationOrdre(this)
                 val msg = "Demande d'ordre expirée (délai de 2 minutes dépassé) — aucune action effectuée."
                 if (demandeOrdreEnAttenteTexte == null) orderStatus.text = msg
                 toast(msg)
@@ -386,7 +386,7 @@ open class MainActivity : AppCompatActivity() {
             }
             ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.ResultatConsommation.Introuvable -> {
                 if (!ca.technomagniaque.agentbus.assistant.RegistreDemandesOrdre.aDemandesActives()) {
-                    ca.technomagniaque.agentbus.assistant.AgentBusAppFunctionsEntryPoint.annulerNotificationOrdre(this)
+                    ca.technomagniaque.agentbus.assistant.NotificationsDemandeOrdre.annulerNotificationOrdre(this)
                 }
                 val msg = "Demande d'ordre introuvable (application redémarrée ou demande déjà traitée) — veuillez redemander l'ordre."
                 if (demandeOrdreEnAttenteTexte == null) orderStatus.text = msg
