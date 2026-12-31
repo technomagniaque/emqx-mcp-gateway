@@ -48,6 +48,13 @@ android {
     val essaiKeyAlias = System.getenv("AGENTBUS_ESSAI_SIGNING_KEY_ALIAS") ?: "agentbus-essai"
     val essaiKeyPassword = readPasswordFile(System.getenv("AGENTBUS_ESSAI_SIGNING_KEY_PASSWORD_FILE")) ?: essaiStorePassword
 
+    // Variante « essaiQt » : preuve Qt Quick for Android installable à côté des autres. Clé jetable, hors Git.
+    val essaiQtStoreFile = System.getenv("AGENTBUS_ESSAI_QT_SIGNING_STORE_FILE")
+    val essaiQtStorePassword = readPasswordFile(System.getenv("AGENTBUS_ESSAI_QT_SIGNING_STORE_PASSWORD_FILE"))
+    val essaiQtKeyAlias = System.getenv("AGENTBUS_ESSAI_QT_SIGNING_KEY_ALIAS") ?: "agentbus-essaiqt"
+    val essaiQtKeyPassword = readPasswordFile(System.getenv("AGENTBUS_ESSAI_QT_SIGNING_KEY_PASSWORD_FILE")) ?: essaiQtStorePassword
+    val qtAbi = (findProperty("agentbus.qtAbi") as String?)?.takeIf { it == "arm64-v8a" || it == "x86_64" } ?: "arm64-v8a"
+
     signingConfigs {
         if (!essaiStoreFile.isNullOrBlank() && !essaiStorePassword.isNullOrBlank()) {
             create("essai") {
@@ -55,6 +62,15 @@ android {
                 storePassword = essaiStorePassword
                 keyAlias = essaiKeyAlias
                 keyPassword = essaiKeyPassword
+                storeType = "PKCS12"
+            }
+        }
+        if (!essaiQtStoreFile.isNullOrBlank() && !essaiQtStorePassword.isNullOrBlank()) {
+            create("essaiQt") {
+                storeFile = file(essaiQtStoreFile)
+                storePassword = essaiQtStorePassword
+                keyAlias = essaiQtKeyAlias
+                keyPassword = essaiQtKeyPassword
                 storeType = "PKCS12"
             }
         }
@@ -94,6 +110,21 @@ android {
             signingConfig = signingConfigs.findByName("essai")
             matchingFallbacks += "release"
         }
+        create("essaiQt") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".essaiqt"
+            versionNameSuffix = "-qt.0"
+            signingConfig = signingConfigs.findByName("essaiQt")
+            matchingFallbacks += "release"
+            ndk {
+                abiFilters.clear()
+                abiFilters += qtAbi
+            }
+        }
+    }
+
+    androidResources {
+        noCompress += "rcc"
     }
 
     compileOptions {
@@ -102,6 +133,12 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Défense en profondeur : aucun greffon de débogage QML dans l'APK (§ 3.4).
+            excludes += setOf(
+                "**/libplugins_qmltooling_qmldbg_*.so"
+            )
+        }
         resources {
             excludes += setOf(
                 "META-INF/INDEX.LIST",
@@ -133,6 +170,7 @@ android {
 // Chaque APK d'essai s'installe par-dessus le précédent : numéro à augmenter à chaque livraison.
 androidComponents {
     onVariants(selector().withBuildType("essai")) { variante -> variante.outputs.forEach { it.versionCode.set(2) } }
+    onVariants(selector().withBuildType("essaiQt")) { variante -> variante.outputs.forEach { it.versionCode.set(1) } }
 }
 
 val publicationSigneeRelease = !System.getenv("AGENTBUS_RELEASE_SIGNING_STORE_FILE").isNullOrBlank()
@@ -181,6 +219,19 @@ val verifierProduitNeutreReleaseApk by tasks.registering {
     }
 }
 
+val verifierProduitNeutreEssaiQt by tasks.registering {
+    doLast {
+        val signes = layout.buildDirectory.file("outputs/apk/essaiQt/app-essaiQt.apk").get().asFile
+        val nonSigne = layout.buildDirectory.file("outputs/apk/essaiQt/app-essaiQt-unsigned.apk").get().asFile
+        val cible = when {
+            signes.isFile -> signes
+            nonSigne.isFile -> nonSigne
+            else -> throw GradleException("A22 : APK essaiQt introuvable (${signes.absolutePath} ou ${nonSigne.absolutePath})")
+        }
+        executerControleNeutre(cible, "APK essaiQt", publicationSignee = false)
+    }
+}
+
 tasks.matching { it.name == "assembleDebug" }.configureEach {
     finalizedBy(verifierProduitNeutreDebug)
 }
@@ -193,11 +244,18 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
     finalizedBy(verifierProduitNeutreReleaseApk)
 }
 
+tasks.matching { it.name == "assembleEssaiQt" }.configureEach {
+    finalizedBy(verifierProduitNeutreEssaiQt)
+}
+
 tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
     dependsOn("processReleaseMainManifest")
 }
 
 dependencies {
+    val qtAbiDep = (findProperty("agentbus.qtAbi") as String?)?.takeIf { it == "arm64-v8a" || it == "x86_64" } ?: "arm64-v8a"
+    "essaiQtImplementation"(files("../qt-aar/out/agentbus-qt-${qtAbiDep}.aar"))
+
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

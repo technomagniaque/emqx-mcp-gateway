@@ -20,6 +20,16 @@ internal object MargesEcran {
             WindowInsetsCompat.Type.displayCutout() or
             WindowInsetsCompat.Type.ime()
 
+    fun appliquerSurRacine(activity: Activity, racine: View) {
+        WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(racine) { vue, windowInsets ->
+            val insets = windowInsets.getInsets(TYPE_MARGES)
+            vue.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(racine)
+    }
+
     fun appliquerSurScroll(activity: Activity, scroll: ScrollView) {
         WindowCompat.setDecorFitsSystemWindows(activity.window, false)
         scroll.clipToPadding = true
