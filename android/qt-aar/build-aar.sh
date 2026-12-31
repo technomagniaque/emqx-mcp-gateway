@@ -23,12 +23,12 @@ OUT_DIR="${SCRIPT_DIR}/out"
 mkdir -p "${CACHE_DIR}/home" "${CACHE_DIR}/android" "${OUT_DIR}"
 
 echo "[1/3] Construction de l'image Docker ${IMAGE_NAME}..."
-nice -n 19 docker build --memory=12g -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
+nice -n 19 docker build --memory="${AGENTBUS_MEMOIRE:-12g}" -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
 
 echo "[2/3] Compilation CMake + AAR Qt 6.12.1 (${ABI}, Release, sans débogage QML)..."
 nice -n 19 docker run --rm -i \
-    --cpus=12 \
-    --memory=12g \
+    --cpus="${AGENTBUS_CPUS:-12}" \
+    --memory="${AGENTBUS_MEMOIRE:-12g}" \
     --user "$(id -u):$(id -g)" \
     -v "${SCRIPT_DIR}:/qt-aar" \
     -v "${CACHE_DIR}:/gradle-cache" \

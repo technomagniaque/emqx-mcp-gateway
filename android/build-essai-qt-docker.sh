@@ -28,7 +28,7 @@ echo "[1/5] Compilation de l'AAR Qt 6.12.1 (${ABI}) dans son image Docker dédi�
 "${SCRIPT_DIR}/qt-aar/build-aar.sh" "${ABI}"
 
 echo "[2/5] Vérification de l'image Docker Gradle principale (${IMAGE_NAME})..."
-nice -n 19 docker build --memory=12g -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
+nice -n 19 docker build --memory="${AGENTBUS_MEMOIRE:-12g}" -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
 
 if [[ ! -f "${KEYSTORE_HOST}" || ! -f "${PASS_HOST}" ]]; then
     echo "[3/5] Génération d'une clé jetable ECDSA P-256 hors Git (${KEYSTORE_HOST})..."
@@ -56,8 +56,8 @@ fi
 
 echo "[4/5] Assemblage de l'APK essaiQt (${ABI}) dans Docker (JDK 17 / Gradle 9.3.1 / AGP 9.1.1)..."
 nice -n 19 docker run --rm \
-    --cpus=12 \
-    --memory=12g \
+    --cpus="${AGENTBUS_CPUS:-12}" \
+    --memory="${AGENTBUS_MEMOIRE:-12g}" \
     --user "$(id -u):$(id -g)" \
     -v "${SCRIPT_DIR}:/workspace" \
     -v "${CACHE_DIR}:/gradle-cache" \
