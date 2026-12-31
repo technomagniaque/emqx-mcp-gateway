@@ -92,6 +92,8 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
         )
         brouillon = Brouillon.lire(savedInstanceState?.getString(CLE_BROUILLON))
         restaurerInvitation(savedInstanceState)
+        // Lue avant Qt : sinon l'écran se croit sans zone au départ et oublie le texte commencé.
+        lireZone()
 
         racine = FrameLayout(this)
         setContentView(racine)
@@ -192,10 +194,14 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
     }
 
     private fun relireZone() {
+        if (lireZone()) LogiqueInterface.demarrerZone(this)
+    }
+
+    private fun lireZone(): Boolean {
         val (zone, erreur) = LogiqueInterface.lireZone(this)
         val refusDefinitif = PlanificateurWorkManager(applicationContext).refusDefinitifDejaNotifie()
         presentateur.definirZone(zone, erreur, accesRetire = zone != null && refusDefinitif)
-        if (zone != null) LogiqueInterface.demarrerZone(this)
+        return zone != null
     }
 
     // --- invitation ---------------------------------------------------------------------

@@ -90,7 +90,7 @@ QtObject {
     readonly property string version: "Version"
 
     // --- Licences
-    readonly property string licenceApplication: "Cette application est un logiciel libre, sous licence GNU GPL version 3. Elle est fournie sans garantie."
+    readonly property string licenceApplication: "Cette application est un logiciel libre, sous licence GNU GPL version 3 ou ultérieure. Elle est fournie sans garantie."
     readonly property string licenceSource: "Code source : https://github.com/technomagniaque/emqx-mcp-gateway"
     readonly property string licenceTheme: "Interface basée sur le thème de Raye Linux, modifié. © 2026 techoraye, GPL-3.0 ou ultérieure.\nhttps://github.com/Raye-Linux/theme"
     readonly property string licenceIcones: "Icônes : techoraye, CC BY-SA 4.0, modifiées (styles retirés, une seule couleur).\nhttps://github.com/Raye-Linux/theme\nhttps://creativecommons.org/licenses/by-sa/4.0/deed.fr"

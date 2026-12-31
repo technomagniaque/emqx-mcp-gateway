@@ -78,7 +78,7 @@ class ThemeQmlTest {
         fichiers.filter { it.name != "Texte.qml" }.forEach { f ->
             val s = sansCommentaires(f)
             assertTrue("${f.name} : utiliser Texte, pas Text ni Label", !Regex("(?m)^\\s*(Text|Label) \\{").containsMatchIn(s))
-            assertTrue("${f.name} : format de texte", !Regex("textFormat: *(?!TextEdit\\.PlainText|Text\\.PlainText)").containsMatchIn(s))
+            assertTrue("${f.name} : format de texte", !Regex("textFormat:\\s*+(?!TextEdit\\.PlainText|Text\\.PlainText)").containsMatchIn(s))
         }
         assertTrue(File(racine, "theme/Texte.qml").readText().contains("textFormat: Text.PlainText"))
     }
