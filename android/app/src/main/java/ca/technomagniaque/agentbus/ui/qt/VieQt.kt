@@ -8,15 +8,29 @@ package ca.technomagniaque.agentbus.ui.qt
  * avec une classe Java déjà libérée, et le processus plante. BusService garde ce processus en vie.
  * L'activité ouvre alors l'ancienne interface au lieu de Qt.
  *
+ * Une seule activité à la fois peut porter Qt : la fin de l'une l'arrêterait aussi pour l'autre. Android
+ * peut en créer deux, par exemple si l'icône est touchée alors que l'ancienne interface est au-dessus.
+ *
  * Pour le retirer quand Qt sera corrigé : supprimer cette classe, ses essais et ses deux usages dans
  * EssaiQtActivity, ainsi que `retourRacineEnArrierePlan`, puis rejouer Retour et réouverture.
  */
 class VieQt {
-    var utilisable = true
-        private set
+    private var arrete = false
+    private var occupe = false
 
-    /** Qt survit à un changement de configuration : l'activité est recréée aussitôt. */
-    fun activiteDetruite(qtCharge: Boolean, changementConfiguration: Boolean) {
-        if (qtCharge && !changementConfiguration) utilisable = false
+    /** À appeler avant de charger Qt. Faux : ouvrir l'ancienne interface. */
+    fun reserver(): Boolean {
+        if (arrete || occupe) return false
+        occupe = true
+        return true
+    }
+
+    /**
+     * Fin de l'activité qui avait réservé Qt, même si l'écran n'avait pas fini de démarrer.
+     * Qt survit à un changement de configuration : l'activité est recréée aussitôt.
+     */
+    fun liberer(changementConfiguration: Boolean) {
+        occupe = false
+        if (!changementConfiguration) arrete = true
     }
 }

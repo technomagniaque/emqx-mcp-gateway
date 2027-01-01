@@ -10,32 +10,41 @@ class VieQtTest {
 
     @Test
     fun qtPeutDemarrerDansUnProcessusNeuf() {
-        assertTrue(vie.utilisable)
+        assertTrue(vie.reserver())
     }
 
     @Test
     fun qtNeRepartPasApresLaFinDeSonActivite() {
-        vie.activiteDetruite(qtCharge = true, changementConfiguration = false)
-        assertFalse(vie.utilisable)
+        vie.reserver()
+        vie.liberer(changementConfiguration = false)
+        assertFalse(vie.reserver())
     }
 
     @Test
     fun unChangementDeConfigurationNArretePasQt() {
-        vie.activiteDetruite(qtCharge = true, changementConfiguration = true)
-        assertTrue(vie.utilisable)
+        vie.reserver()
+        vie.liberer(changementConfiguration = true)
+        assertTrue(vie.reserver())
     }
 
     @Test
-    fun uneActiviteQuiNAPasChargeQtNeChangeRien() {
-        vie.activiteDetruite(qtCharge = false, changementConfiguration = false)
-        assertTrue(vie.utilisable)
+    fun uneDeuxiemeActiviteNePeutPasPorterQtEnMemeTemps() {
+        vie.reserver()
+        assertFalse(vie.reserver())
+    }
+
+    @Test
+    fun laDeuxiemeActiviteRefuseeNeLiberePasLaPremiere() {
+        vie.reserver()
+        vie.reserver()
+        assertFalse(vie.reserver())
     }
 
     @Test
     fun unArretEstDefinitifDansLeProcessus() {
-        vie.activiteDetruite(qtCharge = true, changementConfiguration = false)
-        vie.activiteDetruite(qtCharge = false, changementConfiguration = false)
-        vie.activiteDetruite(qtCharge = true, changementConfiguration = true)
-        assertFalse(vie.utilisable)
+        vie.reserver()
+        vie.liberer(changementConfiguration = false)
+        vie.liberer(changementConfiguration = true)
+        assertFalse(vie.reserver())
     }
 }

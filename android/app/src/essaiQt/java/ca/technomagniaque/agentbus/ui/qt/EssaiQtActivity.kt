@@ -72,6 +72,7 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
     private var ecran: Principal? = null
     private var pret = false
     private var repliEffectue = false
+    private var porteQt = false
     private var brouillon = Brouillon()
     private var demandesRetour = 0
     private val ecouteurs = mutableListOf<Int>()
@@ -148,8 +149,9 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
     }
 
     private fun demarrerQt(): Boolean {
-        if (!vieQt.utilisable) {
-            replier("Qt s'est déjà arrêté dans ce processus", null)
+        porteQt = vieQt.reserver()
+        if (!porteQt) {
+            replier("Qt est déjà arrêté ou déjà ouvert dans ce processus", null)
             return false
         }
         return chargerQt()
@@ -231,7 +233,7 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
     override fun onDestroy() {
         ecran?.let { e -> ecouteurs.forEach { id -> runCatching { e.disconnectSignalListener(id) } } }
         ecouteurs.clear()
-        vieQt.activiteDetruite(qtCharge = ecran != null, changementConfiguration = isChangingConfigurations)
+        if (porteQt) vieQt.liberer(changementConfiguration = isChangingConfigurations)
         super.onDestroy()
     }
 
