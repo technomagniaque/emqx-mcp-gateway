@@ -205,6 +205,11 @@ class BoiteEtAntiRejeu(
             (m.dataJson?.length ?: 0) + (m.sentAt?.length ?: 0) +
             m.senderAccount.length + m.receivedAt.length + SURCOUT_METADONNEES_OCTETS
 
+    fun estBloquee(): Boolean {
+        attendreChargement()
+        return synchronized(verrou) { blocageRemplacementFichier }
+    }
+
     /**
      * Enregistre le message vérifié et sa clé d'anti-rejeu :
      * la boîte (bornée en nombre et en octets, `donnees` en texte) est d'abord écrite avec `fd.sync()`,
@@ -222,6 +227,12 @@ class BoiteEtAntiRejeu(
         val zoneOrig = msg.zoneOrigine
             ?: throw ErreurFederationProtocole("champ_invalide", "zone_origine absente du message")
         synchronized(verrou) {
+            if (blocageRemplacementFichier) {
+                // A117 : retenter une lecture du fichier sur disque avant de rester bloqué sans fin.
+                blocageRemplacementFichier = false
+                avertissementChargement = null
+                chargerRejeuPerduEtBoiteSynchrone()
+            }
             if (blocageRemplacementFichier) {
                 throw ErreurFederationProtocole(
                     "stockage_indisponible",

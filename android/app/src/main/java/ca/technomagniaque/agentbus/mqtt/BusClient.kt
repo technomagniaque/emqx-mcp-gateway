@@ -1548,7 +1548,10 @@ class BusClient(
                     ?: now.plusSeconds(EnveloppeMessage.DUREE_DEFAUT_S)
                 try {
                     boitePersistante.enregistrerMessageEtRejeu(msg, expire, now).also {
-                        synchronized(closeLock) { storageRetryDelayS = STORAGE_RETRY_MIN_S }
+                        // A117 : ne pas remettre le délai de reconnexion stockage à 5 s si les révocations échouent encore.
+                        if (magasinRevocations?.aEcritureEnAttenteOuBloquee() != true) {
+                            synchronized(closeLock) { storageRetryDelayS = STORAGE_RETRY_MIN_S }
+                        }
                     }
                 } catch (e: ErreurFederationProtocole) {
                     if (e.code == "stockage_indisponible") {
@@ -1655,7 +1658,8 @@ class BusClient(
         }
         if (res.erreurEcriture != null) {
             onRejet("stockage_indisponible", listOfNotNull(res.erreurEcriture, errEcartees).joinToString(" ; "))
-        } else if (res.retenues.isNotEmpty()) {
+        } else if (res.retenues.isNotEmpty() && res.ecartees.isEmpty() && boitePersistante?.estBloquee() != true) {
+            // A117 : ne remettre le délai à 5 s qu'après un lot entier réussi et sans stockage bloqué.
             synchronized(closeLock) { storageRetryDelayS = STORAGE_RETRY_MIN_S }
         }
         val nouvelAvertissementStockage = listOfNotNull(
