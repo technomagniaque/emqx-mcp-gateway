@@ -57,8 +57,25 @@ machine était chargée. À refaire sur un vrai téléphone.
   réouverture : `isQtApplication()` appelle alors `IsInstanceOf` avec une classe nulle.
 - **Dans Qt 6.13** : `isQtApplication()` n'utilise plus cette classe (commit `76ba4fab5711`, non repris dans 6.12),
   mais l'étape retardée existe encore. Non essayé.
-- **Contournement** : Retour depuis l'accueil garde l'activité en arrière-plan ; si Android la détruit quand même,
-  l'ancienne interface s'ouvre (`VieQt`). Écrit après ces mesures, **pas encore essayé**.
+- **Contournement** (`dbf10e8`) : Retour depuis l'accueil garde l'activité en arrière-plan ; si Android la détruit quand
+  même, l'ancienne interface s'ouvre (`VieQt`). Une seule activité peut utiliser Qt à la fois.
+
+### Essais du contournement (code `dbf10e8`, même émulateur)
+
+Essais JVM : 301 réussis, 0 échec, 0 sauté. APK arm64 : 69 107 925 octets, 32 bibliothèques sur 32 alignées à 16 Ko.
+**0 plantage et 0 blocage** dans tous les cas ci-dessous.
+
+| Essai | Résultat |
+|---|---|
+| Retour puis réouverture, 5 fois | même processus, écran Qt, service présent |
+| « Ne pas conserver les activités », fermeture 5 s après l'ouverture | ancienne interface à la réouverture |
+| Même option, fermeture à 0,3, 0,8 et 1,5 s (les deux premières avant la fin du démarrage de Qt) | ancienne interface |
+| Deuxième activité Qt, ancienne interface ouverte depuis Réglages | ancienne interface ; la première activité Qt reste utilisable |
+| Ordre des Retour, touche et geste | conversation, messages, accueil, arrière-plan ; aperçu du geste affiché |
+| Message commencé : rotation, puis arrière-plan et réouverture | gardé |
+| Message commencé, activité détruite par Android | **perdu** : l'ancienne interface ne le reprend pas |
+
+Android 15 (autre branche du code pour Retour) : **non essayé**.
 
 ## Non vérifié
 
