@@ -112,6 +112,16 @@ Item {
             verify(trouver("onglet-rejoindre").visible)
         }
 
+        function test_02b_barreStable() {
+            principal.etatJson = etat()
+            waitForPolish(principal.Window.window)
+            const libre = trouver("onglet-messages").implicitContentHeight
+            appuyer("onglet-messages")
+            waitForPolish(principal.Window.window)
+            compare(trouver("onglet-messages").implicitContentHeight, libre)
+            compare(trouver("onglet-accueil").implicitContentHeight, libre)
+        }
+
         function test_03_retour() {
             principal.etatJson = etat()
             verify(!principal.peutReculer)

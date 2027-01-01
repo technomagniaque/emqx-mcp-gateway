@@ -26,7 +26,7 @@ QtObject {
     readonly property string verifierLien: "Vérifier le lien"
     readonly property string verification: "Vérification de l'invitation auprès de la passerelle…"
     readonly property string inscription: "Inscription du téléphone en cours…"
-    readonly property string apercuNote: "Rien n'est encore enregistré. Appuyez sur « Rejoindre » pour continuer."
+    readonly property string apercuNote: "Rien n'est encore enregistré. Appuyez sur « Rejoindre » pour continuer."
     readonly property string invitationRefusee: "Invitation refusée"
     readonly property string inscriptionRefusee: "Inscription non terminée"
     readonly property string avertissement: "À vérifier"

@@ -47,9 +47,15 @@ Rectangle {
 
                 contentItem: Column {
                     spacing: Theme.e1
-                    Repere {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        actif: entree.actif
+                    // Place toujours gardée : sans cela, Column l'oublie et l'entrée change de hauteur.
+                    Item {
+                        width: parent.width
+                        height: repere.height
+                        Repere {
+                            id: repere
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            actif: entree.actif
+                        }
                     }
                     Icone {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -62,8 +68,8 @@ Rectangle {
                         text: entree.modelData.titre
                         gras: entree.actif
                         color: entree.actif ? Theme.texteAccent : Theme.texteSecondaire
-                        // Le mot reste entier à 200 % : il rétrécit au lieu d'être coupé.
-                        font.pixelSize: Theme.taillePetite
+                        // Quatre mots tiennent sur 320 dp : ils grandissent un peu, tous pareil, sans être coupés.
+                        font.pixelSize: Math.min(Theme.taillePetite, Theme.px(16))
                         minimumPixelSize: Theme.px(10)
                         fontSizeMode: Text.HorizontalFit
                         wrapMode: Text.NoWrap

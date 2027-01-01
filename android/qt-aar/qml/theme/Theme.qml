@@ -11,9 +11,10 @@ QtObject {
     // Taille de texte choisie dans les réglages d'Android (fontScale), de 1 à 2 en pratique.
     property real echelleTexte: 1
 
-    // Densité. Qt décide de son échelle avant de connaître celle de l'écran quand il est logé dans une
-    // activité Android : src/main.cpp la lui donne à temps. Si Qt reste malgré tout à une échelle de 1,
-    // la compensation se fait ici et nulle part ailleurs.
+    // Densité, compensée ici et nulle part ailleurs. Logé dans une activité Android, Qt 6.12.1 garde une
+    // échelle de 1 et donne à sa fenêtre une taille en pixels (resizeWindow, androidwindowembedding.cpp).
+    // Lui imposer la densité de l'écran élargirait la fenêtre d'autant, essayé sur l'émulateur : l'écran
+    // travaille donc en pixels et multiplie lui-même. Si une version de Qt corrige son échelle, dp revient à 1.
     property real densiteAndroid: 1
     property real ratioQt: 1
     readonly property real dp: ratioQt > 1.05 ? 1 : Math.max(1, densiteAndroid)

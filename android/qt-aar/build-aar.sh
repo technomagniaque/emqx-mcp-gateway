@@ -67,9 +67,9 @@ mkdir -p "${CHECK_DIR}"
 unzip -q "/qt-aar/out/agentbus-qt-${ABI}.aar" -d "${CHECK_DIR}"
 # libQt6Network vient avec libQt6Qml officiel ; aucun greffon TLS ou réseau ne doit l'accompagner.
 INTERDITS="$(find "${CHECK_DIR}/jni" \( -iname '*qmldbg*' -o -iname '*qmltooling*' -o -iname '*plugins_tls*' \
-    -o -iname '*backend*tls*' -o -iname '*opensslbackend*' -o -iname '*certonlybackend*' -o -iname '*networkinformation*' \) -print)"
+    -o -iname '*backend*tls*' -o -iname '*opensslbackend*' -o -iname '*certonlybackend*' -o -iname '*networkinformation*' -o -iname '*QuickTest*' -o -iname 'libQt6Test*' \) -print)"
 if [[ -n "${INTERDITS}" ]]; then
-    echo "ERREUR : greffon interdit (débogage QML, TLS ou réseau) dans l'AAR :" >&2
+    echo "ERREUR : bibliothèque interdite (débogage ou essais QML, TLS, réseau) dans l'AAR :" >&2
     echo "${INTERDITS}" >&2
     exit 1
 fi
