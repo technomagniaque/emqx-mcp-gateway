@@ -47,14 +47,18 @@ machine était chargée. À refaire sur un vrai téléphone.
 | `libQt6Quick` retirée de l'APK | ancienne interface ouverte, **après 20 s d'écran vide** |
 | **Sortie par Retour, puis réouverture** | **plantage** (voir ci-dessous) |
 
-## Défaut ouvert : plantage à la réouverture
+## Plantage à la réouverture (code mesuré `b7a22a1`)
 
 - **Comment le voir** : ouvrir l'application avec une zone, sortir par Retour, rouvrir. Le processus s'arrête
   (`SIGABRT`, « JNI DETECTED ERROR IN APPLICATION: java_class == null »). L'ouverture suivante fonctionne.
-- **Cause** : quand l'activité est détruite, `QtEmbeddedDelegate` arrête Qt et `clearJavaReferences` met
-  `m_qtActivityClass` à nul. `BusService` garde le processus en vie ; au retour, `isQtApplication()` appelle
-  `IsInstanceOf` avec cette classe nulle. Qt 6.12.1 ne sait pas repartir dans le même processus.
-- **État** : non corrigé. Les choix possibles attendent une décision.
+- **Cause dans Qt 6.12.1** : à la destruction de l'activité, `terminateQtNativeApplication()` libère la classe
+  `m_qtActivityClass`. La fin de `startQtNativeApplication()` est confiée à `runOnAndroidMainThread()`, mais
+  `QtNative.runAction()` la garde en attente, car l'application n'est plus visible. Elle s'exécute à la
+  réouverture : `isQtApplication()` appelle alors `IsInstanceOf` avec une classe nulle.
+- **Dans Qt 6.13** : `isQtApplication()` n'utilise plus cette classe (commit `76ba4fab5711`, non repris dans 6.12),
+  mais l'étape retardée existe encore. Non essayé.
+- **Contournement** : Retour depuis l'accueil garde l'activité en arrière-plan ; si Android la détruit quand même,
+  l'ancienne interface s'ouvre (`VieQt`). Écrit après ces mesures, **pas encore essayé**.
 
 ## Non vérifié
 
