@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
@@ -38,6 +39,7 @@ import org.qtproject.qt.android.QtQmlStatus
 import org.qtproject.qt.android.QtQmlStatusChangeListener
 import org.qtproject.qt.android.QtQuickView
 import org.qtproject.qt.android.QtQuickViewContent
+import org.qtproject.qt.android.TouchesVersQt
 
 /**
  * Interface Qt de la variante essaiQt. Cette activité relie l'écran QML à la logique commune :
@@ -67,6 +69,7 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
     private var brouillon = Brouillon()
     private var demandesRetour = 0
     private val ecouteurs = mutableListOf<Int>()
+    private val accents = AccentMort(KeyEvent::getDeadChar)
 
     private val retour = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -155,6 +158,20 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
         e.brouillonInitial = brouillon.toJson()
         pret = true
         presentateur.rafraichir(force = true)
+    }
+
+    // Touches qu'aucune vue n'a prises : Effacer du clavier virtuel, clavier physique (voir TouchesVersQt).
+    // Le retour, le volume et les autres touches du système restent à Android.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!pret || event.isSystem) return super.onKeyDown(keyCode, event)
+        TouchesVersQt.appuyer(keyCode, accents.composer(event.unicodeChar), event.metaState, event.repeatCount > 0)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (!pret || event.isSystem) return super.onKeyUp(keyCode, event)
+        TouchesVersQt.relacher(keyCode, 0, event.metaState, event.repeatCount > 0)
+        return true
     }
 
     override fun onResume() {
