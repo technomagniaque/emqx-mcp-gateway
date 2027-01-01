@@ -53,7 +53,9 @@ Item {
         function appuyer(nom) {
             const o = trouver(nom)
             verify(o.visible, nom + " invisible")
-            tryVerify(() => o.width > 0 && o.height > 0)
+            waitForPolish(principal.Window.window)
+            const p = o.mapToItem(principal, o.width / 2, o.height / 2)
+            verify(p.y > 0 && p.y < principal.height, nom + " hors de l'écran : " + p.y)
             mouseClick(o)
         }
         function derniere() { return JSON.parse(actions.signalArguments[actions.count - 1][0]) }

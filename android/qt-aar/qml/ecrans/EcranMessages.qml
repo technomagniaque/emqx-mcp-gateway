@@ -44,9 +44,8 @@ Item {
             saisie.text = ""
             numeroEnvoye = -1
         }
-        fil.actualiser()
     }
-    onOuverteChanged: fil.actualiser()
+    onConversationChanged: fil.actualiser()
 
     // --- liste des conversations
     PageDefilante {

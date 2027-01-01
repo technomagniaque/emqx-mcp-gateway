@@ -28,10 +28,12 @@ Flickable {
             contentY = Math.max(0, Math.min(haut, bas - height))
     }
 
-    onHeightChanged: Qt.callLater(() => page.montrer(page.Window.activeFocusItem))
+    function suivreChamp() { montrer(page.Window.activeFocusItem) }
+
+    onHeightChanged: Qt.callLater(suivreChamp)
     Connections {
         target: page.Window.window
-        function onActiveFocusItemChanged() { Qt.callLater(() => page.montrer(page.Window.activeFocusItem)) }
+        function onActiveFocusItemChanged() { Qt.callLater(page.suivreChamp) }
     }
 
     Column {
