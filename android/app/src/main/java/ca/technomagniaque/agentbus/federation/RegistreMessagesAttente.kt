@@ -1,11 +1,9 @@
 package ca.technomagniaque.agentbus.federation
 
 import ca.technomagniaque.agentbus.bus.CanonicalJson
-import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.OutputStreamWriter
 import java.time.Instant
 import java.util.Base64
 
@@ -47,7 +45,11 @@ data class MessageEnAttenteStocke(
  * Les messages envoyés attendent ici un accusé `pris` ou un refus définitif, et survivent
  * à un arrêt brutal ou redémarrage du processus jusqu'à leur expiration.
  */
-class RegistreMessagesAttente(private val fichier: File? = null) {
+class RegistreMessagesAttente(
+    private val fichier: File? = null,
+    private val maxEntrees: Int = MAX_ENTREES,
+    private val maxOctetsFichier: Int = MAX_OCTETS_FICHIER,
+) {
     private val verrou = Any()
     private val entries = linkedMapOf<String, MessageEnAttenteStocke>()
     private var blocageEcriture = false
@@ -62,7 +64,9 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
 
     companion object {
         private const val MAX_ENTREES = 200
-        private const val MAX_OCTETS_FICHIER = 4 * 1024 * 1024
+        const val MAX_OCTETS_FICHIER = 4 * 1024 * 1024
+        private val PREFIXE_JSON = "{\"messages\":[".toByteArray(Charsets.UTF_8)
+        private val SUFFIXE_JSON = "],\"v\":1}".toByteArray(Charsets.UTF_8)
 
         fun effacerFichiers(fichier: File): Boolean {
             val okTmp = File(fichier.parentFile, "${fichier.name}.tmp").let { !it.exists() || it.delete() }
@@ -94,11 +98,11 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
             return
         }
         try {
-            if (f.length() > MAX_OCTETS_FICHIER.toLong()) {
+            if (f.length() > maxOctetsFichier.toLong()) {
                 throw IllegalArgumentException("taille excessive (${f.length()} octets)")
             }
             val brut = f.readText(Charsets.UTF_8)
-            val obj = CanonicalJson.parseStrictObject(brut, MAX_OCTETS_FICHIER)
+            val obj = CanonicalJson.parseStrictObject(brut, maxOctetsFichier)
             val v = (obj["v"] as? Number)?.toLong()
             if (v != 1L) throw IllegalArgumentException("version invalide : $v")
             val raw = obj["messages"] as? List<*> ?: throw IllegalArgumentException("champ 'messages' invalide")
@@ -144,7 +148,50 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
         }
     }
 
-    private fun persisterAtomique(snapshot: Map<String, MessageEnAttenteStocke>) {
+    private fun encoderEntreeJson(m: MessageEnAttenteStocke, enc: Base64.Encoder): String =
+        CanonicalJson.compact(
+            linkedMapOf<String, Any?>(
+                "id" to m.id,
+                "topic" to m.topic,
+                "payload_b64" to enc.encodeToString(m.payload),
+                "expire_epoch_sec" to m.expireA.epochSecond,
+                "delai_sec" to m.delaiSec,
+                "est_ordre" to m.estOrdre,
+            ).apply {
+                if (m.avisPassagerCode != null) put("avis_passager_code", m.avisPassagerCode)
+            },
+        )
+
+    private fun bornerEtPreparerJson(
+        snapshot: LinkedHashMap<String, MessageEnAttenteStocke>,
+    ): LinkedHashMap<String, ByteArray> {
+        val enc = Base64.getEncoder()
+        val encodees = linkedMapOf<String, ByteArray>()
+        var tailleContenu = 0L
+        for ((id, m) in snapshot) {
+            val octets = encoderEntreeJson(m, enc).toByteArray(Charsets.UTF_8)
+            encodees[id] = octets
+            tailleContenu += octets.size
+        }
+        fun tailleTotale(): Long {
+            val virgules = if (encodees.size > 1) (encodees.size - 1).toLong() else 0L
+            return PREFIXE_JSON.size.toLong() + SUFFIXE_JSON.size.toLong() + tailleContenu + virgules
+        }
+        while (encodees.isNotEmpty() && (encodees.size > maxEntrees || tailleTotale() > maxOctetsFichier.toLong())) {
+            val cleAEvincer = snapshot.entries.firstOrNull { !it.value.estOrdre }?.key
+                ?: snapshot.keys.firstOrNull()
+                ?: break
+            snapshot.remove(cleAEvincer)
+            val retires = encodees.remove(cleAEvincer)
+            if (retires != null) tailleContenu -= retires.size
+        }
+        return encodees
+    }
+
+    private fun persisterAtomique(
+        snapshot: Map<String, MessageEnAttenteStocke>,
+        encodeesPrecalculees: Map<String, ByteArray>? = null,
+    ) {
         val f = fichier ?: return
         if (blocageEcriture) return
         val parent = f.parentFile
@@ -154,30 +201,22 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
         val enc = Base64.getEncoder()
         runCatching {
             FileOutputStream(tmp).use { out ->
-                val writer = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8))
-                writer.write("{\"messages\":[")
+                out.write(PREFIXE_JSON)
                 var premier = true
-                for (m in snapshot.values) {
-                    if (!premier) writer.write(",")
+                for ((id, m) in snapshot) {
+                    if (!premier) out.write(','.code)
                     premier = false
-                    writer.write(
-                        CanonicalJson.compact(
-                            linkedMapOf<String, Any?>(
-                                "id" to m.id,
-                                "topic" to m.topic,
-                                "payload_b64" to enc.encodeToString(m.payload),
-                                "expire_epoch_sec" to m.expireA.epochSecond,
-                                "delai_sec" to m.delaiSec,
-                                "est_ordre" to m.estOrdre,
-                            ).apply {
-                                if (m.avisPassagerCode != null) put("avis_passager_code", m.avisPassagerCode)
-                            },
-                        ),
-                    )
+                    val octets = encodeesPrecalculees?.get(id)
+                        ?: encoderEntreeJson(m, enc).toByteArray(Charsets.UTF_8)
+                    out.write(octets)
                 }
-                writer.write("],\"v\":1}")
-                writer.flush()
+                out.write(SUFFIXE_JSON)
+                out.flush()
                 out.fd.sync()
+            }
+            if (tmp.length() > maxOctetsFichier.toLong()) {
+                tmp.delete()
+                return
             }
             if (!tmp.renameTo(f)) {
                 if (f.exists() && f.isFile) f.delete()
@@ -188,7 +227,8 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
 
     fun actifs(maintenant: Instant): List<MessageEnAttenteStocke> = synchronized(verrou) {
         if (entries.entries.removeIf { !it.value.expireA.isAfter(maintenant) }) {
-            persisterAtomique(entries)
+            val encodees = bornerEtPreparerJson(entries)
+            persisterAtomique(entries, encodees)
         }
         entries.values.toList()
     }
@@ -201,11 +241,8 @@ class RegistreMessagesAttente(private val fichier: File? = null) {
                     entries[m.id] = m
                 }
             }
-            while (entries.size > MAX_ENTREES) {
-                val oldest = entries.keys.firstOrNull() ?: break
-                entries.remove(oldest)
-            }
-            persisterAtomique(entries)
+            val encodees = bornerEtPreparerJson(entries)
+            persisterAtomique(entries, encodees)
         }
     }
 
