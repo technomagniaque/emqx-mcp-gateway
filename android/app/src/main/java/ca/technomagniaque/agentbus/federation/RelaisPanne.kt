@@ -160,7 +160,27 @@ object RelaisPanne {
         return SuccessionPanne(organisation, zone, version, emis, primaire, secondaire, panne, sha256Hex(corps))
     }
 
-    private fun verifierSuccession(brut: String, confiance: ConfianceLocale, maintenant: Instant): SuccessionPanne {
+    private fun verifierCertificatAvecRepliEmission(
+        confiance: ConfianceLocale,
+        certPem: String,
+        organisation: String,
+        maintenant: Instant,
+        emis: Instant,
+        document: String? = null,
+        permettreExpire: Boolean = true,
+    ): CertificatMembreVerifie = try {
+        confiance.verifierCertificat(certPem, organisation, maintenant, document = document)
+    } catch (e: ErreurFederationProtocole) {
+        if (!permettreExpire || e.code != "certificat_expire" || emis.isAfter(maintenant)) throw e
+        confiance.verifierCertificat(certPem, organisation, emis, document = document)
+    }
+
+    private fun verifierSuccession(
+        brut: String,
+        confiance: ConfianceLocale,
+        maintenant: Instant,
+        permettreExpire: Boolean = false,
+    ): SuccessionPanne {
         val doc = LectureStricteProtocole.exigerChampsExacts(
             LectureStricteProtocole.lireObjetJsonStrict(brut, MAX_DOCUMENT_SUCCESSION),
             CLES_SUCCESSION_DOC,
@@ -180,7 +200,15 @@ object RelaisPanne {
         }
         val certPem = LectureStricteProtocole.chaine(sigObj["cert_pem"], LectureStricteProtocole.MAX_CERT_PEM, "succession.cert_pem")
         val sig = LectureStricteProtocole.base64Strict(sigObj["sig"], LectureStricteProtocole.MAX_SIGNATURE, "succession.sig")
-        val cert = confiance.verifierCertificat(certPem, s.organisation, maintenant, document = s.empreinte)
+        val cert = verifierCertificatAvecRepliEmission(
+            confiance = confiance,
+            certPem = certPem,
+            organisation = s.organisation,
+            maintenant = maintenant,
+            emis = s.emis,
+            document = s.empreinte,
+            permettreExpire = permettreExpire,
+        )
         if (cert.cn != "controleur-${s.zone}") {
             LectureStricteProtocole.refus("seul le contrôleur principal nomme ses successeurs", "succession_non_signee")
         }
@@ -224,7 +252,7 @@ object RelaisPanne {
         val debut = LectureStricteProtocole.dateUtcStrict(c["debut"], "acte.debut")
         val fin = LectureStricteProtocole.dateUtcStrict(c["fin"], "acte.fin")
 
-        val s = verifierSuccession(texteSuccession, confiance, maintenant)
+        val s = verifierSuccession(texteSuccession, confiance, maintenant, permettreExpire = termine)
         if (successionEmp != s.empreinte || organisation != s.organisation || zone != s.zone) {
             LectureStricteProtocole.refus("l'acte cite une autre succession que celle qu'il apporte", "champ_invalide")
         }
@@ -254,7 +282,14 @@ object RelaisPanne {
         acte.successeur
 
         confiance.exigerGestion(organisation, zone)
-        val cert = confiance.verifierCertificat(certPem, organisation, maintenant)
+        val cert = verifierCertificatAvecRepliEmission(
+            confiance = confiance,
+            certPem = certPem,
+            organisation = organisation,
+            maintenant = maintenant,
+            emis = emis,
+            permettreExpire = termine,
+        )
         if (cert.cn != regle.arbitre) {
             LectureStricteProtocole.refus(
                 "seule la passerelle arbitre que nomme la succession signe un acte",
@@ -297,12 +332,15 @@ object RelaisPanne {
             )
         }
 
-        val cert = try {
-            confiance.verifierCertificat(certPem, lue.organisation, maintenant, document = lue.empreinte)
-        } catch (e: ErreurFederationProtocole) {
-            if (e.code != "certificat_expire" || lue.emis.isAfter(maintenant)) throw e
-            confiance.verifierCertificat(certPem, lue.organisation, lue.emis, document = lue.empreinte)
-        }
+        val cert = verifierCertificatAvecRepliEmission(
+            confiance = confiance,
+            certPem = certPem,
+            organisation = lue.organisation,
+            maintenant = maintenant,
+            emis = lue.emis,
+            document = lue.empreinte,
+            permettreExpire = true,
+        )
         if (cert.membre.type != TypeMembre.SOUSCONTROLEUR ||
             IdentifiantsZone.separerNumero(cert.membre.nom).first != acte.successeur.nom
         ) {
@@ -335,6 +373,38 @@ object RelaisPanne {
                 liste = LectureStricteProtocole.chaine(obj["liste"], Revocations.MAX_REVOCATIONS, "revocations_de_panne[$i].liste"),
             )
         }
+    }
+
+    /**
+     * A118 : lit `revocations_de_panne` élément par élément sans rejeter les bonnes paires ni les bonnes
+     * listes normales si une entrée est mal formée ou si plus de [MAX_LISTES_DE_PANNE] entrées sont fournies.
+     */
+    fun lirePairesTolerant(valeur: Any?): Pair<List<PaireRevocationPanne>, List<ErreurFederationProtocole>> {
+        val raw = valeur as? List<*>
+            ?: return emptyList<PaireRevocationPanne>() to listOf(
+                ErreurFederationProtocole("champ_invalide", "revocations_de_panne : liste attendue"),
+            )
+        val valides = mutableListOf<PaireRevocationPanne>()
+        val erreurs = mutableListOf<ErreurFederationProtocole>()
+        val limite = minOf(raw.size, MAX_LISTES_DE_PANNE)
+        for (i in 0 until limite) {
+            try {
+                val obj = LectureStricteProtocole.exigerChampsExacts(raw[i], CLES_PAIRE, "revocations_de_panne[$i]")
+                valides += PaireRevocationPanne(
+                    acte = LectureStricteProtocole.chaine(obj["acte"], MAX_ACTE, "revocations_de_panne[$i].acte"),
+                    liste = LectureStricteProtocole.chaine(obj["liste"], Revocations.MAX_REVOCATIONS, "revocations_de_panne[$i].liste"),
+                )
+            } catch (e: ErreurFederationProtocole) {
+                erreurs += e
+            }
+        }
+        if (raw.size > MAX_LISTES_DE_PANNE) {
+            erreurs += ErreurFederationProtocole(
+                "champ_invalide",
+                "revocations_de_panne : $MAX_LISTES_DE_PANNE éléments au plus (${raw.size} reçus, excédent ignoré)",
+            )
+        }
+        return valides to erreurs
     }
 
     fun appliquer(

@@ -1512,8 +1512,10 @@ class BusClient(
                 deposantMtls = deposantConnexion,
                 antiRejeu = if (boitePersistante != null) null else antiRejeu,
                 onRejetEnveloppe = { e ->
-                    rejetCode = e.code
-                    rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}"
+                    if (rejetCode != "stockage_indisponible") {
+                        rejetCode = e.code
+                        rejetErreur = "Enveloppe rejetée (${e.code}) : ${e.message}"
+                    }
                 },
                 estMessageEnvoyeRecemment = { id -> estMessageEnvoyeRecemment(id) },
                 onRevocationsDePanneRecues = { textes, pannes ->
