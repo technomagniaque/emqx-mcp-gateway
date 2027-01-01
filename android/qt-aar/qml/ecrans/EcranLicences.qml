@@ -16,7 +16,8 @@ ListView {
         for (const l of Licences.licences) {
             tout.push({ titre: true, texte: l.titre })
             for (const p of l.texte.split(/\n\s*\n/))
-                tout.push({ titre: false, texte: p })
+                // Lignes coupées à 80 caractères dans le fichier : rejointes pour suivre la largeur de l'écran.
+                tout.push({ titre: false, texte: p.replace(/ *\n(?=\S)/g, " ").trim() })
         }
         return tout
     }
@@ -24,20 +25,18 @@ ListView {
     model: paragraphes
     clip: true
     boundsBehavior: Flickable.StopAtBounds
-    leftMargin: Theme.e4
-    rightMargin: Theme.e4
     topMargin: Theme.e4
     bottomMargin: Theme.e4
     spacing: Theme.e3
 
     header: EnTete {
-        width: ecran.width - 2 * Theme.e4
+        width: ecran.width
         titre: Textes.licences
         onRetour: ecran.retour()
     }
     delegate: Texte {
         required property var modelData
-        width: ecran.width - 2 * Theme.e4
+        width: ecran.width
         text: modelData.texte
         gras: modelData.titre
         font.pixelSize: modelData.titre ? Theme.tailleSousTitre : Theme.taillePetite

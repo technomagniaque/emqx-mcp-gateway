@@ -57,6 +57,8 @@ Item {
     }
     EcranLicences {
         anchors.fill: parent
+        anchors.leftMargin: Theme.e4
+        anchors.rightMargin: Theme.e4
         visible: ecran.licencesOuvertes
         onRetour: ecran.reculer()
     }

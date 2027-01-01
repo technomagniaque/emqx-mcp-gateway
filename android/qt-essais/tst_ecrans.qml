@@ -127,6 +127,8 @@ Item {
             verify(!principal.peutReculer)
             appuyer("onglet-reglages")
             appuyer("licences")
+            verifierMiseEnPage("licences")
+            grabImage(principal).save("captures/licences.png")
             principal.demandeRetour = 1
             compare(principal.page, "reglages")
             principal.demandeRetour = 2
