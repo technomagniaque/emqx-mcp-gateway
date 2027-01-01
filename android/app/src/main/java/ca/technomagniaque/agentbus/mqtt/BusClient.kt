@@ -49,6 +49,9 @@ enum class StatutCleOrdresTelephone(val libelleUi: String) {
     ACCEPTEE("acceptée"),
 }
 
+/** Ce que le téléphone sait de la liste des agents en ligne : vide, pas encore reçue et non permise sont trois cas (A132). */
+enum class StatutListeAgents { NON_RECUE, RECUE, NON_PERMISE }
+
 /** Ordre parti sur le réseau sans confirmation de remise (attente de `pris`, avis ou expiration). */
 data class OrdreEnIncertitude(
     val id: String,
@@ -81,6 +84,7 @@ data class BusState(
     val ordresAbandonnesIds: Set<String> = emptySet(),
     val avertissementStockage: String? = null,
     val revocationsAbimees: Boolean = false,
+    val statutListeAgents: StatutListeAgents = StatutListeAgents.NON_RECUE,
 ) {
     fun aOrdreNonConfirme(now: Instant = Instant.now()): Boolean =
         ordresNonConfirmes.any { it.expireA.isAfter(now) }
@@ -209,6 +213,7 @@ class BusClient(
     ).joinToString("\n").takeIf { it.isNotEmpty() }
 
     @Volatile private var state = BusState(
+        statutListeAgents = if (zone != null) StatutListeAgents.NON_PERMISE else StatutListeAgents.NON_RECUE,
         address = me.toString(),
         inbox = if (boiteChargeeSynchrone) boitePersistante?.messages().orEmpty() else emptyList(),
         lastError = avertissementInitialStockage ?: ordresIncertainsInitiaux.firstOrNull()?.let {
@@ -612,9 +617,18 @@ class BusClient(
         val family = targetAddress?.let { " (${DualStackResolver.familyLabel(it)})" } ?: ""
         val tlsText = (tls?.let { "${it.protocol}, groupe ${it.group}" } ?: "TLS") + "$family, certificat client"
         updateIfRunning { it.copy(connection = "connecté", endpoint = endpoint.label, tls = tlsText, lastError = null) }
-        val filtres = if (zone != null) inboxFilters else inboxFilters + Addressing.presenceFilter(prefix)
-        filtres.forEach { f ->
+        inboxFilters.forEach { f ->
             client.subscribeWith().topicFilter(f).qos(MqttQos.AT_LEAST_ONCE).send()
+        }
+        // Dans une zone fédérée, la présence des autres agents n'est pas diffusée aux téléphones (A132).
+        if (zone == null) {
+            updateIfRunning { it.copy(statutListeAgents = StatutListeAgents.NON_RECUE) }
+            client.subscribeWith().topicFilter(Addressing.presenceFilter(prefix)).qos(MqttQos.AT_LEAST_ONCE).send()
+                .whenComplete { subAck, erreur ->
+                    val refuse = erreur != null || (subAck != null && subAck.reasonCodes.any { it.isError })
+                    val statut = if (refuse) StatutListeAgents.NON_PERMISE else StatutListeAgents.RECUE
+                    updateIfRunning { it.copy(statutListeAgents = statut) }
+                }
         }
         publishPresence("en ligne")
         representerMessagesEnAttente(tous = true)
