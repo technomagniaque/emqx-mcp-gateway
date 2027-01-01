@@ -5,11 +5,14 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
+import android.window.OnBackInvokedDispatcher
+import android.window.SystemOnBackInvokedCallbacks
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -52,6 +55,9 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
         private const val TAG = "EssaiQtActivity"
         private const val CLE_BROUILLON = "interface_qt_brouillon"
         private const val DELAI_DEMARRAGE_MS = 20_000L
+
+        /** Commun à toutes les activités du processus, comme Qt. */
+        private val vieQt = VieQt()
         private val CLES_INVITATION = listOf(
             ControleurInvitation.CLE_DERNIERE_EMPREINTE,
             ControleurInvitation.CLE_APERCU_TITRE,
@@ -102,6 +108,7 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
         setContentView(racine)
         MargesEcran.appliquerSurRacine(this, racine)
         appliquerAffichage(resources.configuration)
+        retourRacineEnArrierePlan()
         onBackPressedDispatcher.addCallback(this, retour)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -120,7 +127,35 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
         }
     }
 
-    private fun demarrerQt(): Boolean = try {
+    /**
+     * Retour depuis l'accueil : l'application passe en arrière-plan sans fermer l'activité, car Qt ne
+     * repartirait pas (voir [VieQt]). À appeler avant d'ajouter [retour], qui doit rester prioritaire.
+     */
+    private fun retourRacineEnArrierePlan() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            // Rappel d'Android lui-même : il garde l'animation du geste Retour prédictif.
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                SystemOnBackInvokedCallbacks.moveTaskToBackCallback(this),
+            )
+        } else {
+            onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    moveTaskToBack(true)
+                }
+            })
+        }
+    }
+
+    private fun demarrerQt(): Boolean {
+        if (!vieQt.utilisable) {
+            replier("Qt s'est déjà arrêté dans ce processus", null)
+            return false
+        }
+        return chargerQt()
+    }
+
+    private fun chargerQt(): Boolean = try {
         val vue = QtQuickView(this)
         val contenu = Principal()
         contenu.setStatusChangeListener(this)
@@ -196,6 +231,7 @@ class EssaiQtActivity : AppCompatActivity(), QtQmlStatusChangeListener, EffetsEc
     override fun onDestroy() {
         ecran?.let { e -> ecouteurs.forEach { id -> runCatching { e.disconnectSignalListener(id) } } }
         ecouteurs.clear()
+        vieQt.activiteDetruite(qtCharge = ecran != null, changementConfiguration = isChangingConfigurations)
         super.onDestroy()
     }
 
