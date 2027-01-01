@@ -84,6 +84,18 @@ open class MainActivity : AppCompatActivity() {
             return "Ordre en attente : il repartira tout seul jusqu'à $hhmm, ne le signez pas de nouveau."
         }
 
+        private val FORMAT_RECEPTION_LOCAL = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+        fun formaterHeureReceptionLocale(
+            iso: String,
+            zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+        ): String {
+            val instant = runCatching { Instant.parse(iso) }.getOrNull()
+                ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+                ?: return iso
+            return FORMAT_RECEPTION_LOCAL.withZone(zoneId).format(instant)
+        }
+
         fun formaterOrdreSansAvis(
             expireA: Instant,
             zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
@@ -743,7 +755,7 @@ open class MainActivity : AppCompatActivity() {
         inbox.text = if (s.inbox.isEmpty()) "(vide)" else s.inbox.joinToString("\n\n") { m ->
             val sig = m.etiquetteSignature()
             val zone = m.resumeZone()?.let { " $it" } ?: ""
-            "${m.receivedAt}  de ${m.from}$sig$zone\n${m.text}"
+            "${formaterHeureReceptionLocale(m.receivedAt)}  de ${m.from}$sig$zone\n${m.text}"
         }
         val attente = s.ordreEnAttenteActif(Instant.now())
         if (attente != null) {
