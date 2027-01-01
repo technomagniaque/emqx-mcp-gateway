@@ -1,0 +1,61 @@
+# Mesures et vérifications — Lot 1 (interface Qt, bêta)
+
+Code mesuré : `b7a22a1`. Émulateur Android 16 (API 36, `x86_64`, 1080×2400, 420 dpi, `-gpu guest`, sans réseau),
+zone fictive, machine partagée avec d'autres travaux.
+
+## Essais
+
+| Suite | Résultat |
+|---|---|
+| Essais JVM | **295 réussis**, 0 échec, 0 erreur, 0 sauté (251 du lot 0 et 44 nouveaux) |
+| Essais QML (Qt Quick Test, hors écran) | **30 réussis**, 0 échec, 0 sauté |
+
+## Taille de l'APK (arrêt : +60 Mo)
+
+| APK | Octets | Écart |
+|---|---:|---:|
+| `app-essai.apk` (sans Qt, 4 architectures) | 33 184 963 | référence |
+| `app-essaiQt.apk` `arm64-v8a` | **69 107 925** | **+35,9 Mo** |
+
+`zipalign -c -P 16 4` réussi, 32 bibliothèques sur 32 alignées sur 16 Ko, signature valide, aucun greffon
+`qmldbg`, `tls` ou réseau, aucune bibliothèque QtTest.
+
+## Ouverture à froid (arrêt : +2 000 ms)
+
+Cinq ouvertures de chaque interface, dans le même APK.
+
+| Interface | Mesure | Valeurs (ms) | Médiane |
+|---|---|---|---:|
+| Ancienne | `TotalTime` | 1827, 2037, 1923, 1731, 1689 | 1827 |
+| Qt | `TotalTime` | 2223, 2084, 2279, 1490, 1597 | 2084 |
+| Qt | jusqu'à `READY` | 3289, 3011, 3324, 2785, 2519 | **3011** |
+
+Écart jusqu'à l'écran prêt : **+1 184 ms**. Les valeurs absolues ne se comparent pas à celles du lot 0 : la
+machine était chargée. À refaire sur un vrai téléphone.
+
+## Vu sur l'émulateur
+
+| Point | Résultat |
+|---|---|
+| Rejoindre, Accueil, Messages, Réglages, en clair et en sombre | bon |
+| Clavier virtuel : champ visible, frappe, Effacer, Entrée | bon |
+| Clavier physique : lettres, Effacer, flèches, Entrée | bon ; touches mortes essayées en JVM seulement |
+| Rotation, texte à 200 % | bon |
+| Retour : clavier, conversation, Messages, Accueil, sortie | bon |
+| Processus tué en arrière-plan avec un message commencé | conversation et texte retrouvés |
+| Envoi sans connexion | refus affiché, texte gardé |
+| `libQt6Quick` retirée de l'APK | ancienne interface ouverte, **après 20 s d'écran vide** |
+| **Sortie par Retour, puis réouverture** | **plantage** (voir ci-dessous) |
+
+## Défaut ouvert : plantage à la réouverture
+
+- **Comment le voir** : ouvrir l'application avec une zone, sortir par Retour, rouvrir. Le processus s'arrête
+  (`SIGABRT`, « JNI DETECTED ERROR IN APPLICATION: java_class == null »). L'ouverture suivante fonctionne.
+- **Cause** : quand l'activité est détruite, `QtEmbeddedDelegate` arrête Qt et `clearJavaReferences` met
+  `m_qtActivityClass` à nul. `BusService` garde le processus en vie ; au retour, `isQtApplication()` appelle
+  `IsInstanceOf` avec cette classe nulle. Qt 6.12.1 ne sait pas repartir dans le même processus.
+- **État** : non corrigé. Les choix possibles attendent une décision.
+
+## Non vérifié
+
+TalkBack, vrai téléphone, changement de densité à chaud, échange réel avec une passerelle.
