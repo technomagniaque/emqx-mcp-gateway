@@ -240,13 +240,15 @@ def _brouillons(dossier: Path, maintenant: datetime) -> list[dict[str, object]]:
             corps = objet["corps"]
             emp = vues.sha(corps)
             try:
+                if objet["base"] is not None:
+                    l.empreinte_sha256(objet["base"], "base")
                 interne = l.lire_objet(corps, 2 << 20)
                 emis_dt = l.date_utc(interne["emis"], "emis")
             except (ErreurFederation, KeyError):
                 trouves.append({
                     "fichier": p.name, "genre": "vue", "empreinte": emp, "emis": None,
                     "peremption": None, "perime": None, "etat": "illisible", "texte": corps,
-                    "avertissements": ["brouillon de vue illisible ou sans date d'émission"],
+                    "avertissements": ["brouillon de vue illisible, base invalide ou sans date d'émission"],
                 })
                 continue
             peremption_dt = emis_dt + vues.VALABLE

@@ -200,6 +200,55 @@ def test_lancement_refuse_fichiers_tronques_ou_corrompus(tmp_path):
     assert exc2.value.code == "fichier_illisible"
 
 
+def test_base_sqlite_corrompue_ou_tronquee_refusee(tmp_path):
+    """Une base SQLite corrompue ne doit jamais repartir silencieusement à zéro (anti-rejeu)."""
+    import sqlite3
+    from mqtt_agent_bus.federation.etat import Etat
+
+    base = tmp_path / "corrompue.db"
+    base.write_bytes(b"pas une base sqlite valide" * 10)
+    base.chmod(0o600)
+    with pytest.raises(sqlite3.DatabaseError):
+        Etat(base)
+
+
+def test_passerelle_telephone_ordre_et_messages_malformes():
+    """Un téléphone ne reçoit jamais d'ordre et des avis/pris malformés ne font jamais planter la passerelle."""
+    tel = Inscrit(f"{A}/telephone-mobile-g", frozenset({"zone-a"}), f"{A}/serveur-g")
+    m = Monde(CONNECTEUR_A, CONNECTEUR_B, tel)
+
+    # Avis et pris malformés : refus propres, rien en file.
+    for payload in (
+        '{"v":1,"pris":"pas-une-liste"}',
+        '{"v":1,"pris":[123]}',
+        '{"v":1,"avis":"pas-un-objet"}',
+        '{"v":1,"avis":{"id":"../x","code":"sujet_refuse","raison":""}}',
+        '{"v":1,"documents":"pas-une-liste"}',
+        '{"v":1,"inventaire":"pas-un-objet"}',
+    ):
+        res = m.p.traiter("connecteur-zone-a", payload, T_REF)
+        assert res.code in ("champ_invalide", "type_refuse")
+    assert m.file() == []
+
+
+def test_double_pile_mosquitto_accepte_ipv4_et_ipv6_ensemble(tmp_path):
+    """Un seul listener Mosquitto (sans adresse fixe) accepte à la fois 127.0.0.1 et ::1 en TLS 1.3."""
+    if not shutil.which("mosquitto") or not _boucle_ipv6():
+        pytest.skip("Mosquitto ou IPv6 absent")
+    ac = Autorite("AC double-pile")
+    srv_mq = _ServeurV6(tmp_path / "double", ac, de_serveur(ac, "passerelle-1"), mosquitto.acl_passerelle("passerelle-1"))
+    try:
+        assert srv_mq.repond("127.0.0.1")
+        assert srv_mq.repond("::1")
+        for cible in (f"127.0.0.1:{srv_mq.port}", f"[::1]:{srv_mq.port}"):
+            sortie = subprocess.run(["openssl", "s_client", "-connect", cible, "-tls1_3"],
+                                    input=b"", capture_output=True, timeout=10)
+            assert b"Negotiated TLS1.3 group: X25519MLKEM768" in sortie.stdout
+    finally:
+        if srv_mq.processus.poll() is None:
+            srv_mq.eteindre()
+
+
 # --- 3. Serveur HTTPS d'inscription en IPv6 pur (::1) : requêtes hostiles ---------------------------------------------
 
 def test_serveur_inscription_ipv6_requetes_hostiles(tmp_path):

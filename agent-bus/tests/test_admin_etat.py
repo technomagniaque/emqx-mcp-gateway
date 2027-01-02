@@ -547,3 +547,56 @@ def test_voir_etat_retenir_information_agent(r, capsys):  # noqa: F811
     assert data["empreinte"] is None
     assert data["accord_requis"] is False
     assert any("poste-info" in d for d in data["differences"])
+
+
+def test_montrer_etat_brouillon_base_invalide_et_dossier_illisible(zone, capsys):  # noqa: F811
+    rep = zone.z / "a-confirmer"
+    rep.mkdir(mode=0o700)
+    # Une vue avec un champ "base" qui n'est pas un SHA-256 : --confirmer la refuserait, montrer --etat doit la dire illisible.
+    (rep / "droits-fausse-base.json").write_text(json.dumps({
+        "base": "pas-un-sha256",
+        "corps": l.ecrire_json({"emis": l.ecrire_date(maintenant_utc()), "zone": "zone-a"}),
+    }))
+    data, _ = _lancer_etat(capsys, "montrer", zone.z)
+    par_nom = {b["fichier"]: b for b in data["brouillons"]}
+    assert par_nom["droits-fausse-base.json"]["etat"] == "illisible"
+    assert par_nom["droits-fausse-base.json"]["avertissements"]
+
+    # Dossier a-confirmer/ illisible (chmod 0000) : ne plante pas, avertissement dans la sortie JSON.
+    rep.chmod(0o000)
+    try:
+        data_err, _ = _lancer_etat(capsys, "montrer", zone.z)
+        assert data_err["brouillons"] == []
+        assert any("a-confirmer" in a for a in data_err["avertissements"])
+    finally:
+        rep.chmod(0o700)
+
+
+def test_verifier_etat_prefixes_voisins_et_espaces_dans_chemin_cle(tmp_path, capsys):
+    d1 = tmp_path / "d"
+    d2 = tmp_path / "d-autre"
+    d1.mkdir()
+    d2.mkdir()
+    _creer_cert_sans_cle(d1)
+    _creer_cert_sans_cle(d2)
+    # Chemin avec espaces contenant une clé exposée : rien ne fuite.
+    d_esp = tmp_path / "mon dossier secret"
+    d_esp.mkdir()
+    _creer_cert_sans_cle(d_esp)
+    cle = d_esp / "controleur zone.cle"
+    cle.write_text("-----BEGIN PRIVATE KEY-----\nFICTIVE\n-----END PRIVATE KEY-----\n")
+    cle.chmod(0o644)
+
+    capsys.readouterr()
+    assert admin("verifier", d1, d2, d_esp, "--etat") == 3
+    cap = capsys.readouterr()
+    data = _une_ligne_json(cap.out)
+    _sans_chemin_de_cle(cap.out, str(cle), cle.name, "mon dossier secret", "FICTIVE")
+    assert any(c["niveau"] == "grave" and c["chemin"] is None for c in data["constats"])
+
+    # Comparaison --copie quand le chemin racine est préfixe de la copie : aucune fuite de chemin absolu.
+    capsys.readouterr()
+    assert admin("verifier", d1, "--copie", d2, "--etat") in (0, 1, 3)
+    cap2 = capsys.readouterr()
+    _une_ligne_json(cap2.out)
+    assert str(d1) not in cap2.out and str(d2) not in cap2.out

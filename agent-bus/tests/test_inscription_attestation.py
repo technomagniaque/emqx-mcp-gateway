@@ -296,3 +296,20 @@ def test_charger_racines_tolere_mldsa87_mais_exige_au_moins_une_racine_utilisabl
     # PEM vide ou tronqué : refusé.
     with pytest.raises(ValueError):
         aa.charger_racines(b"-----BEGIN CERTIFICATE-----\nAAAA")
+    # PEM mixte avec un certificat valide suivi d'un bloc corrompu : refusé (jamais ignoré en silence).
+    with pytest.raises(ValueError):
+        aa.charger_racines(pem_valide + b"-----BEGIN CERTIFICATE-----\nCORROMPU\n-----END CERTIFICATE-----\n")
+    # Dépassement du plafond maximum : refusé même si des racines sont ML-DSA-87.
+    with pytest.raises(ValueError, match="au plus"):
+        aa.charger_racines(pem_valide + pem_mldsa * 3, maximum=3)
+
+
+def test_chaine_terminee_par_mldsa87_refusee_proprement():
+    """Une chaîne hostile terminée par un certificat ML-DSA-87 est refusée proprement en attestation_refusee."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    racine_mldsa = x509.load_pem_x509_certificate(_racine_mldsa87_pem())
+    feuille_pem = T.certificats(o.description())[0].public_bytes(serialization.Encoding.PEM)
+    chaine_hostile = (feuille_pem + _racine_mldsa87_pem()).decode("ascii")
+    refuse(chaine_hostile, "rompue", racines=[T.racine, racine_mldsa])

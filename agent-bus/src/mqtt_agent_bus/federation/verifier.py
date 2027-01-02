@@ -358,9 +358,10 @@ def code_de_sortie(constats: Iterable[Constat]) -> int:
 
 def _constat_etat(c: Constat, racines: list[Path], cles: set[Path], copie: Path | None = None) -> dict[str, object]:
     texte = c.texte
+    racines_triees = sorted(racines, key=lambda p: len(str(p)), reverse=True)
     if copie is not None:
         texte = texte.replace(str(copie), "copie")
-    for racine in racines:
+    for racine in racines_triees:
         texte = texte.replace(str(racine), "dossier")
     if se.est_chemin_cle(c.chemin) or c.chemin in cles:
         return {
@@ -370,7 +371,7 @@ def _constat_etat(c: Constat, racines: list[Path], cles: set[Path], copie: Path 
             "texte": se.nettoyer_texte(texte, (str(c.chemin), c.chemin.name)),
         }
     chemin = str(c.chemin)
-    for racine in racines:
+    for racine in racines_triees:
         try:
             chemin = str(c.chemin.relative_to(racine))
             break
