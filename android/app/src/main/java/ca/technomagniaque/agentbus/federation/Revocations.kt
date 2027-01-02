@@ -463,6 +463,9 @@ class MagasinRevocations(
                     ?: "Fichier des révocations précédemment abîmé : en attente de listes valides de la passerelle."
                 fichierAbime = true
                 avertissementChargement = msg
+            } else {
+                fichierAbime = false
+                avertissementChargement = null
             }
         } catch (_: OutOfMemoryError) {
             // A112 : ne jamais mettre de côté un fichier sain sur manque de mémoire.
@@ -654,6 +657,30 @@ class MagasinRevocations(
         val erreurEcriture: String? = null,
     )
 
+    fun aEcritureEnAttenteOuBloquee(): Boolean {
+        attendreChargement()
+        return synchronized(verrou) { ecritureEnAttente || blocageEcritureSurAbime }
+    }
+
+    /**
+     * A117 : si le fichier local était bloqué (inaccessible, non renommable ou hors mémoire),
+     * retenter une lecture / mise de côté avant de déclarer le stockage encore indisponible.
+     */
+    private fun tenterDeblocageSurDisque() {
+        val f = fichier
+        if (f == null) {
+            blocageEcritureSurAbime = false
+            return
+        }
+        if (!f.exists()) {
+            blocageEcritureSurAbime = false
+            return
+        }
+        if (!f.isFile) return
+        blocageEcritureSurAbime = false
+        chargerSiPresent()
+    }
+
     fun recevoirLot(
         bruts: Iterable<String>,
         base: ConfianceLocale,
@@ -662,6 +689,9 @@ class MagasinRevocations(
     ): ResultatLotRevocations {
         attendreChargement()
         return synchronized(verrou) {
+            if (blocageEcritureSurAbime) {
+                tenterDeblocageSurDisque()
+            }
             val nouveaux = bruts.distinct()
             val nouvellesPannes = brutsDePanne.distinct()
             if (nouveaux.isEmpty() && nouvellesPannes.isEmpty() && !ecritureEnAttente) {

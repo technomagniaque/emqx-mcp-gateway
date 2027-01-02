@@ -375,9 +375,9 @@ object BusProtocol {
                 }
                 val textes = rawList.filterIsInstance<String>()
                 try {
-                    val pannes = data["revocations_de_panne"]?.let {
-                        ca.technomagniaque.agentbus.federation.RelaisPanne.lirePaires(it)
-                    }.orEmpty()
+                    val (pannes, erreursPannes) = data["revocations_de_panne"]?.let {
+                        ca.technomagniaque.agentbus.federation.RelaisPanne.lirePairesTolerant(it)
+                    } ?: (emptyList<ca.technomagniaque.agentbus.federation.PaireRevocationPanne>() to emptyList())
                     when {
                         onRevocationsDePanneRecues != null -> onRevocationsDePanneRecues(textes, pannes)
                         onRevocationsRecues != null -> onRevocationsRecues(textes)
@@ -390,6 +390,7 @@ object BusProtocol {
                             }
                         }
                     }
+                    erreursPannes.firstOrNull()?.let { onRejetEnveloppe?.invoke(it) }
                 } catch (e: ErreurFederationProtocole) {
                     onRejetEnveloppe?.invoke(e)
                 }

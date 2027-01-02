@@ -79,6 +79,32 @@ open class MainActivity : AppCompatActivity() {
             return "Ordre en attente : il repartira tout seul jusqu'à $hhmm, ne le signez pas de nouveau."
         }
 
+        private val FORMAT_RECEPTION_LOCAL = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+        fun formaterHeureReceptionLocale(
+            iso: String,
+            zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+        ): String {
+            val instant = runCatching { Instant.parse(iso) }.getOrNull()
+                ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+                ?: return iso
+            return FORMAT_RECEPTION_LOCAL.withZone(zoneId).format(instant)
+        }
+
+        const val TEXTE_AGENTS_VIDE = "Aucun agent n'est en ligne."
+        const val TEXTE_AGENTS_NON_RECUE = "Liste pas encore reçue."
+        const val TEXTE_AGENTS_NON_PERMISE =
+            "Votre zone ne donne pas cette liste aux téléphones. Vous pouvez quand même écrire à vos agents."
+
+        fun formaterAgentsEnLigne(s: BusState): String = when {
+            s.statutListeAgents == ca.technomagniaque.agentbus.mqtt.StatutListeAgents.NON_PERMISE -> TEXTE_AGENTS_NON_PERMISE
+            s.connection != "connecté" -> TEXTE_AGENTS_NON_RECUE
+            s.statutListeAgents == ca.technomagniaque.agentbus.mqtt.StatutListeAgents.NON_RECUE && s.agents.isEmpty() ->
+                TEXTE_AGENTS_NON_RECUE
+            s.agents.isEmpty() -> TEXTE_AGENTS_VIDE
+            else -> s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
+        }
+
         fun formaterOrdreSansAvis(
             expireA: Instant,
             zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
@@ -710,11 +736,11 @@ open class MainActivity : AppCompatActivity() {
             s.avertissementStockage?.let { append("\nalerte stockage : ").append(it) }
             s.lastError?.let { append("\nerreur : ").append(it) }
         }
-        agents.text = if (s.agents.isEmpty()) "(aucun)" else s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
+        agents.text = formaterAgentsEnLigne(s)
         inbox.text = if (s.inbox.isEmpty()) "(vide)" else s.inbox.joinToString("\n\n") { m ->
             val sig = m.etiquetteSignature()
             val zone = m.resumeZone()?.let { " $it" } ?: ""
-            "${m.receivedAt}  de ${m.from}$sig$zone\n${m.text}"
+            "${formaterHeureReceptionLocale(m.receivedAt)}  de ${m.from}$sig$zone\n${m.text}"
         }
         val attente = s.ordreEnAttenteActif(Instant.now())
         if (attente != null) {
