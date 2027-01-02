@@ -41,5 +41,6 @@ ListView {
         gras: modelData.titre
         font.pixelSize: modelData.titre ? Theme.tailleSousTitre : Theme.taillePetite
         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+        Accessible.role: modelData.titre ? Accessible.Heading : Accessible.StaticText
     }
 }

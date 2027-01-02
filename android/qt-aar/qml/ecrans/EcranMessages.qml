@@ -145,6 +145,8 @@ Item {
             clip: true
             verticalLayoutDirection: ListView.BottomToTop
             boundsBehavior: Flickable.StopAtBounds
+            Accessible.role: Accessible.List
+            Accessible.name: Textes.messages
             model: []
             delegate: Bulle {
                 required property var modelData

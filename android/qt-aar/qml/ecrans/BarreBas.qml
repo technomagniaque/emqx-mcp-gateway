@@ -6,6 +6,7 @@ import AgentBusQt
 
 Rectangle {
     id: barre
+    objectName: "barreBas"
 
     property string page
     property var entrees: []
@@ -13,6 +14,8 @@ Rectangle {
 
     implicitHeight: rangee.implicitHeight
     color: Theme.carte
+    Accessible.role: Accessible.PageTabList
+    Accessible.name: Textes.navigation
 
     Rectangle {
         width: parent.width

@@ -39,6 +39,7 @@ Column {
         font.pixelSize: Theme.tailleCorps
         Accessible.role: Accessible.EditableText
         Accessible.name: champ.etiquette
+        Accessible.description: champ.exemple
         onAccepted: champ.valide()
 
         Texte {

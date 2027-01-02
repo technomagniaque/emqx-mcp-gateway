@@ -199,4 +199,26 @@ class ThemeQmlTest {
             Regex("`coche`.*inutilis", RegexOption.IGNORE_CASE).containsMatchIn(origine),
         )
     }
+
+    @Test
+    fun accessibiliteTalkBackDesQuatreEcrans() {
+        val ecrans = listOf("EcranRejoindre.qml", "EcranAccueil.qml", "EcranMessages.qml", "EcranReglages.qml", "EcranLicences.qml")
+        ecrans.forEach { nom ->
+            val src = sansCommentaires(File(racine, "ecrans/$nom"))
+            assertTrue("$nom doit exposer au moins un Accessible.Heading", src.contains("Accessible.Heading"))
+        }
+        val barre = sansCommentaires(File(racine, "ecrans/BarreBas.qml"))
+        assertTrue("BarreBas doit déclarer PageTabList", barre.contains("Accessible.PageTabList"))
+        assertTrue("BarreBas doit déclarer PageTab", barre.contains("Accessible.PageTab"))
+
+        val ligne = sansCommentaires(File(racine, "theme/LigneReglage.qml"))
+        assertTrue("LigneReglage non ouvrable doit exposer StaticText", ligne.contains("Accessible.StaticText"))
+        assertTrue("LigneReglage doit combiner titre et description dans Accessible.name", ligne.contains("titre + \", \" + description"))
+
+        val bandeau = sansCommentaires(File(racine, "theme/Bandeau.qml"))
+        assertTrue("Bandeau doit annoncer titre et message dans Accessible.name", bandeau.contains("titre + \". \" + message"))
+
+        val champ = sansCommentaires(File(racine, "theme/ChampTexte.qml"))
+        assertTrue("ChampTexte doit exposer l'exemple en Accessible.description", champ.contains("Accessible.description: champ.exemple"))
+    }
 }

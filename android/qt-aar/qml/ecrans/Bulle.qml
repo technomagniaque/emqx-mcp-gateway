@@ -11,7 +11,8 @@ Item {
 
     implicitHeight: fond.height + Theme.e2
     Accessible.role: Accessible.StaticText
-    Accessible.name: (message.deMoi ? Textes.deMoi(message.texte) : message.texte) + ". " + bas + ". " + message.mention
+    Accessible.name: (message.deMoi ? Textes.deMoi(message.texte) : message.texte) + ". " + bas
+                     + (message.mention !== "" ? ". " + message.mention : "")
 
     Rectangle {
         id: fond

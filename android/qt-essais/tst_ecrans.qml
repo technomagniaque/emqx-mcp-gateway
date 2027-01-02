@@ -291,5 +291,124 @@ Item {
             compare(inter.checked, true)
             compare(inter.Accessible.checked, true)
         }
+
+        function verifierAccessibilite(contexte) {
+            const pile = [principal]
+            let titres = 0
+            let boutons = 0
+            let ongletsActifs = 0
+            while (pile.length) {
+                const o = pile.pop()
+                if (!o.visible) continue
+                for (const c of o.children) pile.push(c)
+                if (o.contentItem && o.contentItem !== o && o.contentItem.parent !== o) pile.push(o.contentItem)
+                if (o.Accessible && !o.Accessible.ignored) {
+                    if (o.Accessible.role === Accessible.Heading) {
+                        verify(o.Accessible.name !== "", contexte + " : titre sans nom accessible")
+                        titres++
+                    }
+                    if (o.Accessible.role === Accessible.PageTab) {
+                        verify(o.Accessible.name !== "", contexte + " : onglet sans nom accessible")
+                        if (o.Accessible.selected) ongletsActifs++
+                    }
+                    if (o.Accessible.role === Accessible.AlertMessage) {
+                        verify(o.Accessible.name !== "", contexte + " : bandeau sans nom accessible")
+                        if (o.message !== undefined && o.message !== "")
+                            verify(o.Accessible.name.includes(o.message), contexte + " : le bandeau doit inclure son message dans Accessible.name")
+                    }
+                }
+                if (typeof o.clicked === "function" && o.down !== undefined) {
+                    boutons++
+                    verify(o.Accessible.name !== "", contexte + " : contrôle sans Accessible.name (" + o.objectName + ")")
+                    if (o.ouvrable === false) {
+                        compare(o.Accessible.role, Accessible.StaticText, contexte + " : ligne non ouvrable doit être StaticText (" + o.titre + ")")
+                        if (o.description !== undefined && o.description !== "")
+                            verify(o.Accessible.name.includes(o.description), contexte + " : ligne non ouvrable doit annoncer sa description")
+                    } else if (o.Accessible.role !== Accessible.PageTab) {
+                        compare(o.Accessible.role, Accessible.Button, contexte + " : bouton attendu (" + o.objectName + ")")
+                        if (o.description !== undefined && o.description !== "")
+                            verify(o.Accessible.name.includes(o.description), contexte + " : ligne ouvrable doit annoncer titre et description")
+                    }
+                }
+            }
+            verify(titres >= 1, contexte + " : au moins un titre Accessible.Heading attendu")
+            verify(boutons >= 3, contexte + " : boutons accessibles attendus")
+            compare(ongletsActifs, 1, contexte + " : exactement un onglet actif")
+        }
+
+        function test_16_accessibiliteTalkBackQuatreEcrans() {
+            // 1) Écran Rejoindre : aperçu, avertissement, refus et saisie manuelle
+            principal.etatJson = sansZone({
+                phase: "apercu",
+                titre: "Rejoindre « Zone A »",
+                resume: "Zone : zone-a",
+                avertissement: "Vérifiez l'empreinte",
+                message: "Dernier essai refusé",
+                numero: 2
+            })
+            waitForPolish(principal.Window.window)
+            const barre = findChild(principal, "barreBas")
+            verify(barre !== null, "barreBas objectName requis")
+            compare(barre.Accessible.role, Accessible.PageTabList)
+            verify(barre.Accessible.name !== "", "barreBas doit avoir un nom accessible")
+            verifierAccessibilite("rejoindre-apercu")
+
+            appuyer("sansQr")
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("rejoindre-saisie")
+            for (const nom of ["adresse", "code", "lien"]) {
+                const champ = trouver(nom)
+                compare(champ.saisie.Accessible.role, Accessible.EditableText)
+                verify(champ.saisie.Accessible.name !== "", nom + " sans nom accessible")
+                verify(champ.saisie.Accessible.description !== "", nom + " sans description/exemple accessible")
+            }
+
+            // 2) Écran Accueil : connexion, alertes, liste d'agents groupée par agent
+            principal.etatJson = etat({
+                agents: { statut: "recue", liste: [{ adresse: "agent@serveur-b/1", presence: "en ligne" }] },
+                alertes: [{ niveau: "attention", texte: "Alerte de test" }]
+            })
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("accueil")
+            const ligneAgent = trouver("ligneAgent-0")
+            compare(ligneAgent.Accessible.role, Accessible.StaticText)
+            verify(ligneAgent.Accessible.name.includes("agent@serveur-b/1") && ligneAgent.Accessible.name.includes("en ligne"))
+
+            // 3) Écran Messages : liste, choix du destinataire, conversation
+            principal.etatJson = etat({ conversations: conversation(["Salut", "Réponse locale"]) })
+            appuyer("onglet-messages")
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("messages-liste")
+
+            appuyer("nouveau")
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("messages-choix")
+            appuyer("destinataire")
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("messages-conversation")
+            const fil = trouver("fil")
+            compare(fil.Accessible.role, Accessible.List)
+            verify(fil.Accessible.name !== "")
+            // Bulle sans mention (deMoi: true) : pas de ". " final parasite
+            tryVerify(() => fil.count === 2)
+            const bulleSortante = fil.itemAtIndex(0)
+            verify(bulleSortante !== null)
+            verify(!bulleSortante.Accessible.name.endsWith(". "), "bulle sans mention ne doit pas finir par '. ' : " + bulleSortante.Accessible.name)
+            principal.reculer()
+
+            // 4) Écran Réglages (avec et sans zone) + Licences
+            appuyer("onglet-reglages")
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("reglages-inscrit")
+            appuyer("licences")
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("licences")
+            principal.reculer()
+
+            principal.etatJson = sansZone()
+            appuyer("onglet-reglages")
+            waitForPolish(principal.Window.window)
+            verifierAccessibilite("reglages-sans-zone")
+        }
     }
 }

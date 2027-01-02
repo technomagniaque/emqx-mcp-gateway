@@ -27,6 +27,7 @@ PageDefilante {
                 text: Textes.connexion
                 secondaire: true
                 font.pixelSize: Theme.taillePetite
+                Accessible.role: Accessible.Heading
             }
             RowLayout {
                 width: parent.width
@@ -110,17 +111,23 @@ PageDefilante {
                 model: ecran.etat.agents.statut === "recue" ? ecran.etat.agents.liste : []
                 delegate: Column {
                     required property var modelData
+                    required property int index
+                    objectName: "ligneAgent-" + index
                     width: parent.width
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: modelData.adresse + ", " + modelData.presence
                     Texte {
                         width: parent.width
                         text: modelData.adresse
                         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        Accessible.ignored: true
                     }
                     Texte {
                         width: parent.width
                         text: modelData.presence
                         secondaire: true
                         font.pixelSize: Theme.taillePetite
+                        Accessible.ignored: true
                     }
                 }
             }

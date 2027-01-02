@@ -25,8 +25,8 @@ T.AbstractButton {
     bottomPadding: Theme.e3
     focusPolicy: ouvrable ? Qt.StrongFocus : Qt.NoFocus
 
-    Accessible.role: ouvrable ? Accessible.Button : Accessible.Grouping
-    Accessible.name: titre
+    Accessible.role: ouvrable ? Accessible.Button : Accessible.StaticText
+    Accessible.name: description !== "" ? titre + ", " + description : titre
     Accessible.description: description
     Accessible.onPressAction: if (ouvrable) ligne.clicked()
     Keys.onReturnPressed: event => { if (ligne.ouvrable) ligne.clicked(); event.accepted = ligne.ouvrable }

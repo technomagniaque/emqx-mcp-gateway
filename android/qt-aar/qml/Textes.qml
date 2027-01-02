@@ -8,6 +8,7 @@ QtObject {
     readonly property string accueil: "Accueil"
     readonly property string messages: "Messages"
     readonly property string reglages: "Réglages"
+    readonly property string navigation: "Navigation"
     readonly property string retour: "Retour"
     readonly property string chargement: "Ouverture…"
 

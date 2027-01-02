@@ -72,6 +72,7 @@ PageDefilante {
                 text: ecran.invitation.titre
                 gras: true
                 font.pixelSize: Theme.tailleSousTitre
+                Accessible.role: Accessible.Heading
             }
             Texte {
                 width: parent.width
@@ -169,6 +170,7 @@ PageDefilante {
                 onValide: ecran.envoyerLien()
             }
             Bouton {
+                objectName: "verifierLien"
                 width: parent.width
                 principal: false
                 icone: "lien"

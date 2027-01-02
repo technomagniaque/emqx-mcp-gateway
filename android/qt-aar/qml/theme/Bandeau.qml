@@ -23,7 +23,7 @@ T.Control {
     padding: Theme.e4
 
     Accessible.role: Accessible.AlertMessage
-    Accessible.name: titre
+    Accessible.name: message !== "" ? titre + ". " + message : titre
     Accessible.description: message
 
     contentItem: RowLayout {
