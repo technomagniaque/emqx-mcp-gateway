@@ -600,3 +600,34 @@ def test_verifier_etat_prefixes_voisins_et_espaces_dans_chemin_cle(tmp_path, cap
     cap2 = capsys.readouterr()
     _une_ligne_json(cap2.out)
     assert str(d1) not in cap2.out and str(d2) not in cap2.out
+
+
+def test_montrer_et_voir_etat_confiance_tronquee_et_zone_inconnue(z, capsys):  # noqa: F811
+    # Zone inconnue : refus 78, stdout vide, stderr une ligne.
+    capsys.readouterr()
+    assert admin("montrer", z.z, "--zone", "zone-inconnue", "--etat") == 78
+    cap = capsys.readouterr()
+    assert not cap.out and cap.err.startswith("zone_inconnue : ") and cap.err.count("\n") == 1
+
+    # bloquer --voir --etat sur une nouvelle machine, puis sur un nom déjà bloqué (rien sur stdout en erreur).
+    publier_blocages(z, 1, {"mobile-deja": 1})
+    data_b, _ = _lancer_etat(capsys, "bloquer", "zone-a", "mobile-nouveau", "--dossier", z.z, "--voir")
+    assert data_b["commande"] == "bloquer" and any("mobile-nouveau" in d for d in data_b["differences"])
+    capsys.readouterr()
+    assert admin("bloquer", "zone-a", "mobile-deja", "--dossier", z.z, "--voir", "--etat") == 78
+    cap_deja = capsys.readouterr()
+    assert not cap_deja.out and cap_deja.err.startswith("rien_a_changer : ") and cap_deja.err.count("\n") == 1
+
+    # confiance.json tronqué : refus propre 78, stdout vide, aucun chemin --identite divulgué.
+    (z.z / "confiance.json").write_text('{"v": 1, "organisations":')
+    id_secret = z.racine / "identite-secrete.cle"
+    for cmd in (
+        ("montrer", z.z),
+        ("droits", "zone-a", "--avec", "zone-b", "--dossier", z.z, "--regles", z.regles, "--identite", id_secret, "--voir"),
+        ("bloquer", "zone-a", "mobile-x", "--dossier", z.z, "--identite", id_secret, "--voir"),
+    ):
+        capsys.readouterr()
+        assert admin(*cmd, "--etat") == 78
+        cap_tr = capsys.readouterr()
+        assert not cap_tr.out and cap_tr.err.count("\n") == 1
+        _sans_chemin_de_cle(cap_tr.err, str(id_secret), "identite-secrete")

@@ -231,6 +231,60 @@ def test_passerelle_telephone_ordre_et_messages_malformes():
     assert m.file() == []
 
 
+def test_passerelle_en_reprise_refuse_sans_perdre(tmp_path):
+    """Après restauration, un marqueur ``<base>.reprise_requise`` met la passerelle en reprise : refus sans ``pris`` ni perte."""
+    from test_federation import signataire
+    from mqtt_agent_bus.federation.etat import Etat
+
+    m = Monde(CONNECTEUR_A, CONNECTEUR_B)
+    base = tmp_path / "passerelle.db"
+    (tmp_path / "passerelle.db.reprise_requise").write_text("contenu-quelconque-tronque")
+    etat = Etat(base)
+    try:
+        p = Passerelle(signataire("passerelle_1"), A, etat, m.locale, Table((CONNECTEUR_A, CONNECTEUR_B)), T_REF)
+        assert p.en_reprise is True
+        res = p.traiter("connecteur-zone-a", m.message(id="reprise-0001"), T_REF)
+        assert res.code == "service_en_reprise" and res.pris is None and etat.a_envoyer(T_REF) == []
+    finally:
+        etat.fermer()
+
+
+def test_entree_ignore_crl_et_ac_tronques_sans_ouvrir_la_porte(tmp_path):
+    """Un dépôt tronqué ou corrompu ne fait jamais planter ``entree`` ni effacer les listes valides en place."""
+    from mqtt_agent_bus.federation import entree as ent
+    from test_entree import liste
+
+    ici = tmp_path / "mosq"
+    depot = ici / "depot"
+    ici.mkdir(mode=0o700)
+    depot.mkdir(mode=0o700)
+    ac_liens, ac_app = Autorite("AC liens"), Autorite("AC appareils")
+    crl_liens, crl_app = liste(ac_liens), liste(ac_app)
+    fermee_ac, _ = ent.porte_fermee()
+    for nom, contenu in (
+        ("ac.pem", ac_liens.pem),
+        (mosquitto.REVOQUES, crl_liens),
+        (mosquitto.AC_APPAREILS, ac_app.pem),
+        (ent.ORIGINE, ac_app.pem),
+        (ent.FERMEE, fermee_ac),
+        (mosquitto.TELEPHONES, crl_app),
+        (mosquitto.CONF, mosquitto.configuration(8883, str(ici), True, 8884)),
+    ):
+        (ici / nom).write_text(contenu)
+        (ici / nom).chmod(0o600)
+
+    # Dépôt de fichiers tronqués / corrompus : aucune altération des fichiers en place.
+    (depot / mosquitto.REVOQUES).write_text("-----BEGIN X509 CRL-----\nTRONQUE")
+    (depot / mosquitto.TELEPHONES).write_text("")
+    (depot / mosquitto.AC_APPAREILS).write_text("-----BEGIN CERTIFICATE-----\nCORROMPU")
+
+    g = ent.Entree(ici, {"v": 1, "depot": "depot", "port": 8883, "telephones": 8884, "final": str(ici)})
+    g.tour()
+    assert (ici / mosquitto.REVOQUES).read_text() == crl_liens
+    assert (ici / mosquitto.TELEPHONES).read_text() == crl_app
+    assert (ici / mosquitto.AC_APPAREILS).read_text() == ac_app.pem
+
+
 def test_double_pile_mosquitto_accepte_ipv4_et_ipv6_ensemble(tmp_path):
     """Un seul listener Mosquitto (sans adresse fixe) accepte à la fois 127.0.0.1 et ::1 en TLS 1.3."""
     if not shutil.which("mosquitto") or not _boucle_ipv6():

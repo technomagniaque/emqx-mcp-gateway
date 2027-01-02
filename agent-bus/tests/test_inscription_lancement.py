@@ -217,6 +217,26 @@ def test_un_seul_programme_par_base(b):
     assert code_de(lambda: la.preparer(b.fichier(), horloge=b.horloge)) == "deja_lance"
 
 
+def test_racines_google_avec_mldsa87_dans_service_inscription(b):
+    from test_inscription_attestation import _racine_mldsa87_pem
+
+    pem_mldsa = _racine_mldsa87_pem().decode("ascii")
+    pem_origine = (b.tmp / "racines.pem").read_text()
+
+    # Lot mixte (racine classique + racine ML-DSA-87) : démarrable sous cryptography 43.
+    b.ecrire("racines.pem", pem_origine + pem_mldsa)
+    s = la.preparer(b.fichier(), essai=True, horloge=b.horloge)
+    s.arreter()
+
+    # Racine ML-DSA-87 seule (aucune racine utilisable par la bibliothèque locale) : refus net au chargement.
+    b.ecrire("racines.pem", pem_mldsa)
+    assert code_de(lambda: la.preparer(b.fichier(), essai=True, horloge=b.horloge)) == "certificat_invalide"
+
+    # Dépassement du plafond MAX_RACINES : refus champ_invalide.
+    b.ecrire("racines.pem", pem_origine + pem_mldsa * la.MAX_RACINES)
+    assert code_de(lambda: la.preparer(b.fichier(), essai=True, horloge=b.horloge)) == "champ_invalide"
+
+
 # --- documents de la passerelle -----------------------------------------------------------------------------------------------------
 def test_sans_documents_recents_personne_n_entre(b):
     """Une révocation a pu se perdre. Rien n'est brûlé : la même demande passe quand la passerelle dépose de nouveau."""

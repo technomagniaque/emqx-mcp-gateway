@@ -347,3 +347,27 @@ def test_un_chemin_ne_commande_pas_le_terminal(r, capsys):
         assert admin(*mots) == 78
         sortie = capsys.readouterr()
         assert "\033" not in sortie.out + sortie.err and "champ_invalide" in sortie.err
+
+
+def test_retenir_avec_racines_google_contenant_mldsa87(r, capsys):
+    """``admin retenir --voir --etat`` juge l'attestation même si ``racines.pem`` inclut la racine ML-DSA-87."""
+    from test_inscription_attestation import _racine_mldsa87_pem
+
+    pem_mldsa = _racine_mldsa87_pem().decode("ascii")
+    racines = r.tmp / "racines.pem"
+    racines.write_text(racines.read_text() + pem_mldsa)
+    public, _ = inscrire(r, capsys)
+    capsys.readouterr()
+    assert retenir(r, public, "--voir", "--etat") == 0
+    cap = capsys.readouterr()
+    assert cap.out.count("\n") == 1
+    data = json.loads(cap.out)
+    assert data["commande"] == "retenir" and data["genre"] == "demande" and data["accord_requis"] is True
+
+    # Avec la racine ML-DSA-87 seule, aucune racine vérifiable ne reste : refus propre (code 78, stdout vide).
+    seule = r.tmp / "mldsa-seule.pem"
+    seule.write_text(pem_mldsa)
+    assert admin("retenir", ZONE, public, "--dossier", r.tmp / "zone", "--identite", r.tmp / "principal", "--par", r.ici,
+                 "--application", f"{o.PAQUET}={o.EMPREINTE}", "--racines", seule, "--voir", "--etat") == 78
+    cap_seule = capsys.readouterr()
+    assert not cap_seule.out and "champ_invalide" in cap_seule.err and "aucune racine" in cap_seule.err
