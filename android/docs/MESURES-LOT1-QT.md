@@ -75,8 +75,24 @@ Essais JVM : 301 réussis, 0 échec, 0 sauté. APK arm64 : 69 107 925 octets, 32
 | Message commencé : rotation, puis arrière-plan et réouverture | gardé |
 | Message commencé, activité détruite par Android | **perdu** : l'ancienne interface ne le reprend pas |
 
-Android 15 (autre branche du code pour Retour) : **non essayé**.
+Android 15 (autre branche du code pour Retour) : **non essayé** dans le lot 1 initial ; essayé après réunion ci-dessous.
+
+## Réunion avec `feat/android-finitions`, allégement et accessibilité (2027-01-02)
+
+Branche `feat/android-reunion` (fusion locale de `5d970e3` dans `d79fef5`), `VieQt` et B+C inchangés :
+
+- **Essais** : **320/320 JVM** (97 suites, 0 échec, 0 sauté), **32/32 QML** (0 échec, 0 sauté), `lintRelease` **0 erreur** (118 Warning, 1 Hint), `bundleRelease` `13 324 804` octets.
+- **Greffons Qt superflus retirés** (`qgif`, `qico`, `qjpeg`, `qoffscreen`, `qminimal`, `qsvgicon`) :
+  - `app-essaiQt.apk` `arm64-v8a` : **68 484 821 octets** (-623 Ko), **27 `.so`** alignées 16 Ko (`zipalign -c -P 16 4` OK).
+  - `app-essaiQt.apk` `x86_64` : **67 602 757 octets** (-721 Ko), **27 `.so`** alignées 16 Ko.
+  - Rendu des icônes SVG vérifié net sans `qsvgicon` sur émulateurs Android 15 et 16 (clair et sombre).
+- **Notifications et cohérence** : `BusService` et `RenouvellementWorker` ouvrent l'activité lanceur (`EssaiQtActivity` en `essaiQt`, `MainActivity` ailleurs ; ordres signés inchangés sur `MainActivity`) ; heures locales (A131, sans faux 1969 sur date invalide) et états liste d'agents (A132) unifiés via `HeureLocale` et `LogiqueInterface.etatListeAgents`.
+- **Composants/icônes inutilisés signalés** : `Interrupteur.qml` (testé en QML) et `coche.svg` documentés dans `ORIGINE.md` et gardés sous contrôle dans `ThemeQmlTest`.
+- **Accessibilité TalkBack — constat critique Qt 6.12.1** : les 4 écrans QML, `EcranLicences` et `BarreBas` exposent rôles et noms complets (32/32 QML + `ThemeQmlTest`), **mais sur Android 15 et 16, `uiautomator` voit 0 nœud texte/description dans `QtQuickView`**. Cause vérifiée dans `libs/Qt6Android.jar` : `QtActivityDelegate` (voie B) implémente `QtAccessibilityInterface`, alors que `QtEmbeddedDelegate` (voie A, `QtQuickView`) n'a aucune référence à `QtAccessibilityDelegate`.
+- **Émulateurs Android 16 (API 36) et Android 15 (API 35)** (`x86_64`, KVM, `-gpu guest`, `-no-audio`, `--network=none`, **0 crash, 0 blocage**) :
+  - Zone A + `READY` + clair/sombre (Essai 5), Retour + réouverture **5/5** même PID + `BusService` actif sur API 36 et **API 35** (Essai 6, branche `OnBackPressedCallback` vérifiée), deux activités Qt repliées sur `MainActivity` (Essai 9), rotation 0→1→0 + brouillon `brouillon123` conservé (Essai 11), arrière-plan + réouverture gardant `brouillon123` (Essai 12 B).
+  - Restent à rejouer sur émulateur : interrupteur « Ne pas conserver les activités » (Essais 7 et 8, non trouvé par défilement auto dans Paramètres), geste Retour latéral avec navigation gestuelle activée (Essai 10, barre 3 boutons restée active) et clic tiroir sur la notification.
 
 ## Non vérifié
 
-TalkBack, vrai téléphone, changement de densité à chaud, échange réel avec une passerelle.
+Vrai téléphone, changement de densité à chaud, échange réel avec une passerelle, Essais 7/8/10-geste sur émulateur.
