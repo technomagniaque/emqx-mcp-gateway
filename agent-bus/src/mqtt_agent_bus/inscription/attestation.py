@@ -11,6 +11,7 @@ Ce module prouve, sans rien croire de ce que dit l'appareil :
 from __future__ import annotations
 
 import hmac
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -18,11 +19,14 @@ from datetime import datetime
 from typing import Any
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from ..federation import lecture as l
 from ..federation.erreurs import ErreurFederation
+
+_journal = logging.getLogger(__name__)
 
 OID_ATTESTATION = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
 # Genre de l'attestation, écrit par l'appareil ; chaque genre a ses propres ``donnees``. « apple » est réservé.
@@ -211,14 +215,38 @@ def spki(cle: Any) -> bytes:
     return cle.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
 
+def _spki_certificat(cert: x509.Certificate) -> bytes | None:
+    """SPKI DER d'une racine, ou ``None`` si son algorithme (ex. ML-DSA-87 sous cryptography 43) n'est pas pris en charge ici."""
+    try:
+        return spki(cert.public_key())
+    except (ValueError, UnsupportedAlgorithm):
+        return None
+
+
+def charger_racines(pem: bytes | str, *, maximum: int | None = None) -> list[x509.Certificate]:
+    """Lit les racines d'attestation PEM ; ignore celles dont l'algorithme n'est pas connu de cette version de ``cryptography`` (ex. ML-DSA-87), et échoue si aucune n'est utilisable."""
+    brut = pem.encode("utf-8") if isinstance(pem, str) else bytes(pem)
+    toutes = x509.load_pem_x509_certificates(brut)
+    if maximum is not None and len(toutes) > maximum:
+        raise ValueError(f"{maximum} racines au plus")
+    utilisables = [c for c in toutes if _spki_certificat(c) is not None]
+    ignorees = len(toutes) - len(utilisables)
+    if ignorees:
+        _journal.warning("attestation : %d racine(s) d'un algorithme non pris en charge par cette version de cryptography ignorée(s)", ignorees)
+    if not utilisables:
+        raise ValueError("aucune racine d'attestation utilisable avec cette version de cryptography")
+    return utilisables
+
+
 def verifier_chaine(chaine: list[x509.Certificate], racines: list[x509.Certificate], statut: Any,
                     maintenant: datetime) -> None:
     """``statut`` : liste de Google (``{"entries": {série: …}}``). Toute entrée, révoquée ou suspendue, refuse."""
     entrees = statut.get("entries") if isinstance(statut, dict) else None
     if not isinstance(entrees, dict):
         raise _refus("liste de révocation des téléphones illisible")
+    racines_spki = {s for r in racines if (s := _spki_certificat(r)) is not None}
     try:
-        connue = spki(chaine[-1].public_key()) in {spki(r.public_key()) for r in racines}
+        connue = spki(chaine[-1].public_key()) in racines_spki
         for cert, emetteur in zip(chaine, chaine[1:]):
             cert.verify_directly_issued_by(emetteur)
     except Exception as exc:  # noqa: BLE001 — octets hostiles : doute = refus

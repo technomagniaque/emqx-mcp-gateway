@@ -22,8 +22,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from cryptography import x509
-
 from ..federation import lancement as fl
 from ..federation import lecture as l
 from ..federation.attributions import Attributions
@@ -237,11 +235,11 @@ def _android(d: fl._Dossier, c: dict[str, Any], horloge: Callable[[], datetime])
     except ValueError as exc:
         raise ErreurFederation("champ_invalide", f"android : {exc}") from exc
     try:
-        racines = x509.load_pem_x509_certificates(d.lire(c["racines"]).encode())
+        racines = aa.charger_racines(d.lire(c["racines"]), maximum=MAX_RACINES)
     except ValueError as exc:
-        raise ErreurFederation("certificat_invalide", f"{d.chemin(c['racines'])} : racines illisibles") from exc
-    if len(racines) > MAX_RACINES:
-        raise ErreurFederation("champ_invalide", f"android.racines : {MAX_RACINES} au plus")
+        if "au plus" in str(exc):
+            raise ErreurFederation("champ_invalide", f"android.racines : {MAX_RACINES} au plus") from exc
+        raise ErreurFederation("certificat_invalide", f"{d.chemin(c['racines'])} : racines illisibles ({exc})") from exc
     return politique, Liste(racines, d.chemin(c["liste"]), horloge)
 
 

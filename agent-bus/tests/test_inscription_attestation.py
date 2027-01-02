@@ -238,3 +238,61 @@ def test_chaine_refusee_avant_toute_lecture(pem):
     o.suite(o.ensemble(o.suite()), o.ensemble(o.octets(bytes.fromhex(o.EMPREINTE))))])
 def test_une_seule_application(identite):
     refuse(T.chaine(o.description(application=identite)), "une seule application")
+
+
+def _racine_mldsa87_pem() -> bytes:
+    """Certificat racine X.509 v3 synthétique avec clé et signature ML-DSA-87 (OID 2.16.840.1.101.3.4.3.19)."""
+    import base64
+
+    oid_mldsa87 = o.tlv(b"\x06", bytes.fromhex("608648016503040313"))
+    alg_id = o.suite(oid_mldsa87)
+    oid_cn = o.tlv(b"\x06", bytes.fromhex("550403"))
+    nom = o.suite(o.ensemble(o.suite(oid_cn, o.tlv(b"\x0c", b"Android Keystore ML-DSA-87 Test Root"))))
+    validite = o.suite(o.tlv(b"\x17", b"250101000000Z"), o.tlv(b"\x17", b"450101000000Z"))
+    spki_der = o.suite(alg_id, o.tlv(b"\x03", b"\x00" + b"\x42" * 2592))
+    bc_ext = o.suite(o.tlv(b"\x06", bytes.fromhex("551d13")), o.tlv(b"\x01", b"\xff"), o.tlv(b"\x04", o.suite(o.tlv(b"\x01", b"\xff"))))
+    tbs = o.suite(
+        o.tlv(b"\xa0", o.entier(2)),
+        o.entier(1),
+        alg_id,
+        nom,
+        validite,
+        nom,
+        spki_der,
+        o.tlv(b"\xa3", o.suite(bc_ext)),
+    )
+    cert_der = o.suite(tbs, alg_id, o.tlv(b"\x03", b"\x00" + b"\x55" * 4627))
+    return b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(cert_der) + b"-----END CERTIFICATE-----\n"
+
+
+def test_racine_mldsa87_avec_autres_racines_google():
+    """Avec cryptography 43 (Debian 13), la racine ML-DSA-87 dans le lot Google ne doit pas faire refuser les téléphones RSA/ECDSA."""
+    from cryptography import x509
+
+    racine_mldsa = x509.load_pem_x509_certificate(_racine_mldsa87_pem())
+    a = verifier(T.chaine(o.description()), racines=[T.racine, racine_mldsa])
+    assert a.cle == T.cle.public_key() and a.niveau == "strongbox"
+
+
+def test_racine_mldsa87_seule_refuse_proprement():
+    """Si seule une racine ML-DSA-87 est fournie sous cryptography 43, la chaîne ECDSA reste refusée sans erreur inattendue."""
+    from cryptography import x509
+
+    racine_mldsa = x509.load_pem_x509_certificate(_racine_mldsa87_pem())
+    refuse(T.chaine(o.description()), "racine", racines=[racine_mldsa])
+
+
+def test_charger_racines_tolere_mldsa87_mais_exige_au_moins_une_racine_utilisable():
+    from cryptography.hazmat.primitives import serialization
+
+    pem_valide = T.racine.public_bytes(serialization.Encoding.PEM)
+    pem_mldsa = _racine_mldsa87_pem()
+    # Lot mixte (comme les 3 racines publiées par Google) : accepté, conserve la racine utilisable.
+    racines = aa.charger_racines(pem_valide + pem_mldsa)
+    assert len(racines) >= 1 and any(aa.spki(r.public_key()) == aa.spki(T.racine.public_key()) for r in racines)
+    # Lot avec une seule racine illisible par la bibliothèque locale : refusé au chargement.
+    with pytest.raises(ValueError, match="utilisable"):
+        aa.charger_racines(pem_mldsa)
+    # PEM vide ou tronqué : refusé.
+    with pytest.raises(ValueError):
+        aa.charger_racines(b"-----BEGIN CERTIFICATE-----\nAAAA")

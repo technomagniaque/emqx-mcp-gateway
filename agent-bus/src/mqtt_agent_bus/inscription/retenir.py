@@ -13,7 +13,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -206,7 +205,7 @@ def _google(a: argparse.Namespace) -> Any:
     if a.racines is None or not a.application:
         raise ErreurFederation("champ_invalide", "un téléphone demande --racines et --application : ce poste juge lui-même l'attestation, sans croire la passerelle")
     try:
-        racines = x509.load_pem_x509_certificates(do.lire_fichier(a.racines.expanduser(), MAX_RACINES_PEM).encode())
+        racines = aa.charger_racines(do.lire_fichier(a.racines.expanduser(), MAX_RACINES_PEM))
         politique = aa.Politique({nom: frozenset(e) for nom, e in applications(a.application).items()}, frozenset(aa.NOMS_NIVEAUX))
     except ValueError as exc:
         raise ErreurFederation("champ_invalide", f"--racines ou --application : {exc}") from exc
