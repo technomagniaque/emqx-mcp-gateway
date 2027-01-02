@@ -136,4 +136,67 @@ class ThemeQmlTest {
             demandees,
         )
     }
+
+    @Test
+    fun greffonsQtSuperflusExclusDeCMakeEtPackaging() {
+        val cmake = File("../qt-aar/CMakeLists.txt").readText()
+        val gradle = File("build.gradle.kts").readText()
+        val buildAar = File("../qt-aar/build-aar.sh").readText()
+        val buildApk = File("../build-essai-qt-docker.sh").readText()
+
+        assertTrue("CMake doit exclure iconengines", cmake.contains("iconengines"))
+        val cibles = listOf(
+            "Qt6::QGifPlugin",
+            "Qt6::QICOPlugin",
+            "Qt6::QJpegPlugin",
+            "Qt6::QOffscreenIntegrationPlugin",
+            "Qt6::QMinimalIntegrationPlugin",
+        )
+        cibles.forEach { assertTrue("CMake doit exclure $it", cmake.contains(it)) }
+
+        val motifs = listOf("qgif", "qico", "qjpeg", "qoffscreen", "qminimal", "qsvgicon")
+        motifs.forEach { m ->
+            assertTrue("build.gradle.kts doit exclure $m", gradle.contains(m))
+            assertTrue("build-aar.sh doit rejeter $m", buildAar.contains(m))
+            assertTrue("build-essai-qt-docker.sh doit rejeter $m", buildApk.contains(m))
+        }
+    }
+
+    @Test
+    fun composantsEtIconesInutilisesExplicitementSignales() {
+        val ecransEtRacine = listOf(File(racine, "Principal.qml")) +
+            File(racine, "ecrans").listFiles().orEmpty().filter { it.extension == "qml" }
+        val composantsTheme = File(racine, "theme").listFiles().orEmpty().filter { it.extension == "qml" }
+        val textesTous = (ecransEtRacine + composantsTheme).associateWith { sansCommentaires(it) }
+
+        val composantsInutilises = composantsTheme.filter { comp ->
+            val nom = comp.nameWithoutExtension
+            val motif = Regex("\\b$nom\\b")
+            textesTous.entries.none { (f, contenu) -> f != comp && motif.containsMatchIn(contenu) }
+        }.map { it.name }.toSet()
+
+        val iconesInutilisees = File(racine, "theme/icones").listFiles().orEmpty()
+            .filter { it.extension == "svg" }
+            .filter { icone ->
+                val nom = icone.nameWithoutExtension
+                val motif = Regex("\"$nom\"")
+                textesTous.values.none { motif.containsMatchIn(it) }
+            }.map { it.name }.toSet()
+
+        assertEquals(
+            "Tout composant ou icône inutilisé doit être explicitement signalé (ou retiré de cette liste s'il devient utilisé)",
+            setOf("Interrupteur.qml", "coche.svg"),
+            composantsInutilises + iconesInutilisees,
+        )
+
+        val origine = File(racine, "theme/ORIGINE.md").readText()
+        assertTrue(
+            "ORIGINE.md doit signaler explicitement qu'Interrupteur.qml est inutilisé",
+            Regex("Interrupteur\\.qml.*inutilis", RegexOption.IGNORE_CASE).containsMatchIn(origine),
+        )
+        assertTrue(
+            "ORIGINE.md doit signaler explicitement que coche est inutilisée",
+            Regex("`coche`.*inutilis", RegexOption.IGNORE_CASE).containsMatchIn(origine),
+        )
+    }
 }

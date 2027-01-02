@@ -2,6 +2,7 @@
 // Copyright 2026 techoraye. GPL-3.0-or-later. Modifié en décembre 2026 : voir ORIGINE.md.
 //
 // Interrupteur : piste de 40 × 20 dans une zone tactile de 48 dp.
+// Statut : composant conservé prêt pour les réglages futurs, inutilisé dans les quatre écrans actuels.
 import QtQuick
 import QtQuick.Templates as T
 import AgentBusQt
@@ -17,6 +18,8 @@ T.Switch {
     Accessible.name: text
     Accessible.checkable: true
     Accessible.checked: checked
+    Accessible.onToggleAction: controle.toggle()
+    Accessible.onPressAction: controle.toggle()
 
     indicator: Rectangle {
         id: piste

@@ -134,9 +134,15 @@ android {
 
     packaging {
         jniLibs {
-            // Défense en profondeur : aucun greffon de débogage QML dans l'APK (§ 3.4).
+            // Défense en profondeur : aucun greffon de débogage QML ni greffon Qt superflu dans l'APK (§ 3.4).
             excludes += setOf(
-                "**/libplugins_qmltooling_qmldbg_*.so"
+                "**/libplugins_qmltooling_qmldbg_*.so",
+                "**/libplugins_imageformats_qgif_*.so",
+                "**/libplugins_imageformats_qico_*.so",
+                "**/libplugins_imageformats_qjpeg_*.so",
+                "**/libplugins_platforms_qoffscreen_*.so",
+                "**/libplugins_platforms_qminimal_*.so",
+                "**/libplugins_iconengines_qsvgicon_*.so",
             )
         }
         resources {

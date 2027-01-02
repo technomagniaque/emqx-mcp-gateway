@@ -9,6 +9,7 @@ Item {
     height: 860
 
     Component { id: usine; Principal { anchors.fill: parent } }
+    Component { id: usineInterrupteur; Interrupteur { text: "Option d'essai" } }
     SignalSpy { id: actions; signalName: "action" }
     SignalSpy { id: retours; signalName: "retourPossible" }
     SignalSpy { id: brouillons; signalName: "brouillonModifie" }
@@ -276,6 +277,19 @@ Item {
                     principal.reculer()
                 }
             }
+        }
+
+        function test_15_interrupteurReserve() {
+            const inter = createTemporaryObject(usineInterrupteur, cadre)
+            verify(inter !== null)
+            verify(inter.width >= 48 && inter.height >= 48, "zone tactile trop petite : " + inter.width + "×" + inter.height)
+            compare(inter.Accessible.role, Accessible.CheckBox)
+            compare(inter.Accessible.name, "Option d'essai")
+            compare(inter.Accessible.checkable, true)
+            compare(inter.Accessible.checked, false)
+            mouseClick(inter)
+            compare(inter.checked, true)
+            compare(inter.Accessible.checked, true)
         }
     }
 }

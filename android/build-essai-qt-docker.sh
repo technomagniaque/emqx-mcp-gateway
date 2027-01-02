@@ -82,10 +82,10 @@ docker run --rm \
 stat -c 'APK essaiQt (%n) : %s octets' "${APK_PATH}"
 sha256sum "${APK_PATH}"
 
-# Même contrôle que sur l'AAR, sur ce qui sera vraiment installé (§ 3.4).
-if INTERDITS="$(unzip -Z1 "${APK_PATH}" 'lib/*' | grep -iE 'qmldbg|qmltooling|plugins_tls|opensslbackend|certonlybackend|networkinformation|QuickTest|libQt6Test')"; then
-    echo "ERREUR : bibliothèque interdite (débogage ou essais QML, TLS, réseau) dans l'APK :" >&2
+# Même contrôle que sur l'AAR, sur ce qui sera vraiment installé (§ 3.4 + retrait des greffons superflus).
+if INTERDITS="$(unzip -Z1 "${APK_PATH}" 'lib/*' | grep -iE 'qmldbg|qmltooling|plugins_tls|opensslbackend|certonlybackend|networkinformation|QuickTest|libQt6Test|qgif|qico|qjpeg|qoffscreen|qminimal|qsvgicon')"; then
+    echo "ERREUR : bibliothèque interdite ou superflue dans l'APK :" >&2
     echo "${INTERDITS}" >&2
     exit 1
 fi
-echo "Greffons : aucun qmldbg, tls ou réseau dans l'APK."
+echo "Greffons : aucun qmldbg, tls, réseau ni greffon Qt superflu dans l'APK."

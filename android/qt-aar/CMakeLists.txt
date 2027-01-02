@@ -94,9 +94,16 @@ target_link_libraries(agentbus_qt_essai PRIVATE
     Qt6::Svg
 )
 
-# Exclure les greffons de débogage QML, TLS et réseau de l'AAR livré (§ 3.4).
+# Exclure les greffons de débogage QML, TLS, réseau (§ 3.4) et les greffons Qt superflus
+# (formats d'image inutilisés, plateforme hors-écran et moteur QIcon).
 qt_import_plugins(agentbus_qt_essai
-    EXCLUDE_BY_TYPE qmltooling tls networkinformation
+    EXCLUDE_BY_TYPE qmltooling tls networkinformation iconengines
+    EXCLUDE
+        Qt6::QGifPlugin
+        Qt6::QICOPlugin
+        Qt6::QJpegPlugin
+        Qt6::QOffscreenIntegrationPlugin
+        Qt6::QMinimalIntegrationPlugin
 )
 
 set_target_properties(agentbus_qt_essai PROPERTIES

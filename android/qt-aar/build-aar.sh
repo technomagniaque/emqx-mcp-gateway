@@ -65,11 +65,13 @@ cp -f "${AAR_SRC}" "/qt-aar/out/agentbus-qt-${ABI}.aar"
 CHECK_DIR="/tmp/check-${ABI}"
 mkdir -p "${CHECK_DIR}"
 unzip -q "/qt-aar/out/agentbus-qt-${ABI}.aar" -d "${CHECK_DIR}"
-# libQt6Network vient avec libQt6Qml officiel ; aucun greffon TLS ou réseau ne doit l'accompagner.
+# libQt6Network vient avec libQt6Qml officiel ; aucun greffon TLS, réseau ou superflu ne doit l'accompagner.
 INTERDITS="$(find "${CHECK_DIR}/jni" \( -iname '*qmldbg*' -o -iname '*qmltooling*' -o -iname '*plugins_tls*' \
-    -o -iname '*backend*tls*' -o -iname '*opensslbackend*' -o -iname '*certonlybackend*' -o -iname '*networkinformation*' -o -iname '*QuickTest*' -o -iname 'libQt6Test*' \) -print)"
+    -o -iname '*backend*tls*' -o -iname '*opensslbackend*' -o -iname '*certonlybackend*' -o -iname '*networkinformation*' \
+    -o -iname '*QuickTest*' -o -iname 'libQt6Test*' -o -iname '*qgif*' -o -iname '*qico*' -o -iname '*qjpeg*' \
+    -o -iname '*qoffscreen*' -o -iname '*qminimal*' -o -iname '*qsvgicon*' \) -print)"
 if [[ -n "${INTERDITS}" ]]; then
-    echo "ERREUR : bibliothèque interdite (débogage ou essais QML, TLS, réseau) dans l'AAR :" >&2
+    echo "ERREUR : bibliothèque interdite ou superflue (débogage/essais QML, TLS, réseau, greffons inutilisés) dans l'AAR :" >&2
     echo "${INTERDITS}" >&2
     exit 1
 fi

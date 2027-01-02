@@ -17,7 +17,7 @@
 | `Carte.qml` | `Card.qml` | sans survol |
 | `LigneReglage.qml` | `SettingsCard.qml` | sans survol ni Kirigami ni Shapes ; texte qui passe à la ligne au lieu d'être coupé ; plus haute pour le doigt |
 | `Bouton.qml` | `AccentButton.qml` | au moins 48 dp, sans survol ni bord éclairé ; icône embarquée |
-| `Interrupteur.qml` | `Switch.qml` | zone tactile de 48 dp, sans survol ni texte d'état |
+| `Interrupteur.qml` | `Switch.qml` | zone tactile de 48 dp, sans survol ni texte d'état (**inutilisé** dans les quatre écrans actuels, conservé prêt pour les réglages futurs) |
 | `Repere.qml` | `Pill.qml` | horizontal, pour une barre du bas |
 | `Bandeau.qml` | `InfoBar.qml` | signe en texte, contour de la couleur de gravité, sans bouton de fermeture |
 | `AnneauFocus.qml` | `FocusRing.qml` | un seul contour, sans halo |
@@ -35,7 +35,7 @@
 | `cadenas` | `lock-symbolic` |
 | `information` | `help-about-symbolic` |
 | `lien` | `insert-link-symbolic` |
-| `coche` | `checkmark-symbolic` |
+| `coche` | `checkmark-symbolic` (**inutilisée** dans les quatre écrans actuels, conservée pour un usage futur) |
 
 Modifications : styles de couleur KDE retirés, une seule couleur donnée par l'application. Ces fichiers
 modifiés restent sous CC BY-SA 4.0. `message`, `envoyer` et `code` sont dessinées pour ce projet.
