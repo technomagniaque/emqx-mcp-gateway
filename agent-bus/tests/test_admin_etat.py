@@ -631,3 +631,66 @@ def test_montrer_et_voir_etat_confiance_tronquee_et_zone_inconnue(z, capsys):  #
         cap_tr = capsys.readouterr()
         assert not cap_tr.out and cap_tr.err.count("\n") == 1
         _sans_chemin_de_cle(cap_tr.err, str(id_secret), "identite-secrete")
+
+
+def test_montrer_etat_ignore_coffre_chiffre_et_cle_en_json_dans_a_confirmer(z, capsys):  # noqa: F811
+    """Un coffre de clé privée chiffré (``phrase.fermer``) égaré en ``.json`` dans ``a-confirmer/`` ne doit jamais sortir."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from mqtt_agent_bus.federation import phrase as ph
+
+    rep = z.z / "a-confirmer"
+    rep.mkdir(exist_ok=True)
+    coffre = ph.fermer(ec.generate_private_key(ec.SECP256R1()), " ".join(ph.tirer()))
+    (rep / "secours-egare.json").write_text(coffre)
+    (rep / "cle-en-json.json").write_text('{"note": "-----BEGIN PRIVATE KEY-----\\nAAAA"}')
+
+    data, brut = _lancer_etat(capsys, "montrer", z.z)
+    noms = [b["fichier"] for b in data["brouillons"]]
+    assert "secours-egare.json" not in noms and "cle-en-json.json" not in noms
+    assert "secours-egare" not in brut and "cle-en-json" not in brut and "PRIVATE KEY" not in brut and '"chiffre"' not in brut
+
+
+def test_verifier_etat_copie_prefixe_dossier_et_cle_pem_dans_copie(tmp_path, capsys):
+    """``--copie`` préfixe de ``dossier`` ne corrompt pas le chemin, et une clé ``.pem`` dans ``copie`` reste masquée."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from test_inscription_attestation import _racine_mldsa87_pem
+
+    copie = tmp_path / "zone"
+    dossier = tmp_path / "zone-principale"
+    copie.mkdir(mode=0o700)
+    dossier.mkdir(mode=0o700)
+
+    cle1 = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+    )
+    cle2 = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+    )
+    (dossier / "cle-interne.pem").write_bytes(cle1)
+    (dossier / "cle-interne.pem").chmod(0o600)
+    (copie / "cle-interne.pem").write_bytes(cle2)
+    (copie / "cle-interne.pem").chmod(0o600)
+    (copie / "cle-seule-copie.pem").write_bytes(cle2)
+    (copie / "cle-seule-copie.pem").chmod(0o600)
+    # Fichier ordinaire différent + racine ML-DSA-87 tolérée par verifier.
+    (dossier / "notes.json").write_text('{"a": 1}')
+    (dossier / "notes.json").chmod(0o600)
+    (copie / "notes.json").write_text('{"a": 2}')
+    (copie / "notes.json").chmod(0o600)
+    (dossier / "racines.pem").write_bytes(_racine_mldsa87_pem())
+    (dossier / "racines.pem").chmod(0o600)
+    (copie / "racines.pem").write_bytes(_racine_mldsa87_pem())
+    (copie / "racines.pem").chmod(0o600)
+
+    capsys.readouterr()
+    code = admin("verifier", dossier, "--copie", copie, "--etat")
+    assert code in (0, 1, 3)
+    cap = capsys.readouterr()
+    data = _une_ligne_json(cap.out)
+    assert not cap.err
+    # Le chemin de dossier ne doit jamais être mutilé en « copie-principale ».
+    assert "copie-principale" not in cap.out and str(dossier) not in cap.out and str(copie) not in cap.out
+    # Aucune clé .pem (ni dans dossier ni dans copie) ne doit divulguer son nom.
+    assert "cle-interne" not in cap.out and "cle-seule-copie" not in cap.out
+    assert any(c["chemin"] == "copie/notes.json" and "dossier/notes.json" in c["texte"] for c in data["constats"])

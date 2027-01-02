@@ -207,6 +207,12 @@ def _genre_brouillon(nom: str) -> str:
     return "inconnu"
 
 
+def _est_coffre_ou_cle(brut: str, objet: dict[str, object]) -> bool:
+    if {"derivation", "sel", "nonce", "chiffre"} <= set(objet):
+        return True
+    return set(objet) != {"base", "corps"} and "PRIVATE KEY-----" in brut
+
+
 def _brouillons(dossier: Path, maintenant: datetime) -> list[dict[str, object]]:
     """Liste les brouillons de ``a-confirmer/`` sans suivre de lien ni échouer sur un fichier abîmé."""
     rep = dossier / "a-confirmer"
@@ -233,6 +239,8 @@ def _brouillons(dossier: Path, maintenant: datetime) -> list[dict[str, object]]:
                 "peremption": None, "perime": None, "etat": "illisible", "texte": None,
                 "avertissements": ["brouillon illisible"],
             })
+            continue
+        if _est_coffre_ou_cle(brut, objet):
             continue
         if set(objet) == {"base", "corps"} and isinstance(objet["corps"], str) and (
             objet["base"] is None or isinstance(objet["base"], str)

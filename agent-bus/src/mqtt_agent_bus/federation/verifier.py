@@ -337,6 +337,17 @@ def _comparer(dossier: Path, copie: Path) -> Iterator[Constat]:
             yield Constat(BIENTOT, copie / r, f"différent de {dossier / r}")
 
 
+def _est_fichier_cle(chemin: Path) -> bool:
+    if se.est_chemin_cle(chemin):
+        return True
+    try:
+        with chemin.open("rb") as f:
+            debut = f.read(4096)
+    except OSError:
+        return False
+    return b"PRIVATE KEY-----" in debut or all(k in debut for k in (b'"derivation"', b'"sel"', b'"nonce"', b'"chiffre"'))
+
+
 def _examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, copie: Path | None = None) -> tuple[list[Constat], set[Path]]:
     t = _Tournee(maintenant, jours)
     for d in dossiers:
@@ -344,7 +355,18 @@ def _examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, co
     t.remplaces()
     t.dossiers_de_zone()
     if copie is not None:
-        t.constats += _comparer(dossiers[0], copie)
+        constats_copie = list(_comparer(dossiers[0], copie))
+        for c in constats_copie:
+            if c.chemin in t.cles or _est_fichier_cle(c.chemin):
+                t.cles.add(c.chemin)
+            else:
+                try:
+                    rel = c.chemin.relative_to(copie)
+                except ValueError:
+                    rel = None
+                if rel is not None and (dossiers[0] / rel) in t.cles:
+                    t.cles.add(c.chemin)
+        t.constats += constats_copie
     return sorted(t.constats, key=lambda c: (-c.niveau, str(c.chemin))), t.cles
 
 
@@ -359,10 +381,11 @@ def code_de_sortie(constats: Iterable[Constat]) -> int:
 def _constat_etat(c: Constat, racines: list[Path], cles: set[Path], copie: Path | None = None) -> dict[str, object]:
     texte = c.texte
     racines_triees = sorted(racines, key=lambda p: len(str(p)), reverse=True)
+    substitutions = [(str(r), "dossier") for r in racines]
     if copie is not None:
-        texte = texte.replace(str(copie), "copie")
-    for racine in racines_triees:
-        texte = texte.replace(str(racine), "dossier")
+        substitutions.append((str(copie), "copie"))
+    for ancien, nouveau in sorted(substitutions, key=lambda s: len(s[0]), reverse=True):
+        texte = texte.replace(ancien, nouveau)
     if se.est_chemin_cle(c.chemin) or c.chemin in cles:
         return {
             "niveau": _NOMS_ETAT[c.niveau],
