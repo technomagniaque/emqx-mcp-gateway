@@ -192,7 +192,7 @@ def test_reglage_25_jamais_presente_comme_une_protection(g, capsys):  # noqa: F8
 
 
 @pytest.mark.parametrize("mots,code", [(("--zone", "zone-a", "--groupe", "serveur-z"), "groupe_inconnu"), (("--zone", "zone-a", "--groupe", "principal"), "groupe_invalide"),
-                                       (("--groupe", "serveur-g"), "champ_invalide"), (("--zone", "zone-a", "--etat"), "champ_invalide"), (("--zone", "zone-x", "--groupe", "serveur-g"), "zone_inconnue")])
+                                       (("--groupe", "serveur-g"), "champ_invalide"), (("--zone", "zone-x", "--groupe", "serveur-g"), "zone_inconnue")])
 def test_refus(g, capsys, mots, code):  # noqa: F811
     capsys.readouterr()
     assert admin("montrer", g.z, *mots) == 78

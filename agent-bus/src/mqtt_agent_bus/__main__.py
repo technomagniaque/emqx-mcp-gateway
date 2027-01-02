@@ -165,16 +165,23 @@ def cmd_federation(args) -> int:
 
 def cmd_admin(args) -> int:
     from .federation import lecture as l
+    from .federation import sortie_etat as se
     from .federation.erreurs import ErreurFederation
 
+    etat = bool(getattr(args, "etat", False))
+    caches = se.chemins_a_masquer(args) if etat else ()
     try:
+        se.exiger_sans_etat_sur_confirmer(args)
         # Presque tout argument finit à l'écran, souvent juste avant un « oui » : un nom de dossier ne doit rien y effacer.
         for x in (y for v in vars(args).values() for y in (v if isinstance(v, (list, tuple)) else [v])):
             if isinstance(x, (str, Path)) and not str(x).isprintable():
                 raise ErreurFederation("champ_invalide", f"{x} : caractère invisible ou de commande dans un nom ; le renommer")
         args.faire(args)
     except ErreurFederation as exc:
-        print("\n".join(map(l.propre, f"{exc.code} : {exc.message}".split("\n"))), file=sys.stderr)
+        if etat:
+            print(f"{exc.code} : {se.nettoyer_texte(exc.message, caches, une_ligne=True)}", file=sys.stderr)
+        else:
+            print("\n".join(map(l.propre, f"{exc.code} : {exc.message}".split("\n"))), file=sys.stderr)
         return 78
     except (KeyboardInterrupt, EOFError):
         print("\nArrêté.", file=sys.stderr)
@@ -214,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         p_fed.add_argument("--launchd", action="store_true",
                            help="fichier à corriger : écrit l'erreur puis sort en 0, car launchd relancerait sans fin tout autre code")
 
-    from .federation import administration, attribuer, bloquer, configuration_admin, demandes, deposer, documents, droits_admin, liens_admin, montrer, nommer, preparer, rendre, remplacer, revoquer, verifier, voler, zones
+    from .federation import administration, attribuer, bloquer, configuration_admin, contrat, demandes, deposer, documents, droits_admin, liens_admin, montrer, nommer, preparer, rendre, remplacer, revoquer, verifier, voler, zones
     from .inscription import inviter, preparation, retenir
 
     commandes = administration.ajouter_commandes(sub.add_parser("admin", help="crée et administre une organisation et ses zones, sans réseau"))
@@ -238,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
     zones.ajouter_commandes(commandes)
     documents.ajouter_commandes(commandes)
     droits_admin.ajouter_commandes(commandes)
+    contrat.ajouter_commandes(commandes)
 
     args = parser.parse_args(argv)
 

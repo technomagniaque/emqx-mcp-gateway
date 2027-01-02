@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import documents as do
 from . import lecture as l
+from . import sortie_etat as se
 from . import vues
 from .confiance import Confiance
 from .demandes import ecrire_tous
@@ -176,7 +177,8 @@ def _dire_attente(attente: list[Ligne], corps: str) -> None:
         print(f"   attend l'accord d'un administrateur, sans effet d'ici là : {en_clair(objet, s, r)}")
 
 
-def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, maintenant: datetime) -> None:
+def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, maintenant: datetime,
+          avertissements: list[str] | None = None) -> None:
     if args.regles is None:
         raise ErreurFederation("champ_invalide", "--voir demande --regles")
     organisation, deja = vues.organisation_de(confiance, args.zone), signes(dossier, args.zone, args.avec, confiance, maintenant)
@@ -185,8 +187,27 @@ def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, mainten
     if not lignes and not deja.perdue:
         raise ErreurFederation("rien_a_changer", "ces droits sont déjà en vigueur")
     attente, vue = _attente(corps, deja.morts, dossier, confiance, organisation, maintenant), vues.ecrire(dossier, f"droits-{args.avec}.json", deja.base, corps)
-    print(f"Droits de {args.zone} avec {args.avec}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
     objet = l.lire_objet(corps, MAX_DROITS)
+    if avertissements is not None:
+        vues.dire_a_relire(deja.revoquees, deja.perdue, [en_clair(objet, s, r) for s, _, r in _lignes(objet, organisation)])
+        for s, _, r in attente:
+            avertissements.append(f"attend l'accord d'un administrateur, sans effet d'ici là : {en_clair(objet, s, r)}")
+        if deja.manquent:
+            avertissements.append(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans documents/. Un accord retiré par l'une d'elles semblerait encore bon ici, alors que la passerelle le refuserait.")
+        se.emettre_vue(
+            "droits",
+            genre="brouillon",
+            fichier=f"a-confirmer/{vue.name}",
+            empreinte=vues.sha(corps),
+            differences=lignes,
+            avertissements=avertissements,
+            peremption=l.ecrire_date(maintenant + vues.VALABLE),
+            accord_requis=bool(attente),
+            demande_accord=f"a-confirmer/{vue.name}" if attente else None,
+            caches=se.chemins_a_masquer(args),
+        )
+        return
+    print(f"Droits de {args.zone} avec {args.avec}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
     vues.dire_a_relire(deja.revoquees, deja.perdue, [en_clair(objet, s, r) for s, _, r in _lignes(objet, organisation)])
     _dire_attente(attente, corps)
     if deja.manquent:
@@ -198,6 +219,7 @@ def _voir(args: argparse.Namespace, dossier: Path, confiance: Confiance, mainten
 
 
 def _confirmer(args: argparse.Namespace, dossier: Path, confiance: Confiance, maintenant: datetime) -> None:
+    se.exiger_sans_etat_sur_confirmer(args)
     if args.identite is None or args.regles is not None or args.accord:
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans --regles ni --accord : il signe ce que --voir a montré")
     base, corps = vues.lire_montree(dossier / "a-confirmer" / f"droits-{l.identifiant(args.avec, 'avec')}.json", MAX_DROITS, args.confirmer)
@@ -214,10 +236,15 @@ def _confirmer(args: argparse.Namespace, dossier: Path, confiance: Confiance, ma
 
 
 def _droits(args: argparse.Namespace) -> None:
+    se.exiger_sans_etat_sur_confirmer(args)
     dossier = args.dossier.expanduser().absolute()
     try:
         maintenant = maintenant_utc()
-        (_voir if args.voir else _confirmer)(args, dossier, vues.confiance_du_dossier(dossier, maintenant), maintenant)
+        if args.etat:
+            with se.collecter_avertissements() as avertissements:
+                _voir(args, dossier, vues.confiance_du_dossier(dossier, maintenant), maintenant, avertissements)
+        else:
+            (_voir if args.voir else _confirmer)(args, dossier, vues.confiance_du_dossier(dossier, maintenant), maintenant)
     except OSError as exc:
         raise ErreurFederation("ecriture_impossible", f"{exc.filename} : {exc.strerror}") from exc
 
@@ -261,4 +288,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")
+    c.add_argument("--etat", action="store_true", help="avec --voir : une seule ligne de JSON sur la sortie standard")
     c.set_defaults(faire=_droits)

@@ -14,6 +14,7 @@ from cryptography import x509
 from . import configuration as cf
 from . import documents as do
 from . import lecture as l
+from . import sortie_etat as se
 from . import vues
 from .bloquer import faire
 from .confiance import Confiance
@@ -106,7 +107,7 @@ def _lire(args: argparse.Namespace) -> tuple[Path, Confiance, str, str, Signes, 
     return dossier, confiance, organisation, passerelle, signes(dossier, passerelle, organisation, confiance, maintenant, args.zone), maintenant
 
 
-def _voir(args: argparse.Namespace) -> None:
+def _voir_dans(args: argparse.Namespace, avertissements: list[str] | None) -> None:
     if args.table is None and args.liste is None:
         raise ErreurFederation("champ_invalide", "--voir demande --table, --liste, ou les deux")
     dossier, _, organisation, passerelle, deja, maintenant = _lire(args)
@@ -116,7 +117,30 @@ def _voir(args: argparse.Namespace) -> None:
     lignes = differences(avant, apres)
     if not lignes and not deja.revoquees:
         raise ErreurFederation("rien_a_changer", "cette table est déjà la dernière signée")
-    vues.ecrire(dossier, f"configuration-{passerelle}.json", vues.base(deja.corps, deja.revoquees), corps)
+    nom_vue = f"configuration-{passerelle}.json"
+    vues.ecrire(dossier, nom_vue, vues.base(deja.corps, deja.revoquees), corps)
+    if avertissements is not None:
+        if avant is None:
+            avertissements.append("C'est la première : elle remplacera toute la table du fichier local de la passerelle. Un membre qui n'est qu'inscrit là-bas n'entrera plus.")
+        if deja.revoquees:
+            avertissements.append(
+                f"À RELIRE EN ENTIER : signataire révoqué depuis, ou qui a rendu le rôle, version(s) {', '.join(map(str, deja.revoquees))}. "
+                "Il a pu ajouter n'importe qui, et la suite l'a recopié. Voici toute la table qui sera signée :\n   "
+                + "\n   ".join(differences(None, apres))
+            )
+        if deja.manquent:
+            avertissements.append(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans documents/. Ce qui change est compté depuis la dernière d'ici.")
+        se.emettre_vue(
+            "configuration",
+            genre="brouillon",
+            fichier=f"a-confirmer/{nom_vue}",
+            empreinte=vues.sha(corps),
+            differences=lignes,
+            avertissements=avertissements,
+            peremption=l.ecrire_date(maintenant + vues.VALABLE),
+            caches=se.chemins_a_masquer(args),
+        )
+        return
     print(f"Table de {apres.nom}, version {apres.version}. Ce qui change :\n   " + "\n   ".join(lignes or ["rien"]))
     if avant is None:
         print("C'est la première : elle remplacera toute la table du fichier local de la passerelle. Un membre qui n'est qu'inscrit là-bas n'entrera plus.")
@@ -129,7 +153,16 @@ def _voir(args: argparse.Namespace) -> None:
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
+def _voir(args: argparse.Namespace) -> None:
+    if getattr(args, "etat", False):
+        with se.collecter_avertissements() as avertissements:
+            _voir_dans(args, avertissements)
+    else:
+        _voir_dans(args, None)
+
+
 def _confirmer(args: argparse.Namespace) -> None:
+    se.exiger_sans_etat_sur_confirmer(args)
     if args.identite is None or args.table is not None or args.liste is not None:
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans --table ni --liste : il signe ce que --voir a montré")
     dossier, confiance, organisation, passerelle, deja, maintenant = _lire(args)
@@ -157,4 +190,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")
+    c.add_argument("--etat", action="store_true", help="avec --voir : une seule ligne de JSON sur la sortie standard")
     c.set_defaults(faire=lambda args: faire(_voir if args.voir else _confirmer, args))

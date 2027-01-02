@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from . import lecture as l
+from . import sortie_etat as se
 from .bloquer import faire
 from .certificats import empreinte, lire_certificat
 from .demandes import ROLES, _chemin
@@ -34,6 +35,7 @@ from .vues import REVOQUE
 
 RAPPEL, BIENTOT, GRAVE = range(3)
 NIVEAUX = {RAPPEL: "Rappel", BIENTOT: "À PRÉVOIR", GRAVE: "À CORRIGER"}
+_NOMS_ETAT = {RAPPEL: "rappel", BIENTOT: "bientot", GRAVE: "grave"}
 CODES = {RAPPEL: 0, BIENTOT: 1, GRAVE: 3}
 JOURS = 60
 UN_AN = timedelta(days=365)                        # une autorité ou sa liste se change sur toutes les machines à la fois
@@ -87,6 +89,7 @@ class _Tournee:
         self.constats: list[Constat] = []
         self.feuilles: list[tuple[Path, x509.Certificate]] = []
         self.administrateurs: list[Path] = []
+        self.cles: set[Path] = set()
         self.zone = False                          # un dossier de zone, avec ses réglages, est parmi ceux donnés
 
     def dossier(self, racine: Path) -> None:
@@ -218,6 +221,7 @@ class _Tournee:
             lu = b"\n".join(_PEM_EN_JSON.findall(lu)).replace(b"\\n", b"\n")        # autorités reconnues, celles des partenaires comprises
         try:
             if cle or b"PRIVATE KEY-----" in lu:
+                self.cles.add(chemin)
                 self._cle(chemin, lu, mode if surs else 0)
             if b"-----BEGIN X509 CRL-----" in lu or chemin.suffix == ".crl":
                 self._liste(chemin, lu)
@@ -333,7 +337,7 @@ def _comparer(dossier: Path, copie: Path) -> Iterator[Constat]:
             yield Constat(BIENTOT, copie / r, f"différent de {dossier / r}")
 
 
-def examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, copie: Path | None = None) -> list[Constat]:
+def _examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, copie: Path | None = None) -> tuple[list[Constat], set[Path]]:
     t = _Tournee(maintenant, jours)
     for d in dossiers:
         t.dossier(d)
@@ -341,21 +345,75 @@ def examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, cop
     t.dossiers_de_zone()
     if copie is not None:
         t.constats += _comparer(dossiers[0], copie)
-    return sorted(t.constats, key=lambda c: (-c.niveau, str(c.chemin)))
+    return sorted(t.constats, key=lambda c: (-c.niveau, str(c.chemin))), t.cles
+
+
+def examiner(dossiers: list[Path], maintenant: datetime, jours: int = JOURS, copie: Path | None = None) -> list[Constat]:
+    return _examiner(dossiers, maintenant, jours, copie)[0]
 
 
 def code_de_sortie(constats: Iterable[Constat]) -> int:
     return CODES[max((c.niveau for c in constats), default=RAPPEL)]
 
 
+def _constat_etat(c: Constat, racines: list[Path], cles: set[Path], copie: Path | None = None) -> dict[str, object]:
+    texte = c.texte
+    if copie is not None:
+        texte = texte.replace(str(copie), "copie")
+    for racine in racines:
+        texte = texte.replace(str(racine), "dossier")
+    if se.est_chemin_cle(c.chemin) or c.chemin in cles:
+        return {
+            "niveau": _NOMS_ETAT[c.niveau],
+            "libelle": NIVEAUX[c.niveau],
+            "chemin": None,
+            "texte": se.nettoyer_texte(texte, (str(c.chemin), c.chemin.name)),
+        }
+    chemin = str(c.chemin)
+    for racine in racines:
+        try:
+            chemin = str(c.chemin.relative_to(racine))
+            break
+        except ValueError:
+            continue
+    else:
+        if copie is not None:
+            try:
+                chemin = f"copie/{c.chemin.relative_to(copie)}"
+            except ValueError:
+                pass
+    return {
+        "niveau": _NOMS_ETAT[c.niveau],
+        "libelle": NIVEAUX[c.niveau],
+        "chemin": se.nettoyer_texte(chemin),
+        "texte": se.nettoyer_texte(texte),
+    }
+
+
 def _verifier(a: argparse.Namespace) -> None:
     if a.jours < 1 or a.copie and len(a.dossiers) != 1:
         raise ErreurFederation("champ_invalide", "--jours : au moins 1 ; --copie : se compare à un seul dossier")
     maintenant = maintenant_utc()
-    constats = examiner([_chemin(d) for d in a.dossiers], maintenant, a.jours, a.copie and _chemin(a.copie))
+    racines = [_chemin(d) for d in a.dossiers]
+    copie = a.copie and _chemin(a.copie)
+    constats, cles = _examiner(racines, maintenant, a.jours, copie)
+    a.code = code_de_sortie(constats)
+    if a.etat:
+        caches = [x for p in cles for x in (str(p), p.name)]
+        caches += [str(c.chemin) for c in constats if se.est_chemin_cle(c.chemin)]
+        se.emettre(
+            {
+                "v": 1,
+                "contrat": se.CONTRAT,
+                "code": a.code,
+                "date": l.ecrire_date(maintenant),
+                "constats": [_constat_etat(c, racines, cles, copie) for c in constats],
+            },
+            caches,
+        )
+        return
     for c in constats:
         print(f"{NIVEAUX[c.niveau]} — {_propre(str(c.chemin))} : {c.texte}")
-    a.code = code_de_sortie(constats)
     if not a.code:
         print("Rien à signaler." if not constats else "Rien d'autre à signaler.")
     print(f"Date de cette machine : {maintenant:%Y-%m-%d %H:%M} (temps universel).")
@@ -366,4 +424,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("dossiers", type=Path, nargs="+", help="dossiers écrits par l'outil : identité, zone, autorités, services préparés")
     c.add_argument("--jours", type=int, default=JOURS, help=f"prévenir ce nombre de jours avant la fin d'un certificat ({JOURS})")
     c.add_argument("--copie", type=Path, help="autre copie du même dossier, à comparer")
+    c.add_argument("--etat", action="store_true", help="une seule ligne de JSON sur la sortie standard")
     c.set_defaults(faire=lambda a: faire(_verifier, a), code=0)

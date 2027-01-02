@@ -17,6 +17,7 @@ from . import bloquer as bl
 from . import documents as do
 from . import lecture as l
 from . import releve as rv
+from . import sortie_etat as se
 from . import vues
 from .adresses import lire_adresse
 from .confiance import Confiance
@@ -150,7 +151,7 @@ def _avertir(z: _Zone, s: rv.Succession) -> None:
 def _dire_a_relire(deja: _Place, s: rv.Succession) -> None:
     vues.dire_a_relire(deja.revoquees, deja.perdue, en_clair(None, s))
     if deja.revoquees:
-        print("   Le révoqué a pu nommer un complice, ou un arbitre à lui : ne garder un nom que si le propriétaire de la zone le confirme.")
+        se.avertir("Le révoqué a pu nommer un complice, ou un arbitre à lui : ne garder un nom que si le propriétaire de la zone le confirme.", "   ")
 
 
 def _dire_reste(z: _Zone, s: rv.Succession) -> None:
@@ -163,7 +164,7 @@ def _dire_reste(z: _Zone, s: rv.Succession) -> None:
           f"   mqtt-agent-bus admin demander secours {z.organisation} --numero … (un numéro par secours)")
 
 
-def _voir(a: argparse.Namespace) -> None:
+def _voir_dans(a: argparse.Namespace, avertissements: list[str] | None) -> None:
     voulus: dict[str, str | None] = {r: getattr(a, r) for r in RANGS if getattr(a, r) is not None}
     if not voulus and not a.retirer or set(voulus) & set(a.retirer):
         raise ErreurFederation("champ_invalide", "--voir demande --primaire, --secondaire ou --retirer, un seul par rang. C'est à vous de nommer : l'outil ne propose personne")
@@ -182,13 +183,40 @@ def _voir(a: argparse.Namespace) -> None:
             raise ErreurFederation("champ_invalide", f"{x.nom} est la machine d'un contrôleur, ou un administrateur : il ne peut pas être successeur")
         _exiger_sain(z, x.nom)
     vues.ecrire(z.dossier, VUE, deja.base, corps)
-    print(f"Successeurs du contrôleur principal de {z.zone}, version {apres.version} :\n   " + "\n   ".join(en_clair(avant, apres)))
+    lignes = en_clair(avant, apres)
+    if avertissements is not None:
+        _dire_a_relire(deja, apres)
+        if _seul(z, apres):
+            avertissements.append("ATTENTION : dans cette zone, le principal nomme seul (successeur : principal). Celui qui vole le principal peut nommer son complice avant que le vol soit déclaré ; le réglage le plus sûr demande un administrateur.")
+        avertissements.append("Contrôlé d'après ce dossier seulement : un blocage ou un vol signé ailleurs n'y est pas connu. Une liste qui révoque un certificat sans nommer sa machine ne se reconnaît pas ici.")
+        se.emettre_vue(
+            "nommer-successeur",
+            genre="brouillon",
+            fichier=f"a-confirmer/{VUE}",
+            empreinte=vues.sha(corps),
+            differences=lignes,
+            avertissements=avertissements,
+            peremption=l.ecrire_date(z.maintenant + vues.VALABLE),
+            accord_requis=not _seul(z, apres),
+            caches=se.chemins_a_masquer(a),
+        )
+        return
+    print(f"Successeurs du contrôleur principal de {z.zone}, version {apres.version} :\n   " + "\n   ".join(lignes))
     _dire_a_relire(deja, apres)
     _avertir(z, apres)
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
+def _voir(a: argparse.Namespace) -> None:
+    if getattr(a, "etat", False):
+        with se.collecter_avertissements() as avertissements:
+            _voir_dans(a, avertissements)
+    else:
+        _voir_dans(a, None)
+
+
 def _confirmer(a: argparse.Namespace) -> None:
+    se.exiger_sans_etat_sur_confirmer(a)
     if a.identite is None or a.primaire or a.secondaire or a.retirer:
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans aucun nom : il signe ce que --voir a montré")
     z = _zone(a.dossier, a.zone)
@@ -269,4 +297,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")
+    c.add_argument("--etat", action="store_true", help="avec --voir : une seule ligne de JSON sur la sortie standard")
     c.set_defaults(faire=lambda a: bl.faire(_voir if a.voir else _confirmer, a))

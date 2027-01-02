@@ -15,6 +15,7 @@ from typing import Any
 
 from . import documents as do
 from . import lecture as l
+from . import sortie_etat as se
 from . import vues
 from .certificats import MAX_CERT_PEM, MAX_SIGNATURE
 from .confiance import Confiance
@@ -144,7 +145,7 @@ def completer(deja: Signes, dossier: Path, zone: str, organisation: str, confian
                     raise ErreurFederation("document_deplace", f"{chemin} : mauvais document dans cette série")
             except ErreurFederation as exc:
                 if groupe != deja.groupe:
-                    print(f"ATTENTION : {vue(groupe).removesuffix('.json')} ({chemin.name}) : document non valable, ignoré ici : {exc}")
+                    se.avertir(f"ATTENTION : {vue(groupe).removesuffix('.json')} ({chemin.name}) : document non valable, ignoré ici : {exc}")
                 continue
             corps_v = do.corps_de(brut)
             for p_raw in l.lire_objet(corps_v, MAX_IDENTIFIANTS)["preuves"]:
@@ -423,8 +424,8 @@ def dire_accords_morts(avant: Identifiants, apres: Identifiants, corps: str, org
     for m, n in sorted(l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"].items()):
         groupe = deja.groupe_de(organisation, m)
         if n == avant.brule(zone, groupe, m) and (nom := avant.nom_en_vigueur(zone, groupe, m)) and apres.nom_en_vigueur(zone, groupe, m) != nom:
-            print(f"   {nom} tient son nom d'un accord de cet administrateur. Les passerelles qui l'ont déjà vu la gardent ; une passerelle neuve la refusera.\n"
-                  f"      Pour qu'elle passe partout, un autre administrateur l'autorise après ce blocage : remplacer {zone} {m}{pour}{' --lever' if nom == m else ''} --voir")
+            se.avertir(f"{nom} tient son nom d'un accord de cet administrateur. Les passerelles qui l'ont déjà vu la gardent ; une passerelle neuve la refusera.\n"
+                       f"      Pour qu'elle passe partout, un autre administrateur l'autorise après ce blocage : remplacer {zone} {m}{pour}{' --lever' if nom == m else ''} --voir", "   ")
 
 
 def dire_a_relire(deja: Signes, corps: str) -> None:
@@ -436,15 +437,15 @@ def dire_a_relire(deja: Signes, corps: str) -> None:
     lignes += [f"ATTENTION, {m} a été suspendu, puis réactivé : s'il devait le rester, le bloquer ou le suspendre de nouveau" for m in deja.reactives]
     vues.dire_a_relire(deja.revoquees, deja.perdue, lignes)
     if deja.revoquees:
-        print("   Si le révoqué a bloqué une machine honnête, la rendre ensuite par « remplacer … --lever », avec l'accord d'un administrateur.")
+        se.avertir("Si le révoqué a bloqué une machine honnête, la rendre ensuite par « remplacer … --lever », avec l'accord d'un administrateur.", "   ")
 
 
 def dire_manquent(deja: Signes, dossier: Path) -> None:
     if deja.manquent:
-        print(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans {dossier / 'documents'} : un blocage fait par l'une d'elles n'est pas connu ici.")
+        se.avertir(f"ATTENTION : il manque {deja.manquent} version(s) signée(s) dans {dossier / 'documents'} : un blocage fait par l'une d'elles n'est pas connu ici.")
 
 
-def _voir(args: argparse.Namespace) -> None:
+def _voir_dans(args: argparse.Namespace, avertissements: list[str] | None) -> None:
     suspendre = getattr(args, "suspendre", [])
     if not (args.machines or suspendre):
         raise ErreurFederation("champ_invalide", "--voir demande au moins un nom de machine")
@@ -455,22 +456,76 @@ def _voir(args: argparse.Namespace) -> None:
     corps, faits = nouveau(deja, organisation, args.zone, args.machines, frozenset(a.machine for a in confiance.zone(args.zone).controleurs.values()), maintenant,
                           suspendre, repris, non_repris, suspendues_epuisees)
     epuisees_set = set(suspendues_epuisees)
-    for nom in dict.fromkeys(args.machines):
-        if nom not in faits and l.separer_numero(l.machine(nom, "machine"))[0] not in epuisees_set:
-            print(f"{nom} est déjà bloqué. Si la machine à arrêter est un remplaçant, donner son nom entier (« .r2 », « .r3 »…).")
-    if not faits and deja.perdue:
-        print("Ces blocages ne tiennent que par un signataire révoqué depuis : à signer de nouveau.")
-    elif not faits and not suspendre and not repris and not suspendues_epuisees:
+    deja_bloques = [
+        f"{nom} est déjà bloqué. Si la machine à arrêter est un remplaçant, donner son nom entier (« .r2 », « .r3 »…)."
+        for nom in dict.fromkeys(args.machines)
+        if nom not in faits and l.separer_numero(l.machine(nom, "machine"))[0] not in epuisees_set
+    ]
+    if not faits and not suspendre and not repris and not suspendues_epuisees and not deja.perdue:
+        if avertissements is None:
+            for msg in deja_bloques:
+                print(msg)
         raise ErreurFederation("rien_a_changer", "tous ces noms sont déjà bloqués")
     reglages = do.en_vigueur(dossier, args.zone, confiance, maintenant)
     administrateurs = {l.separer_numero(n)[0] for n in reglages[0].administrateurs} if reglages else set()
     lire_identifiants(l.ecrire_json({"corps": corps}))
-    vues.ecrire(dossier, vue(deja.groupe), vues.base(deja.corps, deja.revoquees), corps)
+    nom_vue = vue(deja.groupe)
+    vues.ecrire(dossier, nom_vue, vues.base(deja.corps, deja.revoquees), corps)
+    finals = l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
+    differences: list[str] = []
+    for nom in faits:
+        origine = l.separer_numero(nom)[0]
+        if faits[nom] <= deja.ailleurs.get(origine, 0):
+            differences.append(f"{nom} : déjà bloqué par un autre document de la zone ; il le restera même sans lui.")
+            continue
+        ligne = (f"{nom} : plus aucun message nouveau, ni envoyé ni reçu, dès que les passerelles ont ce document. Ses droits restent à son nom d'origine ; ils passeront à "
+                 f"{origine}.r{max(finals[origine], deja.ailleurs.get(origine, 0)) + 1} quand un administrateur l'autorisera.")
+        if origine in administrateurs:
+            ligne += " C'est aussi un administrateur : ses accords ne compteront plus. Bloqué, il ne revient que par le secours."
+        differences.append(ligne)
+    for groupe, genre, machine, valeur in repris:
+        if genre == "brule":
+            differences.append(f"{machine} : repris du groupe {groupe} (bloqué jusqu'au numéro {valeur})")
+        elif genre == "suspendu":
+            differences.append(f"{machine} : repris du groupe {groupe} (suspendu)")
+        else:
+            differences.append(f"{machine} : preuve du groupe {groupe} reprise (" + ("vol levé" if valeur == 1 else f"remplacée par {machine}.r{valeur}") + ")")
+    for nom in suspendre:
+        differences.append(f"{nom} : de nouveau suspendu, jusqu'à ce qu'une version suivante le réactive.")
+    for nom in dict.fromkeys(suspendues_epuisees):
+        differences.append(f"{nom} : plus aucun numéro libre ({l.NUMERO_MAX}) après levée ; la machine est suspendue.")
+    if avertissements is not None:
+        avertissements.extend(deja_bloques)
+        if not faits and deja.perdue:
+            avertissements.append("Ces blocages ne tiennent que par un signataire révoqué depuis : à signer de nouveau.")
+        if non_repris:
+            avertissements.append(f"ATTENTION : document plein, ces éléments du groupe n'ont pas tenu et restent à reprendre à part : {', '.join(dict.fromkeys(non_repris))}")
+        avertissements.append(vues.FILE_EN_COURS)
+        avertissements.append("Si le serveur de la zone coupe lors d'un blocage (réglage par défaut), il redémarre et ce qui attendait cette machine est perdu ; sinon, une machine encore reliée peut encore le recevoir.")
+        if avant := jugement(deja.corps, dossier, args.zone, confiance, maintenant, deja.autres):
+            dire_accords_morts(avant, jugement(corps, dossier, args.zone, confiance, maintenant, deja.autres), corps, organisation, args.zone, deja)
+        dire_a_relire(deja, corps)
+        avertissements.append("Vérifiez chaque nom : l'outil ne sait pas quelles machines existent, une faute de frappe bloquerait un nom vide et laisserait passer la vraie.")
+        dire_manquent(deja, dossier)
+        se.emettre_vue(
+            "bloquer",
+            genre="brouillon",
+            fichier=f"a-confirmer/{nom_vue}",
+            empreinte=vues.sha(corps),
+            differences=differences,
+            avertissements=avertissements,
+            peremption=l.ecrire_date(maintenant + vues.VALABLE),
+            caches=se.chemins_a_masquer(args),
+        )
+        return
+    for msg in deja_bloques:
+        print(msg)
+    if not faits and deja.perdue:
+        print("Ces blocages ne tiennent que par un signataire révoqué depuis : à signer de nouveau.")
     if faits:
         print(f"À bloquer pour toujours dans {args.zone}, au nom de {organisation}{f', groupe {deja.groupe}' if deja.groupe else ''} :")
     elif repris or suspendues_epuisees:
         print(f"À reprendre dans {args.zone}, au nom de {organisation} :")
-    finals = l.lire_objet(corps, MAX_IDENTIFIANTS)["brules"]
     for nom in faits:
         origine = l.separer_numero(nom)[0]
         if faits[nom] <= deja.ailleurs.get(origine, 0):
@@ -503,7 +558,16 @@ def _voir(args: argparse.Namespace) -> None:
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
+def _voir(args: argparse.Namespace) -> None:
+    if getattr(args, "etat", False):
+        with se.collecter_avertissements() as avertissements:
+            _voir_dans(args, avertissements)
+    else:
+        _voir_dans(args, None)
+
+
 def confirmer(args: argparse.Namespace) -> None:
+    se.exiger_sans_etat_sur_confirmer(args)
     if args.identite is None or args.machines or getattr(args, "suspendre", []):
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans nom de machine : il signe ce que --voir a montré")
     dossier, confiance, organisation, deja, maintenant = lire(args)
@@ -538,6 +602,7 @@ def arguments(c: argparse.ArgumentParser, machines: str) -> None:
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")
+    c.add_argument("--etat", action="store_true", help="avec --voir : une seule ligne de JSON sur la sortie standard")
 
 
 def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:

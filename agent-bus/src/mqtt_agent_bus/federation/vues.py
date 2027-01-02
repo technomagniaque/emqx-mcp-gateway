@@ -11,6 +11,7 @@ from typing import TypeVar
 
 from . import documents as do
 from . import lecture as l
+from . import sortie_etat as se
 from .certificats import Signataire
 from .confiance import Confiance
 from .demandes import ecrire_tous
@@ -34,7 +35,7 @@ def confiance_du_dossier(dossier: Path, maintenant: datetime) -> Confiance:
     listes = [do.lire_fichier(p, taille(MAX_REVOCATIONS)) for p in sorted((dossier / "documents").glob("revocations-*.json"))]
     confiance, ecartees = appliquer(confiance, listes, maintenant)
     for exc in ecartees.values():
-        print(f"ATTENTION : une liste de révocation de ce dossier n'est pas admise, donc pas comptée ici : {exc}")
+        se.avertir(f"ATTENTION : une liste de révocation de ce dossier n'est pas admise, donc pas comptée ici : {exc}")
     return confiance
 
 
@@ -111,8 +112,8 @@ def mandat(dossier: Path, confiance: Confiance, organisation: str, zone: str, ac
         raise ErreurFederation("horloge_en_avance", f"un texte de l'accusé est daté en avance : attendre {depasse - present} s, puis refaire --voir. Avant, les passerelles qui "
                                                     "l'ont reçu refuseraient le nouveau (mandat_depasse)")
     if reste := max(0, declare + int(TOLERANCE_HORLOGE.total_seconds()) - present):
-        print(f"ATTENTION : si l'horloge de celui qui signait avant était en avance, une passerelle peut refuser ce texte (mandat_depasse). Dans {reste} s, ce risque n'existe plus pour ce qu'il a "
-              "publié avant : attendre et refaire --voir, sauf si l'urgence est plus grande.")
+        se.avertir(f"ATTENTION : si l'horloge de celui qui signait avant était en avance, une passerelle peut refuser ce texte (mandat_depasse). Dans {reste} s, ce risque n'existe plus pour ce qu'il a "
+                   "publié avant : attendre et refaire --voir, sauf si l'urgence est plus grande.")
     return present
 
 
@@ -124,9 +125,9 @@ def base(corps: str | None, revoquees: Sequence[int]) -> str | None:
 def dire_a_relire(revoquees: Sequence[int], perdue: bool, lignes: Sequence[str]) -> None:
     if not revoquees:
         return
-    print(f"À RELIRE EN ENTIER : signataire révoqué depuis, ou qui a rendu le rôle, version(s) {', '.join(map(str, revoquees))}. Il a pu y mettre n'importe quoi, et la suite l'a recopié."
-          + (" Une passerelle neuve refuse la dernière : rien de ce qu'elle dit n'y vaut tant que ceci n'est pas signé et déposé." if perdue else "")
-          + " Voici tout ce qui sera signé :\n   " + "\n   ".join(lignes or ["rien"]))
+    se.avertir(f"À RELIRE EN ENTIER : signataire révoqué depuis, ou qui a rendu le rôle, version(s) {', '.join(map(str, revoquees))}. Il a pu y mettre n'importe quoi, et la suite l'a recopié."
+               + (" Une passerelle neuve refuse la dernière : rien de ce qu'elle dit n'y vaut tant que ceci n'est pas signé et déposé." if perdue else "")
+               + " Voici tout ce qui sera signé :\n   " + "\n   ".join(lignes or ["rien"]))
 
 
 def sha(corps: str) -> str:

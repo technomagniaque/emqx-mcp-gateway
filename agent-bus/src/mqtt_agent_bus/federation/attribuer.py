@@ -12,6 +12,7 @@ from pathlib import Path
 from . import attributions as at
 from . import documents as do
 from . import lecture as l
+from . import sortie_etat as se
 from . import vues
 from .bloquer import faire
 from .confiance import Confiance
@@ -97,7 +98,7 @@ def _dire(ici: _Ici, zone: str, corps: str) -> list[str]:
     return lignes
 
 
-def _voir(a: argparse.Namespace) -> None:
+def _voir_dans(a: argparse.Namespace, avertissements: list[str] | None) -> None:
     ici = _lire(a)
     noms = {liste: ici.deja.noms(liste) for liste in LISTES}
     for n in a.retirer:
@@ -111,15 +112,46 @@ def _voir(a: argparse.Namespace) -> None:
     _exiger_compatible(ici, corps, a.zone)
     if all(noms[liste] == ici.deja.noms(liste) for liste in LISTES) and not ici.deja.revoquees and ici.deja.corps:
         raise ErreurFederation("rien_a_changer", "cette liste est déjà la dernière signée")
+    objet = l.lire_objet(corps, at.MAX_ATTRIBUTION)
+    lignes = [f"AJOUTÉ {quoi} {n}" for liste, quoi in LISTES.items() for n in sorted(set(objet[liste]) - ici.deja.noms(liste))]
+    lignes += [f"RETIRÉ {quoi} {n} : ses messages et ses ordres seront refusés ; il n'est pas bloqué" for liste, quoi in LISTES.items() for n in sorted(ici.deja.noms(liste) - set(objet[liste]))]
+    nom_vue = f"attributions-{ici.chef}.json"
+    vues.ecrire(ici.dossier, nom_vue, vues.base(ici.deja.corps, ici.deja.revoquees), corps)
+    if avertissements is not None:
+        vues.dire_a_relire(ici.deja.revoquees, bool(ici.deja.revoquees), [f"{quoi} {n}" for liste, quoi in LISTES.items() for n in objet[liste]])
+        if ici.deja.manquent:
+            avertissements.append(f"ATTENTION : il manque {ici.deja.manquent} version(s) signée(s) dans documents/. Ce qui change est compté depuis la dernière d'ici.")
+        if a.retirer:
+            avertissements.append(vues.FILE_EN_COURS)
+        avertissements.append("Ces noms sont vus des zones partenaires : neutres, jamais celui d'une personne.")
+        se.emettre_vue(
+            "attribuer",
+            genre="brouillon",
+            fichier=f"a-confirmer/{nom_vue}",
+            empreinte=vues.sha(corps),
+            differences=lignes,
+            avertissements=avertissements,
+            peremption=l.ecrire_date(ici.maintenant + vues.VALABLE),
+            caches=se.chemins_a_masquer(a),
+        )
+        return
     _dire(ici, a.zone, corps)
     if a.retirer:
         print(vues.FILE_EN_COURS)
-    vues.ecrire(ici.dossier, f"attributions-{ici.chef}.json", vues.base(ici.deja.corps, ici.deja.revoquees), corps)
     print("Ces noms sont vus des zones partenaires : neutres, jamais celui d'une personne.\n"
           f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
+def _voir(a: argparse.Namespace) -> None:
+    if getattr(a, "etat", False):
+        with se.collecter_avertissements() as avertissements:
+            _voir_dans(a, avertissements)
+    else:
+        _voir_dans(a, None)
+
+
 def _confirmer(a: argparse.Namespace) -> None:
+    se.exiger_sans_etat_sur_confirmer(a)
     if a.identite is None or a.telephone or a.agent or a.retirer:
         raise ErreurFederation("champ_invalide", "--confirmer demande --identite, sans aucun nom : il signe ce que --voir a montré")
     ici = _lire(a)
@@ -147,4 +179,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")
+    c.add_argument("--etat", action="store_true", help="avec --voir : une seule ligne de JSON sur la sortie standard")
     c.set_defaults(faire=lambda a: faire(_voir if a.voir else _confirmer, a))

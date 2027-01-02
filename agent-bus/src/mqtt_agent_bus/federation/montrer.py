@@ -10,14 +10,16 @@ from . import documents as do
 from . import droits_admin as da
 from . import lecture as l
 from . import releve as rv
+from . import sortie_etat as se
+from . import vues
 from .bloquer import faire
 from .certificats import courte
 from .configuration import lire_configuration
 from .documents import GENRES_CLAIRS
 from .droits import ENTREE, SORTIE
 from .erreurs import ErreurFederation
-from .membres import est_secours
-from .montrer_groupe import SEPARATION_GROUPES, lignes_groupe
+from .membres import PRINCIPAL, est_secours
+from .montrer_groupe import SEPARATION_GROUPES, _etat_membre, lignes_groupe
 from .rejeu import Rejeu
 from .reseau import maintenant_utc
 from .verifier import JOURS, _propre
@@ -193,17 +195,267 @@ def lignes(dossiers: list[Path], maintenant: datetime, zone: str | None = None) 
         v.r.fermer()
 
 
+def _genre_brouillon(nom: str) -> str:
+    if nom.startswith(("remplacement-", "cles-")):
+        return "demande"
+    if nom.startswith("accord-"):
+        return "accord"
+    if nom.startswith("vol-"):
+        return "vol"
+    if nom.startswith("retour-"):
+        return "retour"
+    return "inconnu"
+
+
+def _brouillons(dossier: Path, maintenant: datetime) -> list[dict[str, object]]:
+    """Liste les brouillons de ``a-confirmer/`` sans suivre de lien ni échouer sur un fichier abîmé."""
+    rep = dossier / "a-confirmer"
+    if not rep.is_dir() or rep.is_symlink():
+        return []
+    trouves: list[dict[str, object]] = []
+    max_octets = 2 * (1 << 20) + 4096
+    try:
+        entrees = sorted(rep.iterdir())
+    except OSError:
+        se.avertir("dossier a-confirmer illisible")
+        return []
+    for p in entrees:
+        if p.name.startswith(".") or p.is_symlink() or not p.is_file() or se.est_chemin_cle(p):
+            continue
+        if p.suffix != ".json":
+            continue
+        try:
+            brut = do.lire_fichier(p, max_octets)
+            objet = l.lire_objet(brut, max_octets)
+        except ErreurFederation:
+            trouves.append({
+                "fichier": p.name, "genre": "inconnu", "empreinte": None, "emis": None,
+                "peremption": None, "perime": None, "etat": "illisible", "texte": None,
+                "avertissements": ["brouillon illisible"],
+            })
+            continue
+        if set(objet) == {"base", "corps"} and isinstance(objet["corps"], str) and (
+            objet["base"] is None or isinstance(objet["base"], str)
+        ):
+            corps = objet["corps"]
+            emp = vues.sha(corps)
+            try:
+                interne = l.lire_objet(corps, 2 << 20)
+                emis_dt = l.date_utc(interne["emis"], "emis")
+            except (ErreurFederation, KeyError):
+                trouves.append({
+                    "fichier": p.name, "genre": "vue", "empreinte": emp, "emis": None,
+                    "peremption": None, "perime": None, "etat": "illisible", "texte": corps,
+                    "avertissements": ["brouillon de vue illisible ou sans date d'émission"],
+                })
+                continue
+            peremption_dt = emis_dt + vues.VALABLE
+            perime = maintenant - emis_dt > vues.VALABLE
+            trouves.append({
+                "fichier": p.name, "genre": "vue", "empreinte": emp,
+                "emis": l.ecrire_date(emis_dt), "peremption": l.ecrire_date(peremption_dt),
+                "perime": perime, "etat": "perime" if perime else "valide", "texte": corps,
+                "avertissements": ["brouillon périmé : refaire --voir"] if perime else [],
+            })
+        else:
+            trouves.append({
+                "fichier": p.name, "genre": _genre_brouillon(p.name), "empreinte": vues.sha(brut),
+                "emis": None, "peremption": None, "perime": None, "etat": "valide", "texte": brut,
+                "avertissements": [],
+            })
+    return trouves
+
+
+def _etat_controle(v: _Vue, o: str, z: str) -> dict[str, object]:
+    principal, h = v.confiance.zone(z).controleurs[o], v.confiance.histoire(o, z)
+    vols = [
+        {
+            "accuse": val.accuse[0],
+            "empreinte": courte(bytes.fromhex(val.accuse[1])),
+            "secours_ecartes": sorted(cn for cn, _ in val.secours),
+        }
+        for val in v.confiance.releves if (val.organisation, val.zone) == (o, z)
+    ]
+    if h is None:
+        return {"titulaire": "principal", "nom": str(principal), "adresse": str(principal), "pouvoirs": "complets",
+                "rendu": False, "empreinte_certificat_rendu": None, "vols": vols}
+    if h.rendu:
+        return {"titulaire": "principal", "nom": str(principal), "adresse": str(principal), "pouvoirs": "complets",
+                "rendu": True, "empreinte_certificat_rendu": courte(bytes.fromhex(h.rendu)), "vols": vols}
+    if h.titulaire:
+        return {"titulaire": "successeur", "nom": h.titulaire, "adresse": str(h.adresse),
+                "pouvoirs": "complets" if h.complet else "limites", "rendu": False,
+                "empreinte_certificat_rendu": None, "vols": vols}
+    return {"titulaire": "personne", "nom": None, "adresse": None, "pouvoirs": "aucun",
+            "rendu": False, "empreinte_certificat_rendu": None, "vols": vols}
+
+
+def _etat_successeurs(v: _Vue, o: str, z: str) -> dict[str, object] | None:
+    for brut in v.etat.documents(f"successions/{o}/{z}"):
+        s = rv.lire_succession(brut)
+        p = s.panne
+        return {
+            "primaire": {"nom": s.primaire.nom, "adresse": str(s.primaire.adresse)} if s.primaire else None,
+            "secondaire": {"nom": s.secondaire.nom, "adresse": str(s.secondaire.adresse)} if s.secondaire else None,
+            "panne": {"delai_secondes": int(p.delai.total_seconds()), "arbitre": str(p.arbitre), "complet": bool(p.complet)} if p else None,
+        }
+    return None
+
+
+def _etat_groupes(v: _Vue, o: str, z: str, attributions: object) -> list[dict[str, object]]:
+    docs = attributions.documents  # type: ignore[attr-defined]
+    resultat: list[dict[str, object]] = []
+    for (zone_a, gr_q), attr in sorted(docs.items()):
+        if zone_a != z:
+            continue
+        org_g, _, groupe = gr_q.partition("/")
+        if org_g != o:
+            continue
+        revoque = v.confiance.groupe_exclu(o, groupe)
+        chef_etat, chef_nom = _etat_membre(v.identifiants, z, f"{o}/{PRINCIPAL}", groupe, revoque)
+        membres = []
+        for nom, genre in sorted([*((m, "agent") for m in attr.agents), *((m, "telephone") for m in attr.telephones)]):
+            m_etat, m_nom = _etat_membre(v.identifiants, z, gr_q, nom, revoque)
+            membres.append({"nom": nom, "genre": genre, "etat": m_etat, "nom_en_vigueur": m_nom})
+        resultat.append({"nom": groupe, "organisation": o, "etat": chef_etat, "nom_en_vigueur": chef_nom, "membres": membres})
+    return resultat
+
+
+def _etat_une_zone(v: _Vue, o: str, z: str, attributions: object) -> dict[str, object]:
+    r = v.identifiants.reglages.get((o, z))
+    admins = [
+        {"nom": nom, "groupe": a.groupe, "genre": a.genre, "cle": courte(bytes.fromhex(a.cle)), "compte": bool(compte)}
+        for nom, a, compte in v.identifiants.administrateurs(o, z)
+    ] if r is not None else []
+    reglages_etat: dict[str, object] = {"en_vigueur": False, "valeurs": {}, "descriptions": []}
+    if r is not None:
+        docs_reg = list(v.etat.documents(f"reglages/{o}/{z}"))
+        if docs_reg:
+            corps = l.lire_objet(do.corps_de(docs_reg[0]), 1 << 20)
+            reglages_etat = {
+                "en_vigueur": True,
+                "valeurs": {c: corps[c] for c in do.REGLABLES},
+                "descriptions": [do._reglage_clair(c, corps[c], corps[c]) for c in do.REGLABLES],
+            }
+    droits_etat = []
+    for d in v.droits:
+        if d.zone != z:
+            continue
+        corps_d = {"zone": d.zone, "avec": d.avec}
+        droits_etat.append({
+            "avec": d.avec,
+            "version": d.version,
+            "regles": [da.en_clair(corps_d, s, rg) for s, rs in ((SORTIE, d.sortie), (ENTREE, d.entree)) for rg in rs],
+            "en_attente": [da.en_clair(corps_d, s, rg) for s, rg in d.en_attente],
+            "fin_signatures": f"{d.fin_signatures:%Y-%m-%d}" if d.fin_signatures else None,
+        })
+    bloques = [
+        {
+            "nom": nom,
+            "groupe": groupe,
+            "numero_bloque": n,
+            "autorise": autorise,
+            "etat": "bloque" if autorise is None else "leve" if autorise <= n else "remplace",
+        }
+        for nom, groupe, n, autorise in v.identifiants.blocages(o, z)
+    ]
+    suspendus = [{"nom": nom, "groupe": g} for nom, g in v.identifiants.suspendus(o, z)]
+    return {
+        "zone": z,
+        "organisation": o,
+        "controle": _etat_controle(v, o, z),
+        "successeurs": _etat_successeurs(v, o, z),
+        "administrateurs": admins,
+        "reglages": reglages_etat,
+        "groupes": _etat_groupes(v, o, z, attributions),
+        "droits": droits_etat,
+        "bloques": bloques,
+        "suspendus": suspendus,
+        "separation_des_groupes": {"reglage": 25, "disponible": False},
+    }
+
+
+def _etat_zone(dossiers: list[Path], maintenant: datetime, zone: str | None = None) -> tuple[dict[str, object], int]:
+    with se.collecter_avertissements() as avertissements:
+        v = _Vue(dossiers, maintenant)
+        try:
+            if zone is not None:
+                v.confiance.zone(zone)
+            zones = [zone] if zone else v.zones()
+            muettes = [] if zone is not None else sorted(set(v.confiance.zones) - set(zones))
+            attributions = v.etat.attributions(v.confiance, maintenant)
+            zones_etat = [_etat_une_zone(v, o, z, attributions) for z in zones for o in v.confiance.zone(z).organisations]
+            revocations = []
+            for (o, signataire, _), x in sorted(v.confiance.listes.items(), key=str):
+                dits = sorted(x.revoques) if len(x.revoques) <= DETAIL else sorted(e for e in x.revoques if e in v.noms)
+                revocations.append({
+                    "organisation": o,
+                    "signataire": signataire,
+                    "agit": bool(x.agit),
+                    "revoques": [
+                        {
+                            "nom": v.noms.get(e, "certificat inconnu ici"),
+                            "empreinte": courte(bytes.fromhex(e)),
+                            "en_attente": bool(v._en_attente(o, e)),
+                        }
+                        for e in dits
+                    ],
+                    "autres_inconnus": len(x.revoques) - len(dits),
+                    "groupes": sorted(x.groupes),
+                    "gardes": len(x.gardes),
+                })
+            configurations = [
+                {"fichier": p.name, "version": lire_configuration(brut).version}
+                for p, brut in sorted(v.en_place.items()) if p.name.startswith("configuration-")
+            ]
+            fins: dict[tuple[datetime, str], set[str]] = {}
+            for p, brut in v.en_place.items():
+                if p not in v.tombes:
+                    for c in rv.certificats_de(brut):
+                        if c.not_valid_after_utc - maintenant <= timedelta(days=JOURS):
+                            fins.setdefault((c.not_valid_after_utc, rv._noms([c])[0][0]), set()).add(p.name)
+            expirations = [
+                {"signataire": cn, "fin": f"{fin:%Y-%m-%d}", "passe": fin <= maintenant, "documents": sorted(noms)}
+                for (fin, cn), noms in sorted(fins.items())
+            ]
+            refuses = []
+            for p, exc in sorted((v.r.illisibles | v.r.refus | v.tombes).items()):
+                raison = "ILLISIBLE" if p in v.r.illisibles else "NE COMPTE PLUS" if p in v.tombes else "REFUSÉ"
+                refuses.append({"fichier": p.name, "raison": raison, "code": exc.code, "message": exc.message})
+            brouillons = _brouillons(dossiers[0], maintenant)
+            etat = {
+                "v": 1,
+                "contrat": se.CONTRAT,
+                "limite": LIMITE,
+                "date": l.ecrire_date(maintenant),
+                "zones": zones_etat,
+                "zones_sans_document": muettes,
+                "revocations": revocations,
+                "revoques_confiance": [courte(bytes.fromhex(e)) for e in sorted(v.confiance.revoques)],
+                "configurations": configurations,
+                "expirations": expirations,
+                "documents_refuses": refuses,
+                "brouillons": brouillons,
+                "avertissements": avertissements,
+            }
+            return etat, int(bool(refuses))
+        finally:
+            v.r.fermer()
+
+
 def _montrer(a: argparse.Namespace) -> None:
     if a.groupe is not None and a.zone is None:
         raise ErreurFederation("champ_invalide", "--groupe demande --zone")
-    if a.etat and a.groupe is None:
-        raise ErreurFederation("champ_invalide", "--etat demande --groupe")
     dossiers = [d.expanduser().absolute() for d in (a.dossier, *a.autre_zone)]
     if a.groupe is not None:
         texte, a.code = lignes_groupe(dossiers, maintenant_utc(), a.zone, a.groupe, etat=a.etat)
+        print("\n".join(texte))
+    elif a.etat:
+        etat, a.code = _etat_zone(dossiers, maintenant_utc(), a.zone)
+        se.emettre(etat)
     else:
         texte, a.code = lignes(dossiers, maintenant_utc(), a.zone)
-    print("\n".join(texte))
+        print("\n".join(texte))
 
 
 def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
@@ -211,6 +463,6 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     c.add_argument("dossier", type=Path, help="dossier de la zone : confiance.json et documents/")
     c.add_argument("--zone", help="cette zone seulement")
     c.add_argument("--groupe", help="ce groupe (sous-contrôleur) seulement : membres, états et droits réels")
-    c.add_argument("--etat", action="store_true", help="avec --groupe : une seule ligne de JSON sur la sortie standard")
+    c.add_argument("--etat", action="store_true", help="une seule ligne de JSON sur la sortie standard")
     c.add_argument("--autre-zone", type=Path, action="append", default=[], help="dossier d'une autre zone de l'organisation, si un vol ou un secours en dépend")
     c.set_defaults(faire=lambda a: faire(_montrer, a), code=0)

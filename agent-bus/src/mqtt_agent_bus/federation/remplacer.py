@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from . import bloquer as bl
 from . import documents as do
 from . import lecture as l
+from . import sortie_etat as se
 from . import vues
 from .confiance import Confiance
 from .demandes import ROLES, ecrire_tous
@@ -106,7 +107,7 @@ def nouveau(deja: bl.Signes, accords: Iterable[str], organisation: str, zone: st
     return l.ecrire_json({**corps, "mandat": deja.mandat, "version": deja.version + 1, "emis": l.ecrire_date(maintenant), "brules": deja.brules}), recues
 
 
-def _demander(args: argparse.Namespace) -> None:
+def _demander(args: argparse.Namespace, avertissements: list[str] | None = None) -> None:
     dossier, confiance, organisation, deja, maintenant = bl.lire(args)
     juge = jugement(deja.corps, dossier, args.zone, confiance, maintenant, deja.autres)
     voulus = textes(args.machines, args.lever, deja, juge, organisation, args.zone)
@@ -115,9 +116,24 @@ def _demander(args: argparse.Namespace) -> None:
     chemin.parent.mkdir(mode=0o700, exist_ok=True)
     if not chemin.exists():
         ecrire_tous({chemin: contenu})
+    lignes = [en_clair(lire_autorisation(t)[2]) for t in voulus]
+    if avertissements is not None:
+        se.emettre_vue(
+            "remplacer",
+            genre="demande",
+            fichier=f"a-confirmer/{chemin.name}",
+            empreinte=None,
+            differences=lignes,
+            avertissements=avertissements,
+            peremption=None,
+            accord_requis=True,
+            demande_accord=f"a-confirmer/{chemin.name}",
+            caches=se.chemins_a_masquer(args),
+        )
+        return
     print("À autoriser par un administrateur, sans effet d'ici là :")
-    for t in voulus:
-        print(f"   {en_clair(lire_autorisation(t)[2])}")
+    for ligne in lignes:
+        print(f"   {ligne}")
     print(f"À son terminal :\n   mqtt-agent-bus admin accorder {chemin} …\npuis ici : remplacer {args.zone}{_pour(deja)} --accord <fichier rendu> --voir")
 
 
@@ -125,11 +141,11 @@ def _pour(deja: bl.Signes) -> str:
     return f" --groupe {deja.groupe}" if deja.groupe else ""
 
 
-def _voir(args: argparse.Namespace) -> None:
+def _voir_dans(args: argparse.Namespace, avertissements: list[str] | None) -> None:
     if bool(args.machines) == bool(args.accord) or args.lever and args.accord:
         raise ErreurFederation("champ_invalide", "--voir demande des noms de machine, ou les fichiers rendus par « accorder » (--accord), pas les deux")
     if args.machines:
-        return _demander(args)
+        return _demander(args, avertissements)
     dossier, confiance, organisation, deja, maintenant = bl.lire(args)
     corps, recues = nouveau(deja, [do.lire_fichier(a.expanduser(), MAX_IDENTIFIANTS) for a in args.accord], organisation, args.zone, maintenant)
     avant, juge = (jugement(c, dossier, args.zone, confiance, maintenant, deja.autres) for c in (deja.corps, corps))
@@ -139,7 +155,26 @@ def _voir(args: argparse.Namespace) -> None:
     for p in recues:
         if juge.numero(args.zone, deja.groupe_de(organisation, p.machine), p.machine) != p.valable or p.valable == 1 and (p.machine, p.brule) in doubles:
             raise ErreurFederation("accord_sans_effet", f"{p.machine} : les passerelles ne suivraient pas cet accord (administrateur qui ne compte plus, levée interdite, ou déjà remplacée)")
-    vues.ecrire(dossier, bl.vue(deja.groupe), vues.base(deja.corps, deja.revoquees), corps)
+    nom_vue = bl.vue(deja.groupe)
+    vues.ecrire(dossier, nom_vue, vues.base(deja.corps, deja.revoquees), corps)
+    if avertissements is not None:
+        differences = [en_clair(p) for p in recues]
+        for p in recues:
+            if a_faire := certificat_a_faire(p, deja.membres.get(p.machine)):
+                avertissements.append(f"RESTE À FAIRE : {a_faire}")
+        bl.dire_a_relire(deja, corps)
+        bl.dire_manquent(deja, dossier)
+        se.emettre_vue(
+            "remplacer",
+            genre="brouillon",
+            fichier=f"a-confirmer/{nom_vue}",
+            empreinte=vues.sha(corps),
+            differences=differences,
+            avertissements=avertissements,
+            peremption=l.ecrire_date(maintenant + vues.VALABLE),
+            caches=se.chemins_a_masquer(args),
+        )
+        return
     print(f"Identifiants de {args.zone}{f', groupe {deja.groupe}' if deja.groupe else ''}, version {deja.version + 1}. Ce qui change :")
     for p in recues:
         print(f"   {en_clair(p)}")
@@ -148,6 +183,14 @@ def _voir(args: argparse.Namespace) -> None:
     bl.dire_a_relire(deja, corps)
     bl.dire_manquent(deja, dossier)
     print(f"empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
+
+
+def _voir(args: argparse.Namespace) -> None:
+    if getattr(args, "etat", False):
+        with se.collecter_avertissements() as avertissements:
+            _voir_dans(args, avertissements)
+    else:
+        _voir_dans(args, None)
 
 
 def accorder_remplacement(chemin: Path, dossier: Path, cle: Path | None) -> None:
@@ -187,6 +230,7 @@ def accorder_remplacement(chemin: Path, dossier: Path, cle: Path | None) -> None
 
 
 def _remplacer(args: argparse.Namespace) -> None:
+    se.exiger_sans_etat_sur_confirmer(args)
     if args.confirmer and (args.accord or args.lever):
         raise ErreurFederation("champ_invalide", "--confirmer signe ce que --voir a montré, sans --accord ni --lever")
     bl.faire(_voir if args.voir else bl.confirmer, args)

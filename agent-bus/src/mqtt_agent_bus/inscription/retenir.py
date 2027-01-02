@@ -23,6 +23,7 @@ from ..federation import documents as do
 from ..federation import lancement as fl
 from ..federation import invitation as inv
 from ..federation import lecture as l
+from ..federation import sortie_etat as se
 from ..federation import vues
 from ..federation.bloquer import faire
 from ..federation.certificats import courte, lire_certificat
@@ -151,7 +152,7 @@ def _reprendre(ici: _Ici, zone: str, fichiers: list[Path], cles: dict[str, Any])
                 cles[m] = {**cles[m], "accords": [*cles[m]["accords"], signe][-co.MAX_ACCORDS:]}
 
 
-def _demander_accord(ici: _Ici, zone: str, attendent: dict[str, str]) -> None:
+def _demander_accord(ici: _Ici, zone: str, attendent: dict[str, str], *, afficher: bool = True) -> Path:
     a_qui = {n["retenue"]: n["proprietaire"] for n in _notes(ici.identite).values() if n["retenue"]}
     demande = l.ecrire_json({"v": 1, "organisation": ici.organisation, "zone": zone, "groupe": ici.groupe,
                              "cles": [{"machine": m, "cle": cle, "proprietaire": a_qui.get(cle, "")} for m, cle in sorted(attendent.items())]})
@@ -159,8 +160,10 @@ def _demander_accord(ici: _Ici, zone: str, attendent: dict[str, str]) -> None:
     chemin.parent.mkdir(mode=0o700, exist_ok=True)
     if not chemin.exists():
         ecrire_tous({chemin: demande})
-    print("Attendent l'accord d'un administrateur, sans effet d'ici là :\n   " + "\n   ".join(f"{m} : clé d'ordres {_courte({'cle': c})}" for m, c in sorted(attendent.items()))
-          + f"\n1. accorder {chemin} --cle <clé de l'administrateur> --dossier <dossier de la zone>\n2. retenir {zone} --voir --accord <fichier rendu>")
+    if afficher:
+        print("Attendent l'accord d'un administrateur, sans effet d'ici là :\n   " + "\n   ".join(f"{m} : clé d'ordres {_courte({'cle': c})}" for m, c in sorted(attendent.items()))
+              + f"\n1. accorder {chemin} --cle <clé de l'administrateur> --dossier <dossier de la zone>\n2. retenir {zone} --voir --accord <fichier rendu>")
+    return chemin
 
 
 def accorder_cles(chemin: Path, dossier: Path, cle: Path | None) -> None:
@@ -248,7 +251,7 @@ def _juger(a: argparse.Namespace, ici: _Ici, public: str, google: Any, vue: Reje
     return n["machine"], cle
 
 
-def _voir(a: argparse.Namespace) -> None:
+def _voir_dans(a: argparse.Namespace, avertissements: list[str] | None) -> None:
     if not a.invitations and not a.oublier and not a.accord:
         raise ErreurFederation("champ_invalide", "--voir demande au moins une invitation (les 4 premiers caractères de son code), --accord ou --oublier")
     ici = _lire(a)
@@ -259,11 +262,16 @@ def _voir(a: argparse.Namespace) -> None:
     types = {public: _lire_note(_note(ici.identite, inv.identifiant_public(public, "invitation")))["type"] for public in dict.fromkeys(a.invitations)}
     google = _google(a) if Type.TELEPHONE.value in types.values() else None
     vue = Rejeu([ici.dossier], ici.maintenant, tolerant=True)
+    agents_verifies: list[str] = []
     try:
         jugees = [_juger(a, ici, public, google, vue) for public in types]
         for machine, cle in jugees:
             if cle is None:
-                print(f"{machine} : c'est bien l'agent invité. Il n'a pas de clé d'ordres : rien à retenir.")
+                msg = f"{machine} : c'est bien l'agent invité. Il n'a pas de clé d'ordres : rien à retenir."
+                if avertissements is not None:
+                    agents_verifies.append(msg)
+                else:
+                    print(msg)
         _reprendre(ici, a.zone, a.accord, cles)
         moi = empreinte_cle(lire_certificat(_certificat(a, a.zone)).public_key())
         muettes = _sans_accord(ici, a.zone, cles, vue, moi)
@@ -272,25 +280,82 @@ def _voir(a: argparse.Namespace) -> None:
     attendent = {m: cles[m]["cle"] for m in muettes} | {m: cle for m, cle in jugees if cle and (m not in cles or cles[m]["cle"] != cle)}
     # Une clé neuve sans accord valable reste dehors ; une ancienne reste, sans effet : retirer un téléphone n'attend jamais personne.
     cles = {m: c for m, c in cles.items() if m not in muettes or ici.deja.cles.get(m, {}).get("cle") == c["cle"]}
-    if attendent:
-        _demander_accord(ici, a.zone, attendent)
+    demande_chemin = _demander_accord(ici, a.zone, attendent, afficher=avertissements is None) if attendent else None
+    demande_rel = f"a-confirmer/{demande_chemin.name}" if demande_chemin is not None else None
     if cles == ici.deja.cles and not ici.deja.revoquees and attendent:
+        if avertissements is not None:
+            differences = [*agents_verifies, *(f"ATTEND ACCORD {m} : clé d'ordres {_courte({'cle': c})}" for m, c in sorted(attendent.items()))]
+            avertissements.append("Attendent l'accord d'un administrateur, sans effet d'ici là.")
+            se.emettre_vue(
+                "retenir",
+                genre="demande",
+                fichier=demande_rel,
+                empreinte=None,
+                differences=differences,
+                avertissements=avertissements,
+                peremption=None,
+                accord_requis=True,
+                demande_accord=demande_rel,
+                caches=se.chemins_a_masquer(a),
+            )
         return
     lignes = _differences(ici.deja.cles, cles, _notes(ici.identite))
     if cles == ici.deja.cles and not ici.deja.revoquees:
         if all(cle is None for _, cle in jugees):
+            if avertissements is not None:
+                se.emettre_vue(
+                    "retenir",
+                    genre="information",
+                    fichier=None,
+                    empreinte=None,
+                    differences=agents_verifies,
+                    avertissements=avertissements,
+                    peremption=None,
+                    accord_requis=False,
+                    caches=se.chemins_a_masquer(a),
+                )
             return
         raise ErreurFederation("rien_a_changer", "ces clés sont déjà dans la dernière version signée")
     corps = l.ecrire_json({"v": 1, "organisation": ici.organisation, "zone": a.zone, "groupe": ici.groupe, "mandat": ici.deja.mandat, "version": ici.deja.version + 1,
                            "emis": l.ecrire_date(ici.maintenant), "cles": cles})
     co._lire_corps(corps)
-    vues.ecrire(ici.dossier, _fichier(ici.groupe, "a-voir"), vues.base(ici.deja.corps, ici.deja.revoquees), corps)
+    nom_vue = _fichier(ici.groupe, "a-voir")
+    vues.ecrire(ici.dossier, nom_vue, vues.base(ici.deja.corps, ici.deja.revoquees), corps)
+    if avertissements is not None:
+        vues.dire_a_relire(ici.deja.revoquees, bool(ici.deja.revoquees), [f"{m} : {_courte(c)}, depuis le {c['depuis']}" for m, c in sorted(cles.items())])
+        if ici.deja.manquent:
+            avertissements.append(f"ATTENTION : il manque {ici.deja.manquent} version(s) signée(s) dans documents/. Ce qui change est compté depuis la dernière d'ici.")
+        if attendent:
+            avertissements.append("Certaines clés attendent l'accord d'un administrateur, sans effet d'ici là.")
+        avertissements.append("Signer donne à ces téléphones le droit de donner des ordres au nom d'une personne : une personne le fait au terminal, le téléphone sous les yeux.")
+        se.emettre_vue(
+            "retenir",
+            genre="brouillon",
+            fichier=f"a-confirmer/{nom_vue}",
+            empreinte=vues.sha(corps),
+            differences=[*agents_verifies, *lignes],
+            avertissements=avertissements,
+            peremption=l.ecrire_date(ici.maintenant + vues.VALABLE),
+            accord_requis=bool(attendent),
+            demande_accord=demande_rel,
+            caches=se.chemins_a_masquer(a),
+        )
+        return
     _dire(ici, a.zone, cles, lignes)
     print("Signer donne à ces téléphones le droit de donner des ordres au nom d'une personne, dans les limites des droits de la zone.\n"
           f"Une personne le fait, au terminal, le téléphone sous les yeux. Empreinte de ce texte, pour le signer et rien d'autre :\n   --confirmer {vues.sha(corps)}")
 
 
+def _voir(a: argparse.Namespace) -> None:
+    if getattr(a, "etat", False):
+        with se.collecter_avertissements() as avertissements:
+            _voir_dans(a, avertissements)
+    else:
+        _voir_dans(a, None)
+
+
 def _confirmer(a: argparse.Namespace) -> None:
+    se.exiger_sans_etat_sur_confirmer(a)
     if a.invitations or a.oublier or a.accord:
         raise ErreurFederation("champ_invalide", "--confirmer signe ce que --voir a montré : ni invitation, ni --accord, ni --oublier")
     ad.exiger_terminal()
@@ -329,4 +394,5 @@ def ajouter_commandes(commandes: argparse._SubParsersAction) -> None:
     quoi = c.add_mutually_exclusive_group(required=True)
     quoi.add_argument("--voir", action="store_true")
     quoi.add_argument("--confirmer", metavar="EMPREINTE")
+    c.add_argument("--etat", action="store_true", help="avec --voir : une seule ligne de JSON sur la sortie standard")
     c.set_defaults(faire=lambda a: faire(_voir if a.voir else _confirmer, a))
