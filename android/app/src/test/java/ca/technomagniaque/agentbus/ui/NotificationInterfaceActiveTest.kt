@@ -123,4 +123,26 @@ class NotificationInterfaceActiveTest {
         val cibleOrdre = Shadows.shadowOf(notifOrdre.contentIntent).savedIntent
         assertEquals(MainActivity::class.java.name, cibleOrdre.component?.className)
     }
+
+    @Test
+    fun lanceurExterneOuPackageManagerEnErreurReplieSurMainActivity() {
+        val app = RuntimeEnvironment.getApplication()
+        val pm = Shadows.shadowOf(app.packageManager)
+        val filtre = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(app.packageName)
+        }
+        // Simuler une résolution incohérente vers un autre paquet : doit être refusée.
+        val infoExterne = ResolveInfo().apply {
+            activityInfo = ActivityInfo().apply {
+                packageName = "com.autre.paquet"
+                name = "com.autre.paquet.AutreActivity"
+                exported = true
+            }
+        }
+        pm.addResolveInfoForIntent(filtre, infoExterne)
+        val intent = LogiqueInterface.intentionOuvertureApplication(app)
+        assertEquals(app.packageName, intent.component?.packageName)
+        assertEquals(MainActivity::class.java.name, intent.component?.className)
+    }
 }

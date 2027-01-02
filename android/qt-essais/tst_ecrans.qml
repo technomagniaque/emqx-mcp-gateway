@@ -410,5 +410,35 @@ Item {
             waitForPolish(principal.Window.window)
             verifierAccessibilite("reglages-sans-zone")
         }
+
+        function test_17_entreesHostilesEtIpv6() {
+            failOnWarning(/TypeError/)
+            // JSON tronqués ou incomplets portant v: 1 ne doivent ni planter ni marquer recu=true
+            principal.etatJson = '{"v":1}'
+            verify(!principal.recu)
+            principal.etatJson = '{"v":1,"zone":{"statut":"inscrite"}}'
+            verify(!principal.recu)
+
+            // IPv6 sur l'écran Rejoindre (URL littérale entre crochets)
+            principal.etatJson = sansZone()
+            verify(principal.recu)
+            appuyer("sansQr")
+            trouver("adresse").text = "https://[2001:db8::1]:8443"
+            trouver("code").text = "ABCD-EFGH-JKMN-PQRS"
+            appuyer("verifierCode")
+            compare(derniere(), { v: 1, action: "verifier_code", adresse: "https://[2001:db8::1]:8443", code: "ABCD-EFGH-JKMN-PQRS" })
+            compare(trouver("code").text, "")
+
+            // Réseau coupé + passerelle IPv6 sur l'écran Accueil
+            principal.etatJson = etat({
+                connexion: { code: "sans_reseau", adresse: "agent@mob-1/x", passerelle: "[2001:db8::1]:8883", chiffrement: "TLSv1.3 (IPv6)" },
+                agents: { statut: "non_recue", liste: [] }
+            })
+            compare(principal.page, "accueil")
+            compare(trouver("etatConnexion").text, "Pas de réseau")
+            compare(trouver("etatAgents").text, "Liste pas encore reçue.")
+            waitForPolish(principal.Window.window)
+            verifierMiseEnPage("ipv6-sans-reseau")
+        }
     }
 }

@@ -14,7 +14,7 @@ object TexteSur {
     private const val REMPLACEMENT = '\uFFFD'
     private const val CODE = "[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]"
     private val PEM = Regex("-----BEGIN [^-]*-----[\\s\\S]*?(-----END [^-]*-----|$)")
-    private val SECRET_LIEN = Regex("#d=\\S*")
+    private val SECRET_LIEN = Regex("#d=\\S*", RegexOption.IGNORE_CASE)
     private val CODE_TIRETS = Regex("\\b$CODE{4}(-$CODE{4}){3}\\b")
     private val CODE_COLLE = Regex("\\b$CODE{16}\\b")
 
@@ -71,8 +71,15 @@ object HeureLocale {
     private val JOUR = DateTimeFormatter.ofPattern("d MMMM", Locale.FRENCH)
     private val JOUR_ANNEE = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.FRENCH)
 
-    fun instant(iso: String): Instant? = runCatching { Instant.parse(iso) }.getOrNull()
-        ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+    private val MIN_INSTANT = Instant.parse("1970-01-01T00:00:00Z")
+    private val MAX_INSTANT = Instant.parse("9999-12-31T23:59:59.999999999Z")
+
+    fun instant(iso: String): Instant? {
+        val inst = runCatching { Instant.parse(iso) }.getOrNull()
+            ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+            ?: return null
+        return inst.takeIf { !it.isBefore(MIN_INSTANT) && !it.isAfter(MAX_INSTANT) }
+    }
 
     /** Horodatage complet en heure locale (`yyyy-MM-dd HH:mm:ss`), ou texte brut en repli si invalide. */
     fun horodatageComplet(iso: String, fuseau: ZoneId = ZoneId.systemDefault()): String {

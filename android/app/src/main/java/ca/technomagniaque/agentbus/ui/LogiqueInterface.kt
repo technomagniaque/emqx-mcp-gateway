@@ -63,8 +63,14 @@ object LogiqueInterface {
      * dans essaiQt, MainActivity ailleurs) pour ramener la tâche existante au premier plan.
      */
     fun intentionOuvertureApplication(context: Context): Intent {
-        val lancement = context.packageManager?.getLaunchIntentForPackage(context.packageName)
-        if (lancement != null) {
+        val lancement = runCatching {
+            context.packageManager?.getLaunchIntentForPackage(context.packageName)
+        }.getOrNull()
+        val comp = lancement?.component
+        if (lancement != null && comp != null &&
+            comp.packageName == context.packageName &&
+            comp.className.startsWith("ca.technomagniaque.agentbus.")
+        ) {
             lancement.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             return lancement
         }

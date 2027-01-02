@@ -48,7 +48,12 @@ Rectangle {
         } catch (e) {
             return
         }
-        if (!nouveau || nouveau.v !== 1)
+        if (!nouveau || nouveau.v !== 1
+                || !nouveau.zone || !nouveau.connexion || !nouveau.agents
+                || !nouveau.cleOrdres || !nouveau.invitation || !nouveau.envoi
+                || !nouveau.affichage || !nouveau.application
+                || !Array.isArray(nouveau.conversations) || !Array.isArray(nouveau.destinataires)
+                || !Array.isArray(nouveau.alertes))
             return
         const premier = !recu
         const etaitInscrite = inscrite
