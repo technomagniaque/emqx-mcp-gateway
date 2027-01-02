@@ -19,7 +19,7 @@ import androidx.work.WorkerParameters
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.MaZoneStore
 import ca.technomagniaque.agentbus.federation.MagasinRevocations
-import ca.technomagniaque.agentbus.ui.MainActivity
+import ca.technomagniaque.agentbus.ui.LogiqueInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -191,7 +191,10 @@ class RenouvellementWorker(
                 NotificationChannel(CANAL_ALERTE, "Renouvellement des certificats", NotificationManager.IMPORTANCE_HIGH)
             )
             val ouvrirApp = PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                context,
+                0,
+                LogiqueInterface.intentionOuvertureApplication(context),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val notif = android.app.Notification.Builder(context, CANAL_ALERTE)
                 .setSmallIcon(android.R.drawable.stat_notify_error)

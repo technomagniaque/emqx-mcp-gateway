@@ -23,7 +23,7 @@ import ca.technomagniaque.agentbus.federation.RegistreOrdresIncertains
 import ca.technomagniaque.agentbus.federation.RegistreOrdresSuivis
 import ca.technomagniaque.agentbus.federation.RegistreAntiRejeu
 import ca.technomagniaque.agentbus.provisionnement.PlanificateurWorkManager
-import ca.technomagniaque.agentbus.ui.MainActivity
+import ca.technomagniaque.agentbus.ui.LogiqueInterface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -377,7 +377,10 @@ class BusService : Service() {
 
     private fun notification(text: String): Notification {
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+            this,
+            0,
+            LogiqueInterface.intentionOuvertureApplication(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)

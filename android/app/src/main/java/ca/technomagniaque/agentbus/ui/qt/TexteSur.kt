@@ -66,12 +66,19 @@ object TexteSur {
 
 /** Heure affichée au fuseau du téléphone (A131) ; le bus transporte de l'UTC. */
 object HeureLocale {
+    private val HORODATAGE_COMPLET = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
     private val HEURE = DateTimeFormatter.ofPattern("HH:mm")
     private val JOUR = DateTimeFormatter.ofPattern("d MMMM", Locale.FRENCH)
     private val JOUR_ANNEE = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.FRENCH)
 
     fun instant(iso: String): Instant? = runCatching { Instant.parse(iso) }.getOrNull()
         ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+
+    /** Horodatage complet en heure locale (`yyyy-MM-dd HH:mm:ss`), ou texte brut en repli si invalide. */
+    fun horodatageComplet(iso: String, fuseau: ZoneId = ZoneId.systemDefault()): String {
+        val inst = instant(iso) ?: return iso
+        return HORODATAGE_COMPLET.withZone(fuseau).format(inst)
+    }
 
     fun heure(iso: String, fuseau: ZoneId): String = instant(iso)?.atZone(fuseau)?.format(HEURE).orEmpty()
 

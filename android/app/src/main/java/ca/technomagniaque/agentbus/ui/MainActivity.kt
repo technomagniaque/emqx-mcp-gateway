@@ -79,30 +79,18 @@ open class MainActivity : AppCompatActivity() {
             return "Ordre en attente : il repartira tout seul jusqu'à $hhmm, ne le signez pas de nouveau."
         }
 
-        private val FORMAT_RECEPTION_LOCAL = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-
         fun formaterHeureReceptionLocale(
             iso: String,
             zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
-        ): String {
-            val instant = runCatching { Instant.parse(iso) }.getOrNull()
-                ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull()
-                ?: return iso
-            return FORMAT_RECEPTION_LOCAL.withZone(zoneId).format(instant)
-        }
+        ): String = ca.technomagniaque.agentbus.ui.qt.HeureLocale.horodatageComplet(iso, zoneId)
 
-        const val TEXTE_AGENTS_VIDE = "Aucun agent n'est en ligne."
-        const val TEXTE_AGENTS_NON_RECUE = "Liste pas encore reçue."
-        const val TEXTE_AGENTS_NON_PERMISE =
-            "Votre zone ne donne pas cette liste aux téléphones. Vous pouvez quand même écrire à vos agents."
+        val TEXTE_AGENTS_VIDE = EtatListeAgentsUi.VIDE.texteFrancais
+        val TEXTE_AGENTS_NON_RECUE = EtatListeAgentsUi.NON_RECUE.texteFrancais
+        val TEXTE_AGENTS_NON_PERMISE = EtatListeAgentsUi.NON_PERMISE.texteFrancais
 
-        fun formaterAgentsEnLigne(s: BusState): String = when {
-            s.statutListeAgents == ca.technomagniaque.agentbus.mqtt.StatutListeAgents.NON_PERMISE -> TEXTE_AGENTS_NON_PERMISE
-            s.connection != "connecté" -> TEXTE_AGENTS_NON_RECUE
-            s.statutListeAgents == ca.technomagniaque.agentbus.mqtt.StatutListeAgents.NON_RECUE && s.agents.isEmpty() ->
-                TEXTE_AGENTS_NON_RECUE
-            s.agents.isEmpty() -> TEXTE_AGENTS_VIDE
-            else -> s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
+        fun formaterAgentsEnLigne(s: BusState): String = when (val etat = LogiqueInterface.etatListeAgents(s)) {
+            EtatListeAgentsUi.RECUE -> s.agents.joinToString("\n") { "• ${it.address}  ${it.status}" }
+            else -> etat.texteFrancais
         }
 
         fun formaterOrdreSansAvis(

@@ -1,6 +1,7 @@
 package ca.technomagniaque.agentbus.ui
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import ca.technomagniaque.agentbus.crypto.KeystoreManager
 import ca.technomagniaque.agentbus.federation.LectureStricteProtocole
@@ -8,6 +9,8 @@ import ca.technomagniaque.agentbus.federation.MaZone
 import ca.technomagniaque.agentbus.federation.MaZoneStore
 import ca.technomagniaque.agentbus.federation.ZoneIllisibleException
 import ca.technomagniaque.agentbus.mqtt.BusService
+import ca.technomagniaque.agentbus.mqtt.BusState
+import ca.technomagniaque.agentbus.mqtt.StatutListeAgents
 import ca.technomagniaque.agentbus.provisionnement.AndroidAttestationAppareil
 import ca.technomagniaque.agentbus.provisionnement.AndroidFournisseurCles
 import ca.technomagniaque.agentbus.provisionnement.ClientHttpsTls13
@@ -25,12 +28,50 @@ sealed class ResultatEnvoiMessage {
 /** Zone lue sur le téléphone ; [erreur] est renseignée quand le fichier est illisible. */
 data class LectureZone(val zone: MaZone?, val erreur: String?)
 
+/** État d'affichage commun de la liste d'agents en ligne dans les deux interfaces (A132). */
+enum class EtatListeAgentsUi(val codeQt: String, val texteFrancais: String) {
+    RECUE("recue", ""),
+    VIDE("vide", "Aucun agent n'est en ligne."),
+    NON_RECUE("non_recue", "Liste pas encore reçue."),
+    NON_PERMISE(
+        "non_permise",
+        "Votre zone ne donne pas cette liste aux téléphones. Vous pouvez quand même écrire à vos agents.",
+    ),
+}
+
 /** Logique commune à l'interface native et à l'interface Qt, sans aucun affichage. */
 object LogiqueInterface {
     const val OBSTACLE_ZONE_ILLISIBLE =
         "La zone enregistrée est illisible. Appuyez d'abord sur « Effacer et recommencer »."
     const val OBSTACLE_ZONE_EXISTANTE =
         "Une zone est déjà configurée. Quittez-la d'abord pour en rejoindre une autre."
+
+    /**
+     * Source unique pour classer l'état de la liste des agents (A132) : une liste reçue avant
+     * une coupure n'est plus à jour et redevient « non reçue ».
+     */
+    fun etatListeAgents(b: BusState): EtatListeAgentsUi = when {
+        b.statutListeAgents == StatutListeAgents.NON_PERMISE -> EtatListeAgentsUi.NON_PERMISE
+        b.connection != "connecté" -> EtatListeAgentsUi.NON_RECUE
+        b.statutListeAgents == StatutListeAgents.NON_RECUE && b.agents.isEmpty() -> EtatListeAgentsUi.NON_RECUE
+        b.agents.isEmpty() -> EtatListeAgentsUi.VIDE
+        else -> EtatListeAgentsUi.RECUE
+    }
+
+    /**
+     * Intention d'ouverture de l'interface principale de la variante installée (EssaiQtActivity
+     * dans essaiQt, MainActivity ailleurs) pour ramener la tâche existante au premier plan.
+     */
+    fun intentionOuvertureApplication(context: Context): Intent {
+        val lancement = context.packageManager?.getLaunchIntentForPackage(context.packageName)
+        if (lancement != null) {
+            lancement.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return lancement
+        }
+        return Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
 
     fun creerClientInscription(context: Context): ClientInscription {
         val app = context.applicationContext

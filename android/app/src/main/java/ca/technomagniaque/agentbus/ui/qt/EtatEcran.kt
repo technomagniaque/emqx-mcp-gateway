@@ -211,13 +211,8 @@ data class EtatEcran(
         }
 
         /** Une liste reçue avant une coupure n'est plus à jour : elle redevient « non reçue ». */
-        private fun statutAgents(b: BusState): String = when {
-            b.statutListeAgents == StatutListeAgents.NON_PERMISE -> "non_permise"
-            b.connection != "connecté" -> "non_recue"
-            b.statutListeAgents == StatutListeAgents.NON_RECUE && b.agents.isEmpty() -> "non_recue"
-            b.agents.isEmpty() -> "vide"
-            else -> "recue"
-        }
+        private fun statutAgents(b: BusState): String =
+            ca.technomagniaque.agentbus.ui.LogiqueInterface.etatListeAgents(b).codeQt
 
         private fun alertes(b: BusState): List<Pair<String, String>> = buildList {
             b.lastError?.let { add("erreur" to TexteSur.technique(it)) }
@@ -245,36 +240,43 @@ data class EtatEcran(
             a.kind != Addressing.WILDCARD && a.host != Addressing.WILDCARD
         }.getOrDefault(false) && '@' in adresse
 
-        private class Ligne(val cle: String, val zone: String?, val instant: Instant, val texte: String, val recu: BusMessage?, val parti: MessageEnvoye?)
+        private class Ligne(
+            val cle: String,
+            val zone: String?,
+            val instantTri: Instant,
+            val isoSource: String,
+            val texte: String,
+            val recu: BusMessage?,
+            val parti: MessageEnvoye?,
+        )
 
         private fun conversations(e: EntreesEcran): List<ConversationEcran> {
             val locale = e.zone?.zoneId
             val lignes = e.bus.inbox.map { m ->
                 Ligne(
                     cle(m.from, m.zoneOrigine, locale), m.zoneOrigine?.takeIf { it != locale },
-                    HeureLocale.instant(m.receivedAt) ?: Instant.EPOCH, TexteSur.message(m.text), m, null,
+                    HeureLocale.instant(m.receivedAt) ?: Instant.EPOCH, m.receivedAt, TexteSur.message(m.text), m, null,
                 )
-            } + e.envoyes.map { m -> Ligne(m.cle, null, m.instant, TexteSur.message(m.texte), null, m) }
+            } + e.envoyes.map { m -> Ligne(m.cle, null, m.instant, m.instant.toString(), TexteSur.message(m.texte), null, m) }
 
             // Le budget va aux messages les plus récents, toutes conversations confondues.
             var reste = BUDGET_TEXTE
             val gardees = mutableSetOf<Ligne>()
-            for (l in lignes.sortedByDescending { it.instant }) {
+            for (l in lignes.sortedByDescending { it.instantTri }) {
                 reste -= l.texte.length + 200
                 if (reste < 0) break
                 gardees += l
             }
             val joignables = destinataires(e).mapTo(mutableSetOf()) { it.cle }
             return lignes.groupBy { it.cle }.map { (cle, toutes) ->
-                val fil = toutes.sortedBy { it.instant }
+                val fil = toutes.sortedBy { it.instantTri }
                 val dernier = fil.last()
-                val iso = dernier.instant.toString()
-                dernier.instant to ConversationEcran(
+                dernier.instantTri to ConversationEcran(
                     cle = cle,
                     zone = toutes.firstNotNullOfOrNull { it.zone }?.let { TexteSur.nom(it, 100) },
                     apercu = TexteSur.nom(dernier.texte.replace('\n', ' '), MAX_APERCU),
-                    heure = HeureLocale.heure(iso, e.fuseau),
-                    jour = HeureLocale.jour(iso, e.fuseau, e.maintenant),
+                    heure = HeureLocale.heure(dernier.isoSource, e.fuseau),
+                    jour = HeureLocale.jour(dernier.isoSource, e.fuseau, e.maintenant),
                     peutRepondre = cle in joignables,
                     masques = fil.count { it !in gardees },
                     messages = fil.filter { it in gardees }.map { bulle(it, e) },
@@ -283,13 +285,12 @@ data class EtatEcran(
         }
 
         private fun bulle(l: Ligne, e: EntreesEcran): MessageEcran {
-            val iso = l.instant.toString()
             return MessageEcran(
                 id = TexteSur.nom(l.recu?.id ?: l.parti!!.id),
                 deMoi = l.parti != null,
                 texte = l.texte,
-                heure = HeureLocale.heure(iso, e.fuseau),
-                jour = HeureLocale.jour(iso, e.fuseau, e.maintenant),
+                heure = HeureLocale.heure(l.isoSource, e.fuseau),
+                jour = HeureLocale.jour(l.isoSource, e.fuseau, e.maintenant),
                 mention = l.recu?.let { TexteSur.nom((it.etiquetteSignature() + " " + it.resumeZone().orEmpty()).trim(), 300) }.orEmpty(),
                 remise = l.parti?.let { p ->
                     p.issue ?: if (p.idBus != null && p.idBus in e.bus.messagesEnAttenteIds) "en_attente" else "envoye"
