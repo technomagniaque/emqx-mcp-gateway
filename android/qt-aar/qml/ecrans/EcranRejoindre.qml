@@ -13,6 +13,8 @@ PageDefilante {
 
     // Le code et le lien ne restent jamais à l'écran après usage.
     function envoyerCode() {
+        if (ecran.occupe)
+            return
         const adresse = champAdresse.text.trim()
         const code = champCode.text.trim()
         champCode.text = ""
@@ -20,6 +22,8 @@ PageDefilante {
             demande({ action: "verifier_code", adresse: adresse, code: code })
     }
     function envoyerLien() {
+        if (ecran.occupe)
+            return
         const lien = champLien.text.trim()
         champLien.text = ""
         if (lien !== "")

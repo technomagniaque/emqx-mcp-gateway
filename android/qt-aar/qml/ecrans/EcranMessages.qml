@@ -238,7 +238,8 @@ Item {
                 leftPadding: Theme.e3
                 rightPadding: Theme.e3
                 Accessible.name: Textes.envoyer
-                enabled: saisie.text.trim() !== "" && saisie.text.length <= 16000
+                enabled: (saisie.text.trim() !== "" || saisie.preeditText.trim() !== "")
+                         && (saisie.text.length + saisie.preeditText.length) <= 16000
                 onClicked: {
                     // Valide le mot encore souligné par le clavier avant de lire le texte.
                     Qt.inputMethod.commit()

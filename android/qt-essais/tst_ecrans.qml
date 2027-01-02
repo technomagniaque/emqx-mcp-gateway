@@ -440,5 +440,29 @@ Item {
             waitForPolish(principal.Window.window)
             verifierMiseEnPage("ipv6-sans-reseau")
         }
+
+        function test_18_brouillonTronqueEtClavierOccupe() {
+            failOnWarning(/TypeError|Cannot assign/)
+            // Brouillon JSON tronqué portant v: 1 sans champs chaîne ne doit pas planter ni ouvrir de conversation
+            principal.brouillonInitial = '{"v":1}'
+            principal.etatJson = etat()
+            compare(principal.page, "accueil")
+            compare(findChild(principal, "fil").parent.parent.ouverte, "")
+
+            // Pendant une vérification en cours (occupe=true), Entrée dans champCode/champLien ne doit rien envoyer ni effacer
+            principal.etatJson = sansZone({ phase: "verification", numero: 1 })
+            appuyer("sansQr")
+            actions.clear()
+            trouver("adresse").text = "https://[2001:db8::1]:8443"
+            trouver("code").text = "ABCD-EFGH-JKMN-PQRS"
+            trouver("code").valide()
+            compare(actions.count, 0, "aucune action ne doit partir pendant phase=verification")
+            compare(trouver("code").text, "ABCD-EFGH-JKMN-PQRS", "le code ne doit pas être effacé tant qu'aucune action n'est partie")
+
+            trouver("lien").text = "https://[2001:db8::1]:8443/join#d=test"
+            trouver("lien").valide()
+            compare(actions.count, 0, "aucune action lien ne doit partir pendant phase=verification")
+            compare(trouver("lien").text, "https://[2001:db8::1]:8443/join#d=test")
+        }
     }
 }

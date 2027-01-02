@@ -77,7 +77,8 @@ Rectangle {
         } catch (e) {
             return
         }
-        if (!b || b.v !== 1)
+        if (!b || b.v !== 1 || typeof b.page !== "string"
+                || typeof b.conversation !== "string" || typeof b.texte !== "string")
             return
         if (barre.entrees.some(e => e.nom === b.page))
             page = b.page
