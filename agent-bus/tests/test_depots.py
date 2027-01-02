@@ -65,7 +65,14 @@ def test_reponse_illisible_ou_etrangere_ne_change_rien(b, texte):
     assert b.d.reponse(texte) is None and b.d.a_renvoyer(tous=True) == [garde]
 
 
-@pytest.mark.parametrize("faux", [{"zone": "zone-a"}, {"vers": "claude@*"}, {"vers": "*"}, {"sujet": ""}, {"zone": "../b"}, {"texte": "x" * 70_000}])
+def test_vers_un_telephone_de_sa_propre_zone(b):
+    """La passerelle seule sait où est ce téléphone, et juge les droits internes de la zone."""
+    _, texte = b.creer(zone="zone-a", vers="agent@mobile-1")
+    m = e.lire_message(texte)
+    assert (m.zone_origine, m.zone_destination, m.nature) == ("zone-a", "zone-a", "donnee") and b.d.a_renvoyer(tous=True) == [texte]
+
+
+@pytest.mark.parametrize("faux", [{"vers": "claude@*"}, {"vers": "*"}, {"sujet": ""}, {"zone": "../b"}, {"texte": "x" * 70_000}])
 def test_envoi_refuse(b, faux):
     with pytest.raises(ErreurFederation):
         b.creer(**faux)

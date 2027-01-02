@@ -95,10 +95,9 @@ def enveloppes(r):
 
 @pytest.mark.parametrize("x", ["a", "b"])
 def test_question_au_telephone_et_sa_reponse(r, x):
-    """Depuis sa propre zone, puis depuis une autre."""
+    """Depuis sa propre zone, puis depuis une autre, avec les vrais outils d'agent."""
     assert attendre(r.prets, 25)
-    r.hubs["b"].outils["agent_send"](to="agent@mobile-x", text="d'accord ?", zone="zone-a", sujet="questions/x") if x == "b" else \
-        r.hubs["a"].hub._raw_publish("federation/v1/depot/agent-serveur-a", creer(r, r.agents["a"], "claude@serveur-a", "agent@mobile-x", "zone-a"), 1, False, [])
+    r.hubs[x].outils["agent_send"](to="agent@mobile-x", text="d'accord ?", zone="zone-a", sujet="questions/x")
     assert attendre(lambda: enveloppes(r)), r.hubs[x].recus
     recu = r.mobile.recus[-1][1]
     m = e.verifier(recu, r.locale, r.services["passerelle2"]._p.vigueur.identifiants, moi=f"{A}/{MOBILE}", deposant=P2,

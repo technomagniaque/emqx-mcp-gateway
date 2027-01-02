@@ -58,9 +58,8 @@ class Depots:
 
     def creer(self, agent: str, vers: str, zone: str, sujet: str, texte: str, fil: str | None = None, reponse_a: str | None = None,
               donnees: Any = None) -> tuple[str, str]:
-        """(id, enveloppe à déposer). Sans ``fil``, l'identifiant en ouvre un : la réponse doit revenir sur un fil que l'auteur connaît. Toujours une donnée : un ordre à une autre zone ne part pas d'un outil d'agent."""
-        if zone == self.zone:
-            raise ErreurFederation("champ_invalide", f"{zone} est cette zone : envoyer sans « zone »")
+        """(id, enveloppe à déposer). Sans ``fil``, l'identifiant en ouvre un : la réponse doit revenir sur un fil que l'auteur connaît. Toujours une donnée : un ordre à une autre zone ne part pas d'un outil d'agent.
+        ``zone`` peut être celle-ci : un téléphone de la zone n'est joint que par la passerelle, qui juge."""
         maintenant, ident = self._horloge(), uuid.uuid4().hex
         brut = e.creer(self._signataire, {
             "id": ident, "zone_origine": self.zone, "organisation": self._organisation, "zone_destination": zone, "nature": "donnee", "sujet": sujet,
